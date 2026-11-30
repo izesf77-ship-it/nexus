@@ -56,50 +56,50 @@ jobs:
           set -euo pipefail
           cd ios
 
-          # Pick a real iPhone simulator installed on this runner. Device names
-          # and available iOS runtimes change between Xcode runner images.
-          SIMULATOR_ID="$(xcrun simctl list devices available --json | python3 -c '
-          import json, re, sys
+          # Select an available iPhone simulator from the runtime/device list.
+          # The installed models vary across Xcode runner images.
+          SIMULATOR_INFO="$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
 
           data = json.load(sys.stdin)
+          prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
           candidates = []
           for runtime, devices in data.get("devices", {}).items():
-              match = re.search(r"\\.iOS-(\\d+(?:-\\d+)*)$", runtime)
-              if not match:
+              if not runtime.startswith(prefix):
                   continue
-              version = tuple(int(part) for part in match.group(1).split("-"))
+              try:
+                  version = tuple(int(part) for part in runtime[len(prefix):].split("-"))
+              except ValueError:
+                  continue
               for device in devices:
                   if not device.get("isAvailable", False):
                       continue
                   name = device.get("name", "")
                   if not name.startswith("iPhone"):
                       continue
-                  candidates.append((version, name, device.get("udid", "")))
+                  candidates.append((version, device.get("state") == "Booted", name, device.get("udid", ""), device.get("state", "Unknown")))
 
-          if not candidates:
-              sys.exit(2)
-
-          # Prefer the newest available iOS runtime; within it choose a normal
-          # iPhone model when present, otherwise any available iPhone.
-          candidates.sort(key=lambda item: (item[0], "Pro" not in item[1], item[1]), reverse=True)
-          print(candidates[0][2])
+          if candidates:
+              candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+              selected = candidates[0]
+              print(f"{selected[3]}\t{selected[2]}\t{selected[4]}")
           ')"
 
-          if [ -z "$SIMULATOR_ID" ]; then
+          if [ -z "$SIMULATOR_INFO" ]; then
             echo "::error::No available iPhone simulator found on this runner."
             xcrun simctl list devices available
             xcodebuild -showdestinations -project Nexus.xcodeproj -scheme Nexus || true
             exit 1
           fi
 
-          SIMULATOR_NAME="$(xcrun simctl list devices available | grep "$SIMULATOR_ID" | head -1 | sed 's/.*) (.*//')"
-          echo "Selected iOS Simulator UDID: $SIMULATOR_ID"
+          IFS=$'\t' read -r SIMULATOR_ID SIMULATOR_NAME SIMULATOR_STATE <<< "$SIMULATOR_INFO"
+          echo "Selected simulator: $SIMULATOR_NAME ($SIMULATOR_ID), state=$SIMULATOR_STATE"
           echo "Available simulators:"
           xcrun simctl list devices available
 
-          # Booting an already booted simulator can return non-zero; bootstatus
-          # below verifies that the selected device is actually ready.
-          xcrun simctl boot "$SIMULATOR_ID" || true
+          if [ "$SIMULATOR_STATE" != "Booted" ]; then
+            xcrun simctl boot "$SIMULATOR_ID"
+          fi
           xcrun simctl bootstatus "$SIMULATOR_ID" -b
 
           mkdir -p ../build
@@ -108,6 +108,7 @@ jobs:
             -destination-timeout 60 -parallel-testing-enabled NO \
             -resultBundlePath ../build/NexusTests.xcresult \
             CODE_SIGNING_ALLOWED=NO | tee ../test.log
+
       - name: Release device build (unsigned)
         run: |
           set -eo pipefail
