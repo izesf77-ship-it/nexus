@@ -1,0 +1,87 @@
+// Command nexus-mvp runs the Stage 4 backend MVP.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/nexusgram/nexus/internal/mvp"
+	"github.com/nexusgram/nexus/internal/poc/delivery"
+	"github.com/nexusgram/nexus/internal/session"
+)
+
+func main() {
+	addr := flag.String("addr", envOr("NEXUS_ADDR", ":8080"), "listen address")
+	dsn := flag.String("dsn", envOr("NEXUS_DATABASE_URL", ""), "PostgreSQL DSN")
+	blobDir := flag.String("blobs", envOr("NEXUS_BLOB_DIR", "./data/blobs"), "local blob directory")
+	flag.Parse()
+
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(log)
+	if *dsn == "" {
+		log.Error("NEXUS_DATABASE_URL is required")
+		os.Exit(1)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	cfg, err := pgxpool.ParseConfig(*dsn)
+	if err != nil {
+		log.Error("dsn", "err", err)
+		os.Exit(1)
+	}
+	cfg.MaxConns = 50
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		log.Error("connect", "err", err)
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	blobs, err := mvp.NewLocalBlobStore(*blobDir)
+	if err != nil {
+		log.Error("blob store", "err", err)
+		os.Exit(1)
+	}
+
+	sessions := session.New(pool, session.DefaultConfig())
+	store := delivery.NewStore(pool)
+	engine := delivery.NewEngine(store, log)
+	hub := delivery.NewHub(log)
+	server := mvp.NewServer(pool, sessions, mvp.Config{BlobDir: *blobDir}, engine, hub, blobs)
+
+	httpSrv := &http.Server{
+		Addr:              *addr,
+		Handler:           server.Routes(),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	go func() {
+		log.Info("nexus-mvp listening", "addr", *addr)
+		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error("serve", "err", err)
+		}
+	}()
+
+	<-ctx.Done()
+	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = httpSrv.Shutdown(shutdown)
+}
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}

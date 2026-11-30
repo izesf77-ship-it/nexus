@@ -1,0 +1,268 @@
+package mvp
+
+import (
+	"encoding/base64"
+	"net/http"
+	"time"
+
+	"github.com/nexusgram/nexus/internal/session"
+)
+
+// Routes wires the MVP HTTP surface. All endpoints are versioned under /v1.
+func (s *Server) Routes() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+
+	// auth
+	mux.HandleFunc("POST /v1/accounts", s.Register)
+	mux.HandleFunc("POST /v1/auth/login", s.Login)
+	mux.HandleFunc("POST /v1/auth/refresh", s.RefreshSession)
+	mux.HandleFunc("POST /v1/auth/logout", s.auth(s.Logout))
+	mux.HandleFunc("POST /v1/auth/logout-all", s.auth(s.LogoutAll))
+
+	// profile / discovery
+	mux.HandleFunc("GET /v1/users/me", s.auth(s.GetMe))
+	mux.HandleFunc("PATCH /v1/users/me", s.auth(s.UpdateMe))
+	mux.HandleFunc("GET /v1/users/search", s.auth(s.SearchUsers))
+	mux.HandleFunc("GET /v1/lookup/username/{username}", s.LookupUsername)
+	mux.HandleFunc("GET /v1/users/{id}", s.auth(s.GetUser))
+
+	// devices
+	mux.HandleFunc("GET /v1/devices", s.auth(s.ListDevices))
+	mux.HandleFunc("PATCH /v1/devices/{id}", s.auth(s.RenameDevice))
+	mux.HandleFunc("POST /v1/devices/{id}/revoke", s.auth(s.RevokeDevice))
+	mux.HandleFunc("POST /v1/devices/{id}/keypackages", s.auth(s.UploadKeyPackage))
+	mux.HandleFunc("GET /v1/devices/{id}/keypackages", s.auth(s.KeyPackageStatus))
+	mux.HandleFunc("GET /v1/users/{id}/keypackage", s.auth(s.TakeKeyPackage))
+	mux.HandleFunc("PUT /v1/devices/{id}/push-token", s.auth(s.PutPushToken))
+	mux.HandleFunc("DELETE /v1/devices/{id}/push-token", s.auth(s.DeletePushToken))
+
+	// sessions
+	mux.HandleFunc("GET /v1/sessions", s.auth(s.ListSessions))
+	mux.HandleFunc("DELETE /v1/sessions/{id}", s.auth(s.RevokeSession))
+	mux.HandleFunc("POST /v1/ws-ticket", s.auth(s.WSTicket))
+
+	// chats / messages
+	mux.HandleFunc("POST /v1/chats/direct", s.auth(s.CreateDirectChat))
+	mux.HandleFunc("GET /v1/chats", s.auth(s.ListChats))
+	mux.HandleFunc("GET /v1/chats/{id}/messages", s.auth(s.GetMessages))
+	mux.HandleFunc("POST /v1/chats/{id}/messages", s.auth(s.SendMessage))
+	mux.HandleFunc("POST /v1/chats/{id}/read", s.auth(s.ReadReceipt))
+	mux.HandleFunc("GET /v1/sync", s.auth(s.Sync))
+	mux.HandleFunc("POST /v1/sync/ack", s.auth(s.Ack))
+
+	// contacts / blocks
+	mux.HandleFunc("GET /v1/contacts", s.auth(s.ListContacts))
+	mux.HandleFunc("POST /v1/contacts", s.auth(s.AddContact))
+	mux.HandleFunc("DELETE /v1/contacts/{id}", s.auth(s.DeleteContact))
+	mux.HandleFunc("POST /v1/blocks/{id}", s.auth(s.BlockUser))
+	mux.HandleFunc("DELETE /v1/blocks/{id}", s.auth(s.UnblockUser))
+
+	// attachments
+	mux.HandleFunc("POST /v1/attachments/uploads", s.auth(s.InitUpload))
+	mux.HandleFunc("PUT /v1/attachments/uploads/{id}/chunks/{index}", s.auth(s.UploadChunk))
+	mux.HandleFunc("POST /v1/attachments/uploads/{id}/complete", s.auth(s.CompleteUpload))
+	mux.HandleFunc("DELETE /v1/attachments/uploads/{id}", s.auth(s.AbortUpload))
+	mux.HandleFunc("GET /v1/attachments/{id}", s.auth(s.DownloadAttachment))
+
+	return mux
+}
+
+// RefreshSession rotates the token pair. No access token required.
+func (s *Server) RefreshSession(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := decodeJSON(r, &req); err != nil || req.RefreshToken == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "refresh_token is required")
+		return
+	}
+	tokens, err := s.sessions.Refresh(r.Context(), req.RefreshToken)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "refresh_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, tokens)
+}
+
+func (s *Server) Logout(w http.ResponseWriter, r *http.Request, c session.Claims) {
+	if err := s.sessions.Revoke(r.Context(), c.SessionID); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "logout failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) LogoutAll(w http.ResponseWriter, r *http.Request, c session.Claims) {
+	if err := s.sessions.RevokeAll(r.Context(), c.UserID); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "logout failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) ListSessions(w http.ResponseWriter, r *http.Request, c session.Claims) {
+	list, err := s.sessions.List(r.Context(), c.UserID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) RevokeSession(w http.ResponseWriter, r *http.Request, c session.Claims) {
+	id := r.PathValue("id")
+	var owner string
+	if err := s.pool.QueryRow(r.Context(), `SELECT user_id FROM sessions WHERE id = $1`, id).Scan(&owner); err != nil || owner != c.UserID {
+		writeError(w, http.StatusNotFound, "not_found", "session not found")
+		return
+	}
+	if err := s.sessions.Revoke(r.Context(), id); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
+}
+
+func (s *Server) WSTicket(w http.ResponseWriter, r *http.Request, c session.Claims) {
+	ticket, err := s.sessions.IssueWSTicket(r.Context(), c.SessionID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not issue ticket")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ticket": ticket, "expires_in": 60})
+}
+
+// --- key packages ----------------------------------------------------------
+
+func (s *Server) UploadKeyPackage(w http.ResponseWriter, r *http.Request, c session.Claims) {
+	deviceID := r.PathValue("id")
+	if deviceID != c.DeviceID {
+		writeError(w, http.StatusForbidden, "forbidden", "can only publish for the current device")
+		return
+	}
+	var req struct {
+		KeyPackage string `json:"key_package"`
+		ExpiresAt  string `json:"expires_at"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	raw, err := base64.StdEncoding.DecodeString(req.KeyPackage)
+	if err != nil {
+		raw, err = base64.RawURLEncoding.DecodeString(req.KeyPackage)
+	}
+	if err != nil || len(raw) < 64 || len(raw) > 8192 {
+		writeError(w, http.StatusBadRequest, "invalid_keypackage", "key_package must be 64..8192 bytes base64")
+		return
+	}
+	expires := time.Now().Add(30 * 24 * time.Hour)
+	if req.ExpiresAt != "" {
+		t, err := time.Parse(time.RFC3339, req.ExpiresAt)
+		if err != nil || t.Before(time.Now()) || t.After(time.Now().Add(90*24*time.Hour)) {
+			writeError(w, http.StatusBadRequest, "invalid_expiry", "expires_at must be RFC3339 within 90 days")
+			return
+		}
+		expires = t
+	}
+	_, err = s.pool.Exec(r.Context(), `
+		INSERT INTO device_key_packages (id, device_id, key_package, expires_at)
+		VALUES ($1, $2, $3, $4)`, newULID(), deviceID, raw, expires)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not store key package")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"status": "ok"})
+}
+
+func (s *Server) KeyPackageStatus(w http.ResponseWriter, r *http.Request, c session.Claims) {
+	deviceID := r.PathValue("id")
+	if deviceID != c.DeviceID {
+		writeError(w, http.StatusForbidden, "forbidden", "device mismatch")
+		return
+	}
+	var available int
+	if err := s.pool.QueryRow(r.Context(), `
+		SELECT count(*) FROM device_key_packages
+		WHERE device_id = $1 AND consumed_at IS NULL AND expires_at > now()`, deviceID).Scan(&available); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"available": available})
+}
+
+// TakeKeyPackage consumes one one-time KeyPackage of the target user.
+func (s *Server) TakeKeyPackage(w http.ResponseWriter, r *http.Request, c session.Claims) {
+	target := r.PathValue("id")
+	if target == c.UserID {
+		writeError(w, http.StatusBadRequest, "invalid_request", "cannot take your own key package")
+		return
+	}
+	var id, deviceID string
+	var kp []byte
+	err := s.pool.QueryRow(r.Context(), `
+		UPDATE device_key_packages kp
+		SET consumed_at = now()
+		WHERE kp.id = (
+			SELECT id FROM device_key_packages
+			WHERE consumed_at IS NULL AND expires_at > now()
+			  AND device_id IN (SELECT id FROM devices WHERE user_id = $1 AND revoked_at IS NULL)
+			ORDER BY created_at LIMIT 1
+			FOR UPDATE SKIP LOCKED
+		)
+		RETURNING id, device_id, key_package`, target).Scan(&id, &deviceID, &kp)
+	if isNoRows(err) {
+		writeError(w, http.StatusNotFound, "no_keypackage", "no key package available for this user")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"device_id":   deviceID,
+		"key_package": base64.StdEncoding.EncodeToString(kp),
+	})
+}
+
+// --- push tokens -----------------------------------------------------------
+
+func (s *Server) PutPushToken(w http.ResponseWriter, r *http.Request, c session.Claims) {
+	deviceID := r.PathValue("id")
+	if deviceID != c.DeviceID {
+		writeError(w, http.StatusForbidden, "forbidden", "device mismatch")
+		return
+	}
+	var req struct {
+		Provider string `json:"provider"`
+		Token    string `json:"token"`
+	}
+	if err := decodeJSON(r, &req); err != nil || (req.Provider != "apns" && req.Provider != "fcm") || len(req.Token) < 16 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "provider apns|fcm and token are required")
+		return
+	}
+	_, err := s.pool.Exec(r.Context(), `
+		INSERT INTO push_tokens (device_id, provider, token, updated_at)
+		VALUES ($1, $2, $3, now())
+		ON CONFLICT (device_id) DO UPDATE SET provider = EXCLUDED.provider, token = EXCLUDED.token, updated_at = now()`,
+		deviceID, req.Provider, req.Token)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) DeletePushToken(w http.ResponseWriter, r *http.Request, c session.Claims) {
+	deviceID := r.PathValue("id")
+	if deviceID != c.DeviceID {
+		writeError(w, http.StatusForbidden, "forbidden", "device mismatch")
+		return
+	}
+	_, _ = s.pool.Exec(r.Context(), `DELETE FROM push_tokens WHERE device_id = $1`, deviceID)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
