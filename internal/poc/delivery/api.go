@@ -15,16 +15,28 @@ import (
 // API is the POC HTTP surface. Routes live under /poc/v1 so they cannot be
 // confused with the Stage 1 skeleton endpoints.
 type API struct {
-	engine  *Engine
-	store   *Store
-	hub     *Hub
-	secret  []byte
-	devMode bool
-	log     *slog.Logger
+	engine      *Engine
+	store       *Store
+	hub         *Hub
+	secret      []byte
+	devMode     bool
+	log         *slog.Logger
+	dispatcher  *Dispatcher
+	maintenance *Maintenance
 }
 
 func NewAPI(engine *Engine, hub *Hub, secret []byte, devMode bool, log *slog.Logger) *API {
 	return &API{engine: engine, store: engine.Store(), hub: hub, secret: secret, devMode: devMode, log: log}
+}
+
+func (a *API) WithDispatcher(d *Dispatcher) *API {
+	a.dispatcher = d
+	return a
+}
+
+func (a *API) WithMaintenance(m *Maintenance) *API {
+	a.maintenance = m
+	return a
 }
 
 func (a *API) Handler() http.Handler {
@@ -37,6 +49,9 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /poc/v1/ws", a.handleWS) // token comes from the query string
 	mux.HandleFunc("POST /poc/v1/dev/seed", a.handleSeed)
 	mux.HandleFunc("POST /poc/v1/dev/devices", a.handleDevDevice)
+	mux.HandleFunc("GET /poc/v1/dev/metrics", a.handleMetrics)
+	mux.HandleFunc("GET /poc/v1/dev/outbox/{device_id}", a.handleOutboxDiag)
+	mux.HandleFunc("POST /poc/v1/dev/maintenance/run", a.handleMaintenance)
 	return mux
 }
 

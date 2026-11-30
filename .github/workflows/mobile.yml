@@ -1,0 +1,76 @@
+name: mobile
+
+# Builds the Rust crypto core for Android and iOS.
+# iOS requires a macOS runner; Android requires the NDK.
+# These jobs were prepared in Stage 3 but NOT executed on the Windows dev host.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: install NDK
+        run: |
+          sdkmanager --install "ndk;27.0.12077973"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+      - name: cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: build .so
+        run: cargo ndk -t arm64-v8a -o android-jniLibs build --release -p nexus-crypto
+
+      - name: symbols
+        run: |
+          find android-jniLibs -name '*.so' -print
+          nm -D android-jniLibs/arm64-v8a/libnexus_crypto.so | grep nexus_client_open
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-so
+          path: android-jniLibs
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - name: build device + simulator
+        run: |
+          cargo build --release -p nexus-crypto --target aarch64-apple-ios
+          cargo build --release -p nexus-crypto --target aarch64-apple-ios-sim
+
+      - name: xcframework
+        run: |
+          xcodebuild -create-xcframework \
+            -library target/aarch64-apple-ios/release/libnexus_crypto.a \
+            -library target/aarch64-apple-ios-sim/release/libnexus_crypto.a \
+            -output NexusCrypto.xcframework
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-xcframework
+          path: NexusCrypto.xcframework

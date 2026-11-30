@@ -1,15 +1,17 @@
-﻿//! NEXUS MLS crypto core (POC B).
+//! NEXUS MLS crypto core.
 //!
-//! High-level, mobile-friendly wrapper around OpenMLS 0.9.x. The public API
-//! never returns private key material: callers only see serialized KeyPackages,
-//! Welcome/Commit/Application messages and group metadata.
+//! High-level, mobile-friendly wrapper around OpenMLS 0.9.x with an encrypted,
+//! atomic persistent state (see `storage.rs`). The public API never returns
+//! private key material: callers only see serialized KeyPackages, Welcome/
+//! Commit/Application messages and group metadata.
 //!
-//! Design constraints (see docs/stage2/POC_CRYPTO_CORE.md):
-//! - the server is not a group member and never sees plaintext;
-//! - each device is an MLS leaf, so multi-device is group membership;
-//! - a newly added device does not receive history automatically.
+//! Transactional model: every mutating operation snapshots the storage, runs
+//! the MLS operation, persists the new state and only then returns the result.
+//! If persistence fails, the in-memory state and the group are rolled back, so
+//! the caller must not acknowledge or send anything.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use openmls::prelude::tls_codec::{Deserialize, Serialize};
 use openmls::prelude::*;
@@ -20,13 +22,20 @@ use thiserror::Error;
 
 pub mod attachment;
 pub mod ffi;
+pub mod storage;
 
 pub const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
+
+/// Reserved application metadata key inside the opaque state map.
+const META_KEY: &[u8] = b"nexus.meta.v1";
+const META_VERSION: u8 = 1;
 
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("mls: {0}")]
     Mls(String),
+    #[error("storage: {0}")]
+    Storage(String),
     #[error("unknown group")]
     UnknownGroup,
     #[error("group already exists")]
@@ -75,21 +84,73 @@ pub struct Client {
     credential: CredentialWithKey,
     groups: HashMap<Vec<u8>, MlsGroup>,
     identity: Vec<u8>,
+    persist: Option<storage::PersistentState>,
+    snapshot: Option<storage::StateMap>,
+}
+
+// Debug must never print key material or state contents.
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("identity", &String::from_utf8_lossy(&self.identity))
+            .field("groups", &self.groups.len())
+            .field("persistent", &self.persist.is_some())
+            .finish()
+    }
 }
 
 impl Client {
-    /// Creates a device identity. `identity` is an opaque device id (never a
-    /// phone number); it is embedded in the MLS credential.
+    /// Creates an in-memory device identity (tests, POC). State is lost on drop.
     pub fn new(identity: &[u8]) -> Result<Self, Error> {
+        let (provider, signer, credential) = new_identity(identity)?;
+        Ok(Self {
+            provider,
+            signer,
+            credential,
+            groups: HashMap::new(),
+            identity: identity.to_vec(),
+            persist: None,
+            snapshot: None,
+        })
+    }
+
+    /// Creates a persistent device: identity is generated and the initial state
+    /// (including the signature key) is written to `path` under `key`.
+    pub fn create(identity: &[u8], path: impl AsRef<Path>, key: &[u8]) -> Result<Self, Error> {
+        let mut client = Self::new(identity)?;
+        let state = storage::PersistentState::open(path, storage::MasterKey::from_bytes(key)?)?;
+        client.write_meta()?;
+        state.save(&client.storage_map())?;
+        client.persist = Some(state);
+        Ok(client)
+    }
+
+    /// Opens an existing persistent device. Fails on corruption, wrong key or a
+    /// state file that belongs to another identity.
+    pub fn open(identity: &[u8], path: impl AsRef<Path>, key: &[u8]) -> Result<Self, Error> {
+        let state = storage::PersistentState::open(path, storage::MasterKey::from_bytes(key)?)?;
+        let map = state.load()?;
+        let meta = map
+            .get(META_KEY)
+            .ok_or_else(|| Error::Storage("state has no metadata".into()))?;
+        let (stored_identity, public_key) = parse_meta(meta)?;
+        if stored_identity != identity {
+            return Err(Error::Storage(
+                "state belongs to another device identity".into(),
+            ));
+        }
+
         let provider = OpenMlsRustCrypto::default();
-        let signer = SignatureKeyPair::new(SignatureScheme::ED25519)
-            .map_err(|e| Error::Mls(format!("{e:?}")))?;
-        signer
-            .store(provider.storage())
-            .map_err(|e| Error::Mls(format!("{e:?}")))?;
+        {
+            let mut values = provider.storage().values.write().unwrap();
+            *values = map;
+        }
+        let signer =
+            SignatureKeyPair::read(provider.storage(), &public_key, SignatureScheme::ED25519)
+                .ok_or_else(|| Error::Storage("signature key missing from state".into()))?;
         let credential = CredentialWithKey {
             credential: BasicCredential::new(identity.to_vec()).into(),
-            signature_key: signer.to_public_vec().into(),
+            signature_key: public_key.into(),
         };
         Ok(Self {
             provider,
@@ -97,32 +158,59 @@ impl Client {
             credential,
             groups: HashMap::new(),
             identity: identity.to_vec(),
+            persist: Some(state),
+            snapshot: None,
         })
+    }
+
+    /// Rotates the storage key: re-encrypts the state and keeps the same data.
+    pub fn rekey(&mut self, new_key: &[u8]) -> Result<(), Error> {
+        match &mut self.persist {
+            Some(state) => state.rekey(storage::MasterKey::from_bytes(new_key)?),
+            None => Err(Error::Storage("in-memory client has no storage key".into())),
+        }
+    }
+
+    pub fn is_persistent(&self) -> bool {
+        self.persist.is_some()
+    }
+
+    /// Test hook: makes the next state commit fail (feature `test-faults`).
+    #[cfg(feature = "test-faults")]
+    pub fn inject_commit_failure(&self) -> Result<(), Error> {
+        match &self.persist {
+            Some(state) => {
+                state.inject_commit_failure();
+                Ok(())
+            }
+            None => Err(Error::Storage("in-memory client has no state file".into())),
+        }
     }
 
     pub fn identity(&self) -> &[u8] {
         &self.identity
     }
 
-    /// Public signature key of this device (safe number input).
+    /// Public signature key of this device (safety number input).
     pub fn signature_key(&self) -> Vec<u8> {
         self.signer.to_public_vec()
     }
 
     /// Serialized KeyPackage to publish on the server for being added.
-    pub fn key_package(&self) -> Result<Vec<u8>, Error> {
-        let bundle = KeyPackage::builder()
-            .build(
-                CIPHERSUITE,
-                &self.provider,
-                &self.signer,
-                self.credential.clone(),
-            )
-            .map_err(|e| Error::Mls(format!("{e:?}")))?;
-        bundle
-            .key_package()
-            .tls_serialize_detached()
-            .map_err(|e| Error::Mls(format!("{e:?}")))
+    ///
+    /// The private part of the KeyPackage is written to storage as part of this
+    /// call, so a later `open` can answer a Welcome. Without the commit the
+    /// Welcome would fail with `NoMatchingKeyPackage`.
+    pub fn key_package(&mut self) -> Result<Vec<u8>, Error> {
+        self.transaction_global(|c| {
+            let bundle = KeyPackage::builder()
+                .build(CIPHERSUITE, &c.provider, &c.signer, c.credential.clone())
+                .map_err(|e| Error::Mls(format!("{e:?}")))?;
+            bundle
+                .key_package()
+                .tls_serialize_detached()
+                .map_err(|e| Error::Mls(format!("{e:?}")))
+        })
     }
 
     fn create_config() -> MlsGroupCreateConfig {
@@ -140,24 +228,26 @@ impl Client {
 
     /// Device A creates a group for a NEXUS chat.
     pub fn create_group(&mut self, group_id: &[u8]) -> Result<u64, Error> {
-        if self.groups.contains_key(group_id) {
+        if self.groups.contains_key(group_id) || self.group_exists_in_storage(group_id)? {
             return Err(Error::GroupExists);
         }
-        let group = MlsGroup::new_with_group_id(
-            &self.provider,
-            &self.signer,
-            &Self::create_config(),
-            GroupId::from_slice(group_id),
-            self.credential.clone(),
-        )
-        .map_err(|e| Error::Mls(format!("{e:?}")))?;
-        let epoch = group.epoch().as_u64();
-        self.groups.insert(group_id.to_vec(), group);
-        Ok(epoch)
+        self.transaction(group_id, |c| {
+            let group = MlsGroup::new_with_group_id(
+                &c.provider,
+                &c.signer,
+                &Self::create_config(),
+                GroupId::from_slice(group_id),
+                c.credential.clone(),
+            )
+            .map_err(|e| Error::Mls(format!("{e:?}")))?;
+            let epoch = group.epoch().as_u64();
+            c.groups.insert(group_id.to_vec(), group);
+            Ok(epoch)
+        })
     }
 
-    /// Adds a device using its KeyPackage. The commit is merged locally; the
-    /// caller must deliver Commit to existing members and Welcome to the new one.
+    /// Adds a device using its KeyPackage. Commit is merged locally; the caller
+    /// must deliver Commit to existing members and Welcome to the new one.
     pub fn add_member(
         &mut self,
         group_id: &[u8],
@@ -169,22 +259,27 @@ impl Client {
             .validate(self.provider.crypto(), ProtocolVersion::Mls10)
             .map_err(|e| Error::Mls(format!("key package validation: {e:?}")))?;
 
-        let group = self.groups.get_mut(group_id).ok_or(Error::UnknownGroup)?;
-        let (commit, welcome, _group_info) = group
-            .add_members(&self.provider, &self.signer, &[kp])
-            .map_err(|e| Error::Mls(format!("add_members: {e:?}")))?;
-        group
-            .merge_pending_commit(&self.provider)
-            .map_err(|e| Error::Mls(format!("merge: {e:?}")))?;
-
-        Ok(AddMemberOutput {
-            commit: commit
-                .tls_serialize_detached()
-                .map_err(|e| Error::Mls(format!("{e:?}")))?,
-            welcome: welcome
-                .tls_serialize_detached()
-                .map_err(|e| Error::Mls(format!("{e:?}")))?,
-            epoch: group.epoch().as_u64(),
+        self.transaction(group_id, |c| {
+            let mut group = c.take_group(group_id)?;
+            let result = (|| -> Result<AddMemberOutput, Error> {
+                let (commit, welcome, _group_info) = group
+                    .add_members(&c.provider, &c.signer, &[kp])
+                    .map_err(|e| Error::Mls(format!("add_members: {e:?}")))?;
+                group
+                    .merge_pending_commit(&c.provider)
+                    .map_err(|e| Error::Mls(format!("merge: {e:?}")))?;
+                Ok(AddMemberOutput {
+                    commit: commit
+                        .tls_serialize_detached()
+                        .map_err(|e| Error::Mls(format!("{e:?}")))?,
+                    welcome: welcome
+                        .tls_serialize_detached()
+                        .map_err(|e| Error::Mls(format!("{e:?}")))?,
+                    epoch: group.epoch().as_u64(),
+                })
+            })();
+            c.put_group(group_id, group);
+            result
         })
     }
 
@@ -196,33 +291,39 @@ impl Client {
             MlsMessageBodyIn::Welcome(w) => w,
             _ => return Err(Error::NotAWelcome),
         };
-        let staged = StagedWelcome::new_from_welcome(
-            &self.provider,
-            &Self::join_config(),
-            welcome,
-            None,
-        )
-        .map_err(|e| Error::Mls(format!("staged welcome: {e:?}")))?;
-        let group = staged
-            .into_group(&self.provider)
-            .map_err(|e| Error::Mls(format!("join: {e:?}")))?;
-        let epoch = group.epoch().as_u64();
-        self.groups.insert(group_id.to_vec(), group);
-        Ok(epoch)
+        self.transaction(group_id, |c| {
+            let staged =
+                StagedWelcome::new_from_welcome(&c.provider, &Self::join_config(), welcome, None)
+                    .map_err(|e| Error::Mls(format!("staged welcome: {e:?}")))?;
+            let group = staged
+                .into_group(&c.provider)
+                .map_err(|e| Error::Mls(format!("join: {e:?}")))?;
+            let epoch = group.epoch().as_u64();
+            c.groups.insert(group_id.to_vec(), group);
+            Ok(epoch)
+        })
     }
 
-    /// Encrypts an application message for the current epoch.
+    /// Encrypts an application message for the current epoch. State is persisted
+    /// before the ciphertext is returned: the caller may only send it afterwards.
     pub fn encrypt(&mut self, group_id: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Error> {
-        let group = self.groups.get_mut(group_id).ok_or(Error::UnknownGroup)?;
-        let out = group
-            .create_message(&self.provider, &self.signer, plaintext)
-            .map_err(|e| Error::Mls(format!("create_message: {e:?}")))?;
-        out.tls_serialize_detached()
-            .map_err(|e| Error::Mls(format!("{e:?}")))
+        self.transaction(group_id, |c| {
+            let mut group = c.take_group(group_id)?;
+            let result = (|| -> Result<Vec<u8>, Error> {
+                let out = group
+                    .create_message(&c.provider, &c.signer, plaintext)
+                    .map_err(|e| Error::Mls(format!("create_message: {e:?}")))?;
+                out.tls_serialize_detached()
+                    .map_err(|e| Error::Mls(format!("{e:?}")))
+            })();
+            c.put_group(group_id, group);
+            result
+        })
     }
 
     /// Processes any MLS message. Proposals are stored, commits are merged,
-    /// application messages are returned as plaintext.
+    /// application messages are returned as plaintext. State is persisted before
+    /// returning: the caller may only acknowledge the server after `Ok`.
     pub fn process(&mut self, group_id: &[u8], message: &[u8]) -> Result<Processed, Error> {
         let message_in = MlsMessageIn::tls_deserialize(&mut &message[..])
             .map_err(|_| Error::NotProtocolMessage)?;
@@ -230,77 +331,85 @@ impl Client {
             .try_into_protocol_message()
             .map_err(|_| Error::NotProtocolMessage)?;
 
-        let group = self.groups.get_mut(group_id).ok_or(Error::UnknownGroup)?;
-        let processed = group
-            .process_message(&self.provider, protocol)
-            .map_err(|_| Error::Decrypt)?;
-
-        match processed.into_content() {
-            ProcessedMessageContent::ApplicationMessage(app) => {
-                Ok(Processed::Application(app.into_bytes()))
-            }
-            ProcessedMessageContent::ProposalMessage(proposal) => {
-                group
-                    .store_pending_proposal(self.provider.storage(), *proposal)
-                    .map_err(|e| Error::Mls(format!("store proposal: {e:?}")))?;
-                Ok(Processed::Proposal)
-            }
-            ProcessedMessageContent::StagedCommitMessage(commit) => {
-                group
-                    .merge_staged_commit(&self.provider, *commit)
-                    .map_err(|e| Error::Mls(format!("merge commit: {e:?}")))?;
-                Ok(Processed::Commit {
-                    epoch: group.epoch().as_u64(),
-                })
-            }
-            other => Err(Error::UnexpectedContent(format!("{other:?}"))),
-        }
+        self.transaction(group_id, |c| {
+            let mut group = c.take_group(group_id)?;
+            let result = (|| -> Result<Processed, Error> {
+                let processed = group
+                    .process_message(&c.provider, protocol)
+                    .map_err(|_| Error::Decrypt)?;
+                match processed.into_content() {
+                    ProcessedMessageContent::ApplicationMessage(app) => {
+                        Ok(Processed::Application(app.into_bytes()))
+                    }
+                    ProcessedMessageContent::ProposalMessage(proposal) => {
+                        group
+                            .store_pending_proposal(c.provider.storage(), *proposal)
+                            .map_err(|e| Error::Mls(format!("store proposal: {e:?}")))?;
+                        Ok(Processed::Proposal)
+                    }
+                    ProcessedMessageContent::StagedCommitMessage(commit) => {
+                        group
+                            .merge_staged_commit(&c.provider, *commit)
+                            .map_err(|e| Error::Mls(format!("merge commit: {e:?}")))?;
+                        Ok(Processed::Commit {
+                            epoch: group.epoch().as_u64(),
+                        })
+                    }
+                    other => Err(Error::UnexpectedContent(format!("{other:?}"))),
+                }
+            })();
+            c.put_group(group_id, group);
+            result
+        })
     }
 
     /// Removes a device by leaf index and merges the commit locally.
     pub fn remove_member(&mut self, group_id: &[u8], leaf_index: u32) -> Result<Vec<u8>, Error> {
-        let group = self.groups.get_mut(group_id).ok_or(Error::UnknownGroup)?;
-        let (commit, _welcome, _gi) = group
-            .remove_members(
-                &self.provider,
-                &self.signer,
-                &[LeafNodeIndex::new(leaf_index)],
-            )
-            .map_err(|e| Error::Mls(format!("remove_members: {e:?}")))?;
-        group
-            .merge_pending_commit(&self.provider)
-            .map_err(|e| Error::Mls(format!("merge: {e:?}")))?;
-        commit
-            .tls_serialize_detached()
-            .map_err(|e| Error::Mls(format!("{e:?}")))
+        self.transaction(group_id, |c| {
+            let mut group = c.take_group(group_id)?;
+            let result = (|| -> Result<Vec<u8>, Error> {
+                let (commit, _welcome, _gi) = group
+                    .remove_members(&c.provider, &c.signer, &[LeafNodeIndex::new(leaf_index)])
+                    .map_err(|e| Error::Mls(format!("remove_members: {e:?}")))?;
+                group
+                    .merge_pending_commit(&c.provider)
+                    .map_err(|e| Error::Mls(format!("merge: {e:?}")))?;
+                commit
+                    .tls_serialize_detached()
+                    .map_err(|e| Error::Mls(format!("{e:?}")))
+            })();
+            c.put_group(group_id, group);
+            result
+        })
     }
 
     /// Rotates this device's leaf keys (post-compromise security).
     pub fn self_update(&mut self, group_id: &[u8]) -> Result<Vec<u8>, Error> {
-        let group = self.groups.get_mut(group_id).ok_or(Error::UnknownGroup)?;
-        let bundle = group
-            .self_update(
-                &self.provider,
-                &self.signer,
-                LeafNodeParameters::default(),
-            )
-            .map_err(|e| Error::Mls(format!("self_update: {e:?}")))?;
-        group
-            .merge_pending_commit(&self.provider)
-            .map_err(|e| Error::Mls(format!("merge: {e:?}")))?;
-        let (commit, _welcome, _gi) = bundle.into_contents();
-        commit
-            .tls_serialize_detached()
-            .map_err(|e| Error::Mls(format!("{e:?}")))
+        self.transaction(group_id, |c| {
+            let mut group = c.take_group(group_id)?;
+            let result = (|| -> Result<Vec<u8>, Error> {
+                let bundle = group
+                    .self_update(&c.provider, &c.signer, LeafNodeParameters::default())
+                    .map_err(|e| Error::Mls(format!("self_update: {e:?}")))?;
+                group
+                    .merge_pending_commit(&c.provider)
+                    .map_err(|e| Error::Mls(format!("merge: {e:?}")))?;
+                let (commit, _welcome, _gi) = bundle.into_contents();
+                commit
+                    .tls_serialize_detached()
+                    .map_err(|e| Error::Mls(format!("{e:?}")))
+            })();
+            c.put_group(group_id, group);
+            result
+        })
     }
 
-    pub fn epoch(&self, group_id: &[u8]) -> Result<u64, Error> {
-        let group = self.groups.get(group_id).ok_or(Error::UnknownGroup)?;
-        Ok(group.epoch().as_u64())
+    pub fn epoch(&mut self, group_id: &[u8]) -> Result<u64, Error> {
+        Ok(self.group_mut(group_id)?.epoch().as_u64())
     }
 
-    pub fn members(&self, group_id: &[u8]) -> Result<Vec<MemberInfo>, Error> {
-        let group = self.groups.get(group_id).ok_or(Error::UnknownGroup)?;
+    pub fn members(&mut self, group_id: &[u8]) -> Result<Vec<MemberInfo>, Error> {
+        let group = self.group_mut(group_id)?;
         Ok(group
             .members()
             .map(|m| MemberInfo {
@@ -313,7 +422,7 @@ impl Client {
 
     /// Safety number: stable hash over sorted member signature keys. Both sides
     /// must see the same group state (epoch) for the numbers to match.
-    pub fn safety_number(&self, group_id: &[u8]) -> Result<String, Error> {
+    pub fn safety_number(&mut self, group_id: &[u8]) -> Result<String, Error> {
         let mut keys: Vec<Vec<u8>> = self
             .members(group_id)?
             .into_iter()
@@ -337,4 +446,191 @@ impl Client {
             .collect::<Vec<_>>()
             .join(" "))
     }
+
+    // -- storage / transaction internals -----------------------------------
+
+    fn storage_map(&self) -> storage::StateMap {
+        self.provider.storage().values.read().unwrap().clone()
+    }
+
+    fn restore_storage(&self, map: storage::StateMap) {
+        let mut values = self.provider.storage().values.write().unwrap();
+        *values = map;
+    }
+
+    fn write_meta(&mut self) -> Result<(), Error> {
+        let meta = encode_meta(&self.identity, &self.signer.to_public_vec());
+        self.provider
+            .storage()
+            .values
+            .write()
+            .unwrap()
+            .insert(META_KEY.to_vec(), meta);
+        Ok(())
+    }
+
+    fn group_exists_in_storage(&self, group_id: &[u8]) -> Result<bool, Error> {
+        MlsGroup::load(self.provider.storage(), &GroupId::from_slice(group_id))
+            .map(|g| g.is_some())
+            .map_err(|e| Error::Storage(format!("load group: {e:?}")))
+    }
+
+    fn group_mut(&mut self, group_id: &[u8]) -> Result<&mut MlsGroup, Error> {
+        if !self.groups.contains_key(group_id) {
+            let loaded = MlsGroup::load(self.provider.storage(), &GroupId::from_slice(group_id))
+                .map_err(|e| Error::Storage(format!("load group: {e:?}")))?;
+            let group = loaded.ok_or(Error::UnknownGroup)?;
+            self.groups.insert(group_id.to_vec(), group);
+        }
+        self.groups.get_mut(group_id).ok_or(Error::UnknownGroup)
+    }
+
+    /// Removes the group from the in-memory map (loading it first if needed) so
+    /// the caller can borrow the provider independently.
+    fn take_group(&mut self, group_id: &[u8]) -> Result<MlsGroup, Error> {
+        if let Some(group) = self.groups.remove(group_id) {
+            return Ok(group);
+        }
+        MlsGroup::load(self.provider.storage(), &GroupId::from_slice(group_id))
+            .map_err(|e| Error::Storage(format!("load group: {e:?}")))?
+            .ok_or(Error::UnknownGroup)
+    }
+
+    fn put_group(&mut self, group_id: &[u8], group: MlsGroup) {
+        self.groups.insert(group_id.to_vec(), group);
+    }
+
+    fn transaction<T>(
+        &mut self,
+        group_id: &[u8],
+        f: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let existed = self.groups.contains_key(group_id);
+        if self.persist.is_some() {
+            self.snapshot = Some(self.storage_map());
+        }
+        match f(self) {
+            Ok(value) => match self.persist_state() {
+                Ok(()) => Ok(value),
+                Err(e) => {
+                    self.rollback(group_id, existed);
+                    Err(e)
+                }
+            },
+            Err(e) => {
+                self.rollback(group_id, existed);
+                Err(e)
+            }
+        }
+    }
+
+    /// Transaction for operations without a group id (KeyPackage generation).
+    fn transaction_global<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        if self.persist.is_some() {
+            self.snapshot = Some(self.storage_map());
+        }
+        match f(self) {
+            Ok(value) => match self.persist_state() {
+                Ok(()) => Ok(value),
+                Err(e) => {
+                    self.restore_snapshot_only();
+                    Err(e)
+                }
+            },
+            Err(e) => {
+                self.restore_snapshot_only();
+                Err(e)
+            }
+        }
+    }
+
+    fn restore_snapshot_only(&mut self) {
+        if let Some(snapshot) = self.snapshot.take() {
+            self.restore_storage(snapshot);
+        }
+    }
+
+    fn persist_state(&mut self) -> Result<(), Error> {
+        if let Some(state) = &self.persist {
+            state.save(&self.storage_map())?;
+        }
+        self.snapshot = None;
+        Ok(())
+    }
+
+    fn rollback(&mut self, group_id: &[u8], existed: bool) {
+        let Some(snapshot) = self.snapshot.take() else {
+            return;
+        };
+        self.restore_storage(snapshot);
+        if existed {
+            match MlsGroup::load(self.provider.storage(), &GroupId::from_slice(group_id)) {
+                Ok(Some(group)) => {
+                    self.groups.insert(group_id.to_vec(), group);
+                }
+                _ => {
+                    self.groups.remove(group_id);
+                }
+            }
+        } else {
+            self.groups.remove(group_id);
+        }
+    }
+}
+
+fn new_identity(
+    identity: &[u8],
+) -> Result<(OpenMlsRustCrypto, SignatureKeyPair, CredentialWithKey), Error> {
+    let provider = OpenMlsRustCrypto::default();
+    let signer = SignatureKeyPair::new(SignatureScheme::ED25519)
+        .map_err(|e| Error::Mls(format!("{e:?}")))?;
+    signer
+        .store(provider.storage())
+        .map_err(|e| Error::Mls(format!("{e:?}")))?;
+    let credential = CredentialWithKey {
+        credential: BasicCredential::new(identity.to_vec()).into(),
+        signature_key: signer.to_public_vec().into(),
+    };
+    Ok((provider, signer, credential))
+}
+
+fn encode_meta(identity: &[u8], public_key: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + 8 + identity.len() + public_key.len());
+    out.push(META_VERSION);
+    out.extend_from_slice(&(identity.len() as u32).to_be_bytes());
+    out.extend_from_slice(identity);
+    out.extend_from_slice(&(public_key.len() as u32).to_be_bytes());
+    out.extend_from_slice(public_key);
+    out
+}
+
+fn parse_meta(bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Error> {
+    if bytes.len() < 9 || bytes[0] != META_VERSION {
+        return Err(Error::Storage("unsupported state metadata".into()));
+    }
+    let mut pos = 1usize;
+    let read = |pos: &mut usize| -> Result<Vec<u8>, Error> {
+        if *pos + 4 > bytes.len() {
+            return Err(Error::Storage("truncated metadata".into()));
+        }
+        let len = u32::from_be_bytes([
+            bytes[*pos],
+            bytes[*pos + 1],
+            bytes[*pos + 2],
+            bytes[*pos + 3],
+        ]) as usize;
+        *pos += 4;
+        if *pos + len > bytes.len() {
+            return Err(Error::Storage("truncated metadata".into()));
+        }
+        let v = bytes[*pos..*pos + len].to_vec();
+        *pos += len;
+        Ok(v)
+    };
+    let identity = read(&mut pos)?;
+    let public_key = read(&mut pos)?;
+    Ok((identity, public_key))
 }

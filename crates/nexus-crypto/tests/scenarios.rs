@@ -97,7 +97,10 @@ fn scenario_2_multi_device_add_rotate_remove() {
 
     // B2 is still on epoch 3 and cannot read epoch-4 traffic.
     let secret = a.encrypt(GID, b"after removal").unwrap();
-    assert!(b2.process(GID, &secret).is_err(), "removed device decrypted");
+    assert!(
+        b2.process(GID, &secret).is_err(),
+        "removed device decrypted"
+    );
     match b1.process(GID, &secret).unwrap() {
         Processed::Application(pt) => assert_eq!(pt, b"after removal"),
         other => panic!("unexpected: {other:?}"),
@@ -131,7 +134,7 @@ fn scenario_3_recovery_and_abuse() {
     // is stale and must be rejected, not silently accepted.
     let stale = b.encrypt(GID, b"epoch-1 message").unwrap();
     let add_b2 = {
-        let b2 = Client::new(b"device-b2").unwrap();
+        let mut b2 = Client::new(b"device-b2").unwrap();
         let kp = b2.key_package().unwrap();
         a.add_member(GID, &kp).unwrap()
     };
@@ -258,12 +261,12 @@ fn ffi_smoke() {
 /// Safety number is stable for the same group state and changes with membership.
 #[test]
 fn safety_number_changes_with_membership() {
-    let (a, _b, _add) = pair();
+    let (mut a, _b, _add) = pair();
     let before = a.safety_number(GID).unwrap();
     assert!(!before.is_empty());
     assert_eq!(before, a.safety_number(GID).unwrap());
 
-    let b2 = Client::new(b"device-b2").unwrap();
+    let mut b2 = Client::new(b"device-b2").unwrap();
     let kp = b2.key_package().unwrap();
     let mut a2 = a;
     a2.add_member(GID, &kp).unwrap();

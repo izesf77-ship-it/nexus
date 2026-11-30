@@ -53,6 +53,128 @@ pub extern "C" fn nexus_last_error() -> *const c_char {
     c.into_raw()
 }
 
+/// Creates a persistent device. `path` is a UTF-8 file path, `key` is the
+/// 32-byte storage key obtained from Keychain/Keystore by the host.
+#[no_mangle]
+pub unsafe extern "C" fn nexus_client_create(
+    identity: *const u8,
+    identity_len: usize,
+    path: *const u8,
+    path_len: usize,
+    key: *const u8,
+    key_len: usize,
+    out: *mut *mut NexusClient,
+) -> i32 {
+    if out.is_null() {
+        return set_error("null out pointer");
+    }
+    let path = match std::str::from_utf8(slice(path, path_len)) {
+        Ok(p) => p,
+        Err(_) => return set_error("state path is not valid UTF-8"),
+    };
+    match Client::create(slice(identity, identity_len), path, slice(key, key_len)) {
+        Ok(client) => {
+            *out = Box::into_raw(Box::new(NexusClient {
+                inner: Mutex::new(client),
+            }));
+            0
+        }
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
+/// Opens an existing persistent device (restart / app relaunch).
+#[no_mangle]
+pub unsafe extern "C" fn nexus_client_open(
+    identity: *const u8,
+    identity_len: usize,
+    path: *const u8,
+    path_len: usize,
+    key: *const u8,
+    key_len: usize,
+    out: *mut *mut NexusClient,
+) -> i32 {
+    if out.is_null() {
+        return set_error("null out pointer");
+    }
+    let path = match std::str::from_utf8(slice(path, path_len)) {
+        Ok(p) => p,
+        Err(_) => return set_error("state path is not valid UTF-8"),
+    };
+    match Client::open(slice(identity, identity_len), path, slice(key, key_len)) {
+        Ok(client) => {
+            *out = Box::into_raw(Box::new(NexusClient {
+                inner: Mutex::new(client),
+            }));
+            0
+        }
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
+/// Rotates the storage key (re-encrypts the state file).
+#[no_mangle]
+pub unsafe extern "C" fn nexus_client_rekey(
+    client: *mut NexusClient,
+    key: *const u8,
+    key_len: usize,
+) -> i32 {
+    let Some(c) = client.as_ref() else {
+        return set_error("null client");
+    };
+    let mut guard = c.inner.lock().unwrap();
+    match guard.rekey(slice(key, key_len)) {
+        Ok(()) => 0,
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_epoch(
+    client: *mut NexusClient,
+    group_id: *const u8,
+    group_id_len: usize,
+    out_epoch: *mut u64,
+) -> i32 {
+    let Some(c) = client.as_ref() else {
+        return set_error("null client");
+    };
+    let mut guard = c.inner.lock().unwrap();
+    match guard.epoch(slice(group_id, group_id_len)) {
+        Ok(epoch) => {
+            if !out_epoch.is_null() {
+                *out_epoch = epoch;
+            }
+            0
+        }
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
+/// Serialized member list (JSON): [{leaf_index, identity, signature_key}].
+#[no_mangle]
+pub unsafe extern "C" fn nexus_members_json(
+    client: *mut NexusClient,
+    group_id: *const u8,
+    group_id_len: usize,
+    out_json: *mut NexusBuf,
+) -> i32 {
+    let Some(c) = client.as_ref() else {
+        return set_error("null client");
+    };
+    let mut guard = c.inner.lock().unwrap();
+    match guard.members(slice(group_id, group_id_len)) {
+        Ok(members) => match serde_json::to_vec(&members) {
+            Ok(json) => {
+                *out_json = to_buf(json);
+                0
+            }
+            Err(e) => set_error(e.to_string()),
+        },
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn nexus_client_new(
     identity: *const u8,
@@ -86,7 +208,7 @@ pub unsafe extern "C" fn nexus_key_package(client: *mut NexusClient, out: *mut N
     let Some(c) = client.as_ref() else {
         return set_error("null client");
     };
-    let guard = c.inner.lock().unwrap();
+    let mut guard = c.inner.lock().unwrap();
     match guard.key_package() {
         Ok(bytes) => {
             *out = to_buf(bytes);
@@ -159,10 +281,7 @@ pub unsafe extern "C" fn nexus_join_group(
         return set_error("null client");
     };
     let mut guard = c.inner.lock().unwrap();
-    match guard.join_group(
-        slice(group_id, group_id_len),
-        slice(welcome, welcome_len),
-    ) {
+    match guard.join_group(slice(group_id, group_id_len), slice(welcome, welcome_len)) {
         Ok(epoch) => {
             if !out_epoch.is_null() {
                 *out_epoch = epoch;
@@ -213,10 +332,7 @@ pub unsafe extern "C" fn nexus_process(
         return set_error("null client");
     };
     let mut guard = c.inner.lock().unwrap();
-    match guard.process(
-        slice(group_id, group_id_len),
-        slice(message, message_len),
-    ) {
+    match guard.process(slice(group_id, group_id_len), slice(message, message_len)) {
         Ok(processed) => {
             let (kind, bytes) = match processed {
                 Processed::Application(data) => (0, data),

@@ -1,9 +1,11 @@
 package delivery
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -30,6 +32,7 @@ type harness struct {
 	api    *API
 	srv    *httptest.Server
 	secret []byte
+	logBuf *bytes.Buffer
 }
 
 func testDSN(t *testing.T) string {
@@ -61,7 +64,8 @@ func newHarness(t *testing.T) *harness {
 		t.Fatalf("truncate: %v", err)
 	}
 
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	logBuf := &bytes.Buffer{}
+	log := slog.New(slog.NewTextHandler(io.MultiWriter(os.Stderr, logBuf), &slog.HandlerOptions{Level: slog.LevelWarn}))
 	store := NewStore(pool)
 	engine := NewEngine(store, log)
 	hub := NewHub(log)
@@ -69,7 +73,7 @@ func newHarness(t *testing.T) *harness {
 	api := NewAPI(engine, hub, secret, true, log)
 	srv := httptest.NewServer(api.Handler())
 
-	h := &harness{t: t, pool: pool, store: store, engine: engine, hub: hub, api: api, srv: srv, secret: secret}
+	h := &harness{t: t, pool: pool, store: store, engine: engine, hub: hub, api: api, srv: srv, secret: secret, logBuf: logBuf}
 	t.Cleanup(func() {
 		srv.Close()
 		pool.Close()

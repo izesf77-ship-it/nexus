@@ -22,6 +22,7 @@
 | [ROADMAP.md](ROADMAP.md) | этапы, вехи, критерии выхода |
 | [docs/adr/](docs/adr/) | Architecture Decision Records |
 | [docs/stage2/](docs/stage2/) | Stage 2: POC доставки, MLS-ядра, интеграция, результаты |
+| [docs/stage3/](docs/stage3/) | Stage 3: persistent MLS, группы, вложения, сессии, безопасность |
 
 ---
 

@@ -68,7 +68,12 @@ func main() {
 		WithInterval(time.Duration(*tickMS) * time.Millisecond)
 	go dispatcher.Run(ctx)
 
-	api := delivery.NewAPI(engine, hub, []byte(*secret), *dev, log)
+	maintenance := delivery.NewMaintenance(store, delivery.DefaultMaintenanceConfig(), log)
+	go maintenance.Run(ctx, 15*time.Minute)
+
+	api := delivery.NewAPI(engine, hub, []byte(*secret), *dev, log).
+		WithDispatcher(dispatcher).
+		WithMaintenance(maintenance)
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           api.Handler(),
