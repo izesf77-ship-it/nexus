@@ -1,0 +1,154 @@
+openapi: 3.1.0
+info:
+  title: NEXUS API
+  version: 1.0.0-draft
+  description: >
+    Skeleton of the NEXUS HTTP API. Stage 1 defines the surface for health,
+    configuration and authentication start; full endpoint coverage is tracked
+    in API.md and will be added in Stage 2.
+servers:
+  - url: https://api.nexus.chat/v1
+    description: production
+  - url: http://localhost:8080/v1
+    description: local development
+tags:
+  - name: system
+  - name: auth
+paths:
+  /healthz:
+    get:
+      tags: [system]
+      operationId: healthz
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: Process is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+  /readyz:
+    get:
+      tags: [system]
+      operationId: readyz
+      summary: Readiness probe (database connectivity)
+      security: []
+      responses:
+        "200":
+          description: Ready to serve traffic
+        "503":
+          description: Not ready (database unreachable or not configured)
+  /config:
+    get:
+      tags: [system]
+      operationId: clientConfig
+      summary: Client configuration, limits and feature flags
+      security: []
+      responses:
+        "200":
+          description: Configuration document
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientConfig"
+  /auth/otp/start:
+    post:
+      tags: [auth]
+      operationId: startOtp
+      summary: Request a one-time code (email or phone)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channel, value, purpose]
+              properties:
+                channel:
+                  type: string
+                  enum: [email, phone]
+                value:
+                  type: string
+                purpose:
+                  type: string
+                  enum: [register, login, recovery]
+      responses:
+        "201":
+          description: Challenge created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [challenge_id, expires_in]
+                properties:
+                  challenge_id:
+                    type: string
+                  expires_in:
+                    type: integer
+                  retry_after:
+                    type: integer
+        "429":
+          $ref: "#/components/responses/RateLimited"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+  responses:
+    RateLimited:
+      description: Too many requests
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        code:
+          type: string
+        detail:
+          type: string
+        request_id:
+          type: string
+        retryable:
+          type: boolean
+        retry_after_ms:
+          type: integer
+    ClientConfig:
+      type: object
+      required: [protocol_version, min_supported_version, features, limits]
+      properties:
+        protocol_version:
+          type: integer
+        min_supported_version:
+          type: string
+        features:
+          type: object
+          additionalProperties:
+            type: boolean
+        limits:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64

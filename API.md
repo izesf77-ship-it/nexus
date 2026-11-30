@@ -1,0 +1,548 @@
+# NEXUS — HTTP API Reference (v1, draft)
+
+**Base URL:** `https://api.nexus.chat/v1`
+**Формат:** JSON (`application/json`), ошибки — `application/problem+json`
+**Аутентификация:** `Authorization: Bearer <access_token>` + `X-Device-Id`
+**Версия:** v1 (draft, Stage 1)
+**Связанные документы:** `PROTOCOL.md` (семантика), `DATABASE.md` (модель), `SECURITY.md`
+
+---
+
+## 1. Общие правила
+
+### 1.1. Заголовки
+
+| Заголовок | Направление | Обязателен | Назначение |
+|---|---|---|---|
+| `Authorization` | → | да (кроме auth) | `Bearer <token>` |
+| `X-Device-Id` | → | да | идентификатор устройства |
+| `X-Request-Id` | → | нет | трассировка; сервер возвращает тот же |
+| `Idempotency-Key` | → | для POST-мутаций | повтор безопасен |
+| `If-Match` | → | для PATCH | optimistic concurrency (revision) |
+| `RateLimit-Limit/Remaining/Reset` | ← | — | лимиты |
+| `Retry-After` | ← | при 429/503 | секунды |
+| `Sunset` | ← | при депрекации | дата |
+
+### 1.2. Формат ответа
+
+Успех — объект или `{ "data": ..., "next_cursor": "..." }` для списков.
+Ошибка — RFC 9457:
+
+```json
+{
+  "type": "https://docs.nexus.chat/errors/forbidden",
+  "title": "Forbidden",
+  "status": 403,
+  "code": "forbidden",
+  "detail": "Not a member of this chat",
+  "request_id": "01J8Z...",
+  "retryable": false
+}
+```
+
+### 1.3. Пагинация
+
+Только cursor-based:
+
+```http
+GET /v1/chats/{chat_id}/messages?limit=50&before_seq=4211
+```
+
+```json
+{ "data": [...], "next_cursor": "4190", "has_more": true }
+```
+
+Никаких `offset` — они ломаются при вставках.
+
+### 1.4. Идемпотентность
+
+Для `POST` с побочными эффектами обязателен `Idempotency-Key` (или `client_msg_id` в теле). Сервер хранит результат 24 часа: повтор возвращает тот же статус и тело.
+
+### 1.5. Версионирование
+
+`/v1` — мажор. Новые поля добавляются без изменения версии. Удаление — `/v2` + 6 месяцев поддержки.
+
+---
+
+## 2. Auth
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| POST | `/auth/otp/start` | запросить код (email/phone) |
+| POST | `/auth/otp/verify` | подтвердить код, получить сессию |
+| POST | `/auth/passkey/register/options` | WebAuthn options для регистрации |
+| POST | `/auth/passkey/register/verify` | завершить регистрацию passkey |
+| POST | `/auth/passkey/login/options` | WebAuthn options для входа |
+| POST | `/auth/passkey/login/verify` | завершить вход |
+| POST | `/auth/refresh` | обновить access-токен |
+| POST | `/auth/logout` | завершить сессию |
+| GET | `/auth/recovery/status` | состояние recovery |
+| POST | `/auth/recovery/verify` | восстановление по recovery key |
+
+### 2.1. `POST /auth/otp/start`
+
+```json
+{ "channel": "email", "value": "user@example.com", "purpose": "register" }
+```
+
+```json
+{ "challenge_id": "01J8Z...", "expires_in": 300, "retry_after": 60 }
+```
+
+Ограничения: 3 запроса / 10 мин на идентификатор, 10 / час на IP.
+
+### 2.2. `POST /auth/otp/verify`
+
+```json
+{ "challenge_id": "01J8Z...", "code": "123456", "device": { "platform": "ios", "name": "iPhone 15", "app_version": "1.0.0" } }
+```
+
+```json
+{
+  "access_token": "...",
+  "refresh_token": "...",
+  "expires_in": 900,
+  "user": { "id": "01J8Z9...", "display_name": "Alex", "username": "alex" },
+  "device": { "id": "01J8Z8...", "created_at": "..." },
+  "is_new_user": true
+}
+```
+
+Код — 6 цифр, TTL 5 минут, максимум 5 попыток, затем challenge инвалидируется.
+
+### 2.3. `POST /auth/refresh`
+
+```json
+{ "refresh_token": "..." }
+```
+
+Ротация: старый токен помечается использованным; повторное использование → `401 token_reused` + отзыв сессии.
+
+---
+
+## 3. Пользователи
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/users/me` | текущий профиль |
+| PATCH | `/users/me` | обновить профиль |
+| DELETE | `/users/me` | удалить аккаунт (grace 30 дней) |
+| GET | `/users/{user_id}` | профиль (с учётом приватности) |
+| GET | `/users/by-username/{username}` | поиск по username |
+| POST | `/users/lookup` | пакетный поиск по username/phone-hash |
+| GET | `/users/{user_id}/privacy` | настройки приватности (свои) |
+| PUT | `/users/me/privacy` | изменить приватность |
+| POST | `/users/{user_id}/block` | блокировать |
+| DELETE | `/users/{user_id}/block` | разблокировать |
+| GET | `/users/me/blocks` | список блокировок |
+| GET | `/users/me/contacts` | контакты |
+| PUT | `/users/me/contacts` | синхронизировать контакты (только хеши) |
+
+### 3.1. `PATCH /users/me`
+
+```json
+{ "display_name": "Alex", "bio": "Building NEXUS", "avatar_media_id": "01J8ZD..." }
+```
+
+Валидация: `display_name` 1–64, `bio` ≤ 512, username `^[a-z][a-z0-9_]{4,31}$`, смена username — не чаще 1 раза в 30 дней.
+
+### 3.2. `POST /users/lookup`
+
+```json
+{ "usernames": ["alex","maria"], "phone_hashes": ["base64..."] }
+```
+
+Возвращает только тех, кто разрешил поиск; телефон — по HMAC-хешу, не в открытом виде.
+
+---
+
+## 4. Устройства и сессии
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/devices` | список устройств |
+| DELETE | `/devices/{id}` | отозвать устройство |
+| POST | `/devices/link/start` | начать линковку (QR) |
+| POST | `/devices/link/confirm` | подтвердить линковку |
+| GET | `/devices/link/{token}` | статус линковки (polling) |
+| POST | `/devices/{id}/verify` | подтвердить safety number |
+| PUT | `/devices/{id}/push-token` | обновить push-токен |
+| GET | `/sessions` | активные сессии |
+| DELETE | `/sessions/{id}` | завершить сессию |
+
+### 4.1. `POST /devices/link/start`
+
+```json
+{ "platform": "desktop", "name": "MacBook Pro" }
+```
+
+```json
+{ "link_token": "01J8Z...", "qr_payload": "nexus://link?t=01J8Z...", "expires_in": 120 }
+```
+
+### 4.2. `POST /devices/link/confirm`
+
+```json
+{ "link_token": "01J8Z...", "device_public_key": "base64...", "signature": "base64..." }
+```
+
+Требует авторизации существующего устройства. После подтверждения новое устройство получает сессию (через polling/WS).
+
+---
+
+## 5. Ключи (E2EE)
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| PUT | `/keys/devices/{device_id}` | опубликовать identity/signed prekey |
+| GET | `/keys/users/{user_id}` | ключи всех активных устройств |
+| POST | `/keys/keypackages` | загрузить MLS KeyPackages |
+| GET | `/keys/keypackages/{user_id}` | получить KeyPackage для добавления в группу |
+| POST | `/keys/backup` | сохранить шифрованный backup |
+| GET | `/keys/backup` | получить backup (только владелец) |
+
+### 5.1. `PUT /keys/devices/{device_id}`
+
+```json
+{
+  "identity_key": "base64...",
+  "signed_prekey": { "key": "base64...", "signature": "base64..." },
+  "one_time_prekeys": ["base64...", "..."],
+  "mls_credential": { "signature_key": "base64..." }
+}
+```
+
+Сервер проверяет подпись и соответствие `device_id`; хранит только публичные части.
+
+---
+
+## 6. Чаты
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/chats` | список чатов (диалоги) |
+| POST | `/chats` | создать чат (direct/group) |
+| GET | `/chats/{id}` | информация о чате |
+| PATCH | `/chats/{id}` | изменить (название, аватар) |
+| DELETE | `/chats/{id}` | покинуть/удалить |
+| GET | `/chats/{id}/members` | участники |
+| POST | `/chats/{id}/members` | добавить участника |
+| DELETE | `/chats/{id}/members/{user_id}` | удалить участника |
+| PUT | `/chats/{id}/members/{user_id}/role` | изменить роль |
+| POST | `/chats/{id}/invites` | создать приглашение |
+| GET | `/chats/{id}/invites` | список приглашений |
+| DELETE | `/chats/{id}/invites/{code}` | отозвать |
+| POST | `/chats/join/{code}` | войти по приглашению |
+| POST | `/chats/{id}/read` | отметить прочитанным |
+| PUT | `/chats/{id}/draft` | сохранить черновик |
+| GET | `/chats/{id}/pins` | закреплённые |
+| POST | `/chats/{id}/pins` | закрепить |
+| DELETE | `/chats/{id}/pins/{message_id}` | открепить |
+
+### 6.1. `POST /chats`
+
+```json
+{ "type": "direct", "member_id": "01J8Z9..." }
+```
+
+```json
+{
+  "id": "01J8ZA...",
+  "type": "direct",
+  "encryption": "mls",
+  "created_at": "2026-11-30T10:00:00Z",
+  "members": [{ "user_id": "01J8Z9...", "role": "member" }]
+}
+```
+
+Для `direct` — идемпотентно: повторный вызов возвращает существующий чат.
+
+### 6.2. `GET /chats?limit=50&cursor=...`
+
+```json
+{
+  "data": [
+    {
+      "id": "01J8ZA...",
+      "type": "direct",
+      "title": null,
+      "peer": { "id": "01J8Z9...", "display_name": "Maria", "avatar_media_id": null },
+      "last_message": { "id": "01J8ZB...", "created_at": "...", "type": "text" },
+      "unread_count": 2,
+      "pinned": false,
+      "muted_until": null
+    }
+  ],
+  "next_cursor": "...",
+  "has_more": true
+}
+```
+
+---
+
+## 7. Сообщения
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/chats/{id}/messages` | история (cursor) |
+| POST | `/chats/{id}/messages` | отправить |
+| GET | `/messages/{id}` | одно сообщение |
+| PATCH | `/messages/{id}` | редактировать |
+| DELETE | `/messages/{id}` | удалить |
+| POST | `/messages/{id}/reactions` | добавить реакцию |
+| DELETE | `/messages/{id}/reactions/{emoji}` | убрать |
+| GET | `/messages/{id}/revisions` | история изменений |
+| GET | `/messages/search?q=` | поиск (не-E2EE) |
+| POST | `/messages/{id}/forward` | переслать |
+
+### 7.1. `POST /chats/{id}/messages`
+
+```json
+{
+  "client_msg_id": "018f3c...",
+  "type": "text",
+  "reply_to": null,
+  "encryption": { "scheme": "mls", "epoch": 7, "ciphertext": "base64..." },
+  "attachments": [
+    { "media_id": "01J8ZD...", "kind": "image" }
+  ]
+}
+```
+
+Ответ `201`:
+
+```json
+{ "message_id": "01J8ZB...", "chat_seq": 4211, "created_at": "2026-11-30T10:00:00.123Z" }
+```
+
+Повтор с тем же `client_msg_id` → `200` + тот же объект. Конфликт тела → `409 client_msg_id_conflict`.
+
+### 7.2. `PATCH /messages/{id}`
+
+```http
+If-Match: "rev:3"
+```
+
+```json
+{ "encryption": { "scheme": "mls", "epoch": 7, "ciphertext": "base64..." } }
+```
+
+```json
+{ "message_id": "01J8ZB...", "revision": 4, "edited_at": "..." }
+```
+
+### 7.3. `GET /chats/{id}/messages?limit=50&before_seq=4211`
+
+```json
+{
+  "data": [ { "message_id": "...", "chat_seq": 4210, "sender_id": "...", "type": "text", "encryption": {...}, "created_at": "..." } ],
+  "next_cursor": "4200",
+  "has_more": true
+}
+```
+
+### 7.4. Реакции
+
+```json
+POST /messages/{id}/reactions
+{ "emoji": "👍" }
+```
+
+Идемпотентно; лимит 20 уникальных эмодзи на сообщение, 1 реакция пользователя на эмодзи.
+
+---
+
+## 8. Синхронизация
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/sync` | инкрементальные события |
+| GET | `/sync/snapshot` | снапшот состояния |
+| POST | `/sync/ack` | подтвердить seq (если не через WS) |
+
+### 8.1. `GET /sync?since_seq=1042&limit=500`
+
+```json
+{
+  "events": [ { "event_id": "...", "seq": 1043, "type": "message.new", "payload": {...} } ],
+  "has_more": true,
+  "head_seq": 1100,
+  "server_time": "2026-11-30T10:00:00Z"
+}
+```
+
+`409 sync_gap` → `{ "snapshot_required": true }`.
+
+### 8.2. `GET /sync/snapshot`
+
+```json
+{
+  "snapshot_id": "01J8Z...",
+  "head_seq": 1100,
+  "chats": [ { "id": "...", "last_message": {...}, "unread_count": 2 } ],
+  "users": [ { "id": "...", "display_name": "..." } ],
+  "expires_at": "..."
+}
+```
+
+---
+
+## 9. Медиа
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| POST | `/media/uploads` | начать загрузку |
+| POST | `/media/uploads/{id}/parts` | получить presigned URL частей |
+| POST | `/media/uploads/{id}/complete` | завершить |
+| DELETE | `/media/uploads/{id}` | отменить |
+| GET | `/media/{id}` | метаданные |
+| GET | `/media/{id}/download` | presigned URL |
+| POST | `/media/{id}/report` | жалоба на контент |
+
+### 9.1. `POST /media/uploads`
+
+```json
+{ "kind": "image", "mime": "image/jpeg", "size": 1234567, "sha256": "base64...", "encrypted": true }
+```
+
+```json
+{ "upload_id": "01J8ZE...", "part_size": 5242880, "parts": 1, "expires_at": "..." }
+```
+
+### 9.2. `GET /media/{id}/download`
+
+```json
+{ "url": "https://cdn...", "expires_at": "...", "sha256": "base64...", "size": 1234567 }
+```
+
+URL живёт 5 минут; для E2EE — только шифротекст.
+
+---
+
+## 10. Поддержка
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/support/categories` | категории и SLA-ориентиры |
+| POST | `/support/diagnostics` | запустить диагностику (шаги) |
+| POST | `/support/diagnostics/{id}/answer` | ответить на шаг |
+| POST | `/support/tickets` | создать тикет |
+| GET | `/support/tickets` | мои тикеты |
+| GET | `/support/tickets/{id}` | тикет + сообщения |
+| POST | `/support/tickets/{id}/messages` | ответить |
+| POST | `/support/tickets/{id}/close` | закрыть |
+| POST | `/support/tickets/{id}/reopen` | переоткрыть |
+| POST | `/support/tickets/{id}/csat` | оценка |
+| POST | `/support/tickets/{id}/attachments` | вложение |
+
+### 10.1. `POST /support/tickets`
+
+```json
+{
+  "category": "notifications",
+  "subject": "Не приходят push-уведомления",
+  "description": "...",
+  "diagnostics_id": "01J8ZF...",
+  "consent": { "logs": true, "device_info": true, "message_metadata": false },
+  "attachments": ["01J8ZD..."]
+}
+```
+
+```json
+{
+  "ticket_id": "01J8ZG...",
+  "number": "NX-2026-000123",
+  "status": "open",
+  "priority": "normal",
+  "queue_position": 3,
+  "estimated_first_response": "2026-11-30T14:00:00Z"
+}
+```
+
+`estimated_first_response` рассчитывается по реальной загрузке очереди и рабочим часам, а не обещается константой.
+
+---
+
+## 11. Модерация и прозрачность
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| POST | `/reports` | пожаловаться |
+| GET | `/moderation/cases/{id}` | статус кейса (свой) |
+| POST | `/moderation/cases/{id}/appeal` | подать апелляцию |
+| GET | `/moderation/appeals` | мои апелляции |
+| GET | `/transparency/summary` | публичная статистика |
+| GET | `/transparency/report/{period}` | отчёт |
+
+### 11.1. `POST /reports`
+
+```json
+{
+  "target_kind": "message",
+  "target_id": "01J8ZB...",
+  "reason": "spam",
+  "details": "...",
+  "evidence_media": ["01J8ZD..."]
+}
+```
+
+Для E2EE-контента — только добровольно приложенная расшифровка/скриншот с явным согласием.
+
+### 11.2. `POST /moderation/cases/{id}/appeal`
+
+```json
+{ "statement": "Это недоразумение, ...", "evidence": ["01J8ZD..."] }
+```
+
+Ответ: `202 Accepted` + `appeal_id`, статус `submitted`.
+
+---
+
+## 12. Конфигурация
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/config` | лимиты, фичи, версии |
+| GET | `/healthz` | liveness (без auth, только внутренняя сеть) |
+| GET | `/readyz` | readiness |
+
+```json
+{
+  "protocol_version": 1,
+  "min_supported_version": "1.0.0",
+  "features": { "mls": true, "reactions": true, "channels": false },
+  "limits": { "message_bytes": 65536, "attachment_bytes": 2147483648, "rate_per_min": 600 }
+}
+```
+
+---
+
+## 13. Коды ошибок (полный список MVP)
+
+| `code` | HTTP | Когда |
+|---|---|---|
+| `invalid_request` | 400 | невалидные поля |
+| `unauthorized` | 401 | нет/плохой токен |
+| `token_expired` | 401 | access истёк |
+| `token_reused` | 401 | повтор refresh |
+| `forbidden` | 403 | нет прав |
+| `not_found` | 404 | объект не существует |
+| `already_member` | 409 | повторное добавление |
+| `client_msg_id_conflict` | 409 | тот же id, другое тело |
+| `revision_conflict` | 409 | устаревшая ревизия |
+| `sync_gap` | 409 | нужен snapshot |
+| `payload_too_large` | 413 | лимит |
+| `unprocessable` | 422 | семантика |
+| `rate_limited` | 429 | лимит |
+| `account_restricted` | 403 | санкции |
+| `internal` | 500 | ошибка |
+| `unavailable` | 503 | деградация |
+
+---
+
+## 14. OpenAPI
+
+Схема хранится в `api/openapi.yaml` и генерируется вручную/из аннотаций. CI проверяет:
+- валидность OpenAPI 3.1;
+- отсутствие breaking changes без мажорной версии (`oasdiff`);
+- примеры запросов/ответов проходят валидацию.

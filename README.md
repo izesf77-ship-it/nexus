@@ -1,0 +1,72 @@
+# NEXUS
+
+Независимый мессенджер: собственный протокол, собственная инфраструктура, E2EE, поддержка пользователей как продукт.
+
+**Статус:** Stage 1 — архитектура и проектирование. Backend-скелет собирается; бизнес-модули появятся на Stage 2.
+
+---
+
+## Документы
+
+| Документ | Содержание |
+|---|---|
+| [RESEARCH.md](RESEARCH.md) | Stage 0: карта репозиториев, сравнение серверов/клиентов, лицензии, выводы |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | модули, потоки, стек, границы масштабирования |
+| [PROTOCOL.md](PROTOCOL.md) | контракт: REST, WSS, seq/ack, sync, E2EE-конверт |
+| [DATABASE.md](DATABASE.md) | схема PostgreSQL, индексы, retention |
+| [API.md](API.md) | HTTP API v1 |
+| [SECURITY.md](SECURITY.md) | криптография, ключи, защита приложения |
+| [THREAT_MODEL.md](THREAT_MODEL.md) | активы, акторы, STRIDE, остаточные риски |
+| [INFRASTRUCTURE.md](INFRASTRUCTURE.md) | VPS, бэкапы, мониторинг, runbooks |
+| [LICENSES.md](LICENSES.md) | лицензионная политика и матрица |
+| [ROADMAP.md](ROADMAP.md) | этапы, вехи, критерии выхода |
+| [docs/adr/](docs/adr/) | Architecture Decision Records |
+
+---
+
+## Принципы
+
+1. Собственный протокол — не MTProto, не клон Telegram.
+2. E2EE на MLS (OpenMLS, MIT); сервер не видит открытый текст.
+3. Модульный монолит на Go + PostgreSQL; никакой преждевременной распределённости.
+4. Только лицензионно чистый код (Apache-2.0/MIT/BSD); GPL/AGPL — запрещены.
+5. Поддержка, апелляции и прозрачность — часть продукта, а не прикрученный helpdesk.
+
+---
+
+## Быстрый старт (dev)
+
+Требуется Go 1.24+ и Docker.
+
+```bash
+cp .env.example .env
+docker compose -f deploy/docker/compose.dev.yml up -d postgres minio
+go install github.com/pressly/goose/v3/cmd/goose@latest
+make migrate-up
+make run
+curl -s localhost:8080/healthz
+curl -s localhost:8080/v1/config
+```
+
+## Структура
+
+```
+cmd/nexusd/            сервер
+internal/platform/     конфиг, HTTP, версия
+internal/<module>/     бизнес-модули (Stage 2)
+migrations/            SQL-миграции (goose)
+deploy/docker/         Dockerfile и compose
+docs/adr/              решения
+```
+
+## Тесты
+
+```bash
+make test        # unit
+make test-race   # race detector
+make lint
+```
+
+## Лицензия
+
+Проприетарный код. Все права защищены. Сторонние компоненты — согласно [LICENSES.md](LICENSES.md) и `NOTICE`.

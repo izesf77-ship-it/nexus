@@ -1,0 +1,29 @@
+# Build artifacts
+bin/
+*.exe
+*.test
+*.out
+
+# Local toolchain and research material (not part of the product)
+.tools/
+_research/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Logs and local data
+*.log
+data/
+tmp/
