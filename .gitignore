@@ -27,3 +27,6 @@ Thumbs.db
 *.log
 data/
 tmp/
+
+# Rust build output
+target/

@@ -1,0 +1,261 @@
+//! C ABI for Swift/Kotlin. Handles are opaque; no private key material is ever
+//! exposed. Every function returns 0 on success and 1 on error; the message is
+//! available through `nexus_last_error`.
+//!
+//! NOTE: this ABI is a POC. It is intentionally small; a production binding
+//! should be generated (UniFFI) and audited.
+
+use std::ffi::c_char;
+use std::sync::Mutex;
+
+use crate::{attachment, Client, Processed};
+
+#[repr(C)]
+pub struct NexusBuf {
+    pub ptr: *mut u8,
+    pub len: usize,
+}
+
+#[repr(C)]
+pub struct NexusClient {
+    inner: Mutex<Client>,
+}
+
+static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+fn set_error(msg: impl Into<String>) -> i32 {
+    *LAST_ERROR.lock().unwrap() = Some(msg.into());
+    1
+}
+
+fn to_buf(mut bytes: Vec<u8>) -> NexusBuf {
+    let buf = NexusBuf {
+        ptr: bytes.as_mut_ptr(),
+        len: bytes.len(),
+    };
+    std::mem::forget(bytes);
+    buf
+}
+
+unsafe fn slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    if ptr.is_null() || len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(ptr, len)
+    }
+}
+
+/// Returns the last error message for the current thread.
+#[no_mangle]
+pub extern "C" fn nexus_last_error() -> *const c_char {
+    let msg = LAST_ERROR.lock().unwrap().clone().unwrap_or_default();
+    let c = std::ffi::CString::new(msg).unwrap_or_default();
+    c.into_raw()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_client_new(
+    identity: *const u8,
+    identity_len: usize,
+    out: *mut *mut NexusClient,
+) -> i32 {
+    if out.is_null() {
+        return set_error("null out pointer");
+    }
+    let id = slice(identity, identity_len);
+    match Client::new(id) {
+        Ok(client) => {
+            *out = Box::into_raw(Box::new(NexusClient {
+                inner: Mutex::new(client),
+            }));
+            0
+        }
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_client_free(client: *mut NexusClient) {
+    if !client.is_null() {
+        drop(Box::from_raw(client));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_key_package(client: *mut NexusClient, out: *mut NexusBuf) -> i32 {
+    let Some(c) = client.as_ref() else {
+        return set_error("null client");
+    };
+    let guard = c.inner.lock().unwrap();
+    match guard.key_package() {
+        Ok(bytes) => {
+            *out = to_buf(bytes);
+            0
+        }
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_create_group(
+    client: *mut NexusClient,
+    group_id: *const u8,
+    group_id_len: usize,
+    out_epoch: *mut u64,
+) -> i32 {
+    let Some(c) = client.as_ref() else {
+        return set_error("null client");
+    };
+    let mut guard = c.inner.lock().unwrap();
+    match guard.create_group(slice(group_id, group_id_len)) {
+        Ok(epoch) => {
+            if !out_epoch.is_null() {
+                *out_epoch = epoch;
+            }
+            0
+        }
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_add_member(
+    client: *mut NexusClient,
+    group_id: *const u8,
+    group_id_len: usize,
+    key_package: *const u8,
+    key_package_len: usize,
+    out_json: *mut NexusBuf,
+) -> i32 {
+    let Some(c) = client.as_ref() else {
+        return set_error("null client");
+    };
+    let mut guard = c.inner.lock().unwrap();
+    match guard.add_member(
+        slice(group_id, group_id_len),
+        slice(key_package, key_package_len),
+    ) {
+        Ok(result) => match serde_json::to_vec(&result) {
+            Ok(json) => {
+                *out_json = to_buf(json);
+                0
+            }
+            Err(e) => set_error(e.to_string()),
+        },
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_join_group(
+    client: *mut NexusClient,
+    group_id: *const u8,
+    group_id_len: usize,
+    welcome: *const u8,
+    welcome_len: usize,
+    out_epoch: *mut u64,
+) -> i32 {
+    let Some(c) = client.as_ref() else {
+        return set_error("null client");
+    };
+    let mut guard = c.inner.lock().unwrap();
+    match guard.join_group(
+        slice(group_id, group_id_len),
+        slice(welcome, welcome_len),
+    ) {
+        Ok(epoch) => {
+            if !out_epoch.is_null() {
+                *out_epoch = epoch;
+            }
+            0
+        }
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_encrypt(
+    client: *mut NexusClient,
+    group_id: *const u8,
+    group_id_len: usize,
+    plaintext: *const u8,
+    plaintext_len: usize,
+    out: *mut NexusBuf,
+) -> i32 {
+    let Some(c) = client.as_ref() else {
+        return set_error("null client");
+    };
+    let mut guard = c.inner.lock().unwrap();
+    match guard.encrypt(
+        slice(group_id, group_id_len),
+        slice(plaintext, plaintext_len),
+    ) {
+        Ok(bytes) => {
+            *out = to_buf(bytes);
+            0
+        }
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
+/// out_kind: 0 = application (out_buf has plaintext), 1 = proposal, 2 = commit.
+#[no_mangle]
+pub unsafe extern "C" fn nexus_process(
+    client: *mut NexusClient,
+    group_id: *const u8,
+    group_id_len: usize,
+    message: *const u8,
+    message_len: usize,
+    out_kind: *mut i32,
+    out_buf: *mut NexusBuf,
+) -> i32 {
+    let Some(c) = client.as_ref() else {
+        return set_error("null client");
+    };
+    let mut guard = c.inner.lock().unwrap();
+    match guard.process(
+        slice(group_id, group_id_len),
+        slice(message, message_len),
+    ) {
+        Ok(processed) => {
+            let (kind, bytes) = match processed {
+                Processed::Application(data) => (0, data),
+                Processed::Proposal => (1, Vec::new()),
+                Processed::Commit { .. } => (2, Vec::new()),
+            };
+            if !out_kind.is_null() {
+                *out_kind = kind;
+            }
+            *out_buf = to_buf(bytes);
+            0
+        }
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_encrypt_file(
+    data: *const u8,
+    data_len: usize,
+    out_ciphertext: *mut NexusBuf,
+    out_manifest_json: *mut NexusBuf,
+) -> i32 {
+    match attachment::encrypt_file(slice(data, data_len)) {
+        Ok(enc) => match serde_json::to_vec(&enc.manifest()) {
+            Ok(json) => {
+                *out_ciphertext = to_buf(enc.ciphertext);
+                *out_manifest_json = to_buf(json);
+                0
+            }
+            Err(e) => set_error(e.to_string()),
+        },
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_buf_free(buf: NexusBuf) {
+    if !buf.ptr.is_null() {
+        drop(Vec::from_raw_parts(buf.ptr, buf.len, buf.len));
+    }
+}

@@ -1,4 +1,4 @@
-﻿# NEXUS — Database Design
+# NEXUS — Database Design
 
 **СУБД:** PostgreSQL 17
 **Драйвер:** `pgx/v5`
@@ -94,6 +94,7 @@ CREATE TABLE devices (
     app_version    text,
     push_token     text,
     push_provider  text CHECK (push_provider IN ('apns','fcm')),
+    last_seq       bigint NOT NULL DEFAULT 0,   -- счётчик исходящих событий устройства (POC A)
     last_acked_seq bigint NOT NULL DEFAULT 0,
     last_seen_at   timestamptz,
     created_at     timestamptz NOT NULL DEFAULT now(),
@@ -367,9 +368,21 @@ CREATE TABLE device_outbox (
     chat_id    text,
     payload    jsonb NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
+    -- добавлено в POC A (миграция 0002): учёт доставки и retry
+    delivered_at    timestamptz,
+    acked_at        timestamptz,
+    attempts        integer NOT NULL DEFAULT 0,
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    claimed_at      timestamptz,
+    claimed_by      text,
     PRIMARY KEY (device_id, seq)
 );
 CREATE INDEX device_outbox_created_idx ON device_outbox (created_at);
+
+-- POC A (миграция 0004): dispatcher ищет только претендуемые строки.
+CREATE INDEX device_outbox_claimable_idx
+    ON device_outbox (device_id, seq)
+    WHERE delivered_at IS NULL AND acked_at IS NULL;
 ```
 
 **Запись:** в транзакции изменения; `seq = devices.last_seq + 1` (или `nextval` на устройство).  

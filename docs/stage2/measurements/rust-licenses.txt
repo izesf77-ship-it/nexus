@@ -1,0 +1,25 @@
+NEXUS crypto core - transitive Rust licenses
+crates: 196
+
+  88  MIT OR Apache-2.0
+  45  Apache-2.0 OR MIT
+  25  Apache-2.0
+  11  MIT
+   7  BSD-3-Clause
+   5  MIT/Apache-2.0
+   4  MPL-2.0
+   2  MIT OR Apache-2.0 OR BSD-1-Clause
+   2  Unlicense OR MIT
+   2  BSD-2-Clause OR Apache-2.0 OR MIT
+   1  ISC
+   1  Apache-2.0/MIT
+   1  (MIT OR Apache-2.0) AND Unicode-3.0
+   1  MIT OR Apache-2.0 OR LGPL-2.1-or-later
+   1  Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+
+copyleft packages:
+  hpke-rs-libcrux 0.7.0  MPL-2.0
+  hpke-rs-rust-crypto 0.7.0  MPL-2.0
+  hpke-rs-crypto 0.7.0  MPL-2.0
+  hpke-rs 0.7.0  MPL-2.0
+  r-efi 6.0.0  MIT OR Apache-2.0 OR LGPL-2.1-or-later

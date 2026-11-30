@@ -21,6 +21,7 @@
 | [LICENSES.md](LICENSES.md) | лицензионная политика и матрица |
 | [ROADMAP.md](ROADMAP.md) | этапы, вехи, критерии выхода |
 | [docs/adr/](docs/adr/) | Architecture Decision Records |
+| [docs/stage2/](docs/stage2/) | Stage 2: POC доставки, MLS-ядра, интеграция, результаты |
 
 ---
 
