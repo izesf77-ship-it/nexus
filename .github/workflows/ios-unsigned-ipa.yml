@@ -43,8 +43,8 @@ jobs:
           cargo build --release -p nexus-crypto --target aarch64-apple-ios-sim
           mkdir -p build
           xcodebuild -create-xcframework \
-            -library target/aarch64-apple-ios/release/libnexus_crypto.a \
-            -library target/aarch64-apple-ios-sim/release/libnexus_crypto.a \
+            -library target/aarch64-apple-ios/release/libnexus_crypto.a -headers crates/nexus-crypto/include \
+            -library target/aarch64-apple-ios-sim/release/libnexus_crypto.a -headers crates/nexus-crypto/include \
             -output build/NexusCrypto.xcframework
           ls -R build/NexusCrypto.xcframework | head -40
       - name: Generate Xcode project
@@ -53,12 +53,14 @@ jobs:
           cd ios && xcodegen generate
       - name: Unit tests
         run: |
+          set -eo pipefail
           cd ios
           xcodebuild test -project Nexus.xcodeproj -scheme Nexus \
             -destination 'platform=iOS Simulator,name=iPhone 16' \
             CODE_SIGNING_ALLOWED=NO | tee ../test.log
       - name: Release device build (unsigned)
         run: |
+          set -eo pipefail
           cd ios
           xcodebuild -project Nexus.xcodeproj -scheme Nexus -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath ../build/DerivedData \
@@ -68,11 +70,14 @@ jobs:
         run: |
           APP=$(find build/DerivedData/Build/Products/Release-iphoneos -name 'Nexus.app' -maxdepth 2 | head -1)
           test -n "$APP"
+          test -x "$APP/Nexus"
           mkdir -p Payload
           cp -R "$APP" Payload/
           /usr/bin/zip -qry Nexus-unsigned.ipa Payload
           unzip -l Nexus-unsigned.ipa | head -20
           test -f "Payload/Nexus.app/Info.plist"
+          test -x "Payload/Nexus.app/Nexus"
+          test $(stat -f%z Nexus-unsigned.ipa) -gt 1000000
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Payload/Nexus.app/Info.plist
           /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' Payload/Nexus.app/Info.plist
       - name: Build manifest and checksums
