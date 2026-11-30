@@ -4,12 +4,17 @@ import UIKit
 import CryptoKit
 import Security
 
-enum AppConfig {
+struct AppConfig {
+    let baseURL: URL
+
     static var current: AppConfig {
         let raw = Bundle.main.object(forInfoDictionaryKey: "NEXUS_API_URL") as? String
-        return AppConfig(baseURL: URL(string: raw ?? "https://api.nexus.chat")!)
+        if let raw, let url = URL(string: raw), url.scheme != nil, url.host != nil {
+            return AppConfig(baseURL: url)
+        }
+        // The literal fallback is a fixed, valid HTTPS endpoint.
+        return AppConfig(baseURL: URL(string: "https://api.nexus.chat")!)
     }
-    let baseURL: URL
 }
 
 enum NexusTheme {

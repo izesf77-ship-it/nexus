@@ -64,15 +64,15 @@ final class AppSession: ObservableObject {
         tokens = result.tokens
         self.userId = result.user.id
         deviceId = result.device.id
-        api.token = result.tokens.accessToken
-        api.deviceId = result.device.id
+        await api.setCredentials(accessToken: result.tokens.accessToken, deviceId: result.device.id)
         try KeychainStore.save(Data(result.tokens.refreshToken.utf8), for: "refresh")
     }
 
-    func signOut() {
+    func signOut() async {
         tokens = nil
         userId = nil
-        api.token = nil
+        deviceId = nil
+        await api.clearCredentials()
         try? KeychainStore.delete("refresh")
     }
 }

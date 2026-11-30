@@ -123,8 +123,8 @@ struct APIError: Codable, Error, LocalizedError {
 actor APIClient {
     private let baseURL: URL
     private let urlSession: URLSession
-    var token: String?
-    var deviceId: String?
+    private var token: String?
+    private var deviceId: String?
 
     init(baseURL: URL) {
         self.baseURL = baseURL
@@ -132,6 +132,16 @@ actor APIClient {
         cfg.timeoutIntervalForRequest = 30
         cfg.waitsForConnectivity = true
         self.urlSession = URLSession(configuration: cfg)
+    }
+
+    func setCredentials(accessToken: String, deviceId: String) {
+        self.token = accessToken
+        self.deviceId = deviceId
+    }
+
+    func clearCredentials() {
+        self.token = nil
+        self.deviceId = nil
     }
 
     func register(username: String, displayName: String, accountKey: String) async throws -> (user: APIUser, recoveryKey: String) {
@@ -211,9 +221,9 @@ actor APIClient {
                 case type, payload
             }
         }
-        _ = try await send("POST", "/v1/chats/\(chatId)/messages",
-                           body: Body(clientMsgId: UUID().uuidString, type: "mls_application",
-                                      payload: .init(ciphertextHex: ciphertext.hexString)))
+        let _: Empty = try await send("POST", "/v1/chats/\(chatId)/messages",
+                                      body: Body(clientMsgId: UUID().uuidString, type: "mls_application",
+                                                 payload: .init(ciphertextHex: ciphertext.hexString)))
     }
 
     private struct Empty: Codable {}
