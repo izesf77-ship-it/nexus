@@ -45,9 +45,15 @@ Go: 3 CVE закрыты ранее.
 
 Workflow `ios-unsigned-ipa.yml` подготовлен (runner `xcode-27`, fail-fast на версии Xcode,
 Rust XCFramework, тесты, unsigned build, Payload IPA, manifest, SHA256).
-Фактический запуск: **не выполнялся**. Причина: нет доступного runner с меткой `xcode-27`;
-репозиторий `izesf77-ship-it/nexus` был пуст, self-hosted runners отсутствуют.
-Ссылка на run: отсутствует (не выдумывается).
+
+Фактические запуски:
+- `46392185075` — **ложный success**: xcodebuild упал (`nexus_crypto.h not found`),
+  но `tee` скрыл exit code; IPA 1542 байта содержала только Info.plist.
+- `46393310796` (после исправления workflow: pipefail, `-headers`, проверка бинарника
+  и размера IPA) — на момент отчёта ещё выполнялся; итог не зафиксирован.
+Ссылка: https://github.com/izesf77-ship-it/nexus/actions/runs/46392185075
+
+Валидного IPA и SHA256 нет.
 
 ## 7. Артефакты
 
