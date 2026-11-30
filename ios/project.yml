@@ -1,0 +1,62 @@
+name: Nexus
+options:
+  bundleIdPrefix: chat.nexus
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.9"
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    DEVELOPMENT_TEAM: ""
+    ENABLE_BITCODE: "NO"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+targets:
+  Nexus:
+    type: application
+    platform: iOS
+    sources:
+      - path: Nexus
+    info:
+      path: Nexus/Resources/Info.plist
+      properties:
+        CFBundleDisplayName: NEXUS
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        NSFaceIDUsageDescription: "Face ID защищает ключи NEXUS."
+        NSCameraUsageDescription: "Камера нужна для QR-проверки устройств."
+        NSPhotoLibraryUsageDescription: "Фото и видео отправляются в зашифрованном виде."
+        UIBackgroundModes: [remote-notification]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.nexus.app
+        GENERATE_INFOPLIST_FILE: "NO"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
+        FRAMEWORK_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../build/NexusCrypto.xcframework/ios-arm64"
+        SWIFT_OBJC_BRIDGING_HEADER: "Nexus/Nexus-Bridging-Header.h"
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../build/NexusCrypto.xcframework/ios-arm64/Headers"
+    dependencies:
+      - framework: ../build/NexusCrypto.xcframework
+        embed: false
+  NexusTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: Nexus
+schemes:
+  Nexus:
+    build:
+      targets:
+        Nexus: all
+        NexusTests: [test]
+    test:
+      targets: [NexusTests]
