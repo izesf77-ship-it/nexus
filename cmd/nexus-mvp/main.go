@@ -60,6 +60,11 @@ func main() {
 	hub := delivery.NewHub(log)
 	server := mvp.NewServer(pool, sessions, mvp.Config{BlobDir: *blobDir}, engine, hub, blobs)
 
+	// Without a dispatcher the outbox only drains when a device reconnects and
+	// replays it, so live WebSocket delivery silently never happens.
+	dispatcher := delivery.NewDispatcher(store, hub, log)
+	go dispatcher.Run(ctx)
+
 	httpSrv := &http.Server{
 		Addr:              *addr,
 		Handler:           server.Routes(),

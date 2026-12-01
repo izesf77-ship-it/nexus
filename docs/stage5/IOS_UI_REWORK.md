@@ -118,6 +118,7 @@ ios/Nexus/
   Core/Models.swift           ChatMessage, ChatItem, MemberAddition, парсинг дат
   Core/API.swift              DTO + клиент (single-flight refresh, read, keypackage, revoke)
   Core/Cache.swift            локальный кэш, черновики, haptics
+  Core/Realtime.swift         WebSocket-транспорт: тикет, реконнект, ACK
   Core/Core.swift             Keychain, identity, ULID (без темы)
   App/NexusApp.swift          AppSession: bootstrap, чаты, сообщения, MLS
   Features/Views.swift        экраны
@@ -131,7 +132,7 @@ ios/Nexus/
 | Функция | Блокер |
 |---|---|
 | Отправка фото и файлов | Нужен сквозной тест chunked-загрузки (`/v1/attachments/*`) + шифрование вложений на устройстве |
-| Реалтайм (WS) | `POST /v1/ws-ticket` есть, но в `internal/mvp` нет маршрута `GET /v1/ws`; хаб живёт только в POC-бинаре |
+| ~~Реалтайм (WS)~~ | Сделано: `GET /v1/ws` с одноразовым тикетом, диспетчер в `cmd/nexus-mvp`, клиент в `Core/Realtime.swift` |
 | Двойные галки «прочитано» | Нужны события read-receipt от собеседника; сейчас галка = «сервер принял» |
 | Группы > 2 устройств | Welcome доставляется только через сообщение чата; для нескольких устройств нужен отдельный канал |
 | Пуш-уведомления | Токен публикуется, обработка APNs в приложении не написана |
@@ -140,7 +141,18 @@ ios/Nexus/
 
 ---
 
-## 7. Сборка
+## 7. Реалтайм
+
+`GET /v1/ws?ticket=…&since_seq=…` — одно событие на устройство, `seq` монотонный.
+Тикет одноразовый (60 c), access-токен в URL не передаётся. Клиент подтверждает
+событие только после применения; неподтверждённые остаются в `device_outbox` и
+приходят повторно. Подробный контракт — `API.md` §15.
+
+Сервер: `internal/mvp/ws.go` (маршрут) + `internal/poc/delivery/ws.go` (насос) +
+`Dispatcher` в `cmd/nexus-mvp`, без которого события уходили бы только при
+переподключении.
+
+## 8. Сборка
 
 ```bash
 cd ios && xcodegen generate

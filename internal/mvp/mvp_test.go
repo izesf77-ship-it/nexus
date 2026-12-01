@@ -63,6 +63,15 @@ func newEnv(t *testing.T) *env {
 	engine := delivery.NewEngine(store, log)
 	hub := delivery.NewHub(log)
 	srv := NewServer(pool, sessions, Config{BlobDir: dir}, engine, hub, blobs)
+
+	// The production binary runs a dispatcher to push outbox rows onto live
+	// connections. Tests get the same wiring so WebSocket delivery is exercised
+	// rather than assumed.
+	dispatcher := delivery.NewDispatcher(store, hub, log).WithInterval(20 * time.Millisecond)
+	dispatchCtx, stopDispatch := context.WithCancel(ctx)
+	go dispatcher.Run(dispatchCtx)
+	t.Cleanup(stopDispatch)
+
 	httpSrv := httptest.NewServer(srv.Routes())
 	t.Cleanup(func() {
 		httpSrv.Close()

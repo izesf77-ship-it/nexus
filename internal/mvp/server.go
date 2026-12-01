@@ -44,6 +44,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /v1/sessions", s.auth(s.ListSessions))
 	mux.HandleFunc("DELETE /v1/sessions/{id}", s.auth(s.RevokeSession))
 	mux.HandleFunc("POST /v1/ws-ticket", s.auth(s.WSTicket))
+	// Ticket-authenticated WebSocket upgrade: the access token never appears in
+	// a URL, and the ticket is burned on first use.
+	mux.HandleFunc("GET /v1/ws", s.WS)
 
 	// chats / messages
 	mux.HandleFunc("POST /v1/chats/direct", s.auth(s.CreateDirectChat))

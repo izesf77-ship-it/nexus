@@ -546,3 +546,47 @@ URL живёт 5 минут; для E2EE — только шифротекст.
 - валидность OpenAPI 3.1;
 - отсутствие breaking changes без мажорной версии (`oasdiff`);
 - примеры запросов/ответов проходят валидацию.
+
+---
+
+## 15. WebSocket transport (delivery stream)
+
+Commands stay on HTTPS. Events are pushed over one WebSocket per device.
+
+### Handshake
+
+1. `POST /v1/ws-ticket` (access token) → `{"ticket": "...", "expires_in": 60}`
+2. `GET /v1/ws?ticket=<ticket>&since_seq=<n>` → `101 Switching Protocols`
+
+The access token is **not** accepted in the query string: URLs land in proxy and
+access logs. The ticket is single-use (burned in the same `UPDATE ... RETURNING`
+that validates it) and expires after 60 seconds.
+
+### Server → client frames
+
+```json
+{"type": "event", "event": {"event_id": "...", "seq": 12, "type": "message.new",
+ "chat_id": "...", "payload": { ...MessagePayload... }, "created_at": "..."}}
+{"type": "ready", "seq": 12, "head_seq": 14}
+```
+
+`seq` is per device, monotonic and gap-free. Backlog is replayed before `ready`
+from `since_seq`; events are never written twice on one connection.
+
+### Client → server frames
+
+```json
+{"type": "ack", "seq": 12}
+```
+
+The client must ACK only after the event has been applied and persisted. An
+unacked event stays in `device_outbox` and is redelivered on the next
+connection. If `since_seq` is older than the retained outbox range the server
+reports `sync_gap`, and the client falls back to `GET /v1/chats/{id}/messages`.
+
+### Delivery guarantee
+
+`internal/poc/delivery.Dispatcher` claims outbox rows (`FOR UPDATE SKIP
+LOCKED`), pushes them to the live connection and reschedules with exponential
+backoff when the device is offline. `cmd/nexus-mvp` runs it; without it the
+outbox only drains on reconnect.

@@ -1,0 +1,139 @@
+//
+//  Realtime.swift
+//  NEXUS
+//
+//  Транспорт событий: GET /v1/ws?ticket=…&since_seq=…
+//
+//  Access-токен в URL не передаётся — он попадает в логи прокси. Вместо него
+//  клиент берёт одноразовый тикет (POST /v1/ws-ticket, TTL 60 c) и меняет его
+//  на upgrade. Сервер отдаёт события в порядке seq и ждёт ACK; неподтверждённые
+//  события остаются в outbox и приходят повторно после переподключения.
+//
+
+import Foundation
+
+struct RealtimeFrame: Decodable {
+    let type: String
+    let event: RealtimeEvent?
+    let seq: Int64?
+    let headSeq: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case type, event, seq
+        case headSeq = "head_seq"
+    }
+}
+
+struct RealtimeEvent: Decodable {
+    let seq: Int64
+    let type: String
+    let chatId: String?
+    /// Совпадает по форме с APIMessage: сервер кладёт в outbox тот же объект.
+    let payload: APIMessage
+
+    enum CodingKeys: String, CodingKey {
+        case seq, type, payload
+        case chatId = "chat_id"
+    }
+}
+
+@MainActor
+final class RealtimeClient {
+    private let api: APIClient
+    private let session: URLSession
+
+    private var runner: Task<Void, Never>?
+    private var socket: URLSessionWebSocketTask?
+    private var lastSeq: Int64
+    private var stopped = true
+    private var attempt = 0
+
+    private var onEvent: ((RealtimeEvent) async -> Void)?
+    private var onConnectionChange: ((Bool) -> Void)?
+
+    init(api: APIClient, sinceSeq: Int64 = 0) {
+        self.api = api
+        self.lastSeq = sinceSeq
+        let cfg = URLSessionConfiguration.default
+        cfg.waitsForConnectivity = true
+        self.session = URLSession(configuration: cfg)
+    }
+
+    var isConnected: Bool { socket != nil }
+
+    func start(onEvent: @escaping (RealtimeEvent) async -> Void,
+               onConnectionChange: @escaping (Bool) -> Void) {
+        guard runner == nil else { return }
+        self.onEvent = onEvent
+        self.onConnectionChange = onConnectionChange
+        stopped = false
+        runner = Task { [weak self] in
+            guard let self else { return }
+            await self.run()
+        }
+    }
+
+    func stop() {
+        stopped = true
+        runner?.cancel()
+        runner = nil
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+        onConnectionChange?(false)
+    }
+
+    private func run() async {
+        while !stopped && !Task.isCancelled {
+            do {
+                try await connectAndPump()
+            } catch {
+                if stopped || Task.isCancelled { return }
+                NexusLog.error("realtime: \(error.localizedDescription)")
+            }
+            onConnectionChange?(false)
+            socket = nil
+            guard !stopped else { return }
+
+            attempt = min(attempt + 1, 5)
+            let delay = min(pow(2.0, Double(attempt)), 30)
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+        }
+    }
+
+    private func connectAndPump() async throws {
+        let ticket = try await api.wsTicket()
+        guard let url = await api.webSocketURL(ticket: ticket, sinceSeq: lastSeq) else {
+            throw URLError(.badURL)
+        }
+        let socket = session.webSocketTask(with: url)
+        self.socket = socket
+        socket.resume()
+        onConnectionChange?(true)
+        attempt = 0
+
+        while !stopped {
+            let message = try await socket.receive()
+            guard case .string(let text) = message,
+                  let data = text.data(using: .utf8),
+                  let frame = try? JSONDecoder().decode(RealtimeFrame.self, from: data)
+            else { continue }
+
+            switch frame.type {
+            case "event":
+                guard let event = frame.event else { continue }
+                // Обрабатываем до ACK: подтверждённое, но не применённое
+                // событие потерялось бы навсегда.
+                await onEvent?(event)
+                lastSeq = max(lastSeq, event.seq)
+                try? await socket.send(.string("{\"type\":\"ack\",\"seq\":\(event.seq)}"))
+            case "ready":
+                // Backlog уже пришёл до этого кадра; lastSeq двигают события,
+                // а не заголовок, иначе ACK ушёл бы за неприменённое событие.
+                break
+            default:
+                break
+            }
+        }
+        socket.cancel(with: .normalClosure, reason: nil)
+    }
+}

@@ -465,6 +465,38 @@ actor APIClient {
 
     // MARK: транспорт
 
+    /// One-time ticket for the WebSocket upgrade. Short-lived by design: it is
+    /// burned on first use, so leaking it in a proxy log is not equivalent to
+    /// leaking the access token.
+    func wsTicket() async throws -> String {
+        struct Response: Decodable {
+            let ticket: String
+            let expiresIn: Int
+            enum CodingKeys: String, CodingKey {
+                case ticket
+                case expiresIn = "expires_in"
+            }
+        }
+        let response: Response = try await request("POST", "/v1/ws-ticket",
+                                                   body: Optional<Empty>.none)
+        return response.ticket
+    }
+
+    /// Builds the wss:// URL for the delivery stream from the same base URL the
+    /// REST client uses, so there is no second place to configure.
+    func webSocketURL(ticket: String, sinceSeq: Int64) -> URL? {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        components.scheme = components.scheme == "https" ? "wss" : "ws"
+        components.path = "/v1/ws"
+        components.queryItems = [
+            URLQueryItem(name: "ticket", value: ticket),
+            URLQueryItem(name: "since_seq", value: String(sinceSeq))
+        ]
+        return components.url
+    }
+
     private func url(_ path: String) -> URL {
         URL(string: path, relativeTo: baseURL)?.absoluteURL ?? baseURL
     }

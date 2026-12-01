@@ -65,6 +65,7 @@ final class AppSession: ObservableObject {
 
     private let cache: ChatCache
     private let readMarkerPrefix = "readSent."
+    private var realtime: RealtimeClient?
 
     var userId: String? { me?.id }
     var myName: String { me?.displayName ?? "Вы" }
@@ -113,6 +114,7 @@ final class AppSession: ObservableObject {
             await loadProfile()
             await refreshChats()
             phase = .signedIn
+            startRealtime()
         } catch is SessionExpiredError {
             // Сервер отказал: токен отозван или истёк. Это единственный случай,
             // когда его нужно удалить.
@@ -232,6 +234,7 @@ final class AppSession: ObservableObject {
         await loadProfile()
         await refreshChats()
         phase = .signedIn
+        startRealtime()
     }
 
     func signOut() async {
@@ -248,6 +251,8 @@ final class AppSession: ObservableObject {
     }
 
     private func clearLocalSession() async {
+        realtime?.stop()
+        realtime = nil
         await api.clearCredentials()
         try? KeychainStore.delete("refresh")
         CachedProfile.clear()
@@ -562,6 +567,51 @@ final class AppSession: ObservableObject {
         } catch {
             // Повторим при следующем открытии чата.
         }
+    }
+
+    // MARK: - Реалтайм
+
+    /// Поднимает WebSocket-поток событий. Транспорт деградирует сам: если
+    /// соединение не поднялось, чат всё равно работает через REST, а
+    /// неподтверждённые события придут при следующем подключении.
+    private func startRealtime() {
+        guard realtime == nil, phase == .signedIn else { return }
+        let client = RealtimeClient(api: api)
+        realtime = client
+        client.start { [weak self] event in
+            guard let self else { return }
+            await self.applyRealtime(event)
+        } onConnectionChange: { _ in }
+    }
+
+    private func applyRealtime(_ event: RealtimeEvent) async {
+        guard let chatId = event.chatId else { return }
+        let incoming = event.payload
+
+        if incoming.type == "mls_commit" {
+            applyCommit(incoming, chatId: chatId)
+        } else if incoming.type == "mls_application" {
+            let known = messages[chatId]?.contains(where: { $0.id == incoming.id }) ?? false
+            if !known, let text = decrypt(incoming, chatId: chatId) {
+                var list = messages[chatId] ?? cache.cachedMessages(for: chatId)
+                list.append(ChatMessage(
+                    id: incoming.id,
+                    chatId: chatId,
+                    seq: incoming.chatSeq,
+                    senderId: incoming.senderId,
+                    text: text,
+                    createdAt: DateParsing.date(from: incoming.createdAt) ?? Date(),
+                    status: .sent
+                ))
+                list.sort { $0.seq < $1.seq }
+                messages[chatId] = list
+                cache.saveMessages(list, for: chatId)
+            }
+        }
+
+        // Превью и счётчик в списке чатов обновляем из сервера: он знает
+        // прочитанность всех устройств, а не только этого.
+        await refreshChats()
     }
 
     // MARK: - Устройства

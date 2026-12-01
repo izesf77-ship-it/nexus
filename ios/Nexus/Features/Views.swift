@@ -412,6 +412,8 @@ struct ChatView: View {
                 withAnimation(.easeOut(duration: 0.2)) {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
+                // Новое сообщение при открытом чате считается прочитанным.
+                Task { await session.markRead(chat) }
             }
             .onChange(of: isLoading) { _, _ in
                 proxy.scrollTo("bottom", anchor: .bottom)
