@@ -169,7 +169,7 @@ pub fn encrypt_file_chunked(plaintext: &[u8]) -> Result<ChunkedFile, Error> {
     if plaintext.len() > MAX_FILE_BYTES {
         return Err(Error::Attachment("file exceeds 2 GiB limit".into()));
     }
-    let total = ((plaintext.len() + CHUNK_SIZE - 1) / CHUNK_SIZE).max(1) as u32;
+    let total = plaintext.len().div_ceil(CHUNK_SIZE).max(1) as u32;
     if total as usize > MAX_CHUNKS {
         return Err(Error::Attachment("too many chunks".into()));
     }

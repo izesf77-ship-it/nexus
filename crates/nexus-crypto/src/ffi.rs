@@ -56,6 +56,11 @@ pub extern "C" fn nexus_last_error() -> *const c_char {
 /// Creates a persistent device. `path` is a UTF-8 file path, `key` is the
 /// 32-byte storage key obtained from Keychain/Keystore by the host.
 #[no_mangle]
+/// # Safety
+/// `identity`, `path` and `key` must point to readable buffers of the
+/// given lengths, and `key` must be exactly 32 bytes. `out` must be a valid,
+/// writable pointer. The returned handle must be released with
+/// [`nexus_client_free`].
 pub unsafe extern "C" fn nexus_client_create(
     identity: *const u8,
     identity_len: usize,
@@ -85,6 +90,11 @@ pub unsafe extern "C" fn nexus_client_create(
 
 /// Opens an existing persistent device (restart / app relaunch).
 #[no_mangle]
+/// # Safety
+/// `identity`, `path` and `key` must point to readable buffers of the
+/// given lengths, and `key` must be exactly 32 bytes. `out` must be a valid,
+/// writable pointer. The returned handle must be released with
+/// [`nexus_client_free`].
 pub unsafe extern "C" fn nexus_client_open(
     identity: *const u8,
     identity_len: usize,
@@ -114,6 +124,9 @@ pub unsafe extern "C" fn nexus_client_open(
 
 /// Rotates the storage key (re-encrypts the state file).
 #[no_mangle]
+/// # Safety
+/// `client` must be a live handle from this library. `key` must point to
+/// 32 readable bytes.
 pub unsafe extern "C" fn nexus_client_rekey(
     client: *mut NexusClient,
     key: *const u8,
@@ -130,6 +143,9 @@ pub unsafe extern "C" fn nexus_client_rekey(
 }
 
 #[no_mangle]
+/// # Safety
+/// `client` must be a live handle. `group_id` must be readable for
+/// `group_id_len` bytes and `out_epoch` must be writable.
 pub unsafe extern "C" fn nexus_epoch(
     client: *mut NexusClient,
     group_id: *const u8,
@@ -153,6 +169,10 @@ pub unsafe extern "C" fn nexus_epoch(
 
 /// Serialized member list (JSON): [{leaf_index, identity, signature_key}].
 #[no_mangle]
+/// # Safety
+/// `client` must be a live handle. `group_id` must be readable for
+/// `group_id_len` bytes and `out_json` must be writable. The returned buffer
+/// must be released with [`nexus_buf_free`].
 pub unsafe extern "C" fn nexus_members_json(
     client: *mut NexusClient,
     group_id: *const u8,
@@ -176,6 +196,10 @@ pub unsafe extern "C" fn nexus_members_json(
 }
 
 #[no_mangle]
+/// # Safety
+/// `identity` must be readable for `identity_len` bytes and `out` must be a
+/// valid, writable pointer. The returned handle must be released with
+/// [`nexus_client_free`].
 pub unsafe extern "C" fn nexus_client_new(
     identity: *const u8,
     identity_len: usize,
@@ -197,6 +221,9 @@ pub unsafe extern "C" fn nexus_client_new(
 }
 
 #[no_mangle]
+/// # Safety
+/// `client` must be null or a handle returned by this library that has not
+/// already been freed. Freeing the same handle twice is undefined behaviour.
 pub unsafe extern "C" fn nexus_client_free(client: *mut NexusClient) {
     if !client.is_null() {
         drop(Box::from_raw(client));
@@ -204,6 +231,9 @@ pub unsafe extern "C" fn nexus_client_free(client: *mut NexusClient) {
 }
 
 #[no_mangle]
+/// # Safety
+/// `client` must be a live handle and `out` must be writable. The returned
+/// buffer must be released with [`nexus_buf_free`].
 pub unsafe extern "C" fn nexus_key_package(client: *mut NexusClient, out: *mut NexusBuf) -> i32 {
     let Some(c) = client.as_ref() else {
         return set_error("null client");
@@ -219,6 +249,9 @@ pub unsafe extern "C" fn nexus_key_package(client: *mut NexusClient, out: *mut N
 }
 
 #[no_mangle]
+/// # Safety
+/// `client` must be a live handle. `group_id` must be readable for
+/// `group_id_len` bytes and `out_epoch` must be writable.
 pub unsafe extern "C" fn nexus_create_group(
     client: *mut NexusClient,
     group_id: *const u8,
@@ -241,6 +274,10 @@ pub unsafe extern "C" fn nexus_create_group(
 }
 
 #[no_mangle]
+/// # Safety
+/// `client` must be a live handle. `group_id` and `key_package` must be
+/// readable for their given lengths and `out_json` must be writable. The
+/// returned buffer must be released with [`nexus_buf_free`].
 pub unsafe extern "C" fn nexus_add_member(
     client: *mut NexusClient,
     group_id: *const u8,
@@ -269,6 +306,9 @@ pub unsafe extern "C" fn nexus_add_member(
 }
 
 #[no_mangle]
+/// # Safety
+/// `client` must be a live handle. `group_id` and `welcome` must be readable
+/// for their given lengths and `out_epoch` must be writable.
 pub unsafe extern "C" fn nexus_join_group(
     client: *mut NexusClient,
     group_id: *const u8,
@@ -293,6 +333,10 @@ pub unsafe extern "C" fn nexus_join_group(
 }
 
 #[no_mangle]
+/// # Safety
+/// `client` must be a live handle. `group_id` and `plaintext` must be
+/// readable for their given lengths and `out` must be writable. The returned
+/// buffer must be released with [`nexus_buf_free`].
 pub unsafe extern "C" fn nexus_encrypt(
     client: *mut NexusClient,
     group_id: *const u8,
@@ -319,6 +363,10 @@ pub unsafe extern "C" fn nexus_encrypt(
 
 /// out_kind: 0 = application (out_buf has plaintext), 1 = proposal, 2 = commit.
 #[no_mangle]
+/// # Safety
+/// `client` must be a live handle. `group_id` and `message` must be readable
+/// for their given lengths, and `out_kind` and `out_buf` must be writable. The
+/// returned buffer must be released with [`nexus_buf_free`].
 pub unsafe extern "C" fn nexus_process(
     client: *mut NexusClient,
     group_id: *const u8,
@@ -350,6 +398,10 @@ pub unsafe extern "C" fn nexus_process(
 }
 
 #[no_mangle]
+/// # Safety
+/// `data` must be readable for `data_len` bytes. `out_ciphertext` and
+/// `out_manifest_json` must be writable; both returned buffers must be released
+/// with [`nexus_buf_free`].
 pub unsafe extern "C" fn nexus_encrypt_file(
     data: *const u8,
     data_len: usize,
@@ -370,6 +422,10 @@ pub unsafe extern "C" fn nexus_encrypt_file(
 }
 
 #[no_mangle]
+/// # Safety
+/// `buf` must be a buffer returned by this library and not yet freed. Any
+/// other pointer, including one already passed to this function, is undefined
+/// behaviour.
 pub unsafe extern "C" fn nexus_buf_free(buf: NexusBuf) {
     if !buf.ptr.is_null() {
         drop(Vec::from_raw_parts(buf.ptr, buf.len, buf.len));
