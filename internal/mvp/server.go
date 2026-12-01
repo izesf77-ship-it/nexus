@@ -8,6 +8,11 @@ import (
 	"github.com/nexusgram/nexus/internal/session"
 )
 
+// maxKeyPackagesPerDevice bounds the one-time KeyPackage pool. A client only
+// needs a handful in flight; anything beyond this is either a retry loop or an
+// attempt to grow the table.
+const maxKeyPackagesPerDevice = 10
+
 // Routes wires the MVP HTTP surface. All endpoints are versioned under /v1.
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
@@ -172,10 +177,41 @@ func (s *Server) UploadKeyPackage(w http.ResponseWriter, r *http.Request, c sess
 		}
 		expires = t
 	}
-	_, err = s.pool.Exec(r.Context(), `
-		INSERT INTO device_key_packages (id, device_id, key_package, expires_at)
-		VALUES ($1, $2, $3, $4)`, newULID(), deviceID, raw, expires)
+	// KeyPackages are one-time: TakeKeyPackage burns one. Rows that are already
+	// consumed or expired are dead weight, and the table previously grew by one
+	// row per app launch with nothing ever removing them.
+	ctx := r.Context()
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM device_key_packages
+		WHERE device_id = $1 AND (consumed_at IS NOT NULL OR expires_at <= now())`, deviceID); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not prune key packages")
+		return
+	}
+	// Keep a bounded number of live packages per device, newest first. The
+	// insert below adds one, so trim to cap-1.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM device_key_packages WHERE id IN (
+			SELECT id FROM device_key_packages
+			WHERE device_id = $1
+			ORDER BY created_at DESC, id DESC OFFSET $2
+		)`, deviceID, maxKeyPackagesPerDevice-1); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not prune key packages")
+		return
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO device_key_packages (id, device_id, key_package, expires_at)
+		VALUES ($1, $2, $3, $4)`, newULID(), deviceID, raw, expires); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not store key package")
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not store key package")
 		return
 	}
