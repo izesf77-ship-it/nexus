@@ -1,5 +1,7 @@
 # Build artifacts
-bin/
+# `/bin/` is anchored: Rust binaries live in `crates/*/src/bin/` and must be
+# tracked, otherwise the CLI silently never reaches CI.
+/bin/
 *.exe
 *.test
 *.out

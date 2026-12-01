@@ -39,6 +39,7 @@
 | Область | Что сделано |
 |---|---|
 | Clippy | 15 `# Safety`-секций в FFI, `div_ceil` вместо ручного деления |
+| CLI | `nexus-crypto-cli`: 9 команд, по процессу на операцию, тот же `Client` API, что у iOS FFI; состояние на диске, ключ из аргумента |
 
 ---
 
@@ -50,10 +51,13 @@
 | Go vet | `go vet ./...` | ✅ |
 | Rust debug | `cargo build -p nexus-crypto` | ✅ |
 | Rust release | `cargo build --release -p nexus-crypto` | ✅ |
-| **Swift** | `xcodebuild` | ❌ **не запускался** — в среде нет macOS/Xcode |
+| Rust CLI | `cargo build -p nexus-crypto --bin nexus-crypto-cli` | ✅ |
+| **Swift** | `xcodebuild` (CI, `xcode-27`) | ✅ run `46756382192`: 14 мин, артефакт `nexus-ios-unsigned` |
 
-Сборка iOS проверяется только в CI (`ios-unsigned-ipa`). До тех пор, пока
-workflow не прошёл на этом коммите, считать Swift-код собранным нельзя.
+Сборка iOS проверяется только в CI (`ios-unsigned-ipa`) на self-hosted раннере
+с Xcode 27 — локально macOS нет. Прогон на коммите `4107183` прошёл целиком и
+отдал `.ipa` артефактом, то есть Swift-код не просто «написан», а компилируется
+в подписываемое приложение.
 
 ---
 
@@ -62,6 +66,7 @@ workflow не прошёл на этом коммите, считать Swift-к
 | Набор | Команда | Результат |
 |---|---|---|
 | Go (все пакеты) | `go test -race -p 1 ./... -count=1` | ✅ все пакеты `ok` |
+| **E2E** (Go + Postgres + WS + MLS) | `NEXUS_CRYPTO_CLI=target/debug/nexus-crypto-cli go test ./internal/poc/delivery -run TestE2E` | ✅ 0.7 с, полный сценарий |
 | Rust | `cargo test -p nexus-crypto --features test-faults --all-targets` | ✅ 6 integration + unit |
 | Rust fmt | `cargo fmt --all -- --check` | ✅ |
 | Rust clippy | `cargo clippy -p nexus-crypto --all-targets -- -D warnings` | ✅ |
@@ -71,8 +76,11 @@ workflow не прошёл на этом коммите, считать Swift-к
 CASCADE` в одной и той же тестовой БД. Параллельный запуск пакетов — это не
 ускорение, а взаимное уничтожение данных посреди теста.
 
-Новые iOS unit-тесты (`ios/Tests/NexusTests.swift`) написаны, но **не
-запускались**: для них нужен симулятор.
+E2E больше не пропускается: `nexus-crypto-cli` существует, поэтому тест
+реально прогоняет два устройства, сервер, рестарт сервера, добавление второго
+устройства Alice, отзыв B1 и проверку, что отозванное устройство не читает
+новые сообщения. Контрольный прогон с `NEXUS_CRYPTO_CLI=/bin/false` падает на
+первой же команде — тест не «зелёный по забывчивости».
 
 ---
 
@@ -88,8 +96,8 @@ welcome» на железе не прогонялись.
 
 | Пункт | Почему |
 |---|---|
-| Сборка iOS | Нет Xcode в среде; ждёт CI |
-| MLS между двумя устройствами | Нужны два устройства и живой сервер |
+| iOS unit-тесты в симуляторе | CI собирает приложение, но `xcodebuild test` не запускает |
+| MLS на физических устройствах | E2E доказывает протокол на хосте; два iPhone с живым сервером не поднимались |
 | Вложения (фото/файлы) | Клиент не реализован; API есть |
 | Push (APNs) | Токен публикуется, обработка уведомлений не написана |
 | Двойные галки | Нужны read-receipt события от собеседника |

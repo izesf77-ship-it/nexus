@@ -77,8 +77,18 @@ cargo build -p nexus-crypto --bin nexus-crypto-cli
 go test ./internal/poc/delivery -run TestE2E -v
 ```
 
-Без `NEXUS_CRYPTO_CLI` тест **пропускается** с явным сообщением (в CI CLI
-собирается до запуска).
+Без `NEXUS_CRYPTO_CLI` тест **пропускается** с явным сообщением. В CI CLI
+собирается шагом `rust build CLI`, и `NEXUS_CRYPTO_CLI` указывает на
+`target/debug/nexus-crypto-cli`, поэтому тест выполняется на каждом прогоне.
+
+Linux/macOS — то же самое:
+
+```bash
+cargo build -p nexus-crypto --bin nexus-crypto-cli
+export NEXUS_CRYPTO_CLI="$PWD/target/debug/nexus-crypto-cli"
+export NEXUS_TEST_DATABASE_URL="postgres://nexus:nexus@localhost:5432/nexus_test?sslmode=disable"
+go test ./internal/poc/delivery -run TestE2E -v
+```
 
 ## 6. Ограничения
 
@@ -86,5 +96,5 @@ go test ./internal/poc/delivery -run TestE2E -v
 - Нет реальных мобильных клиентов — CLI эмулирует их поведение.
 - Нет push-уведомлений и фоновой доставки.
 - Тест не проверяет производительность (для этого Stage 2 load).
-- Windows-хост: пути и атомарная замена файлов проверены на Windows; Linux
-  CI должен прогнать тот же тест.
+- Windows-хост: пути и атомарная замена файлов проверены на Windows; тот же
+  тест проходит на Linux (локально и в CI).
