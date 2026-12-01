@@ -90,7 +90,7 @@ jobs:
       - name: release build
         run: cargo build --release -p nexus-crypto
 
-      - name: cargo audit (non-blocking: known upstream blockers in OpenMLS 0.9.2)
+      - name: "cargo audit (non-blocking — known upstream blockers in OpenMLS 0.9.2)"
         continue-on-error: true
         uses: rustsec/audit-check@v2
         with:
