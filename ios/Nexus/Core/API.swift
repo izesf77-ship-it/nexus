@@ -1,4 +1,14 @@
+//
+//  API.swift
+//  NEXUS
+//
+//  HTTP-клиент. Формы ответов выверены по internal/mvp (Go), а не по догадкам:
+//  сообщение приходит как message_id, история — как {messages, has_more}.
+//
+
 import Foundation
+
+// MARK: - DTO
 
 struct TokenPair: Codable {
     let accessToken: String
@@ -16,15 +26,15 @@ struct TokenPair: Codable {
     }
 }
 
-struct APIUser: Codable, Identifiable {
+struct APIUser: Codable, Identifiable, Hashable {
     let id: String
     let username: String
     let displayName: String
     let bio: String?
+
     enum CodingKeys: String, CodingKey {
-        case id, username
+        case id, username, bio
         case displayName = "display_name"
-        case bio
     }
 }
 
@@ -33,6 +43,14 @@ struct APIDevice: Codable, Identifiable {
     let name: String
     let platform: String
     let trusted: Bool?
+    let revokedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, platform, trusted
+        case revokedAt = "revoked_at"
+    }
+
+    var isRevoked: Bool { revokedAt != nil }
 }
 
 struct DevicePayload: Codable {
@@ -42,6 +60,7 @@ struct DevicePayload: Codable {
     let issuedAt: String
     let platform: String
     let name: String
+
     enum CodingKeys: String, CodingKey {
         case deviceId = "device_id"
         case publicKey = "public_key"
@@ -64,10 +83,15 @@ struct APIChat: Codable, Identifiable {
     let peer: APIUser?
     let unreadCount: Int
     let lastSeq: Int64
+    let lastMessage: APIMessage?
+    let createdAt: String?
+
     enum CodingKeys: String, CodingKey {
         case id, type, title, peer
         case unreadCount = "unread_count"
         case lastSeq = "last_seq"
+        case lastMessage = "last_message"
+        case createdAt = "created_at"
     }
 }
 
@@ -79,13 +103,67 @@ struct APIMessage: Codable, Identifiable {
     let type: String
     let payload: [String: JSONValue]
     let createdAt: String
+    let replyTo: String?
+
     enum CodingKeys: String, CodingKey {
-        case id, type, payload
+        case id = "message_id"
         case chatId = "chat_id"
         case chatSeq = "chat_seq"
         case senderId = "sender_id"
+        case type, payload
         case createdAt = "created_at"
+        case replyTo = "reply_to"
     }
+}
+
+struct MessagesPage: Codable {
+    let messages: [APIMessage]
+    let hasMore: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case messages
+        case hasMore = "has_more"
+    }
+}
+
+struct SendResult: Codable {
+    let messageId: String
+    let chatSeq: Int64
+    let createdAt: String
+    let duplicate: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case messageId = "message_id"
+        case chatSeq = "chat_seq"
+        case createdAt = "created_at"
+        case duplicate
+    }
+}
+
+struct KeyPackageResponse: Codable {
+    let deviceId: String
+    let keyPackage: String
+
+    enum CodingKeys: String, CodingKey {
+        case deviceId = "device_id"
+        case keyPackage = "key_package"
+    }
+}
+
+struct CiphertextPayload: Encodable {
+    let ciphertextHex: String
+
+    enum CodingKeys: String, CodingKey {
+        case ciphertextHex = "ciphertext_hex"
+    }
+}
+
+/// Первое сообщение в чате несёт и commit, и welcome: у получателя ещё нет
+/// группы, ему нужен welcome, остальным — commit. Один тип `mls_commit`
+/// проходит серверную валидацию без изменений бэкенда.
+struct CommitPayload: Encodable {
+    let commit: String
+    let welcome: String
 }
 
 enum JSONValue: Codable {
@@ -112,37 +190,106 @@ enum JSONValue: Codable {
         case .null: try c.encodeNil()
         }
     }
+
+    var stringValue: String? {
+        if case .string(let v) = self { return v }
+        return nil
+    }
 }
 
 struct APIError: Codable, Error, LocalizedError {
     let code: String
     let detail: String?
-    var errorDescription: String? { detail ?? code }
+
+    var errorDescription: String? {
+        switch code {
+        case "invalid_request": return detail ?? "Проверьте введённые данные"
+        case "not_found": return "Не найдено"
+        case "forbidden": return "Нет доступа"
+        case "blocked": return "Пользователь заблокирован"
+        case "no_keypackage": return "Устройство собеседника ещё не готово к шифрованию"
+        case "refresh_failed": return "Сессия истекла, войдите заново"
+        case "device_error", "invalid_certificate": return detail ?? "Ошибка устройства"
+        default:
+            if let detail, !detail.isEmpty { return detail }
+            return "Ошибка сети (\(code))"
+        }
+    }
+}
+
+// MARK: - Клиент
+
+private struct Empty: Codable {}
+
+private struct Envelope<P: Encodable>: Encodable {
+    let clientMsgId: String
+    let type: String
+    let payload: P
+    let replyTo: String?
+
+    enum CodingKeys: String, CodingKey {
+        case clientMsgId = "client_msg_id"
+        case type, payload
+        case replyTo = "reply_to"
+    }
+}
+
+/// Raised when the refresh token is gone or rejected. AppSession turns this
+/// into a clean sign-out instead of leaving the UI in a half-authenticated
+/// state where every request fails with 401.
+struct SessionExpiredError: LocalizedError {
+    var errorDescription: String? { "Сессия истекла, войдите заново" }
 }
 
 actor APIClient {
     private let baseURL: URL
     private let urlSession: URLSession
+
     private var token: String?
     private var deviceId: String?
+    private var refreshToken: String?
+    private var onTokensRefreshed: (@Sendable (TokenPair) -> Void)?
+    private var onSessionExpired: (@Sendable () -> Void)?
+    /// Single-flight guard: concurrent requests that hit 401 share one refresh
+    /// instead of racing each other and invalidating the rotated token.
+    private var refreshTask: Task<TokenPair, Error>?
 
     init(baseURL: URL) {
         self.baseURL = baseURL
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 30
-        cfg.waitsForConnectivity = true
+        cfg.timeoutIntervalForRequest = 20
+        cfg.waitsForConnectivity = false
         self.urlSession = URLSession(configuration: cfg)
     }
+
+    // MARK: конфигурация
 
     func setCredentials(accessToken: String, deviceId: String) {
         self.token = accessToken
         self.deviceId = deviceId
     }
 
-    func clearCredentials() {
-        self.token = nil
-        self.deviceId = nil
+    func setRefreshToken(_ value: String?) {
+        self.refreshToken = value
     }
+
+    func setRefreshHandler(_ handler: (@Sendable (TokenPair) -> Void)?) {
+        self.onTokensRefreshed = handler
+    }
+
+    func setSessionExpiredHandler(_ handler: (@Sendable () -> Void)?) {
+        self.onSessionExpired = handler
+    }
+
+    func clearCredentials() {
+        token = nil
+        deviceId = nil
+        refreshToken = nil
+        refreshTask?.cancel()
+        refreshTask = nil
+    }
+
+    // MARK: auth
 
     func register(username: String, displayName: String, accountKey: String) async throws -> (user: APIUser, recoveryKey: String) {
         struct Body: Encodable {
@@ -165,7 +312,11 @@ actor APIClient {
                 case recoveryKey = "recovery_key"
             }
         }
-        let r: Response = try await send("POST", "/v1/accounts", body: Body(username: username, displayName: displayName, accountPublicKey: accountKey))
+        let r: Response = try await request(
+            "POST", "/v1/accounts",
+            body: Body(username: username, displayName: displayName, accountPublicKey: accountKey),
+            authenticated: false
+        )
         return (APIUser(id: r.userId, username: r.username, displayName: displayName, bio: nil), r.recoveryKey)
     }
 
@@ -180,74 +331,255 @@ actor APIClient {
                 case device
             }
         }
-        return try await send("POST", "/v1/auth/login", body: Body(username: username, recoveryKey: recoveryKey, device: device))
+        return try await request("POST", "/v1/auth/login",
+                                 body: Body(username: username, recoveryKey: recoveryKey, device: device),
+                                 authenticated: false)
     }
 
-    func chats() async throws -> [APIChat] {
-        try await send("GET", "/v1/chats", body: Optional<Empty>.none)
+    /// Explicit refresh used at launch. Goes through the same single-flight
+    /// path as automatic 401 recovery, so a launch race cannot rotate the
+    /// refresh token twice.
+    func refresh(refreshToken: String) async throws -> TokenPair {
+        self.refreshToken = refreshToken
+        return try await coordinatedRefresh()
+    }
+
+    func logout() async throws {
+        let _: Empty = try await request("POST", "/v1/auth/logout", body: Optional<Empty>.none)
+    }
+
+    // MARK: профиль
+
+    func me() async throws -> APIUser {
+        try await request("GET", "/v1/users/me", body: Optional<Empty>.none)
+    }
+
+    func updateMe(displayName: String, bio: String) async throws -> APIUser {
+        struct Body: Encodable {
+            let displayName: String
+            let bio: String
+            enum CodingKeys: String, CodingKey {
+                case displayName = "display_name"
+                case bio
+            }
+        }
+        return try await request("PATCH", "/v1/users/me", body: Body(displayName: displayName, bio: bio))
+    }
+
+    func searchUsers(_ query: String) async throws -> [APIUser] {
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+        return try await request("GET", "/v1/users/search?q=\(encoded)", body: Optional<Empty>.none)
     }
 
     func lookup(username: String) async throws -> APIUser {
-        try await send("GET", "/v1/lookup/username/\(username)", body: Optional<Empty>.none)
+        let encoded = username.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? username
+        return try await request("GET", "/v1/lookup/username/\(encoded)",
+                                 body: Optional<Empty>.none, authenticated: false)
     }
 
-    func devices() async throws -> [APIDevice] {
-        try await send("GET", "/v1/devices", body: Optional<Empty>.none)
+    // MARK: чаты
+
+    func chats() async throws -> [APIChat] {
+        try await request("GET", "/v1/chats", body: Optional<Empty>.none)
     }
 
     func createDirectChat(peerId: String) async throws -> APIChat {
-        struct Body: Encodable { let peerId: String
-            enum CodingKeys: String, CodingKey { case peerId = "peer_id" } }
-        return try await send("POST", "/v1/chats/direct", body: Body(peerId: peerId))
-    }
-
-    func messages(chatId: String, before: Int64? = nil) async throws -> [APIMessage] {
-        var path = "/v1/chats/\(chatId)/messages?limit=50"
-        if let before { path += "&before_seq=\(before)" }
-        struct Response: Decodable { let messages: [APIMessage] }
-        let r: Response = try await send("GET", path, body: Optional<Empty>.none)
-        return r.messages
-    }
-
-    func send(chatId: String, ciphertext: Data) async throws {
         struct Body: Encodable {
-            let clientMsgId: String
-            let type: String
-            let payload: Payload
-            struct Payload: Encodable { let ciphertextHex: String
-                enum CodingKeys: String, CodingKey { case ciphertextHex = "ciphertext_hex" } }
+            let peerId: String
+            enum CodingKeys: String, CodingKey { case peerId = "peer_id" }
+        }
+        return try await request("POST", "/v1/chats/direct", body: Body(peerId: peerId))
+    }
+
+    func messages(chatId: String, before: Int64? = nil, limit: Int = 50) async throws -> MessagesPage {
+        var path = "/v1/chats/\(chatId)/messages?limit=\(limit)"
+        if let before { path += "&before_seq=\(before)" }
+        return try await request("GET", path, body: Optional<Empty>.none)
+    }
+
+    func read(chatId: String, seq: Int64) async throws {
+        struct Body: Encodable { let seq: Int64 }
+        let _: Empty = try await request("POST", "/v1/chats/\(chatId)/read", body: Body(seq: seq))
+    }
+
+    func sendEnvelope<P: Encodable>(chatId: String,
+                                    clientMsgId: String,
+                                    type: String,
+                                    payload: P,
+                                    replyTo: String? = nil) async throws -> SendResult {
+        let envelope = Envelope(clientMsgId: clientMsgId, type: type, payload: payload, replyTo: replyTo)
+        return try await request("POST", "/v1/chats/\(chatId)/messages", body: envelope)
+    }
+
+    // MARK: устройства и ключи
+
+    func devices() async throws -> [APIDevice] {
+        try await request("GET", "/v1/devices", body: Optional<Empty>.none)
+    }
+
+    /// Revocation is authorised by the account key, not by the session: the
+    /// server verifies an Ed25519 signature over
+    /// `nexus-revoke-v1|userId|deviceId|issuedAt`. Sending an empty body (as
+    /// the previous client did) is rejected with 400.
+    func revokeDevice(id: String, issuedAt: String, signature: String) async throws {
+        struct Body: Encodable {
+            let issuedAt: String
+            let signature: String
             enum CodingKeys: String, CodingKey {
-                case clientMsgId = "client_msg_id"
-                case type, payload
+                case issuedAt = "issued_at"
+                case signature
             }
         }
-        let _: Empty = try await send("POST", "/v1/chats/\(chatId)/messages",
-                                      body: Body(clientMsgId: UUID().uuidString, type: "mls_application",
-                                                 payload: .init(ciphertextHex: ciphertext.hexString)))
+        let _: Empty = try await request("POST", "/v1/devices/\(id)/revoke",
+                                         body: Body(issuedAt: issuedAt, signature: signature))
     }
 
-    private struct Empty: Codable {}
+    /// How many unconsumed one-time KeyPackages this device has on the server.
+    /// Used to avoid publishing a new package on every launch.
+    func keyPackageStatus() async throws -> Int {
+        guard let deviceId, !deviceId.isEmpty else { return 0 }
+        struct Response: Decodable { let available: Int }
+        let response: Response = try await request("GET", "/v1/devices/\(deviceId)/keypackages",
+                                                   body: Optional<Empty>.none)
+        return response.available
+    }
 
-    private func send<T: Decodable, B: Encodable>(_ method: String, _ path: String, body: B?) async throws -> T {
-        var req = URLRequest(url: baseURL.appending(path: path))
+    func uploadKeyPackage(_ keyPackage: Data) async throws {
+        guard let deviceId, !deviceId.isEmpty else { return }
+        struct Body: Encodable {
+            let keyPackage: String
+            enum CodingKeys: String, CodingKey { case keyPackage = "key_package" }
+        }
+        let _: Empty = try await request("POST", "/v1/devices/\(deviceId)/keypackages",
+                                         body: Body(keyPackage: keyPackage.base64EncodedString()))
+    }
+
+    func keyPackage(userId: String) async throws -> Data {
+        let response: KeyPackageResponse = try await request("GET", "/v1/users/\(userId)/keypackage",
+                                                            body: Optional<Empty>.none)
+        guard let data = Data(base64Encoded: response.keyPackage) else {
+            throw APIError(code: "invalid_keypackage", detail: "Сервер вернул некорректный ключ")
+        }
+        return data
+    }
+
+    // MARK: транспорт
+
+    private func url(_ path: String) -> URL {
+        URL(string: path, relativeTo: baseURL)?.absoluteURL ?? baseURL
+    }
+
+    private func request<T: Decodable, B: Encodable>(_ method: String,
+                                                     _ path: String,
+                                                     body: B?,
+                                                     authenticated: Bool = true,
+                                                     allowRetry: Bool = true) async throws -> T {
+        let data = try await perform(method, path, body: body, authenticated: authenticated, allowRetry: allowRetry)
+        if let empty = Empty() as? T { return empty }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private func perform<B: Encodable>(_ method: String,
+                                       _ path: String,
+                                       body: B?,
+                                       authenticated: Bool,
+                                       allowRetry: Bool) async throws -> Data {
+        var req = URLRequest(url: url(path))
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        if let deviceId { req.setValue(deviceId, forHTTPHeaderField: "X-Device-Id") }
+        if authenticated, let token {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let deviceId {
+            req.setValue(deviceId, forHTTPHeaderField: "X-Device-Id")
+        }
         req.setValue(UUID().uuidString, forHTTPHeaderField: "X-Request-Id")
-        if let body { req.httpBody = try JSONEncoder().encode(body) }
+        if let body {
+            req.httpBody = try JSONEncoder().encode(body)
+        }
 
         let (data, response) = try await urlSession.data(for: req)
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        guard (200..<300).contains(http.statusCode) else {
-            let err = (try? JSONDecoder().decode(APIError.self, from: data)) ?? APIError(code: "http_\(http.statusCode)", detail: nil)
-            throw err
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
         }
-        if T.self == Empty.self { return Empty() as! T }
-        return try JSONDecoder().decode(T.self, from: data)
+
+        // Протухший access-токен: один раз обновляем пару и повторяем запрос.
+        if http.statusCode == 401, authenticated, allowRetry {
+            do {
+                _ = try await coordinatedRefresh()
+            } catch {
+                onSessionExpired?()
+                throw SessionExpiredError()
+            }
+            return try await perform(method, path, body: body, authenticated: authenticated, allowRetry: false)
+        }
+
+        guard (200..<300).contains(http.statusCode) else {
+            throw decodeError(data, status: http.statusCode)
+        }
+        return data
+    }
+
+    private func coordinatedRefresh() async throws -> TokenPair {
+        if let existing = refreshTask {
+            return try await existing.value
+        }
+        guard let refresh = refreshToken else { throw SessionExpiredError() }
+        let session = urlSession
+        let base = baseURL
+        let task = Task<TokenPair, Error> {
+            try await APIClient.performRefresh(refresh, baseURL: base, session: session)
+        }
+        refreshTask = task
+        defer { refreshTask = nil }
+
+        let pair = try await task.value
+        token = pair.accessToken
+        refreshToken = pair.refreshToken
+        onTokensRefreshed?(pair)
+        return pair
+    }
+
+    private static func performRefresh(_ refresh: String,
+                                       baseURL: URL,
+                                       session: URLSession) async throws -> TokenPair {
+        var req = URLRequest(url: URL(string: "/v1/auth/refresh", relativeTo: baseURL)?.absoluteURL ?? baseURL)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(["refresh_token": refresh])
+
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw SessionExpiredError()
+        }
+        return try JSONDecoder().decode(TokenPair.self, from: data)
+    }
+
+    private func decodeError(_ data: Data, status: Int) -> Error {
+        if let apiError = try? JSONDecoder().decode(APIError.self, from: data) {
+            return apiError
+        }
+        return APIError(code: "http_\(status)", detail: nil)
     }
 }
 
+// MARK: - Hex
+
 extension Data {
-    var hexString: String { map { String(format: "%02x", $0) }.joined() }
+    var hexString: String {
+        map { String(format: "%02x", $0) }.joined()
+    }
+
+    init?(hexString: String) {
+        guard hexString.count % 2 == 0 else { return nil }
+        var data = Data(capacity: hexString.count / 2)
+        var index = hexString.startIndex
+        while index < hexString.endIndex {
+            let next = hexString.index(index, offsetBy: 2)
+            guard let byte = UInt8(hexString[index..<next], radix: 16) else { return nil }
+            data.append(byte)
+            index = next
+        }
+        self = data
+    }
 }

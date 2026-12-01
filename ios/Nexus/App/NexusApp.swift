@@ -1,85 +1,698 @@
 import SwiftUI
+import UIKit
 
 @main
 struct NexusApp: App {
     @StateObject private var session = AppSession()
+    @AppStorage("appearance") private var appearance: String = "light"
 
     var body: some Scene {
         WindowGroup {
-            RootView().environmentObject(session).tint(NexusTheme.accent)
+            RootView()
+                .environmentObject(session)
+                .tint(NXColor.accent)
+                .preferredColorScheme(preferredScheme)
+        }
+    }
+
+    private var preferredScheme: ColorScheme? {
+        switch appearance {
+        case "dark": return .dark
+        case "system": return nil
+        default: return .light
+        }
+    }
+}
+
+enum NXError: LocalizedError {
+    case crypto
+    case mls(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .crypto:
+            return "Не удалось зашифровать сообщение"
+        case .mls(let detail):
+            return "Шифрование недоступно: \(detail)"
         }
     }
 }
 
 @MainActor
 final class AppSession: ObservableObject {
-    @Published var tokens: TokenPair?
-    @Published var userId: String?
-    @Published var deviceId: String?
+    enum Phase: Equatable {
+        case launching
+        /// Криптоядро не открылось. Приложение не должно притворяться
+        /// рабочим: без MLS-состояния нельзя ни читать, ни отправлять.
+        case blocked(String)
+        case signedOut
+        case signedIn
+    }
+
+    @Published private(set) var phase: Phase = .launching
+    @Published private(set) var me: APIUser?
+    @Published private(set) var chats: [ChatItem] = []
+    @Published private(set) var chatModels: [String: APIChat] = [:]
+    @Published private(set) var messages: [String: [ChatMessage]] = [:]
+    @Published private(set) var isLoadingChats = false
+    @Published private(set) var isWorking = false
     @Published var error: String?
     @Published var pendingRecovery: String?
 
     let api: APIClient
-    let crypto: CryptoBridge
-    let identity: DeviceIdentity
+    private(set) var crypto: CryptoBridge?
+    private(set) var identity: DeviceIdentity?
+
+    private let cache: ChatCache
+    private let readMarkerPrefix = "readSent."
+
+    var userId: String? { me?.id }
+    var myName: String { me?.displayName ?? "Вы" }
 
     init() {
         let config = AppConfig.current
         self.api = APIClient(baseURL: config.baseURL)
-        self.identity = DeviceIdentity.loadOrCreate()
-        self.crypto = CryptoBridge(deviceId: identity.deviceId)
-        self.deviceId = identity.deviceId
+        self.cache = ChatCache.shared
+
+        do {
+            let identity = try DeviceIdentity.loadOrCreate()
+            self.identity = identity
+            self.crypto = try CryptoBridge(deviceId: identity.deviceId)
+        } catch {
+            // Идентичность не восстановилась. Показываем причину и не даём
+            // приложению работать вполсилы: молчаливая замена ключей означала
+            // бы потерю всех групп на этом устройстве.
+            self.identity = nil
+            self.crypto = nil
+            self.phase = .blocked(error.localizedDescription)
+        }
     }
+
+    // MARK: - Запуск
+
+    func bootstrap() async {
+        if case .blocked = phase { return }
+
+        await api.setRefreshHandler { [weak self] pair in
+            Task { @MainActor in self?.persist(pair) }
+        }
+        await api.setSessionExpiredHandler { [weak self] in
+            Task { @MainActor in await self?.handleSessionExpired() }
+        }
+
+        guard let refreshData = KeychainStore.load("refresh"),
+              let refresh = String(data: refreshData, encoding: .utf8) else {
+            restoreCachedShell()
+            phase = .signedOut
+            return
+        }
+
+        do {
+            let pair = try await api.refresh(refreshToken: refresh)
+            await apply(pair)
+            await loadProfile()
+            await refreshChats()
+            phase = .signedIn
+        } catch is SessionExpiredError {
+            // Сервер отказал: токен отозван или истёк. Это единственный случай,
+            // когда его нужно удалить.
+            try? KeychainStore.delete("refresh")
+            restoreCachedShell()
+            phase = .signedOut
+        } catch {
+            // Сеть недоступна. Токен остаётся: он ещё может быть валиден.
+            restoreCachedShell()
+            if let profile = CachedProfile.load() {
+                me = profile
+                applyChats(cache.cachedChats())
+                phase = .signedIn
+                self.error = "Нет связи с сервером. Показана сохранённая переписка."
+            } else {
+                phase = .signedOut
+                self.error = "Нет связи с сервером. Войдите, когда появится сеть."
+            }
+        }
+    }
+
+    private func restoreCachedShell() {
+        me = CachedProfile.load()
+        applyChats(cache.cachedChats())
+    }
+
+    private func apply(_ pair: TokenPair) async {
+        await api.setCredentials(accessToken: pair.accessToken, deviceId: identity?.deviceId ?? "")
+        await api.setRefreshToken(pair.refreshToken)
+        persist(pair)
+    }
+
+    private func persist(_ pair: TokenPair) {
+        // Сбой записи refresh-токена не должен проходить незамеченным: иначе
+        // следующий запуск молча выкинет пользователя на экран входа.
+        do {
+            try KeychainStore.save(Data(pair.refreshToken.utf8), for: "refresh")
+        } catch {
+            NexusLog.error("refresh token not persisted: \(error.localizedDescription)")
+        }
+    }
+
+    private func loadProfile() async {
+        if let user = try? await api.me() {
+            me = user
+            CachedProfile.save(user)
+        }
+        await publishKeyPackageIfNeeded()
+    }
+
+    /// Публикуем KeyPackage только когда на сервере нет ни одного годного.
+    /// Сервер не делает upsert, поэтому публикация на каждом запуске
+    /// превращалась в бесконечный ряд мёртвых записей.
+    private func publishKeyPackageIfNeeded() async {
+        guard let crypto else { return }
+        let available = (try? await api.keyPackageStatus()) ?? 0
+        guard available == 0 else { return }
+        guard let keyPackage = crypto.keyPackage() else {
+            NexusLog.error("key_package: \(CryptoBridge.lastError())")
+            return
+        }
+        do {
+            try await api.uploadKeyPackage(keyPackage)
+        } catch {
+            NexusLog.error("keypackage upload: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Вход
 
     func createAccount(username: String) async {
         error = nil
+        isWorking = true
+        defer { isWorking = false }
+        guard let identity else {
+            error = "Устройство не инициализировано"
+            return
+        }
         do {
             let result = try await api.register(username: username,
                                                 displayName: username,
                                                 accountKey: identity.publicKeyBase64)
-            userId = result.user.id
             pendingRecovery = result.recoveryKey
-            try await loginWith(username: username, recoveryKey: result.recoveryKey, userId: result.user.id)
-        } catch { self.error = error.localizedDescription }
+            try await login(username: username, recoveryKey: result.recoveryKey)
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     func signIn(username: String, recoveryKey: String) async {
         error = nil
+        isWorking = true
+        defer { isWorking = false }
         do {
-            let user = try await api.lookup(username: username)
-            try await loginWith(username: username, recoveryKey: recoveryKey, userId: user.id)
-        } catch { self.error = error.localizedDescription }
+            try await login(username: username, recoveryKey: recoveryKey)
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
-    private func loginWith(username: String, recoveryKey: String, userId: String) async throws {
+    private func login(username: String, recoveryKey: String) async throws {
+        guard let identity else { throw NXError.mls("нет ключа устройства") }
+        let user = try await api.lookup(username: username)
         let issued = ISO8601DateFormatter().string(from: Date())
-        let message = "nexus-device-v1|\(userId)|\(identity.deviceId)|\(identity.publicKeyBase64)|\(issued)"
+        let message = DeviceIdentity.certificateMessage(userId: user.id,
+                                                        deviceId: identity.deviceId,
+                                                        publicKey: identity.publicKeyBase64,
+                                                        issuedAt: issued)
         let payload = DevicePayload(deviceId: identity.deviceId,
                                     publicKey: identity.publicKeyBase64,
-                                    certificate: identity.sign(message),
+                                    certificate: try identity.sign(message),
                                     issuedAt: issued,
                                     platform: "ios",
                                     name: UIDevice.current.name)
         let result = try await api.login(username: username, recoveryKey: recoveryKey, device: payload)
-        tokens = result.tokens
-        self.userId = result.user.id
-        deviceId = result.device.id
-        await api.setCredentials(accessToken: result.tokens.accessToken, deviceId: result.device.id)
-        try KeychainStore.save(Data(result.tokens.refreshToken.utf8), for: "refresh")
+        await apply(result.tokens)
+        await loadProfile()
+        await refreshChats()
+        phase = .signedIn
     }
 
     func signOut() async {
-        tokens = nil
-        userId = nil
-        deviceId = nil
+        try? await api.logout()
+        await clearLocalSession()
+    }
+
+    /// Сессия умерла на сервере (refresh отклонён). Локальные данные чистим,
+    /// ключи устройства — нет: они не принадлежат сессии.
+    private func handleSessionExpired() async {
+        guard phase == .signedIn else { return }
+        await clearLocalSession()
+        error = "Сессия истекла, войдите заново"
+    }
+
+    private func clearLocalSession() async {
         await api.clearCredentials()
         try? KeychainStore.delete("refresh")
+        CachedProfile.clear()
+        cache.clear()
+        messages = [:]
+        chats = []
+        chatModels = [:]
+        me = nil
+        pendingRecovery = nil
+        phase = .signedOut
+    }
+
+    // MARK: - Список чатов
+
+    func refreshChats() async {
+        guard phase != .signedOut else { return }
+        isLoadingChats = true
+        defer { isLoadingChats = false }
+        do {
+            let list = try await api.chats()
+            cache.saveChats(list)
+            applyChats(list)
+        } catch {
+            // Нет сети — показываем то, что уже лежит на устройстве.
+            if chats.isEmpty { applyChats(cache.cachedChats()) }
+        }
+    }
+
+    private func applyChats(_ list: [APIChat]) {
+        var models: [String: APIChat] = [:]
+        for chat in list { models[chat.id] = chat }
+        chatModels = models
+
+        chats = list.map { chat in
+            let last = cache.cachedMessages(for: chat.id).last
+            let preview: String
+            if let last {
+                preview = last.text
+            } else if chat.lastMessage != nil {
+                preview = "Новое сообщение"
+            } else {
+                preview = "Нет сообщений"
+            }
+            return ChatItem(
+                id: chat.id,
+                title: chat.displayTitle,
+                preview: preview,
+                date: last?.createdAt ?? DateParsing.date(from: chat.createdAt),
+                unread: chat.unreadCount,
+                peerId: chat.peer?.id,
+                peerUsername: chat.peer?.username
+            )
+        }
+        .sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+    }
+
+    func searchUsers(_ query: String) async -> [APIUser] {
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        guard trimmed.count >= 3 else { return [] }
+        return (try? await api.searchUsers(trimmed)) ?? []
+    }
+
+    func startChat(with user: APIUser) async -> APIChat? {
+        do {
+            let chat = try await api.createDirectChat(peerId: user.id)
+            await refreshChats()
+            return chat
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
+    // MARK: - Сообщения
+
+    func loadMessages(for chat: APIChat) async {
+        if messages[chat.id] == nil {
+            messages[chat.id] = cache.cachedMessages(for: chat.id)
+        }
+        do {
+            let page = try await api.messages(chatId: chat.id)
+            merge(page.messages, into: chat)
+
+            // Если группы на этом устройстве нет, welcome мог уехать дальше
+            // первой страницы. Догружаем историю до начала — иначе чат
+            // навсегда останется нечитаемым набором шифротекста.
+            if crypto?.epoch(groupId: chat.id) == nil {
+                await backfillHistory(for: chat)
+            }
+            await markRead(chat)
+        } catch {
+            if messages[chat.id]?.isEmpty ?? true {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func backfillHistory(for chat: APIChat) async {
+        var cursor = messages[chat.id]?.first(where: { $0.seq > 0 })?.seq
+        var guardCount = 0
+        while let before = cursor, guardCount < 20 {
+            guardCount += 1
+            guard let page = try? await api.messages(chatId: chat.id, before: before) else { break }
+            if page.messages.isEmpty { break }
+            merge(page.messages, into: chat)
+            cursor = page.messages.map(\.chatSeq).min()
+            if !page.hasMore { break }
+            if crypto?.epoch(groupId: chat.id) != nil { break }
+        }
+    }
+
+    func loadOlder(for chat: APIChat) async {
+        guard let oldest = messages[chat.id]?.first(where: { $0.seq > 0 }) else { return }
+        do {
+            let page = try await api.messages(chatId: chat.id, before: oldest.seq)
+            guard !page.messages.isEmpty else { return }
+            merge(page.messages, into: chat)
+        } catch {
+            // тихо: это фоновое действие, пользователь его не запрашивал
+        }
+    }
+
+    private func merge(_ incoming: [APIMessage], into chat: APIChat) {
+        var confirmed = (messages[chat.id] ?? []).filter { $0.seq > 0 }
+        var pending = (messages[chat.id] ?? []).filter { $0.seq == 0 }
+        var known = Set(confirmed.map { $0.id })
+
+        for item in incoming.sorted(by: { $0.chatSeq < $1.chatSeq }) {
+            if item.type == "mls_commit" {
+                applyCommit(item, chatId: chat.id)
+                continue
+            }
+            guard item.type == "mls_application", !known.contains(item.id) else { continue }
+            guard let text = decrypt(item, chatId: chat.id) else { continue }
+            confirmed.append(ChatMessage(
+                id: item.id,
+                chatId: chat.id,
+                seq: item.chatSeq,
+                senderId: item.senderId,
+                text: text,
+                createdAt: DateParsing.date(from: item.createdAt) ?? Date(),
+                status: .sent
+            ))
+            known.insert(item.id)
+        }
+
+        // Неподтверждённые отправки всегда внизу, подтверждённые — по seq.
+        confirmed.sort { $0.seq < $1.seq }
+        pending.sort { $0.createdAt < $1.createdAt }
+        let result = confirmed + pending
+        messages[chat.id] = result
+        cache.saveMessages(result, for: chat.id)
+    }
+
+    private func decrypt(_ item: APIMessage, chatId: String) -> String? {
+        guard let hex = item.payload["ciphertext_hex"]?.stringValue,
+              let data = Data(hexString: hex),
+              let processed = crypto?.process(groupId: chatId, message: data),
+              processed.0 == 0
+        else { return nil }
+        return String(data: processed.1, encoding: .utf8)
+    }
+
+    /// Commit и welcome — разные сообщения. Устройство без группы входит по
+    /// welcome; устройство с группой двигает epoch по commit.
+    private func applyCommit(_ item: APIMessage, chatId: String) {
+        guard let crypto else { return }
+        let commit = item.payload["commit"]?.stringValue.flatMap { Data(base64Encoded: $0) }
+        let welcome = item.payload["welcome"]?.stringValue.flatMap { Data(base64Encoded: $0) }
+
+        if crypto.epoch(groupId: chatId) == nil {
+            guard let welcome else {
+                NexusLog.error("mls_commit без welcome для устройства без группы")
+                return
+            }
+            if !crypto.joinGroup(groupId: chatId, welcome: welcome) {
+                NexusLog.error("join_group: \(CryptoBridge.lastError())")
+            }
+            return
+        }
+        if let commit {
+            _ = crypto.process(groupId: chatId, message: commit)
+        }
+    }
+
+    // MARK: - Отправка
+
+    func send(_ text: String, to chat: APIChat) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        // client_msg_id — колонка типа uuid. Строка вида "local-<uuid>"
+        // отвергается Postgres, поэтому локальный идентификатор и ключ
+        // идемпотентности — один и тот же валидный UUID.
+        let clientMsgId = UUID().uuidString.lowercased()
+        let pending = ChatMessage(id: clientMsgId,
+                                  chatId: chat.id,
+                                  seq: 0,
+                                  senderId: me?.id ?? "",
+                                  text: trimmed,
+                                  createdAt: Date(),
+                                  status: .sending)
+        messages[chat.id, default: []].append(pending)
+        Drafts.clear(chat.id)
+        Haptics.tap()
+
+        do {
+            try await ensureGroup(for: chat)
+            guard let crypto,
+                  let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: Data(trimmed.utf8)) else {
+                throw NXError.crypto
+            }
+            let result = try await api.sendEnvelope(chatId: chat.id,
+                                                    clientMsgId: clientMsgId,
+                                                    type: "mls_application",
+                                                    payload: CiphertextPayload(ciphertextHex: ciphertext.hexString))
+            update(clientMsgId, in: chat.id) { message in
+                message.id = result.messageId
+                message.seq = result.chatSeq
+                message.status = .sent
+            }
+            updatePreview(for: chat.id, text: trimmed)
+        } catch {
+            update(clientMsgId, in: chat.id) { $0.status = .failed }
+            self.error = error.localizedDescription
+            Haptics.error()
+        }
+
+        cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
+    }
+
+    func retry(_ message: ChatMessage, in chat: APIChat) async {
+        guard message.status == .failed else { return }
+        messages[chat.id]?.removeAll { $0.id == message.id }
+        await send(message.text, to: chat)
+    }
+
+    private func update(_ id: String, in chatId: String, _ transform: (inout ChatMessage) -> Void) {
+        guard var list = messages[chatId],
+              let index = list.firstIndex(where: { $0.id == id })
+        else { return }
+        transform(&list[index])
+        messages[chatId] = list
+    }
+
+    private func updatePreview(for chatId: String, text: String) {
+        guard let index = chats.firstIndex(where: { $0.id == chatId }) else { return }
+        chats[index].preview = text
+        chats[index].date = Date()
+        let item = chats.remove(at: index)
+        chats.insert(item, at: 0)
+    }
+
+    /// Группа считается готовой только если в ней есть собеседник.
+    /// Группа из одного участника шифрует сообщения в никуда, поэтому
+    /// отправка без неё запрещена — лучше показать ошибку и дать повтор.
+    private func groupIsUsable(_ chatId: String) -> Bool {
+        guard let crypto, crypto.epoch(groupId: chatId) != nil else { return false }
+        return crypto.members(groupId: chatId).count >= 2
+    }
+
+    private func ensureGroup(for chat: APIChat) async throws {
+        guard let crypto else { throw NXError.mls("криптоядро недоступно") }
+        if groupIsUsable(chat.id) { return }
+
+        // Группа могла остаться с прошлой попытки, когда у собеседника ещё не
+        // было KeyPackage. Тогда её нужно дополнить, а не создавать заново:
+        // create_group для существующей группы вернёт ошибку.
+        if crypto.epoch(groupId: chat.id) == nil {
+            guard crypto.createGroup(chat.id) else {
+                throw NXError.mls("create_group: \(CryptoBridge.lastError())")
+            }
+        }
+
+        guard let peerId = chat.peer?.id else {
+            throw NXError.mls("у диалога нет собеседника")
+        }
+        let keyPackage = try await api.keyPackage(userId: peerId)
+        guard let addition = crypto.addMember(groupId: chat.id, keyPackage: keyPackage) else {
+            throw NXError.mls("add_member: \(CryptoBridge.lastError())")
+        }
+
+        // Сервер принимает только MLS-типы, поэтому commit и welcome едут
+        // одним конвертом: commit — участникам, welcome — новому устройству.
+        _ = try await api.sendEnvelope(
+            chatId: chat.id,
+            clientMsgId: UUID().uuidString.lowercased(),
+            type: "mls_commit",
+            payload: CommitPayload(commit: addition.commit.base64EncodedString(),
+                                   welcome: addition.welcome.base64EncodedString())
+        )
+
+        guard groupIsUsable(chat.id) else {
+            throw NXError.mls("после add_member в группе всё ещё нет собеседника")
+        }
+    }
+
+    // MARK: - Прочитанность
+
+    func markRead(_ chat: APIChat) async {
+        guard let maxSeq = messages[chat.id]?.map(\.seq).max(), maxSeq > 0 else { return }
+        let key = readMarkerPrefix + chat.id
+        let sent = UserDefaults.standard.object(forKey: key) as? Int64 ?? 0
+        guard maxSeq > sent else {
+            if let index = chats.firstIndex(where: { $0.id == chat.id }) { chats[index].unread = 0 }
+            return
+        }
+        do {
+            try await api.read(chatId: chat.id, seq: maxSeq)
+            UserDefaults.standard.set(maxSeq, forKey: key)
+            if let index = chats.firstIndex(where: { $0.id == chat.id }) { chats[index].unread = 0 }
+        } catch {
+            // Повторим при следующем открытии чата.
+        }
+    }
+
+    // MARK: - Устройства
+
+    func devices() async -> [APIDevice] {
+        (try? await api.devices()) ?? []
+    }
+
+    /// Отзыв подписывается ключом аккаунта: сервер проверяет подпись и без
+    /// неё отвечает 400, сколько бы валидной ни была сессия.
+    func revoke(_ device: APIDevice) async {
+        guard let identity, let userId = me?.id else {
+            error = "Нет ключа аккаунта для подписи отзыва"
+            return
+        }
+        do {
+            let issued = ISO8601DateFormatter().string(from: Date())
+            let message = DeviceIdentity.revocationMessage(userId: userId,
+                                                           deviceId: device.id,
+                                                           issuedAt: issued)
+            let signature = try identity.sign(message)
+            try await api.revokeDevice(id: device.id, issuedAt: issued, signature: signature)
+            Haptics.success()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+/// Профиль в UserDefaults, чтобы приложение открывалось офлайн с именем и
+/// списком чатов, а не с экраном входа.
+enum CachedProfile {
+    private static let key = "cachedProfile"
+
+    static func save(_ user: APIUser) {
+        guard let data = try? JSONEncoder().encode(user) else { return }
+        UserDefaults.standard.set(data, forKey: key)
+    }
+
+    static func load() -> APIUser? {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(APIUser.self, from: data)
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: key)
     }
 }
 
 struct RootView: View {
-    @EnvironmentObject var session: AppSession
+    @EnvironmentObject private var session: AppSession
+
     var body: some View {
-        if session.tokens == nil { OnboardingView() } else { ChatsView() }
+        ZStack {
+            NXColor.bg.ignoresSafeArea()
+
+            switch session.phase {
+            case .launching:
+                LaunchView()
+            case .blocked(let reason):
+                BlockedView(reason: reason)
+            case .signedOut:
+                OnboardingView()
+            case .signedIn:
+                ChatsView()
+            }
+        }
+        .task {
+            if session.phase == .launching {
+                await session.bootstrap()
+            }
+        }
+    }
+}
+
+private struct LaunchView: View {
+    var body: some View {
+        VStack(spacing: 18) {
+            NexusMark(size: 64)
+            Text("NEXUS")
+                .font(.system(size: 15, weight: .semibold))
+                .tracking(3)
+                .foregroundStyle(NXColor.textSecondary)
+            ProgressView()
+                .tint(NXColor.accent)
+                .padding(.top, 4)
+        }
+    }
+}
+
+/// Единственный экран, который не даёт обойти повреждённое криптосостояние.
+private struct BlockedView: View {
+    let reason: String
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "lock.trianglebadge.exclamationmark")
+                .font(.system(size: 44, weight: .regular))
+                .foregroundStyle(NXColor.textSecondary)
+            Text("Ключи устройства недоступны")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(NXColor.text)
+            Text(reason)
+                .font(.system(size: 14))
+                .foregroundStyle(NXColor.textSecondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
+            Text("Пока проблема не устранена, отправка и чтение сообщений отключены — иначе можно потерять ключи групп безвозвратно.")
+                .font(.system(size: 13))
+                .foregroundStyle(NXColor.textTertiary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
+        }
+        .padding(.vertical, 40)
+    }
+}
+
+struct NexusMark: View {
+    var size: CGFloat = 48
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
+                .fill(LinearGradient(colors: [Color(hex: 0x5B7CFA), Color(hex: 0x8B5CF6)],
+                                     startPoint: .topLeading,
+                                     endPoint: .bottomTrailing))
+            Image(systemName: "bubble.left.and.bubble.right.fill")
+                .font(.system(size: size * 0.42, weight: .semibold))
+                .foregroundStyle(.white)
+        }
+        .frame(width: size, height: size)
+        .shadow(color: Color(hex: 0x5B7CFA).opacity(0.35), radius: size * 0.2, x: 0, y: size * 0.1)
     }
 }

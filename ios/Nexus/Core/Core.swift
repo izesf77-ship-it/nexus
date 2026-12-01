@@ -17,18 +17,16 @@ struct AppConfig {
     }
 }
 
-enum NexusTheme {
-    static let accent = Color(hex: 0x5B7CFA)
-    static let background = Color(hex: 0x0B0D12)
-    static let surface = Color(hex: 0x151923)
-}
+// Оформление живёт в Design/NexusTheme.swift (NXColor / NXFont / NXMetric).
 
-extension Color {
-    init(hex: UInt32) {
-        self.init(.sRGB,
-                  red: Double((hex >> 16) & 0xFF) / 255,
-                  green: Double((hex >> 8) & 0xFF) / 255,
-                  blue: Double(hex & 0xFF) / 255)
+enum KeychainError: LocalizedError {
+    case status(OSStatus, String)
+
+    var errorDescription: String? {
+        switch self {
+        case let .status(code, op):
+            return "Keychain \(op) failed (OSStatus \(code))"
+        }
     }
 }
 
@@ -46,7 +44,17 @@ enum KeychainStore {
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let status = SecItemAdd(add as CFDictionary, nil)
-        if status != errSecSuccess { throw NSError(domain: "keychain", code: Int(status)) }
+        guard status == errSecSuccess else { throw KeychainError.status(status, "save \(key)") }
+    }
+
+    /// Writes the value and reads it back. Callers that guard long-lived
+    /// identity keys must use this: a silently dropped write means the key is
+    /// gone on the next launch.
+    static func saveVerified(_ data: Data, for key: String) throws {
+        try save(data, for: key)
+        guard let stored = load(key), stored == data else {
+            throw KeychainError.status(errSecIO, "verify \(key)")
+        }
     }
 
     static func load(_ key: String) -> Data? {
@@ -72,37 +80,68 @@ enum KeychainStore {
     }
 }
 
+/// The device identity is the account signing key plus the device ULID.
+/// Both are permanent: losing the account key means losing the ability to
+/// prove ownership of every device certificate ever issued for this install.
+/// Therefore every write is verified and every failure is surfaced, never
+/// papered over with a freshly generated key.
 struct DeviceIdentity {
     let deviceId: String
     let accountKey: Curve25519.Signing.PrivateKey
 
-    static func loadOrCreate() -> DeviceIdentity {
-        let accountKey: Curve25519.Signing.PrivateKey
-        if let data = KeychainStore.load("accountKey"),
-           let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: data) {
-            accountKey = key
-        } else {
-            let key = Curve25519.Signing.PrivateKey()
-            try? KeychainStore.save(key.rawRepresentation, for: "accountKey")
-            accountKey = key
-        }
-        let deviceId: String
-        if let saved = UserDefaults.standard.string(forKey: "deviceId") {
-            deviceId = saved
-        } else {
-            deviceId = ULID.generate()
-            UserDefaults.standard.set(deviceId, forKey: "deviceId")
-        }
+    private static let accountKeyTag = "accountKey"
+    private static let deviceIdTag = "deviceId"
+
+    static func loadOrCreate() throws -> DeviceIdentity {
+        let accountKey = try loadOrCreateAccountKey()
+        let deviceId = try loadOrCreateDeviceId()
         return DeviceIdentity(deviceId: deviceId, accountKey: accountKey)
+    }
+
+    private static func loadOrCreateAccountKey() throws -> Curve25519.Signing.PrivateKey {
+        if let data = KeychainStore.load(accountKeyTag) {
+            guard let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: data) else {
+                throw KeychainError.status(errSecDecode, "read \(accountKeyTag)")
+            }
+            return key
+        }
+        let key = Curve25519.Signing.PrivateKey()
+        try KeychainStore.saveVerified(key.rawRepresentation, for: accountKeyTag)
+        return key
+    }
+
+    private static func loadOrCreateDeviceId() throws -> String {
+        if let data = KeychainStore.load(deviceIdTag), let saved = String(data: data, encoding: .utf8) {
+            return saved
+        }
+        // Миграция с версии, где ULID лежал в UserDefaults.
+        if let legacy = UserDefaults.standard.string(forKey: "deviceId"), !legacy.isEmpty {
+            try KeychainStore.saveVerified(Data(legacy.utf8), for: deviceIdTag)
+            UserDefaults.standard.removeObject(forKey: "deviceId")
+            return legacy
+        }
+        let generated = ULID.generate()
+        try KeychainStore.saveVerified(Data(generated.utf8), for: deviceIdTag)
+        return generated
     }
 
     var publicKeyBase64: String {
         accountKey.publicKey.rawRepresentation.base64EncodedString()
     }
 
-    func sign(_ message: String) -> String {
-        let signature = try! accountKey.signature(for: Data(message.utf8))
+    func sign(_ message: String) throws -> String {
+        let signature = try accountKey.signature(for: Data(message.utf8))
         return signature.base64EncodedString()
+    }
+
+    /// Server-side certificate message, mirrored from internal/mvp/model.go.
+    static func certificateMessage(userId: String, deviceId: String, publicKey: String, issuedAt: String) -> String {
+        ["nexus-device-v1", userId, deviceId, publicKey, issuedAt].joined(separator: "|")
+    }
+
+    /// Server-side revocation message, mirrored from internal/mvp/auth.go.
+    static func revocationMessage(userId: String, deviceId: String, issuedAt: String) -> String {
+        ["nexus-revoke-v1", userId, deviceId, issuedAt].joined(separator: "|")
     }
 }
 
