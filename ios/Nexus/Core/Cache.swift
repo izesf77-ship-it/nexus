@@ -6,9 +6,15 @@
 //  Нужен для двух вещей, без которых мессенджер ощущается медленным:
 //  список открывается мгновенно, а в самолёте видно переписку.
 //
+//  Кэш содержит открытый текст, поэтому на диск он попадает только
+//  зашифрованным (AES-GCM, ключ в Keychain). Если ключ недоступен — кэш
+//  живёт в памяти и на диск не пишется вовсе: молчаливая запись plaintext
+//  обнулила бы смысл E2EE.
+//
 
 import Foundation
 import UIKit
+import CryptoKit
 
 @MainActor
 final class ChatCache {
@@ -20,16 +26,21 @@ final class ChatCache {
     }
 
     private let fileURL: URL
+    private let key: SymmetricKey?
     private var store: Store
 
     init() {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("nexus", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("cache.json")
+        let url = dir.appendingPathComponent("cache.bin")
         self.fileURL = url
-        if let data = try? Data(contentsOf: url),
-           let decoded = try? JSONDecoder().decode(Store.self, from: data) {
+        self.key = ChatCache.loadOrCreateKey()
+
+        if let key, let data = try? Data(contentsOf: url),
+           let sealed = try? AES.GCM.SealedBox(combined: data),
+           let plain = try? AES.GCM.open(sealed, using: key),
+           let decoded = try? JSONDecoder().decode(Store.self, from: plain) {
             self.store = decoded
         } else {
             self.store = Store()
@@ -61,8 +72,25 @@ final class ChatCache {
     }
 
     private func persist() {
-        guard let data = try? JSONEncoder().encode(store) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+        guard let key else { return }
+        guard let plain = try? JSONEncoder().encode(store) else { return }
+        guard let sealed = try? AES.GCM.seal(plain, using: key).combined else { return }
+        try? sealed.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    private static func loadOrCreateKey() -> SymmetricKey? {
+        if let data = KeychainStore.load("cacheKey"), data.count == 32 {
+            return SymmetricKey(data: data)
+        }
+        let key = SymmetricKey(size: .bits256)
+        let raw = key.withUnsafeBytes { Data($0) }
+        do {
+            try KeychainStore.saveVerified(raw, for: "cacheKey")
+            return key
+        } catch {
+            NexusLog.error("cache key not persisted: \(error.localizedDescription)")
+            return nil
+        }
     }
 }
 
