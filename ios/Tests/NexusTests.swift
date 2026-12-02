@@ -1,4 +1,6 @@
 ﻿import XCTest
+import SwiftUI
+import UIKit
 @testable import Nexus
 
 final class NexusTests: XCTestCase {
@@ -131,5 +133,74 @@ final class NexusTests: XCTestCase {
         let error = try JSONDecoder().decode(APIError.self, from: Data(json.utf8))
         XCTAssertEqual(error.code, "no_keypackage")
         XCTAssertEqual(error.errorDescription, "Устройство собеседника ещё не готово к шифрованию")
+    }
+
+    // MARK: - Идентичность сборки
+
+    func testBuildStampMatchesInfoPlist() {
+        // Значения пишет generate-build-config.sh: если Info.plist и Swift
+        // разойдутся, пользователь увидит на экране «О приложении» одно, а в
+        // манифесте артефакта — другое.
+        let info = Bundle.main.infoDictionary ?? [:]
+        XCTAssertEqual(BuildStamp.version, info["CFBundleShortVersionString"] as? String)
+        XCTAssertEqual(BuildStamp.build, info["CFBundleVersion"] as? String)
+        XCTAssertEqual(BuildStamp.commit, info["NexusCommitSHA"] as? String)
+        XCTAssertEqual(BuildStamp.channel, info["NexusBuildChannel"] as? String)
+        XCTAssertEqual(BuildStamp.uiFingerprint, info["NexusUIFingerprint"] as? String)
+    }
+
+    func testBuildStampMarkerIsWellFormed() {
+        let parts = BuildStamp.marker.split(separator: ":", omittingEmptySubsequences: false)
+        XCTAssertEqual(parts.count, 4)
+        XCTAssertEqual(parts.first.map(String.init), "nexus-build-stamp")
+        XCTAssertEqual(String(parts[1]), BuildStamp.commit)
+        XCTAssertEqual(String(parts[2]), BuildStamp.build)
+        XCTAssertEqual(String(parts[3]), BuildStamp.uiFingerprint)
+        XCTAssertEqual(BuildStamp.commit.count, 40)
+        XCTAssertEqual(BuildStamp.uiFingerprint.count, 64)
+        XCTAssertFalse(BuildStamp.version.isEmpty)
+    }
+
+    // MARK: - Оформление
+
+    func testLightThemeMatchesDesignTokens() {
+        // Светлая тема — продуктовая: фон мягкий, карточки белые, акцент один.
+        // Тест падает, если кто-то вернёт тёмный макет или поменяет токены,
+        // не обновив этот список.
+        assertColor(NXColor.bg, light: 0xF6F7FB, dark: 0x0F1116)
+        assertColor(NXColor.card, light: 0xFFFFFF, dark: 0x181B22)
+        assertColor(NXColor.chatBg, light: 0xEDF0F8, dark: 0x0C0E13)
+        assertColor(NXColor.bubbleOut, light: 0x4C7BFF, dark: 0x5B7CFA)
+        assertColor(NXColor.accent, light: 0x3E6DF6, dark: 0x6E8CFF)
+        assertColor(NXColor.text, light: 0x111319, dark: 0xF2F4F8)
+    }
+
+    private func assertColor(
+        _ color: Color,
+        light: UInt32,
+        dark: UInt32,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let lightRGB = rgb(color, style: .light)
+        let darkRGB = rgb(color, style: .dark)
+
+        XCTAssertEqual(lightRGB.0, CGFloat((light >> 16) & 0xFF) / 255, accuracy: 0.004, "light red", file: file, line: line)
+        XCTAssertEqual(lightRGB.1, CGFloat((light >> 8) & 0xFF) / 255, accuracy: 0.004, "light green", file: file, line: line)
+        XCTAssertEqual(lightRGB.2, CGFloat(light & 0xFF) / 255, accuracy: 0.004, "light blue", file: file, line: line)
+
+        XCTAssertEqual(darkRGB.0, CGFloat((dark >> 16) & 0xFF) / 255, accuracy: 0.004, "dark red", file: file, line: line)
+        XCTAssertEqual(darkRGB.1, CGFloat((dark >> 8) & 0xFF) / 255, accuracy: 0.004, "dark green", file: file, line: line)
+        XCTAssertEqual(darkRGB.2, CGFloat(dark & 0xFF) / 255, accuracy: 0.004, "dark blue", file: file, line: line)
+    }
+
+    private func rgb(_ color: Color, style: UIUserInterfaceStyle) -> (CGFloat, CGFloat, CGFloat) {
+        let traits = UITraitCollection(userInterfaceStyle: style)
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        var alpha: CGFloat = 0
+        UIColor(color).resolvedColor(with: traits).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        return (red, green, blue)
     }
 }
