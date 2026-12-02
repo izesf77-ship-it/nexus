@@ -1,19 +1,32 @@
 # NEXUS — build and development tasks.
-# Toolchain: Go 1.24+ (see go.mod). No Makefile features beyond POSIX make.
+# Toolchain: Go 1.26.11 (see go.mod). No Makefile features beyond POSIX make.
 
 BINARY      := nexusd
+API_BINARY  := nexus-mvp
 GO          ?= go
 VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS     := -s -w -X github.com/nexusgram/nexus/internal/platform/version.version=$(VERSION)
 
-.PHONY: all build run test test-race test-e2e ios-config lint vet fmt tidy clean migrate-up migrate-down docker-build
+.PHONY: all build build-api run run-skeleton test test-race test-e2e ios-config lint vet fmt tidy clean migrate-up migrate-down docker-build docker-up docker-down
 
-all: build
+all: build build-api
 
+# Stage-1 skeleton: health, readiness, version, client config only.
 build:
 	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(BINARY) ./cmd/nexusd
 
-run:
+# The API server: accounts, auth, devices, chats, MLS envelopes, WebSocket.
+build-api:
+	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(API_BINARY) ./cmd/nexus-mvp
+
+# `make run` starts the API, because that is the server people mean. The
+# skeleton is still reachable as `make run-skeleton`.
+run: run-api
+
+run-api:
+	$(GO) run ./cmd/nexus-mvp
+
+run-skeleton:
 	$(GO) run ./cmd/nexusd
 
 # Every package truncates the same test database in newEnv(), so packages must
@@ -61,4 +74,12 @@ migrate-down:
 	goose -dir migrations postgres "$$NEXUS_DATABASE_URL" down
 
 docker-build:
-	docker build -f deploy/docker/Dockerfile -t nexusd:$(VERSION) .
+	docker build -f deploy/docker/Dockerfile -t nexus-mvp:$(VERSION) .
+
+# Postgres + migrations + API in the right order. Registration works as soon as
+# the api container is up; no goose install on the host is needed.
+docker-up:
+	docker compose -f deploy/docker/compose.dev.yml up --build -d
+
+docker-down:
+	docker compose -f deploy/docker/compose.dev.yml down

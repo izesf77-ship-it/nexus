@@ -41,22 +41,32 @@
 
 ## Быстрый старт (dev)
 
-Требуется Go 1.24+ и Docker.
+Требуется Go 1.26.11+ и Docker.
 
 ```bash
 cp .env.example .env
-docker compose -f deploy/docker/compose.dev.yml up -d postgres minio
-go install github.com/pressly/goose/v3/cmd/goose@latest
-make migrate-up
-make run
+make docker-up            # postgres + миграции + API на :8080
 curl -s localhost:8080/healthz
-curl -s localhost:8080/v1/config
 ```
+
+Без Docker:
+
+```bash
+docker compose -f deploy/docker/compose.dev.yml up -d postgres
+go install github.com/pressly/goose/v3/cmd/goose@v3.30.2
+make migrate-up
+make run                  # cmd/nexus-mvp — API с аккаунтами, чатами и MLS
+```
+
+`make run` запускает `cmd/nexus-mvp`. `cmd/nexusd` — скелет Stage 1: только
+`/healthz`, `/readyz`, `/version`, `/v1/config`. Регистрация и чаты живут в
+MVP-сервере, поэтому образ и compose собирают именно его.
 
 ## Структура
 
 ```
-cmd/nexusd/            сервер
+cmd/nexus-mvp/         API-сервер: аккаунты, auth, устройства, чаты, MLS
+cmd/nexusd/            скелет Stage 1: health/ready/version/config
 internal/platform/     конфиг, HTTP, версия
 internal/<module>/     бизнес-модули (Stage 2)
 migrations/            SQL-миграции (goose)

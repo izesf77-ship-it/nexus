@@ -1,8 +1,10 @@
-// Command nexusd is the NEXUS backend server.
+// Command nexusd is the Stage-1 skeleton, not the product server.
 //
-// Stage 1 skeleton: configuration, database connectivity, HTTP surface with
-// health/readiness endpoints and a versioned config endpoint. Business modules
-// are added in Stage 2 under internal/<module>.
+// It serves /healthz, /readyz, /version and /v1/config and nothing else. The
+// API — accounts, auth, devices, chats, MLS envelopes, WebSocket — lives in
+// cmd/nexus-mvp. Deploying this binary makes every /v1 call return 404, which
+// is exactly how the first Docker image shipped, so the Dockerfile and
+// compose.dev.yml now build nexus-mvp.
 package main
 
 import (
