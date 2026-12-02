@@ -6,7 +6,7 @@ GO          ?= go
 VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS     := -s -w -X github.com/nexusgram/nexus/internal/platform/version.version=$(VERSION)
 
-.PHONY: all build run test test-race lint vet fmt tidy clean migrate-up migrate-down docker-build
+.PHONY: all build run test test-race test-e2e lint vet fmt tidy clean migrate-up migrate-down docker-build
 
 all: build
 
@@ -16,11 +16,21 @@ build:
 run:
 	$(GO) run ./cmd/nexusd
 
+# Every package truncates the same test database in newEnv(), so packages must
+# not run concurrently: `-p 1` is a correctness requirement, not a speed
+# trade-off. Without it the suite fails intermittently for no real reason.
 test:
-	$(GO) test ./... -count=1
+	$(GO) test -p 1 ./... -count=1
 
 test-race:
-	$(GO) test -race ./... -count=1
+	$(GO) test -race -p 1 ./... -count=1
+
+# End-to-end: Go server + PostgreSQL + WebSocket + real MLS in a separate
+# process. Needs NEXUS_TEST_DATABASE_URL and a migrated database.
+test-e2e:
+	cargo build -p nexus-crypto --bin nexus-crypto-cli
+	NEXUS_CRYPTO_CLI="$(CURDIR)/target/debug/nexus-crypto-cli" \
+		$(GO) test ./internal/poc/delivery -run TestE2E -count=1 -v
 
 vet:
 	$(GO) vet ./...

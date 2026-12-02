@@ -68,6 +68,7 @@ docs/adr/              решения
 ```bash
 make test        # unit
 make test-race   # race detector
+make test-e2e    # сервер + Postgres + WS + настоящий MLS (нужна БД и Rust)
 make lint
 ```
 
