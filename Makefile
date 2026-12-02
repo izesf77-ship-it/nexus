@@ -1,6 +1,12 @@
 # NEXUS — build and development tasks.
 # Toolchain: Go 1.26.11 (see go.mod). No Makefile features beyond POSIX make.
 
+# Local settings, when present, are exported to every recipe: without this
+# `make migrate-up` runs with an empty DSN and fails with a confusing parse
+# error instead of "copy .env.example to .env".
+-include .env
+export
+
 BINARY      := nexusd
 API_BINARY  := nexus-mvp
 GO          ?= go
