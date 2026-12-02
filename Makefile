@@ -6,7 +6,7 @@ GO          ?= go
 VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS     := -s -w -X github.com/nexusgram/nexus/internal/platform/version.version=$(VERSION)
 
-.PHONY: all build run test test-race test-e2e lint vet fmt tidy clean migrate-up migrate-down docker-build
+.PHONY: all build run test test-race test-e2e ios-config lint vet fmt tidy clean migrate-up migrate-down docker-build
 
 all: build
 
@@ -31,6 +31,12 @@ test-e2e:
 	cargo build -p nexus-crypto --bin nexus-crypto-cli
 	NEXUS_CRYPTO_CLI="$(CURDIR)/target/debug/nexus-crypto-cli" \
 		$(GO) test ./internal/poc/delivery -run TestE2E -count=1 -v
+
+# Writes ios/Generated/{BuildConfig.xcconfig,BuildStamp.swift,build-info.env}
+# from ios/VERSION and the current commit. Required before `xcodegen generate`
+# and before opening the project in Xcode.
+ios-config:
+	./ios/scripts/generate-build-config.sh
 
 vet:
 	$(GO) vet ./...

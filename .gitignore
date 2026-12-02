@@ -32,3 +32,9 @@ tmp/
 
 # Rust build output
 target/
+
+# iOS build identity and generated Xcode project
+ios/Generated/
+ios/Nexus.xcodeproj/
+ios/build/
+*.ipa

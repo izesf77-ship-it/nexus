@@ -1,5 +1,10 @@
 name: ios-unsigned-ipa
 
+# Every run produces an artifact that is uniquely named and provably built from
+# one commit: the bundle identifier carries the channel, CFBundleVersion carries
+# the run, and the binary contains a build stamp that ios/scripts/verify-ipa.sh
+# checks before the artifact is uploaded.
+
 on:
   push:
     branches: [stage4-5, main]
@@ -7,9 +12,19 @@ on:
   pull_request:
     branches: [stage4-5, main]
   workflow_dispatch:
+    inputs:
+      channel:
+        description: "Build channel"
+        type: choice
+        options: [dev, preview, production]
+        default: dev
 
 permissions:
   contents: read
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   environment:
@@ -29,35 +44,145 @@ jobs:
           rustc --version || true
           xcrun --sdk iphoneos --show-sdk-version
           xcrun simctl list devices available | head -20
+
   build:
     needs: environment
     runs-on: xcode-27
+    permissions:
+      contents: read
+      # Needed to look up the previous successful run for the UI change report.
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify checkout is the triggering commit
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git rev-parse HEAD)"
+          echo "HEAD         $HEAD_SHA"
+          echo "github.sha   ${{ github.sha }}"
+          if [ "$HEAD_SHA" != "${{ github.sha }}" ]; then
+            echo "::error::checked out $HEAD_SHA but this run is for ${{ github.sha }}"
+            exit 1
+          fi
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::working tree is dirty, refusing to build uncommitted code"
+            git status --porcelain
+            exit 1
+          fi
+          git log -1 --format='%H%n%an <%ae>%n%ad%n%s'
+
+      - name: Resolve build identity
+        run: |
+          set -euo pipefail
+          case "${{ github.event_name }}" in
+            workflow_dispatch)
+              CHANNEL="${{ github.event.inputs.channel }}"
+              CHANNEL="${CHANNEL:-dev}"
+              ;;
+            pull_request)
+              CHANNEL="preview"
+              ;;
+            *)
+              if [ "${{ github.ref_type }}" = "tag" ]; then
+                CHANNEL="production"
+              else
+                CHANNEL="dev"
+              fi
+              ;;
+          esac
+
+          VERSION="$(tr -d '[:space:]' < ios/VERSION)"
+
+          # github.run_number alone is reused when a run is re-run. Multiplying
+          # by 100 and adding the attempt keeps CFBundleVersion strictly
+          # increasing and unique per artifact, which is what stops iOS from
+          # treating a new build as the previous one.
+          BUILD_NUMBER=$(( ${{ github.run_number }} * 100 + ${{ github.run_attempt }} ))
+
+          case "$CHANNEL" in
+            dev)        BUNDLE_ID="com.nexus.messenger.dev";     DISPLAY_NAME="NEXUS Dev" ;;
+            preview)    BUNDLE_ID="com.nexus.messenger.preview"; DISPLAY_NAME="NEXUS Preview" ;;
+            production) BUNDLE_ID="com.nexus.messenger";         DISPLAY_NAME="NEXUS" ;;
+            *)          echo "::error::unknown channel $CHANNEL"; exit 1 ;;
+          esac
+
+          {
+            echo "CHANNEL=$CHANNEL"
+            echo "VERSION=$VERSION"
+            echo "BUILD_NUMBER=$BUILD_NUMBER"
+            echo "BUNDLE_ID=$BUNDLE_ID"
+            echo "DISPLAY_NAME=$DISPLAY_NAME"
+          } >> "$GITHUB_ENV"
+
+          echo "channel=$CHANNEL version=$VERSION build=$BUILD_NUMBER bundle=$BUNDLE_ID"
+
+      - name: Clean previous outputs
+        run: |
+          set -euo pipefail
+          rm -rf build ios/Generated ios/Nexus.xcodeproj ios/build
+          find . -maxdepth 2 -name '*.ipa' -delete
+          echo "workspace after clean:"
+          ls -la
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
-      - name: Build NexusCrypto.xcframework
+
+      - name: Rebuild Rust XCFramework from source
         run: |
+          set -euo pipefail
+          # Dependencies stay cached; our crate is recompiled so the static
+          # library cannot lag behind crates/nexus-crypto.
+          cargo clean -p nexus-crypto
           cargo build --release -p nexus-crypto --target aarch64-apple-ios
           cargo build --release -p nexus-crypto --target aarch64-apple-ios-sim
+          rm -rf build/NexusCrypto.xcframework
           mkdir -p build
           xcodebuild -create-xcframework \
             -library target/aarch64-apple-ios/release/libnexus_crypto.a -headers crates/nexus-crypto/include \
             -library target/aarch64-apple-ios-sim/release/libnexus_crypto.a -headers crates/nexus-crypto/include \
             -output build/NexusCrypto.xcframework
           ls -R build/NexusCrypto.xcframework | head -40
-      - name: Generate Xcode project
+
+      - name: Generate build config and Xcode project
         run: |
-          brew install xcodegen
-          cd ios && xcodegen generate
-      - name: Unit tests
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+          ./ios/scripts/generate-build-config.sh \
+            --version "$VERSION" \
+            --build "$BUILD_NUMBER" \
+            --channel "$CHANNEL" \
+            --configuration Release \
+            --commit "$(git rev-parse HEAD)" \
+            --bundle-id "$BUNDLE_ID" \
+            --display-name "$DISPLAY_NAME"
+
+          set -a
+          . ios/Generated/build-info.env
+          set +a
+
+          {
+            echo "IPA_BASENAME=$NEXUS_IPA_BASENAME"
+            echo "UI_FINGERPRINT=$NEXUS_UI_FINGERPRINT"
+            echo "BUILD_DATE=$NEXUS_BUILD_DATE"
+          } >> "$GITHUB_ENV"
+
+          cd ios
+          xcodegen generate
+
+      - name: Simulator smoke test (app launch and unit tests)
         run: |
           set -euo pipefail
           cd ios
 
-          # Select an available iPhone simulator from the runtime/device list.
-          # The installed models vary across Xcode runner images.
           SIMULATOR_INFO="$(xcrun simctl list devices available --json | python3 -c '
           import json, sys
 
@@ -88,14 +213,11 @@ jobs:
           if [ -z "$SIMULATOR_INFO" ]; then
             echo "::error::No available iPhone simulator found on this runner."
             xcrun simctl list devices available
-            xcodebuild -showdestinations -project Nexus.xcodeproj -scheme Nexus || true
             exit 1
           fi
 
           IFS=$'\t' read -r SIMULATOR_ID SIMULATOR_NAME SIMULATOR_STATE <<< "$SIMULATOR_INFO"
           echo "Selected simulator: $SIMULATOR_NAME ($SIMULATOR_ID), state=$SIMULATOR_STATE"
-          echo "Available simulators:"
-          xcrun simctl list devices available
 
           if [ "$SIMULATOR_STATE" != "Booted" ]; then
             xcrun simctl boot "$SIMULATOR_ID"
@@ -103,62 +225,122 @@ jobs:
           xcrun simctl bootstatus "$SIMULATOR_ID" -b
 
           mkdir -p ../build
+          # xcodebuild test launches the app in the simulator, so a crash on
+          # startup fails here even if the device build would have succeeded.
           xcodebuild test -project Nexus.xcodeproj -scheme Nexus \
             -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
             -destination-timeout 60 -parallel-testing-enabled NO \
+            -derivedDataPath ../build/DerivedDataTests \
             -resultBundlePath ../build/NexusTests.xcresult \
             CODE_SIGNING_ALLOWED=NO | tee ../test.log
 
-      - name: Release device build (unsigned)
+      - name: Build unsigned device app
         run: |
-          set -eo pipefail
+          set -euo pipefail
           cd ios
-          xcodebuild -project Nexus.xcodeproj -scheme Nexus -configuration Release \
+          xcodebuild clean build -project Nexus.xcodeproj -scheme Nexus -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath ../build/DerivedData \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
-            build | tee ../build.log
+            | tee ../build.log
+
       - name: Package unsigned IPA
         run: |
-          APP=$(find build/DerivedData/Build/Products/Release-iphoneos -name 'Nexus.app' -maxdepth 2 | head -1)
-          test -n "$APP"
-          test -x "$APP/Nexus"
+          set -euo pipefail
+          APP="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name 'Nexus.app' | head -1)"
+          if [ -z "$APP" ]; then
+            echo "::error::Nexus.app was not produced"
+            exit 1
+          fi
+          if [ ! -x "$APP/Nexus" ]; then
+            echo "::error::$APP has no executable"
+            exit 1
+          fi
+
+          IPA_NAME="$IPA_BASENAME.ipa"
+          echo "IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
+
+          rm -rf Payload
           mkdir -p Payload
           cp -R "$APP" Payload/
-          /usr/bin/zip -qry Nexus-unsigned.ipa Payload
-          unzip -l Nexus-unsigned.ipa | head -20
-          test -f "Payload/Nexus.app/Info.plist"
-          test -x "Payload/Nexus.app/Nexus"
-          test $(stat -f%z Nexus-unsigned.ipa) -gt 1000000
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Payload/Nexus.app/Info.plist
-          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' Payload/Nexus.app/Info.plist
-      - name: Build manifest and checksums
+          /usr/bin/zip -qry "$IPA_NAME" Payload
+          rm -rf Payload
+
+          ls -la "$IPA_NAME"
+
+      - name: Verify IPA identity and provenance
         run: |
-          cat > build-manifest.json <<EOF
+          set -euo pipefail
+          export NEXUS_XCODE="$(xcodebuild -version | tr '\n' ' ')"
+          export NEXUS_SWIFT="$(swift --version | head -1)"
+          export NEXUS_RUST="$(rustc --version)"
+          export NEXUS_SDK="$(xcrun --sdk iphoneos --show-sdk-version)"
+
+          MANIFEST_NAME="${IPA_BASENAME}-manifest.json"
+          ./ios/scripts/verify-ipa.sh \
+            --ipa "$IPA_NAME" \
+            --build-info ios/Generated/build-info.env \
+            --manifest "$MANIFEST_NAME"
+
+          shasum -a 256 "$IPA_NAME" > "${IPA_BASENAME}.sha256"
+          echo "MANIFEST_NAME=$MANIFEST_NAME" >> "$GITHUB_ENV"
+          echo "SHA256_FILE=${IPA_BASENAME}.sha256" >> "$GITHUB_ENV"
+          cat "$MANIFEST_NAME"
+
+      - name: Publish build report
+        run: |
+          set -euo pipefail
+          SHA256="$(awk '{print $1}' "$SHA256_FILE")"
+
+          PREV_SHA="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ios-unsigned-ipa.yml/runs?branch=$GITHUB_REF_NAME&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null || true)"
+
+          if [ -n "${PREV_SHA:-}" ] && [ "$PREV_SHA" != "$GITHUB_SHA" ]; then
+            UI_BASE="changes since the previous successful build $PREV_SHA"
+            UI_LOG="$(git log --oneline "$PREV_SHA..$GITHUB_SHA" -- ios/Nexus/App ios/Nexus/Design ios/Nexus/Features || true)"
+          else
+            UI_BASE="UI files touched by the last 10 commits"
+            UI_LOG="$(git log --oneline -10 -- ios/Nexus/App ios/Nexus/Design ios/Nexus/Features || true)"
+          fi
+
           {
-            "commit": "${{ github.sha }}",
-            "branch": "${{ github.ref_name }}",
-            "xcode": "$(xcodebuild -version | tr '\n' ' ')",
-            "swift": "$(swift --version | head -1)",
-            "rust": "$(rustc --version)",
-            "sdk": "$(xcrun --sdk iphoneos --show-sdk-version)",
-            "configuration": "Release",
-            "bundle_id": "chat.nexus.app",
-            "deployment_target": "17.0",
-            "build_number": "${{ github.run_number }}",
-            "built_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          }
-          EOF
-          shasum -a 256 Nexus-unsigned.ipa > SHA256SUMS.txt
-          find build/NexusCrypto.xcframework -type f -exec shasum -a 256 {} \; >> SHA256SUMS.txt
-          cat SHA256SUMS.txt
+            echo "## NEXUS iOS build"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Branch | \`$GITHUB_REF_NAME\` |"
+            echo "| Commit | \`$GITHUB_SHA\` |"
+            echo "| Version | \`$VERSION\` |"
+            echo "| Build | \`$BUILD_NUMBER\` |"
+            echo "| Bundle ID | \`$BUNDLE_ID\` |"
+            echo "| Channel | \`$CHANNEL\` |"
+            echo "| Display name | \`$DISPLAY_NAME\` |"
+            echo "| IPA | \`$IPA_NAME\` |"
+            echo "| SHA256 | \`$SHA256\` |"
+            echo "| UI fingerprint | \`$UI_FINGERPRINT\` |"
+            echo "| Signature | unsigned (no certificates, no profiles) |"
+            echo "| Run | $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID |"
+            echo ""
+            echo "### UI changes ($UI_BASE)"
+            echo ""
+            echo '```'
+            echo "${UI_LOG:-no UI files changed}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "artifact: $IPA_BASENAME"
+          echo "sha256:   $SHA256"
+
+      # Artifact names include the build number and the commit, and v4 refuses
+      # to overwrite an existing artifact, so a previous build can never be
+      # republished under a new name.
       - uses: actions/upload-artifact@v4
         with:
-          name: nexus-ios-unsigned
+          name: ${{ env.IPA_BASENAME }}
           path: |
-            Nexus-unsigned.ipa
-            build/NexusCrypto.xcframework
-            build-manifest.json
-            SHA256SUMS.txt
+            ${{ env.IPA_NAME }}
+            ${{ env.MANIFEST_NAME }}
+            ${{ env.SHA256_FILE }}
             test.log
             build.log
-          retention-days: 14
+          if-no-files-found: error
+          retention-days: 30

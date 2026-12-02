@@ -779,9 +779,7 @@ struct SettingsView: View {
     init() {}
 
     private var version: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-        return "\(short) (\(build))"
+        "\(BuildStamp.version) (\(BuildStamp.build))"
     }
 
     var body: some View {
@@ -918,11 +916,45 @@ struct SettingsView: View {
 
     private var aboutCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            row("Версия", version)
+            Text("О приложении")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(NXColor.textSecondary)
+
+            row("Версия", BuildStamp.version)
+            Divider().overlay(NXColor.separator)
+            row("Сборка", BuildStamp.build)
+            Divider().overlay(NXColor.separator)
+            row("Канал", BuildStamp.channel)
+            Divider().overlay(NXColor.separator)
+            row("Коммит", BuildStamp.commitShort)
+            Divider().overlay(NXColor.separator)
+            row("Собрано", BuildStamp.date)
+            Divider().overlay(NXColor.separator)
+            row("Конфигурация", BuildStamp.configuration)
+            Divider().overlay(NXColor.separator)
+            row("Bundle ID", BuildStamp.bundleID)
             Divider().overlay(NXColor.separator)
             row("Шифрование", "MLS (OpenMLS)")
             Divider().overlay(NXColor.separator)
             row("Сервер видит", "только шифротекст")
+
+            Button {
+                UIPasteboard.general.string = BuildStamp.report
+                Haptics.tap()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("Скопировать сведения о сборке")
+                        .font(.system(size: 12.5, weight: .medium))
+                }
+                .foregroundStyle(NXColor.accent)
+                .frame(maxWidth: .infinity)
+                .frame(height: 38)
+                .background(NXColor.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 2)
         }
         .padding(16)
         .background(NXColor.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -933,14 +965,17 @@ struct SettingsView: View {
     }
 
     private func row(_ title: String, _ value: String) -> some View {
-        HStack {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(title)
                 .font(NXFont.body)
                 .foregroundStyle(NXColor.text)
-            Spacer()
+            Spacer(minLength: 8)
             Text(value)
                 .font(NXFont.caption)
                 .foregroundStyle(NXColor.textSecondary)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
     }
 

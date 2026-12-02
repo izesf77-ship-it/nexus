@@ -1,0 +1,4 @@
+self-hosted-runner:
+  # Custom label of the macOS runner that has Xcode 27 installed.
+  labels:
+    - xcode-27
