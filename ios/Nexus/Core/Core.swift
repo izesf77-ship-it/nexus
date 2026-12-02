@@ -8,9 +8,18 @@ struct AppConfig {
     let baseURL: URL
 
     static var current: AppConfig {
-        let raw = Bundle.main.object(forInfoDictionaryKey: "NEXUS_API_URL") as? String
-        if let raw, let url = URL(string: raw), url.scheme != nil, url.host != nil {
-            return AppConfig(baseURL: url)
+        // BuildStamp is compiled from ios/Generated and carries the endpoint the
+        // build was made for: a dev IPA can point at a LAN server without
+        // touching Info.plist. The plist is still read as a fallback so older
+        // builds keep working.
+        let candidates: [String?] = [
+            BuildStamp.apiURL,
+            Bundle.main.object(forInfoDictionaryKey: "NEXUS_API_URL") as? String,
+        ]
+        for raw in candidates {
+            if let raw, let url = URL(string: raw), url.scheme != nil, url.host != nil {
+                return AppConfig(baseURL: url)
+            }
         }
         // The literal fallback is a fixed, valid HTTPS endpoint.
         return AppConfig(baseURL: URL(string: "https://api.nexus.chat")!)

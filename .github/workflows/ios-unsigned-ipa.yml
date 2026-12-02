@@ -18,6 +18,10 @@ on:
         type: choice
         options: [dev, preview, production]
         default: dev
+      api_url:
+        description: "Backend URL baked into the build (empty = https://api.nexus.chat)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -77,8 +81,14 @@ jobs:
           git log -1 --format='%H%n%an <%ae>%n%ad%n%s'
 
       - name: Resolve build identity
+        env:
+          # Passed through env, not interpolated into the script: the value is
+          # user input and must never be parsed as shell.
+          INPUT_API_URL: ${{ github.event.inputs.api_url }}
         run: |
           set -euo pipefail
+          # Empty for push/PR runs; the generator then keeps the default host.
+          API_URL="$INPUT_API_URL"
           case "${{ github.event_name }}" in
             workflow_dispatch)
               CHANNEL="${{ github.event.inputs.channel }}"
@@ -117,9 +127,10 @@ jobs:
             echo "BUILD_NUMBER=$BUILD_NUMBER"
             echo "BUNDLE_ID=$BUNDLE_ID"
             echo "DISPLAY_NAME=$DISPLAY_NAME"
+            echo "API_URL=$API_URL"
           } >> "$GITHUB_ENV"
 
-          echo "channel=$CHANNEL version=$VERSION build=$BUILD_NUMBER bundle=$BUNDLE_ID"
+          echo "channel=$CHANNEL version=$VERSION build=$BUILD_NUMBER bundle=$BUNDLE_ID api=${API_URL:-default}"
 
       - name: Clean previous outputs
         run: |
@@ -156,6 +167,9 @@ jobs:
             brew install xcodegen
           fi
 
+          # A dev build can point at a LAN or staging server without editing
+          # project.yml: the URL is compiled into BuildStamp.apiURL and
+          # verify-ipa.sh refuses an IPA whose binary lacks it.
           ./ios/scripts/generate-build-config.sh \
             --version "$VERSION" \
             --build "$BUILD_NUMBER" \
@@ -163,7 +177,8 @@ jobs:
             --configuration Release \
             --commit "$(git rev-parse HEAD)" \
             --bundle-id "$BUNDLE_ID" \
-            --display-name "$DISPLAY_NAME"
+            --display-name "$DISPLAY_NAME" \
+            --api-url "${API_URL:-https://api.nexus.chat}"
 
           set -a
           . ios/Generated/build-info.env

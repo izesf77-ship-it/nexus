@@ -121,6 +121,27 @@ xcodebuild -project Nexus.xcodeproj -scheme Nexus -configuration Release \
 ./ios/scripts/generate-build-config.sh --channel preview --build 200
 ```
 
+### Куда смотрит сборка
+
+Адрес бэкенда компилируется в `BuildStamp.apiURL`, а не лежит в `Info.plist`:
+так тестовую сборку можно направить на локальный сервер, не редактируя
+`project.yml`. В `xcconfig` его положить нельзя — `//` там начинает комментарий.
+
+```bash
+./ios/scripts/generate-build-config.sh --channel dev --build 200 \
+  --api-url http://192.168.1.10:8080
+```
+
+В GitHub Actions то же поле — `api_url` у `workflow_dispatch`; пустое значение
+оставляет `https://api.nexus.chat`. `verify-ipa.sh` ищет строку endpoint'а в
+бинарнике, поэтому IPA с другим (или неразвёрнутым) адресом не попадёт в
+артефакты.
+
+`localhost` с iPhone — это сам iPhone. Для телефона нужен адрес машины в
+локальной сети, для симулятора подходит `http://127.0.0.1:8080`. Cleartext на
+приватные адреса разрешён через `NSAllowsLocalNetworking`; на остальные хосты
+ATS по-прежнему требует HTTPS.
+
 ## 7. Установка
 
 IPA не подписан: сертификатов Apple, provisioning profiles и App Store Connect

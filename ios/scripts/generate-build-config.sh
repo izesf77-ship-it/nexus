@@ -18,6 +18,10 @@
 #   --commit <sha>            Commit the build is made from. Default: git HEAD.
 #   --bundle-id <id>          Override the channel's bundle identifier.
 #   --display-name <name>     Override the channel's home screen name.
+#   --api-url <url>           Backend the build talks to. Default:
+#                             https://api.nexus.chat. A dev build pointed at a
+#                             local server is how registration is tested before
+#                             staging exists.
 #
 # The channel decides the bundle identifier, because iOS treats two apps with
 # the same identifier as the same app: installing a dev build over a preview
@@ -36,6 +40,7 @@ CONFIGURATION="Release"
 COMMIT=""
 BUNDLE_ID=""
 DISPLAY_NAME=""
+API_URL="https://api.nexus.chat"
 
 die() {
   printf 'generate-build-config: %s\n' "$*" >&2
@@ -55,6 +60,7 @@ while [ $# -gt 0 ]; do
     --commit)        COMMIT="${2:-}"; shift 2 ;;
     --bundle-id)     BUNDLE_ID="${2:-}"; shift 2 ;;
     --display-name)  DISPLAY_NAME="${2:-}"; shift 2 ;;
+    --api-url)       API_URL="${2:-}"; shift 2 ;;
     -h|--help)       usage; exit 0 ;;
     *)               die "unknown argument: $1" ;;
   esac
@@ -82,6 +88,20 @@ case "$CONFIGURATION" in
   Debug|Release) ;;
   *) die "unknown configuration '$CONFIGURATION' (expected Debug or Release)" ;;
 esac
+
+# A build pointed at a typo'd host fails at registration time with a network
+# error, which is indistinguishable from a server outage. Reject it here.
+API_URL="${API_URL%/}"
+python3 - "$API_URL" <<'PY' || die "api url '$API_URL' is not an http(s) URL with a host"
+import sys
+from urllib.parse import urlsplit
+
+parts = urlsplit(sys.argv[1])
+if parts.scheme not in ("http", "https") or not parts.hostname:
+    sys.exit(1)
+if any(ch in sys.argv[1] for ch in '"\\'):
+    sys.exit(1)
+PY
 
 if [ -z "$VERSION" ]; then
   [ -f "$IOS_DIR/VERSION" ] || die "ios/VERSION is missing"
@@ -151,6 +171,10 @@ NEXUS_BUNDLE_ID = $BUNDLE_ID
 NEXUS_DISPLAY_NAME = $DISPLAY_NAME
 NEXUS_UI_FINGERPRINT = $UI_FINGERPRINT
 
+// NEXUS_API_URL is not here on purpose: xcconfig treats "//" as a comment, so
+// every https URL would be truncated. The endpoint is compiled into
+// BuildStamp.swift instead, which also makes it greppable in the binary.
+
 MARKETING_VERSION = \$(NEXUS_VERSION)
 CURRENT_PROJECT_VERSION = \$(NEXUS_BUILD_NUMBER)
 PRODUCT_BUNDLE_IDENTIFIER = \$(NEXUS_BUNDLE_ID)
@@ -173,6 +197,7 @@ NEXUS_CONFIGURATION=$(env_quote "$CONFIGURATION")
 NEXUS_BUNDLE_ID=$(env_quote "$BUNDLE_ID")
 NEXUS_DISPLAY_NAME=$(env_quote "$DISPLAY_NAME")
 NEXUS_UI_FINGERPRINT=$(env_quote "$UI_FINGERPRINT")
+NEXUS_API_URL=$(env_quote "$API_URL")
 NEXUS_IPA_BASENAME=$(env_quote "nexus-$CHANNEL-$VERSION-build-$BUILD-$COMMIT_SHORT")
 EOF
 
@@ -195,6 +220,7 @@ enum BuildStamp {
     static let channel = "$CHANNEL"
     static let bundleID = "$BUNDLE_ID"
     static let uiFingerprint = "$UI_FINGERPRINT"
+    static let apiURL = "$API_URL"
 
     /// Literal marker embedded in __TEXT,__cstring. Keep it one literal string:
     /// string interpolation would only exist at runtime and would not be
@@ -209,6 +235,7 @@ enum BuildStamp {
         commit: \(commit)
         built: \(date)
         bundle: \(bundleID)
+        api: \(apiURL)
         ui: \(uiFingerprint)
         \(marker)
         """

@@ -49,7 +49,15 @@ targets:
         NexusBuildChannel: "$(NEXUS_CHANNEL)"
         NexusBuildConfiguration: "$(NEXUS_CONFIGURATION)"
         NexusUIFingerprint: "$(NEXUS_UI_FINGERPRINT)"
-        NEXUS_API_URL: "https://api.nexus.chat"
+        # The API endpoint is not here: it lives in BuildStamp.apiURL, compiled
+        # from ios/Generated, so a dev build can point at a local server. See
+        # ios/scripts/generate-build-config.sh --api-url.
+        # Dev builds may point at a server on the local network over plain HTTP
+        # (see --api-url). NSAllowsLocalNetworking only relaxes ATS for private
+        # addresses; production traffic still requires HTTPS.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: "Локальный сервер для тестовой сборки NEXUS."
         NSFaceIDUsageDescription: "Face ID защищает ключи NEXUS."
         NSCameraUsageDescription: "Камера нужна для QR-проверки устройств."
         NSPhotoLibraryUsageDescription: "Фото и видео отправляются в зашифрованном виде."

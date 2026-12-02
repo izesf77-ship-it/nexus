@@ -51,7 +51,8 @@ set -a
 set +a
 
 for required in NEXUS_VERSION NEXUS_BUILD_NUMBER NEXUS_COMMIT_SHA NEXUS_COMMIT_SHORT \
-                NEXUS_BUNDLE_ID NEXUS_DISPLAY_NAME NEXUS_UI_FINGERPRINT NEXUS_CHANNEL; do
+                NEXUS_BUNDLE_ID NEXUS_DISPLAY_NAME NEXUS_UI_FINGERPRINT NEXUS_CHANNEL \
+                NEXUS_API_URL; do
   eval "value=\${$required:-}"
   [ -n "$value" ] || die "$BUILD_INFO does not define $required"
 done
@@ -130,6 +131,18 @@ if [ "$MARKERS" != "$EXPECTED_MARKER" ]; then
 fi
 note "build stamp = $EXPECTED_MARKER"
 
+# --- api endpoint ----------------------------------------------------------
+# A build pointed at the wrong host looks identical to a working one until the
+# first request, and on a phone that surfaces as "сервер недоступен".
+[ -n "${NEXUS_API_URL:-}" ] || die "$BUILD_INFO does not define NEXUS_API_URL"
+grep -a -F -q "$NEXUS_API_URL" "$EXEC" \
+  || die "binary does not contain the API endpoint '$NEXUS_API_URL'"
+PLIST_API="$(plist_value NEXUS_API_URL)"
+if [ -n "$PLIST_API" ] && [ "$PLIST_API" != "$NEXUS_API_URL" ]; then
+  die "Info.plist NEXUS_API_URL is '$PLIST_API', expected '$NEXUS_API_URL'"
+fi
+note "api = $NEXUS_API_URL"
+
 # --- unsigned --------------------------------------------------------------
 [ ! -e "$APP/_CodeSignature" ] || die "bundle contains _CodeSignature; this is not an unsigned build"
 [ ! -e "$APP/embedded.mobileprovision" ] || die "bundle contains a provisioning profile"
@@ -174,6 +187,7 @@ out = {
     "commit_short": env["NEXUS_COMMIT_SHORT"],
     "configuration": env.get("NEXUS_CONFIGURATION", ""),
     "ui_fingerprint": env["NEXUS_UI_FINGERPRINT"],
+    "api_url": env.get("NEXUS_API_URL", ""),
     "signature": "unsigned",
     "built_at": env.get("NEXUS_BUILD_DATE", ""),
     "ipa": {
@@ -212,6 +226,7 @@ out = {
         "executable": "ok",
         "architecture": "ok",
         "provenance_marker": "ok",
+        "api_endpoint": "ok",
         "unsigned": "ok",
         "checksum": "ok",
     },
