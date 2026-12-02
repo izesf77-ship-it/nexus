@@ -52,12 +52,15 @@
 | Rust debug | `cargo build -p nexus-crypto` | ✅ |
 | Rust release | `cargo build --release -p nexus-crypto` | ✅ |
 | Rust CLI | `cargo build -p nexus-crypto --bin nexus-crypto-cli` | ✅ |
-| **Swift** | `xcodebuild` (CI, `xcode-27`) | ✅ run `46756382192`: 14 мин, артефакт `nexus-ios-unsigned` |
+| **Swift** | `xcodebuild` (CI, `xcode-27`) | ✅ run `46828247651`: 18 мин, `nexus-dev-0.1.0-alpha.1-build-1101-cf89843.ipa` |
 
 Сборка iOS проверяется только в CI (`ios-unsigned-ipa`) на self-hosted раннере
-с Xcode 27 — локально macOS нет. Прогон на коммите `4107183` прошёл целиком и
-отдал `.ipa` артефактом, то есть Swift-код не просто «написан», а компилируется
-в подписываемое приложение.
+с Xcode 27 — локально macOS нет. Прогон на коммите `cf89843` прошёл целиком:
+сборка Rust XCFramework с нуля, генерация проекта, smoke-тест в симуляторе,
+device-сборка и проверка IPA (`verify-ipa.sh`), которая сверяет bundle id,
+версию, номер сборки, архитектуру, подпись и штамп коммита в бинарнике.
+
+Как устроены идентификаторы, версии и артефакты — [`IOS_BUILDS.md`](IOS_BUILDS.md).
 
 ---
 

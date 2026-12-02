@@ -778,10 +778,6 @@ struct SettingsView: View {
 
     init() {}
 
-    private var version: String {
-        "\(BuildStamp.version) (\(BuildStamp.build))"
-    }
-
     var body: some View {
         NavigationStack {
             ScrollView {
