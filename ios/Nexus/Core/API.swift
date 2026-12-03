@@ -210,6 +210,14 @@ struct APIError: Codable, Error, LocalizedError {
         case "no_keypackage": return "Устройство собеседника ещё не готово к шифрованию"
         case "refresh_failed": return "Сессия истекла, войдите заново"
         case "device_error", "invalid_certificate": return detail ?? "Ошибка устройства"
+        case "invalid_credentials": return "Неверный username или ключ восстановления"
+        case "too_many_attempts": return "Слишком много попыток. Попробуйте позже"
+        case "busy": return "Сервер перегружен. Попробуйте ещё раз"
+        case "no_escrow": return "Для этого аккаунта не настроено восстановление"
+        case "recovery_required": return "Сервер требует ключ восстановления — обновите приложение"
+        case "invalid_escrow": return detail ?? "Ключ аккаунта не удалось запечатать"
+        case "invalid_username": return "Username занят или не подходит по формату"
+        case "username_taken": return "Этот username уже занят"
         default:
             if let detail, !detail.isEmpty { return detail }
             return "Ошибка сети (\(code))"
