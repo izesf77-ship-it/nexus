@@ -1,0 +1,31 @@
+# Caddy terminates TLS for the API. Certificates come from Let's Encrypt over
+# HTTP-01/TLS-ALPN automatically; nothing is stored in the repository.
+#
+# NEXUS_DOMAIN is injected by compose. It must resolve to this host, otherwise
+# certificate issuance fails and the site is served with an internal cert.
+
+{$NEXUS_DOMAIN} {
+	encode zstd gzip
+
+	# The API is a plain HTTP/1.1 server; Caddy upgrades WebSocket connections
+	# on its own, so no extra matcher is needed for /v1/ws.
+	reverse_proxy api:8080 {
+		# Long-lived sockets: do not cut idle connections at the proxy.
+		transport http {
+			read_timeout 0
+			write_timeout 0
+		}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

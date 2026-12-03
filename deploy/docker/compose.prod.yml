@@ -1,0 +1,90 @@
+# Production stack: PostgreSQL, migrations, the API, and Caddy in front.
+#
+# Differences from compose.dev.yml, all deliberate:
+#   - no published database port; only Caddy is reachable from outside
+#   - credentials come from the environment, not from a literal 'nexus'
+#   - the API is not published either: Caddy proxies to it over the compose
+#     network, so 8080 is not exposed to the internet
+#   - Caddy terminates TLS with a Let's Encrypt certificate for NEXUS_DOMAIN
+#
+# Usage on the host (env file lives outside the checkout):
+#   docker compose --env-file /opt/nexus/.env \
+#     -f /opt/nexus/repo/deploy/docker/compose.prod.yml up -d --build
+
+name: nexus
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-nexus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-nexus}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+  migrate:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    entrypoint:
+      - /usr/local/bin/goose
+      - -dir
+      - /migrations
+      - postgres
+      - ${NEXUS_DATABASE_URL:?NEXUS_DATABASE_URL is required}
+      - up
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    environment:
+      NEXUS_DATABASE_URL: ${NEXUS_DATABASE_URL:?NEXUS_DATABASE_URL is required}
+      NEXUS_ADDR: ":8080"
+      NEXUS_BLOB_DIR: /data/blobs
+    volumes:
+      - blobs:/data/blobs
+    expose:
+      - "8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    stop_grace_period: 15s
+    security_opt:
+      - no-new-privileges:true
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      NEXUS_DOMAIN: ${NEXUS_DOMAIN:?NEXUS_DOMAIN is required}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  blobs:
+  caddy_data:
+  caddy_config:
