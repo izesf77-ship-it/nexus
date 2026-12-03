@@ -276,9 +276,9 @@ enum RecoveryCrypto {
             throw RecoveryKeyError.invalidEscrow("malformed fields")
         }
 
-        let box = ChaChaPoly.SealedBox(nonce: try ChaChaPoly.Nonce(data: nonceBytes),
-                                       ciphertext: blob.prefix(blob.count - tagLength),
-                                       tag: blob.suffix(tagLength))
+        let box = try ChaChaPoly.SealedBox(nonce: ChaChaPoly.Nonce(data: nonceBytes),
+                                           ciphertext: blob.prefix(blob.count - tagLength),
+                                           tag: blob.suffix(tagLength))
         let plaintext: Data
         do {
             plaintext = try ChaChaPoly.open(box,

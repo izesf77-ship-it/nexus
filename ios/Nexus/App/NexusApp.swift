@@ -270,6 +270,10 @@ final class AppSession: ObservableObject {
             return
         }
 
+        // Ключ доказан: блоб открылся именно им и именно для этого username
+        // (AAD). Сохраняем до входа, чтобы сетевой сбой не заставил вводить
+        // 32 символа заново.
+        RecoveryKeyStore.save(key.text, username: username)
         let recovered = try DeviceIdentity.installRecoveredKey(seed: seed)
         if recovered.deviceId != current.deviceId {
             // Личность другая, значит и локальное MLS-состояние принадлежит
@@ -286,7 +290,6 @@ final class AppSession: ObservableObject {
         identity = recovered
 
         try await login(username: username, credential: .ticket(ticket))
-        RecoveryKeyStore.save(key.text, username: username)
         NXSettings.recoveryConfirmed = true
     }
 
