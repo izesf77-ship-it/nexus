@@ -1,0 +1,530 @@
+//
+//  Chat.swift
+//  NEXUS
+//
+//  Диалог: собственный фон, аккуратные бабблы, стеклянный композер и шит
+//  оформления переписки.
+//
+
+import SwiftUI
+import UIKit
+import PhotosUI
+
+struct ChatView: View {
+    @EnvironmentObject private var session: AppSession
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var backgrounds = ChatBackgroundStore.shared
+
+    let chat: APIChat
+
+    @State private var draft = ""
+    @State private var isLoading = true
+    @State private var showBackgrounds = false
+    @FocusState private var inputFocused: Bool
+
+    private var items: [ChatMessage] { session.messages[chat.id] ?? [] }
+    private var canSend: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var background: NXChatBackgroundConfig { backgrounds.config(for: chat.id) }
+
+    var body: some View {
+        ZStack {
+            NXChatBackdrop(config: background, photo: backgrounds.image(for: background))
+
+            VStack(spacing: 0) {
+                header
+
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            if isLoading && items.isEmpty {
+                                skeleton
+                            } else if items.isEmpty && !isLoading {
+                                emptyChat
+                            }
+
+                            ForEach(Array(items.enumerated()), id: \.element.id) { pair in
+                                messageRow(pair.element, at: pair.offset)
+                            }
+
+                            Color.clear.frame(height: 1).id("bottom")
+                        }
+                        .padding(.vertical, 10)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .scrollIndicators(.hidden)
+                    .onChange(of: items.count) { _, _ in
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("bottom", anchor: .bottom)
+                        }
+                        Task { await session.markRead(chat) }
+                    }
+                    .onChange(of: isLoading) { _, _ in
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                    }
+                    .onAppear {
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                    }
+                }
+
+                composer
+            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .preference(key: NXChatOpenKey.self, value: true)
+        .sheet(isPresented: $showBackgrounds) {
+            ChatBackgroundSheet(chatID: chat.id)
+        }
+        .task {
+            draft = Drafts.text(for: chat.id)
+            await session.loadMessages(for: chat)
+            isLoading = false
+        }
+        .onChange(of: draft) { _, value in
+            Drafts.save(value, for: chat.id)
+        }
+    }
+
+    // MARK: Шапка
+
+    private var header: some View {
+        HStack(spacing: 11) {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(NXColor.text)
+                    .frame(width: 36, height: 36)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay { Circle().stroke(NXColor.separator, lineWidth: 1) }
+            }
+            .buttonStyle(.plain)
+
+            AvatarView(name: chat.displayTitle, size: 38)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(chat.displayTitle)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(NXColor.text)
+                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 8.5, weight: .bold))
+                    Text("сквозное шифрование")
+                        .font(.system(size: 11))
+                }
+                .foregroundStyle(NXColor.textSecondary)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                Haptics.tap()
+                showBackgrounds = true
+            } label: {
+                Image(systemName: "paintbrush.pointed")
+                    .font(.system(size: 15.5, weight: .medium))
+                    .foregroundStyle(NXColor.text)
+                    .frame(width: 36, height: 36)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay { Circle().stroke(NXColor.separator, lineWidth: 1) }
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(NXColor.separator).frame(height: 0.6)
+        }
+    }
+
+    // MARK: Сообщения
+
+    private func messageRow(_ message: ChatMessage, at index: Int) -> some View {
+        let previous = index > 0 ? items[index - 1] : nil
+        let next = index + 1 < items.count ? items[index + 1] : nil
+
+        let showsDay = previous.map { !Calendar.current.isDate($0.createdAt, inSameDayAs: message.createdAt) } ?? true
+        let sameSenderBefore = previous.map { $0.senderId == message.senderId } ?? false
+        let closeBefore = previous.map { message.createdAt.timeIntervalSince($0.createdAt) < 300 } ?? false
+        let sameSenderAfter = next.map { $0.senderId == message.senderId } ?? false
+        let closeAfter = next.map { $0.createdAt.timeIntervalSince(message.createdAt) < 300 } ?? false
+
+        return VStack(spacing: 0) {
+            if showsDay {
+                Text(NXDate.dayHeader(message.createdAt))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(NXColor.textSecondary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 4)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay { Capsule().stroke(NXColor.separator, lineWidth: 1) }
+                    .padding(.vertical, 10)
+            }
+
+            MessageRow(
+                message: message,
+                isOutgoing: message.senderId == session.userId,
+                isFirst: showsDay || !sameSenderBefore || !closeBefore,
+                isLast: !sameSenderAfter || !closeAfter,
+                onRetry: { Task { await session.retry(message, in: chat) } }
+            )
+            .padding(.top, showsDay || !sameSenderBefore || !closeBefore ? 8 : 2)
+            .onAppear {
+                if index == 0 {
+                    Task { await session.loadOlder(for: chat) }
+                }
+            }
+        }
+    }
+
+    private var skeleton: some View {
+        VStack(spacing: 10) {
+            ForEach(0..<6, id: \.self) { index in
+                HStack {
+                    if index % 2 == 0 { Spacer() }
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(NXColor.card.opacity(0.75))
+                        .frame(width: index % 3 == 0 ? 220 : 160, height: 40)
+                    if index % 2 != 0 { Spacer() }
+                }
+                .padding(.horizontal, 12)
+            }
+        }
+        .padding(.top, 20)
+        .redacted(reason: .placeholder)
+    }
+
+    private var emptyChat: some View {
+        VStack(spacing: 12) {
+            ZStack {
+                Circle().fill(NXColor.accentSoft).frame(width: 78, height: 78)
+                Image(systemName: "lock.shield")
+                    .font(.system(size: 28, weight: .light))
+                    .foregroundStyle(NXColor.accent)
+            }
+            Text("Начните разговор")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(NXColor.text)
+            Text("Сообщения шифруются на устройстве. Сервер сохраняет только шифротекст.")
+                .font(NXFont.caption)
+                .foregroundStyle(NXColor.textSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 280)
+                .lineSpacing(2)
+        }
+        .padding(.top, 70)
+    }
+
+    // MARK: Композер
+
+    private var composer: some View {
+        HStack(alignment: .bottom, spacing: 9) {
+            TextField("Сообщение", text: $draft, axis: .vertical)
+                .font(NXFont.message)
+                .lineLimit(1...5)
+                .focused($inputFocused)
+                .padding(.horizontal, 15)
+                .padding(.vertical, 11)
+                .background(NXColor.card.opacity(0.92), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .stroke(NXColor.separator, lineWidth: 1)
+                }
+
+            Button(action: send) {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background {
+                        if canSend {
+                            Circle().fill(NXColor.accentGradient)
+                        } else {
+                            Circle().fill(NXColor.textTertiary.opacity(0.35))
+                        }
+                    }
+                    .shadow(color: canSend ? NXColor.accent.opacity(0.3) : .clear, radius: 8, y: 3)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .animation(.easeOut(duration: 0.15), value: canSend)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) {
+            Rectangle().fill(NXColor.separator).frame(height: 0.6)
+        }
+    }
+
+    private func send() {
+        let text = draft
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        draft = ""
+        Drafts.clear(chat.id)
+        Task { await session.send(text, to: chat) }
+    }
+}
+
+struct MessageRow: View {
+    let message: ChatMessage
+    let isOutgoing: Bool
+    let isFirst: Bool
+    let isLast: Bool
+    let onRetry: () -> Void
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 0) {
+            if isOutgoing { Spacer(minLength: 54) }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .bottom, spacing: 7) {
+                    Text(message.text)
+                        .font(NXFont.message)
+                        .foregroundStyle(isOutgoing ? Color.white : NXColor.text)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 3) {
+                        Text(NXDate.timeString(message.createdAt))
+                        statusIcon
+                    }
+                    .font(NXFont.meta)
+                    .foregroundStyle(isOutgoing ? Color.white.opacity(0.8) : NXColor.textTertiary)
+                    .padding(.bottom, 1)
+                }
+
+                if message.status == .failed {
+                    Button(action: onRetry) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.clockwise")
+                            Text("Не отправлено · повторить")
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(NXColor.danger)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.init(top: 7, leading: 12, bottom: 8, trailing: 12))
+            .frame(maxWidth: NXMetric.bubbleMaxWidth, alignment: .leading)
+            .background {
+                BubbleBackground(isOutgoing: isOutgoing, isFirstInGroup: isFirst, isLastInGroup: isLast)
+            }
+            .contextMenu {
+                Button {
+                    UIPasteboard.general.string = message.text
+                    Haptics.tap()
+                } label: {
+                    Label("Копировать", systemImage: "doc.on.doc")
+                }
+                if message.status == .failed {
+                    Button {
+                        onRetry()
+                    } label: {
+                        Label("Отправить ещё раз", systemImage: "arrow.clockwise")
+                    }
+                }
+            }
+
+            if !isOutgoing { Spacer(minLength: 54) }
+        }
+        .padding(.horizontal, 12)
+    }
+
+    @ViewBuilder
+    private var statusIcon: some View {
+        if isOutgoing {
+            switch message.status {
+            case .sending:
+                Image(systemName: "clock")
+                    .font(.system(size: 9, weight: .semibold))
+            case .sent:
+                Image(systemName: "checkmark")
+                    .font(.system(size: 9, weight: .bold))
+            case .failed:
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 10, weight: .bold))
+            }
+        }
+    }
+}
+
+// MARK: - Оформление переписки
+
+struct ChatBackgroundSheet: View {
+    let chatID: String
+
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var store = ChatBackgroundStore.shared
+
+    @State private var config = NXChatBackgroundConfig.default
+    @State private var photoItem: PhotosPickerItem?
+    @State private var loaded = false
+    @State private var isSaving = false
+
+    private var photo: UIImage? { store.image(for: config) }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    NXChatBackgroundPreview(config: config, photo: photo, height: 180)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        NXSectionHeader(title: "Фоны")
+
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 10)], spacing: 10) {
+                            ForEach(NXChatBackgroundPreset.all) { preset in
+                                presetTile(preset)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        NXSectionHeader(title: "Своя фотография")
+
+                        PhotosPicker(selection: $photoItem, matching: .images) {
+                            HStack(spacing: 9) {
+                                Image(systemName: "photo.on.rectangle.angled")
+                                Text(config.usesPhoto ? "Заменить фото" : "Выбрать из Photos")
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(NXColor.textTertiary)
+                            }
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(NXColor.text)
+                            .padding(14)
+                            .background(NXColor.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .stroke(NXColor.separator, lineWidth: 1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        if config.usesPhoto {
+                            slider(title: "Масштаб", value: $config.scale, range: 1...2.2)
+                            slider(title: "Затемнение", value: $config.dim, range: 0...0.65)
+
+                            Button {
+                                if let file = config.customFile { store.deletePhoto(named: file) }
+                                config.customFile = nil
+                                config.scale = 1
+                                config.dim = 0
+                                config.offsetX = 0
+                                config.offsetY = 0
+                            } label: {
+                                Text("Убрать фотографию")
+                                    .font(NXFont.caption)
+                                    .foregroundStyle(NXColor.danger)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Text("Фотография остаётся на этом устройстве и не отправляется собеседнику.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(NXColor.textTertiary)
+                        .lineSpacing(2)
+                }
+                .padding(NXMetric.screenPadding)
+                .padding(.bottom, 30)
+            }
+            .scrollIndicators(.hidden)
+            .background(NXColor.bg.ignoresSafeArea())
+            .navigationTitle("Оформление")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Отмена") { dismiss() }
+                        .foregroundStyle(NXColor.textSecondary)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Применить") {
+                        store.set(config, for: chatID)
+                        Haptics.success()
+                        dismiss()
+                    }
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(NXColor.accent)
+                }
+            }
+            .onAppear {
+                guard !loaded else { return }
+                config = store.config(for: chatID)
+                loaded = true
+            }
+            .onChange(of: photoItem) { _, item in
+                guard let item else { return }
+                Task { await loadPhoto(item) }
+            }
+        }
+    }
+
+    private func presetTile(_ preset: NXChatBackgroundPreset) -> some View {
+        let selected = config.presetID == preset.id && !config.usesPhoto
+        return Button {
+            config.presetID = preset.id
+            config.customFile = nil
+            Haptics.tap()
+        } label: {
+            VStack(spacing: 6) {
+                ZStack {
+                    LinearGradient(colors: preset.light.map { Color(hex: $0) },
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    NXPatternView(pattern: preset.pattern,
+                                  tint: Color(hex: 0x4F46E5).opacity(0.16),
+                                  size: CGSize(width: 92, height: 92))
+                }
+                .frame(height: 62)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(selected ? NXColor.accent : NXColor.separator,
+                                lineWidth: selected ? 2 : 1)
+                }
+
+                Text(preset.title)
+                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? NXColor.accent : NXColor.textSecondary)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func slider(title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                    .font(NXFont.caption)
+                    .foregroundStyle(NXColor.textSecondary)
+                Spacer()
+                Text(String(format: "%.0f%%", (value.wrappedValue - range.lowerBound) /
+                            (range.upperBound - range.lowerBound) * 100))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(NXColor.textTertiary)
+            }
+            Slider(value: value, in: range)
+                .tint(NXColor.accent)
+        }
+    }
+
+    @MainActor
+    private func loadPhoto(_ item: PhotosPickerItem) async {
+        isSaving = true
+        defer { isSaving = false }
+        guard let data = try? await item.loadTransferable(type: Data.self),
+              let name = store.savePhoto(data, for: chatID) else {
+            return
+        }
+        if let old = config.customFile, old != name {
+            store.deletePhoto(named: old)
+        }
+        config.customFile = name
+        config.scale = 1
+        config.dim = 0.15
+    }
+}

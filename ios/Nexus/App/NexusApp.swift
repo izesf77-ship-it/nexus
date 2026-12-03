@@ -4,19 +4,20 @@ import UIKit
 @main
 struct NexusApp: App {
     @StateObject private var session = AppSession()
-    @AppStorage("appearance") private var appearance: String = "light"
+    @ObservedObject private var appearance = NXAppearance.shared
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(session)
+                .environmentObject(appearance)
                 .tint(NXColor.accent)
                 .preferredColorScheme(preferredScheme)
         }
     }
 
     private var preferredScheme: ColorScheme? {
-        switch appearance {
+        switch NXSettings.appearance {
         case "dark": return .dark
         case "system": return nil
         default: return .light
@@ -38,6 +39,16 @@ enum NXError: LocalizedError {
     }
 }
 
+/// Что показать поверх приложения: ключ после регистрации или повторно из
+/// настроек. Отдельная модель нужна, чтобы `fullScreenCover(item:)` сам
+/// управлял жизненным циклом экрана.
+struct RecoveryPresentation: Identifiable {
+    let id = UUID()
+    let key: String
+    let username: String
+    var readOnly: Bool = false
+}
+
 @MainActor
 final class AppSession: ObservableObject {
     enum Phase: Equatable {
@@ -57,7 +68,7 @@ final class AppSession: ObservableObject {
     @Published private(set) var isLoadingChats = false
     @Published private(set) var isWorking = false
     @Published var error: String?
-    @Published var pendingRecovery: String?
+    @Published var recoveryPresentation: RecoveryPresentation?
 
     let api: APIClient
     private(set) var crypto: CryptoBridge?
@@ -197,7 +208,9 @@ final class AppSession: ObservableObject {
             let result = try await api.register(username: username,
                                                 displayName: username,
                                                 accountKey: identity.publicKeyBase64)
-            pendingRecovery = result.recoveryKey
+            RecoveryKeyStore.save(result.recoveryKey, username: username)
+            NXSettings.recoveryConfirmed = false
+            recoveryPresentation = RecoveryPresentation(key: result.recoveryKey, username: username)
             try await login(username: username, recoveryKey: result.recoveryKey)
         } catch {
             self.error = error.localizedDescription
@@ -233,6 +246,10 @@ final class AppSession: ObservableObject {
         await apply(result.tokens)
         await loadProfile()
         await refreshChats()
+
+        // Ключ сохраняем только после успешного входа: иначе опечатка в
+        // recovery key затирала бы сохранённый рабочий ключ.
+        RecoveryKeyStore.save(recoveryKey, username: username)
         phase = .signedIn
         startRealtime()
     }
@@ -261,8 +278,50 @@ final class AppSession: ObservableObject {
         chats = []
         chatModels = [:]
         me = nil
-        pendingRecovery = nil
+        recoveryPresentation = nil
         phase = .signedOut
+    }
+
+    // MARK: - Профиль
+
+    /// Возвращает true, если сервер принял изменения. UI не должен показывать
+    /// «сохранено», пока это не подтверждено.
+    func updateProfile(displayName: String, bio: String) async -> Bool {
+        error = nil
+        do {
+            let updated = try await api.updateMe(displayName: displayName, bio: bio)
+            me = updated
+            CachedProfile.save(updated)
+            Haptics.success()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Ключ, сохранённый на этом устройстве. nil, если пользователь вошёл на
+    /// другом устройстве и ключ здесь никогда не вводился.
+    func storedRecoveryKey() -> String? {
+        guard let username = me?.username else { return nil }
+        return RecoveryKeyStore.load(username: username)
+    }
+
+    /// Честный статус для настроек: ключ в Keychain — это не то же самое, что
+    /// подтверждённая пользователем копия.
+    var recoveryStatus: String {
+        guard storedRecoveryKey() != nil else { return "На этом устройстве не сохранён" }
+        return NXSettings.recoveryConfirmed ? "Сохранён · показать" : "Копия не подтверждена"
+    }
+
+    func presentStoredRecoveryKey() async {
+        guard let key = storedRecoveryKey(), let username = me?.username else {
+            error = "На этом устройстве ключ не сохранён. Он есть только там, где вы его сохранили."
+            return
+        }
+        let allowed = await NXBiometrics.authenticate(reason: "Показать ключ восстановления")
+        guard allowed else { return }
+        recoveryPresentation = RecoveryPresentation(key: key, username: username, readOnly: true)
     }
 
     // MARK: - Список чатов
@@ -639,6 +698,16 @@ final class AppSession: ObservableObject {
             self.error = error.localizedDescription
         }
     }
+
+    // MARK: - Локальные данные
+
+    var cacheBytes: Int64 { cache.diskBytes() + Int64(ChatBackgroundStore.shared.storageBytes()) }
+
+    func clearLocalData() {
+        cache.clear()
+        ChatBackgroundStore.shared.clearAllPhotos()
+        Haptics.success()
+    }
 }
 
 /// Профиль в UserDefaults, чтобы приложение открывалось офлайн с именем и
@@ -676,7 +745,7 @@ struct RootView: View {
             case .signedOut:
                 OnboardingView()
             case .signedIn:
-                ChatsView()
+                MainShell()
             }
         }
         .task {
@@ -684,21 +753,56 @@ struct RootView: View {
                 await session.bootstrap()
             }
         }
+        .fullScreenCover(item: $session.recoveryPresentation) { item in
+            RecoveryKeyView(key: item.key,
+                            username: item.username,
+                            readOnly: item.readOnly) {
+                session.recoveryPresentation = nil
+            }
+        }
+        .alert("Ошибка", isPresented: Binding(
+            get: { session.error != nil },
+            set: { if !$0 { session.error = nil } }
+        )) {
+            Button("OK", role: .cancel) { session.error = nil }
+        } message: {
+            Text(session.error ?? "")
+        }
     }
 }
 
 private struct LaunchView: View {
+    @State private var pulse = false
+
     var body: some View {
-        VStack(spacing: 18) {
-            NexusMark(size: 64)
-            Text("NEXUS")
-                .font(.system(size: 15, weight: .semibold))
-                .tracking(3)
-                .foregroundStyle(NXColor.textSecondary)
-            ProgressView()
-                .tint(NXColor.accent)
-                .padding(.top, 4)
+        ZStack {
+            NXColor.bg.ignoresSafeArea()
+            RadialGradient(colors: [NXColor.accent.opacity(0.16), .clear],
+                           center: .center, startRadius: 20, endRadius: 320)
+                .ignoresSafeArea()
+
+            VStack(spacing: 20) {
+                NexusMark(size: 84)
+                    .scaleEffect(pulse ? 1.02 : 0.98)
+                    .animation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true), value: pulse)
+
+                VStack(spacing: 6) {
+                    Text("NEXUS")
+                        .font(.system(size: 17, weight: .semibold))
+                        .tracking(5)
+                        .foregroundStyle(NXColor.text)
+                    Text("приватный мессенджер")
+                        .font(.system(size: 12.5))
+                        .tracking(1.2)
+                        .foregroundStyle(NXColor.textSecondary)
+                }
+
+                ProgressView()
+                    .tint(NXColor.accent)
+                    .padding(.top, 8)
+            }
         }
+        .onAppear { pulse = true }
     }
 }
 
@@ -707,42 +811,27 @@ private struct BlockedView: View {
     let reason: String
 
     var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "lock.trianglebadge.exclamationmark")
-                .font(.system(size: 44, weight: .regular))
-                .foregroundStyle(NXColor.textSecondary)
+        VStack(spacing: 18) {
+            NXIconTile(systemName: "lock.trianglebadge.exclamationmark",
+                       tint: NXColor.danger, size: 68)
+
             Text("Ключи устройства недоступны")
-                .font(.system(size: 19, weight: .semibold))
+                .font(.system(size: 21, weight: .semibold))
                 .foregroundStyle(NXColor.text)
+
             Text(reason)
-                .font(.system(size: 14))
+                .font(NXFont.caption)
                 .foregroundStyle(NXColor.textSecondary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 28)
+                .padding(.horizontal, 30)
+
             Text("Пока проблема не устранена, отправка и чтение сообщений отключены — иначе можно потерять ключи групп безвозвратно.")
-                .font(.system(size: 13))
+                .font(.system(size: 12.5))
                 .foregroundStyle(NXColor.textTertiary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 28)
+                .lineSpacing(2)
+                .padding(.horizontal, 30)
         }
         .padding(.vertical, 40)
-    }
-}
-
-struct NexusMark: View {
-    var size: CGFloat = 48
-
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
-                .fill(LinearGradient(colors: [Color(hex: 0x5B7CFA), Color(hex: 0x8B5CF6)],
-                                     startPoint: .topLeading,
-                                     endPoint: .bottomTrailing))
-            Image(systemName: "bubble.left.and.bubble.right.fill")
-                .font(.system(size: size * 0.42, weight: .semibold))
-                .foregroundStyle(.white)
-        }
-        .frame(width: size, height: size)
-        .shadow(color: Color(hex: 0x5B7CFA).opacity(0.35), radius: size * 0.2, x: 0, y: size * 0.1)
     }
 }

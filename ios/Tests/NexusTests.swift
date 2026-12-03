@@ -167,12 +167,40 @@ final class NexusTests: XCTestCase {
         // Светлая тема — продуктовая: фон мягкий, карточки белые, акцент один.
         // Тест падает, если кто-то вернёт тёмный макет или поменяет токены,
         // не обновив этот список.
-        assertColor(NXColor.bg, light: 0xF6F7FB, dark: 0x0F1116)
-        assertColor(NXColor.card, light: 0xFFFFFF, dark: 0x181B22)
-        assertColor(NXColor.chatBg, light: 0xEDF0F8, dark: 0x0C0E13)
-        assertColor(NXColor.bubbleOut, light: 0x4C7BFF, dark: 0x5B7CFA)
-        assertColor(NXColor.accent, light: 0x3E6DF6, dark: 0x6E8CFF)
-        assertColor(NXColor.text, light: 0x111319, dark: 0xF2F4F8)
+        assertColor(NXColor.bg, light: 0xF4F5FA, dark: 0x0A0C11)
+        assertColor(NXColor.card, light: 0xFFFFFF, dark: 0x151922)
+        assertColor(NXColor.chatBg, light: 0xEEF1F8, dark: 0x0B0E14)
+        assertColor(NXColor.bubbleOut, light: 0x5B5BF0, dark: 0x6E6FFF)
+        assertColor(NXColor.accent, light: 0x5B5BF0, dark: 0x8B8CFF)
+        assertColor(NXColor.text, light: 0x0E1015, dark: 0xF4F6FA)
+    }
+
+    // MARK: - Recovery key
+
+    /// В файл попадает ключ и username, но ни одного токена: экспорт не должен
+    /// превращаться в утечку сессии.
+    func testRecoveryFileContainsKeyAndNoTokens() {
+        let key = "HUZYWX23GZUIUAYAUCT6EHCAEEWHDHUJ"
+        let text = RecoveryKeyFile.contents(username: "anna",
+                                            key: key,
+                                            createdAt: Date(timeIntervalSince1970: 1_800_000_000))
+        XCTAssertTrue(text.contains(key))
+        XCTAssertTrue(text.contains("@anna"))
+        XCTAssertTrue(text.contains("NEXUS"))
+        XCTAssertFalse(text.lowercased().contains("access token"))
+        XCTAssertFalse(text.lowercased().contains("refresh"))
+        XCTAssertFalse(text.lowercased().contains("bearer"))
+    }
+
+    func testChatBackgroundConfigRoundTrips() throws {
+        var config = NXChatBackgroundConfig.default
+        config.presetID = "lavender"
+        config.dim = 0.25
+        config.scale = 1.4
+        let data = try JSONEncoder().encode(config)
+        let decoded = try JSONDecoder().decode(NXChatBackgroundConfig.self, from: data)
+        XCTAssertEqual(decoded, config)
+        XCTAssertEqual(decoded.preset.title, "Лаванда")
     }
 
     private func assertColor(

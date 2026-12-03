@@ -71,6 +71,12 @@ final class ChatCache {
         try? FileManager.default.removeItem(at: fileURL)
     }
 
+    /// Размер зашифрованного кэша на диске — для экрана «Данные и хранилище».
+    func diskBytes() -> Int64 {
+        let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey])
+        return Int64(values?.fileSize ?? 0)
+    }
+
     private func persist() {
         guard let key else { return }
         guard let plain = try? JSONEncoder().encode(store) else { return }
@@ -115,15 +121,20 @@ enum Drafts {
 }
 
 enum Haptics {
+    private static var enabled: Bool { NXSettings.haptics }
+
     static func tap() {
+        guard enabled else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     static func success() {
+        guard enabled else { return }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 
     static func error() {
+        guard enabled else { return }
         UINotificationFeedbackGenerator().notificationOccurred(.error)
     }
 }
