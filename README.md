@@ -26,6 +26,7 @@
 | [docs/stage2/](docs/stage2/) | Stage 2: POC доставки, MLS-ядра, интеграция, результаты |
 | [docs/stage3/](docs/stage3/) | Stage 3: persistent MLS, группы, вложения, сессии, безопасность |
 | [docs/stage5/IOS_BUILDS.md](docs/stage5/IOS_BUILDS.md) | iOS: идентификаторы сборок, версии, проверка IPA и артефакты |
+| [docs/stage5/DEPLOY_VPS.md](docs/stage5/DEPLOY_VPS.md) | Живой сервер: что где лежит, обновление, бэкап, сборка IPA под него |
 
 ---
 
