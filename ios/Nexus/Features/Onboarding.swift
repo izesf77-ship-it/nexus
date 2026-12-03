@@ -35,8 +35,12 @@ struct OnboardingView: View {
         cleanUsername.range(of: "^[a-z][a-z0-9_]{4,31}$", options: .regularExpression) != nil
     }
 
+    private var parsedKey: RecoveryKey? {
+        RecoveryKey.parse(recoveryKey)
+    }
+
     private var canSignIn: Bool {
-        usernameIsValid && recoveryKey.trimmingCharacters(in: .whitespacesAndNewlines).count >= 16
+        usernameIsValid && parsedKey != nil
     }
 
     var body: some View {
@@ -281,7 +285,7 @@ struct OnboardingView: View {
                 .foregroundStyle(NXColor.text)
                 .padding(.top, 18)
 
-            Text("Введите username и recovery key, который вы сохранили при регистрации.")
+            Text("Введите username и recovery key, который вы сохранили при регистрации. Ключ расшифрует копию ключа аккаунта на этом устройстве.")
                 .font(NXFont.caption)
                 .foregroundStyle(NXColor.textSecondary)
                 .lineSpacing(3)
@@ -311,10 +315,13 @@ struct OnboardingView: View {
                         .buttonStyle(.plain)
                     }
 
-                    SecureField("32 символа", text: $recoveryKey)
+                    // Не SecureField: ключ нужно сверять по символам, а
+                    // скрытые точки превращают опечатку в невидимую ошибку.
+                    TextField("XXXX XXXX XXXX XXXX XXXX XXXX XXXX XXXX", text: $recoveryKey)
                         .font(NXFont.mono)
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
+                        .keyboardType(.asciiCapable)
                         .focused($focus, equals: .key)
                         .padding(.horizontal, 16)
                         .frame(height: NXMetric.fieldHeight)
@@ -332,17 +339,32 @@ struct OnboardingView: View {
                     .padding(.top, 14)
             }
 
+            if DeviceIdentity.isBoundToAccount {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(NXColor.warning)
+                    Text("На этом устройстве уже есть ключи другого аккаунта. После восстановления они и локальная переписка будут удалены.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(NXColor.textSecondary)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(12)
+                .background(NXColor.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .padding(.top, 14)
+            }
+
             Button {
                 Task {
-                    await session.signIn(username: cleanUsername,
-                                         recoveryKey: recoveryKey.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
+                    await session.signIn(username: cleanUsername, recoveryKey: recoveryKey)
                 }
             } label: {
                 ZStack {
                     if session.isWorking {
                         ProgressView().tint(.white)
                     } else {
-                        Text("Войти")
+                        Text("Восстановить аккаунт")
                     }
                 }
             }
@@ -351,10 +373,10 @@ struct OnboardingView: View {
             .padding(.top, 22)
 
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "info.circle")
+                Image(systemName: "checkmark.shield")
                     .font(.system(size: 13))
                     .foregroundStyle(NXColor.textTertiary)
-                Text("Ключ действует только вместе с аккаунтом, для которого он создан. Если ключ утерян, восстановить доступ невозможно.")
+                Text("Ключ восстанавливает аккаунт на новом устройстве. Сервер хранит ключ аккаунта только в зашифрованном виде и открыть его не может.")
                     .font(.system(size: 12))
                     .foregroundStyle(NXColor.textTertiary)
                     .lineSpacing(2)

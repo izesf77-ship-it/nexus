@@ -21,6 +21,7 @@ import (
 type Config struct {
 	BlobDir   string
 	PublicURL string
+	Limits    Limits
 }
 
 type Server struct {
@@ -30,11 +31,24 @@ type Server struct {
 	delivery *delivery.Engine
 	hub      *delivery.Hub
 	blobs    BlobStore
+	limits   *attemptLimiter
+	argon    *argonGate
 }
 
 func NewServer(pool *pgxpool.Pool, sessions *session.Service, cfg Config,
 	eng *delivery.Engine, hub *delivery.Hub, blobs BlobStore) *Server {
-	return &Server{pool: pool, sessions: sessions, cfg: cfg, delivery: eng, hub: hub, blobs: blobs}
+	limits := cfg.Limits.withDefaults()
+	cfg.Limits = limits
+	return &Server{
+		pool:     pool,
+		sessions: sessions,
+		cfg:      cfg,
+		delivery: eng,
+		hub:      hub,
+		blobs:    blobs,
+		limits:   newAttemptLimiter(limits),
+		argon:    newArgonGate(limits.ArgonParallel),
+	}
 }
 
 func (s *Server) Pool() *pgxpool.Pool { return s.pool }
@@ -76,19 +90,30 @@ func (s *Server) auth(next func(http.ResponseWriter, *http.Request, session.Clai
 var usernameRe = regexp.MustCompile(`^[a-z][a-z0-9_]{4,31}$`)
 
 type registerRequest struct {
-	Username         string `json:"username"`
-	DisplayName      string `json:"display_name"`
-	AccountPublicKey string `json:"account_public_key"`
+	Username         string         `json:"username"`
+	DisplayName      string         `json:"display_name"`
+	AccountPublicKey string         `json:"account_public_key"`
+	Recovery         *recoverySetup `json:"recovery"`
+}
+
+// recoverySetup carries the two things the server is allowed to know about the
+// recovery key: a derived secret it can hash, and a blob it cannot open.
+type recoverySetup struct {
+	Scheme     string        `json:"scheme"`
+	AuthSecret string        `json:"auth_secret"`
+	Escrow     escrowPayload `json:"escrow"`
 }
 
 type registerResponse struct {
-	UserID      string `json:"user_id"`
-	Username    string `json:"username"`
-	RecoveryKey string `json:"recovery_key"`
+	UserID   string `json:"user_id"`
+	Username string `json:"username"`
 }
 
 // Register creates an account. The client keeps the account signing key; the
-// server stores only its public part. The recovery key is shown exactly once.
+// server stores only its public part. The recovery key is generated on the
+// device and never sent: the request carries a derived secret and the sealed
+// account key, so the server can authenticate recovery without being able to
+// perform it.
 func (s *Server) Register(w http.ResponseWriter, r *http.Request) {
 	var req registerRequest
 	if err := decodeJSON(r, &req); err != nil {
@@ -110,8 +135,32 @@ func (s *Server) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	recovery := randomCode()
+	// An account without an escrow is an account that dies with the phone. The
+	// field is required rather than optional so that cannot happen by omission.
+	if req.Recovery == nil || req.Recovery.Scheme != recoverySchemeHKDF {
+		writeError(w, http.StatusBadRequest, "recovery_required",
+			"recovery.scheme must be hkdf-v1 and an escrow must be provided")
+		return
+	}
+	secret, err := decodeB64(req.Recovery.AuthSecret)
+	if err != nil || len(secret) != 32 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "recovery.auth_secret must be 32 bytes base64")
+		return
+	}
+	escrow, err := parseEscrow(req.Recovery.Escrow, pub)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_escrow", err.Error())
+		return
+	}
+
+	// The expensive part is done before opening a transaction: holding a pool
+	// connection through 64 MiB of Argon2 wastes the pool for no reason.
 	salt := randomBytes(16)
+	hash, err := s.hashSecret(r.Context(), secret, salt)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "busy", "server is busy, try again")
+		return
+	}
 	userID := newULID()
 
 	ctx := r.Context()
@@ -123,9 +172,9 @@ func (s *Server) Register(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO users (id, username, display_name, recovery_hash, recovery_salt, status)
-		VALUES ($1, $2, $3, $4, $5, 'active')`,
-		userID, username, strings.TrimSpace(req.DisplayName), argonHash(recovery, salt), salt); err != nil {
+		INSERT INTO users (id, username, display_name, recovery_hash, recovery_salt, recovery_scheme, status)
+		VALUES ($1, $2, $3, $4, $5, $6, 'active')`,
+		userID, username, strings.TrimSpace(req.DisplayName), hash, salt, recoverySchemeHKDF); err != nil {
 		if isUnique(err) {
 			writeError(w, http.StatusConflict, "username_taken", "username is already taken")
 			return
@@ -137,11 +186,16 @@ func (s *Server) Register(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "could not store account key")
 		return
 	}
+	if err := saveEscrow(ctx, tx, userID, escrow); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not store recovery escrow")
+		return
+	}
 	if err := tx.Commit(ctx); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "commit")
 		return
 	}
-	writeJSON(w, http.StatusCreated, registerResponse{UserID: userID, Username: username, RecoveryKey: recovery})
+	s.sessions.Event(ctx, userID, "", "account_created", "info")
+	writeJSON(w, http.StatusCreated, registerResponse{UserID: userID, Username: username})
 }
 
 type devicePayload struct {
@@ -154,9 +208,15 @@ type devicePayload struct {
 }
 
 type loginRequest struct {
-	Username string        `json:"username"`
-	Recovery string        `json:"recovery_key"`
-	Device   devicePayload `json:"device"`
+	Username string `json:"username"`
+	// Exactly one credential is required. recovery_key is the pre-escrow path
+	// kept for accounts created before build 1901; auth_secret is the derived
+	// secret of a client-generated key; recovery_ticket is the receipt from
+	// /v1/recovery/fetch, which already paid for the Argon2 verification.
+	RecoveryKey    string        `json:"recovery_key"`
+	AuthSecret     string        `json:"auth_secret"`
+	RecoveryTicket string        `json:"recovery_ticket"`
+	Device         devicePayload `json:"device"`
 }
 
 type loginResponse struct {
@@ -165,8 +225,8 @@ type loginResponse struct {
 	Tokens session.Tokens `json:"tokens"`
 }
 
-// Login verifies the recovery key and the device certificate, then creates a
-// session bound to the device.
+// Login verifies the recovery credential and the device certificate, then
+// creates a session bound to the device.
 func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 	var req loginRequest
 	if err := decodeJSON(r, &req); err != nil {
@@ -175,6 +235,10 @@ func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	username := strings.ToLower(strings.TrimSpace(req.Username))
+	if !s.limits.allow(limitLogin, clientIP(r), username) {
+		writeError(w, http.StatusTooManyRequests, "too_many_attempts", "too many sign-in attempts, try again later")
+		return
+	}
 	var userID string
 	var hash, salt []byte
 	err := s.pool.QueryRow(ctx, `
@@ -189,7 +253,12 @@ func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "storage")
 		return
 	}
-	if !constantTimeEqual(argonHash(req.Recovery, salt), hash) {
+	authorised, err := s.authoriseRecovery(ctx, req, userID, hash, salt)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "busy", "server is busy, try again")
+		return
+	}
+	if !authorised {
 		s.sessions.Event(ctx, userID, "", "login_failed", "warning")
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "unknown username or recovery key")
 		return
@@ -218,6 +287,31 @@ func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 		Device: Device{ID: req.Device.DeviceID, Name: req.Device.Name, Platform: req.Device.Platform},
 		Tokens: tokens,
 	})
+}
+
+// authoriseRecovery checks whichever credential the client presented. The ticket
+// path exists so a recovering device does not pay for Argon2 twice: the fetch
+// that handed it the escrow already proved the secret.
+func (s *Server) authoriseRecovery(ctx context.Context, req loginRequest, userID string, hash, salt []byte) (bool, error) {
+	switch {
+	case req.RecoveryTicket != "":
+		if err := s.consumeRecoveryTicket(ctx, userID, req.RecoveryTicket); err != nil {
+			return false, nil
+		}
+		return true, nil
+	case req.AuthSecret != "":
+		secret, err := decodeB64(req.AuthSecret)
+		if err != nil || len(secret) != 32 {
+			return false, nil
+		}
+		return s.verifySecret(ctx, secret, hash, salt)
+	case req.RecoveryKey != "":
+		// Legacy accounts hashed the key itself. New accounts hash a derived
+		// secret, so a raw key never matches them and this path is harmless.
+		return s.verifySecret(ctx, []byte(req.RecoveryKey), hash, salt)
+	default:
+		return false, nil
+	}
 }
 
 func (s *Server) verifyDeviceCertificate(ctx context.Context, userID string, d devicePayload) error {

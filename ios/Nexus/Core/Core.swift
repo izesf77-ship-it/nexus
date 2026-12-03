@@ -143,6 +143,43 @@ struct DeviceIdentity {
         return signature.base64EncodedString()
     }
 
+    // MARK: восстановление
+
+    private static let boundFlag = "accountKeyBound"
+
+    /// Ключ, лежащий в Keychain сейчас. nil — если его ещё нет.
+    static func storedAccountKey() -> Curve25519.Signing.PrivateKey? {
+        guard let data = KeychainStore.load(accountKeyTag) else { return nil }
+        return try? Curve25519.Signing.PrivateKey(rawRepresentation: data)
+    }
+
+    /// Привязан ли ключ к аккаунту. Ключ, созданный при первом запуске, ещё ни
+    /// к чему не привязан: именно его и должен заменить восстановленный. Если
+    /// же человек уже регистрировался или входил, подмена ключа уничтожит
+    /// доступ к прошлому аккаунту, и об этом нужно спросить отдельно.
+    static var isBoundToAccount: Bool {
+        UserDefaults.standard.bool(forKey: boundFlag) || KeychainStore.load("refresh") != nil
+    }
+
+    static func markBound() {
+        UserDefaults.standard.set(true, forKey: boundFlag)
+    }
+
+    /// Ставит ключ аккаунта, полученный из escrow. Вместе с ключом меняется
+    /// device id: на сервере устройство привязано к аккаунту, и старый
+    /// идентификатор получил бы отказ «device belongs to another account».
+    static func installRecoveredKey(seed: Data) throws -> DeviceIdentity {
+        let key = try Curve25519.Signing.PrivateKey(rawRepresentation: seed)
+        let changed = storedAccountKey()?.publicKey.rawRepresentation
+            != key.publicKey.rawRepresentation
+        if changed {
+            try KeychainStore.saveVerified(key.rawRepresentation, for: accountKeyTag)
+            try KeychainStore.saveVerified(Data(ULID.generate().utf8), for: deviceIdTag)
+        }
+        markBound()
+        return try loadOrCreate()
+    }
+
     /// Server-side certificate message, mirrored from internal/mvp/model.go.
     static func certificateMessage(userId: String, deviceId: String, publicKey: String, issuedAt: String) -> String {
         ["nexus-device-v1", userId, deviceId, publicKey, issuedAt].joined(separator: "|")

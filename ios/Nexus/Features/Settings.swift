@@ -20,6 +20,7 @@ struct SettingsTab: View {
 
     @State private var showDefaultBackground = false
     @State private var showClearConfirm = false
+    @State private var showRotateConfirm = false
     @State private var cacheSize: Int64 = 0
     @State private var showSignOutConfirm = false
 
@@ -67,8 +68,21 @@ struct SettingsTab: View {
             } message: {
                 Text("Ключи устройства останутся в Keychain: войти снова можно будет по recovery key.")
             }
+            .confirmationDialog("Перевыпустить ключ восстановления?",
+                                isPresented: $showRotateConfirm,
+                                titleVisibility: .visible) {
+                Button("Перевыпустить", role: .destructive) {
+                    Task { await session.rotateRecoveryKeyFromSettings() }
+                }
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("Будет создан новый ключ, старый сразу перестанет открывать аккаунт. Новый ключ нужно будет сохранить заново.")
+            }
             .onAppear {
                 cacheSize = session.cacheBytes
+            }
+            .task {
+                await session.refreshRecoveryStatus()
             }
         }
     }
@@ -342,6 +356,19 @@ struct SettingsTab: View {
                               showsChevron: true)
                     }
                     .buttonStyle(.plain)
+
+                    NXDivider(leading: 62)
+
+                    Button {
+                        showRotateConfirm = true
+                    } label: {
+                        NXRow(icon: "arrow.triangle.2.circlepath",
+                              title: "Перевыпустить ключ",
+                              subtitle: "Старый ключ перестанет работать",
+                              showsChevron: true)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(session.isWorking)
 
                     NXDivider(leading: 62)
 

@@ -28,6 +28,12 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /v1/auth/logout", s.auth(s.Logout))
 	mux.HandleFunc("POST /v1/auth/logout-all", s.auth(s.LogoutAll))
 
+	// recovery escrow: fetch is unauthenticated by design (a new device has no
+	// session yet) and rate limited; rotation requires the current key.
+	mux.HandleFunc("POST /v1/recovery/fetch", s.FetchEscrow)
+	mux.HandleFunc("POST /v1/recovery/rotate", s.auth(s.RotateRecovery))
+	mux.HandleFunc("GET /v1/recovery/status", s.auth(s.RecoveryStatus))
+
 	// profile / discovery
 	mux.HandleFunc("GET /v1/users/me", s.auth(s.GetMe))
 	mux.HandleFunc("PATCH /v1/users/me", s.auth(s.UpdateMe))

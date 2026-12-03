@@ -307,6 +307,17 @@ final class CryptoBridge {
         guard let c = nexus_last_error() else { return "unknown" }
         return String(cString: c)
     }
+
+    /// Удаляет локальное MLS-состояние устройства. Вызывается только когда
+    /// меняется ключ аккаунта: состояние принадлежит прежней личности, и
+    /// открывать его новым ключом нельзя. Обычный вход и выход этого не
+    /// касаются.
+    static func discardState(deviceId: String) {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("nexus", isDirectory: true)
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(deviceId).state"))
+        KeychainStore.delete("mlsStorageKey")
+    }
 }
 
 enum NexusLog {

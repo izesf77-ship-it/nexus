@@ -69,6 +69,8 @@ final class AppSession: ObservableObject {
     @Published private(set) var isWorking = false
     @Published var error: String?
     @Published var recoveryPresentation: RecoveryPresentation?
+    /// Что сервер знает про escrow. nil — ещё не спрашивали или нет сети.
+    @Published private(set) var recoveryEscrow: APIClient.RecoveryStatus?
 
     let api: APIClient
     private(set) var crypto: CryptoBridge?
@@ -205,30 +207,90 @@ final class AppSession: ObservableObject {
             return
         }
         do {
-            let result = try await api.register(username: username,
-                                                displayName: username,
-                                                accountKey: identity.publicKeyBase64)
-            RecoveryKeyStore.save(result.recoveryKey, username: username)
+            // Ключ рождается здесь и отсюда не уходит. Если бы его придумывал
+            // сервер, он мог бы открыть escrow — и «восстановление» было бы
+            // обещанием, а не свойством.
+            let key = RecoveryKey.generate()
+            let secret = RecoveryCrypto.authSecret(for: key, username: username)
+            let escrow = try RecoveryCrypto.seal(seed: identity.accountKey.rawRepresentation,
+                                                 username: username, key: key)
+            _ = try await api.register(
+                username: username,
+                displayName: username,
+                accountKey: identity.publicKeyBase64,
+                recovery: RecoveryRegistration(scheme: RecoveryCrypto.scheme,
+                                               authSecret: secret.base64EncodedString(),
+                                               escrow: escrow))
+            DeviceIdentity.markBound()
+            RecoveryKeyStore.save(key.text, username: username)
             NXSettings.recoveryConfirmed = false
-            recoveryPresentation = RecoveryPresentation(key: result.recoveryKey, username: username)
-            try await login(username: username, recoveryKey: result.recoveryKey)
+            recoveryPresentation = RecoveryPresentation(key: key.text, username: username)
+            try await login(username: username, credential: .secret(secret))
         } catch {
             self.error = error.localizedDescription
         }
     }
 
-    func signIn(username: String, recoveryKey: String) async {
+    func signIn(username: String, recoveryKey input: String) async {
         error = nil
         isWorking = true
         defer { isWorking = false }
+        guard let key = RecoveryKey.parse(input) else {
+            error = RecoveryKeyError.malformedKey.errorDescription
+            return
+        }
         do {
-            try await login(username: username, recoveryKey: recoveryKey)
+            try await recover(username: username, key: key)
         } catch {
             self.error = error.localizedDescription
         }
     }
 
-    private func login(username: String, recoveryKey: String) async throws {
+    /// Восстановление на устройстве, где ключа аккаунта нет: берём escrow,
+    /// расшифровываем его ключом восстановления, ставим ключ себе и только
+    /// потом подписываем сертификат устройства. До этой ветки recovery key
+    /// умел только «подтвердить личность» — вернуть аккаунт он не мог.
+    private func recover(username: String, key: RecoveryKey) async throws {
+        guard let current = identity else { throw NXError.mls("нет ключа устройства") }
+        let secret = RecoveryCrypto.authSecret(for: key, username: username)
+
+        let ticket: String
+        let seed: Data
+        do {
+            let fetched = try await api.fetchEscrow(username: username, authSecret: secret)
+            seed = try RecoveryCrypto.open(fetched.escrow, username: username, key: key)
+            ticket = fetched.ticket
+        } catch let apiError as APIError where apiError.code == "invalid_credentials" {
+            // Аккаунт создан до escrow: его ключ придумал сервер, блоба нет.
+            // Такой аккаунт открывается сырым ключом — и сразу перевыпускает
+            // ключ, чтобы следующий раз проходил по нормальному пути.
+            try await login(username: username, credential: .legacyKey(key.text))
+            RecoveryKeyStore.save(key.text, username: username)
+            await rotateRecoveryKey(current: key)
+            return
+        }
+
+        let recovered = try DeviceIdentity.installRecoveredKey(seed: seed)
+        if recovered.deviceId != current.deviceId {
+            // Личность другая, значит и локальное MLS-состояние принадлежит
+            // прежнему аккаунту. Открыть его новым ключом нельзя — стираем,
+            // иначе приложение будет падать на каждом запуске.
+            crypto = nil
+            CryptoBridge.discardState(deviceId: current.deviceId)
+            crypto = try CryptoBridge(deviceId: recovered.deviceId)
+            cache.clear()
+            messages = [:]
+            chats = []
+            chatModels = [:]
+        }
+        identity = recovered
+
+        try await login(username: username, credential: .ticket(ticket))
+        RecoveryKeyStore.save(key.text, username: username)
+        NXSettings.recoveryConfirmed = true
+    }
+
+    private func login(username: String, credential: APIClient.RecoveryCredential) async throws {
         guard let identity else { throw NXError.mls("нет ключа устройства") }
         let user = try await api.lookup(username: username)
         let issued = ISO8601DateFormatter().string(from: Date())
@@ -242,16 +304,64 @@ final class AppSession: ObservableObject {
                                     issuedAt: issued,
                                     platform: "ios",
                                     name: UIDevice.current.name)
-        let result = try await api.login(username: username, recoveryKey: recoveryKey, device: payload)
+        let result = try await api.login(username: username, credential: credential, device: payload)
+        DeviceIdentity.markBound()
         await apply(result.tokens)
         await loadProfile()
         await refreshChats()
-
-        // Ключ сохраняем только после успешного входа: иначе опечатка в
-        // recovery key затирала бы сохранённый рабочий ключ.
-        RecoveryKeyStore.save(recoveryKey, username: username)
+        await refreshRecoveryStatus()
         phase = .signedIn
         startRealtime()
+    }
+
+    // MARK: - Перевыпуск ключа
+
+    /// Меняет ключ восстановления на новый. Старый перестаёт работать сразу,
+    /// поэтому вызывается только после подтверждения личности.
+    @discardableResult
+    func rotateRecoveryKey(current: RecoveryKey) async -> Bool {
+        guard let identity, let username = me?.username else {
+            error = "Профиль ещё не загружен"
+            return false
+        }
+        do {
+            let fresh = RecoveryKey.generate()
+            let escrow = try RecoveryCrypto.seal(seed: identity.accountKey.rawRepresentation,
+                                                 username: username, key: fresh)
+            try await api.rotateRecovery(
+                currentSecret: RecoveryCrypto.authSecret(for: current, username: username),
+                newSecret: RecoveryCrypto.authSecret(for: fresh, username: username),
+                escrow: escrow)
+            RecoveryKeyStore.save(fresh.text, username: username)
+            NXSettings.recoveryConfirmed = false
+            recoveryPresentation = RecoveryPresentation(key: fresh.text, username: username)
+            Haptics.success()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Кнопка в настройках. Без ключа на этом устройстве перевыпуск невозможен:
+    /// сервер требует доказать владение текущим ключом.
+    func rotateRecoveryKeyFromSettings() async {
+        guard let username = me?.username, let stored = RecoveryKeyStore.load(username: username),
+              let key = RecoveryKey.parse(stored) else {
+            error = "На этом устройстве ключ не сохранён. Перевыпустить его можно только там, где он есть."
+            return
+        }
+        let allowed = await NXBiometrics.authenticate(reason: "Перевыпустить ключ восстановления")
+        guard allowed else { return }
+        await rotateRecoveryKey(current: key)
+    }
+
+    /// Статус escrow с сервера: экран настроек не должен утверждать, что
+    /// восстановление настроено, если блоба на сервере нет.
+    func refreshRecoveryStatus() async {
+        if let status = try? await api.recoveryStatus() {
+            recoveryEscrow = status
+        }
     }
 
     func signOut() async {
@@ -311,7 +421,11 @@ final class AppSession: ObservableObject {
     /// подтверждённая пользователем копия.
     var recoveryStatus: String {
         guard storedRecoveryKey() != nil else { return "На этом устройстве не сохранён" }
-        return NXSettings.recoveryConfirmed ? "Сохранён · показать" : "Копия не подтверждена"
+        guard let escrow = recoveryEscrow else { return "Копия не подтверждена" }
+        if escrow.hasEscrow {
+            return NXSettings.recoveryConfirmed ? "Сохранён · показать" : "Копия не подтверждена"
+        }
+        return "Восстановление не настроено"
     }
 
     func presentStoredRecoveryKey() async {

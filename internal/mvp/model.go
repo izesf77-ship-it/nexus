@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base32"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -28,8 +27,6 @@ var (
 	ErrConflict     = errors.New("conflict")
 	ErrUnavailable  = errors.New("unavailable")
 )
-
-var base32NoPad = base32.StdEncoding.WithPadding(base32.NoPadding)
 
 // newULID returns a 26-character Crockford base32 identifier compatible with
 // the database CHECK constraints.
@@ -74,10 +71,6 @@ func randomBytes(n int) []byte {
 		panic(fmt.Sprintf("crypto/rand: %v", err))
 	}
 	return buf
-}
-
-func randomCode() string {
-	return base32NoPad.EncodeToString(randomBytes(20))
 }
 
 func argonHash(secret string, salt []byte) []byte {

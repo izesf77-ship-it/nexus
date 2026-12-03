@@ -83,8 +83,12 @@ func newEnv(t *testing.T) *env {
 type account struct {
 	UserID   string
 	Username string
-	Recovery string
-	Key      ed25519.PrivateKey
+	// RecoveryKey and KeyRaw are what the client would show the user and what it
+	// keeps in the Keychain; AuthSecret is the derived value the server hashes.
+	RecoveryKey string
+	KeyRaw      []byte
+	AuthSecret  []byte
+	Key         ed25519.PrivateKey
 }
 
 func (e *env) register(username string) account {
@@ -93,14 +97,22 @@ func (e *env) register(username string) account {
 	if err != nil {
 		e.t.Fatal(err)
 	}
+	key, raw := testRecoveryKey(e.t)
+	secret := testAuthSecret(raw, username)
 	body := map[string]any{
 		"username":           username,
 		"display_name":       strings.Title(username),
 		"account_public_key": base64.StdEncoding.EncodeToString(pub),
+		"recovery": map[string]any{
+			"scheme":      recoverySchemeHKDF,
+			"auth_secret": base64.StdEncoding.EncodeToString(secret),
+			"escrow":      testSealEscrow(e.t, priv.Seed(), username, raw),
+		},
 	}
 	var out registerResponse
 	e.do(http.MethodPost, "/v1/accounts", "", "", body, http.StatusCreated, &out)
-	return account{UserID: out.UserID, Username: out.Username, Recovery: out.RecoveryKey, Key: priv}
+	return account{UserID: out.UserID, Username: out.Username,
+		RecoveryKey: key, KeyRaw: raw, AuthSecret: secret, Key: priv}
 }
 
 type device struct {
@@ -123,8 +135,8 @@ func (e *env) login(acc account, deviceID, name string) device {
 	sig := ed25519.Sign(acc.Key, msg)
 	_ = priv
 	body := map[string]any{
-		"username":     acc.Username,
-		"recovery_key": acc.Recovery,
+		"username":    acc.Username,
+		"auth_secret": base64.StdEncoding.EncodeToString(acc.AuthSecret),
 		"device": map[string]any{
 			"device_id":   deviceID,
 			"public_key":  pubB64,

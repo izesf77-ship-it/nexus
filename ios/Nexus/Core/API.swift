@@ -291,13 +291,17 @@ actor APIClient {
 
     // MARK: auth
 
-    func register(username: String, displayName: String, accountKey: String) async throws -> (user: APIUser, recoveryKey: String) {
+    /// Регистрация. Ключ восстановления создан на устройстве и сюда не
+    /// передаётся: уходит производный секрет и запечатанный ключ аккаунта.
+    func register(username: String, displayName: String, accountKey: String,
+                  recovery: RecoveryRegistration) async throws -> APIUser {
         struct Body: Encodable {
             let username: String
             let displayName: String
             let accountPublicKey: String
+            let recovery: RecoveryRegistration
             enum CodingKeys: String, CodingKey {
-                case username
+                case username, recovery
                 case displayName = "display_name"
                 case accountPublicKey = "account_public_key"
             }
@@ -305,35 +309,121 @@ actor APIClient {
         struct Response: Decodable {
             let userId: String
             let username: String
-            let recoveryKey: String
             enum CodingKeys: String, CodingKey {
                 case userId = "user_id"
                 case username
-                case recoveryKey = "recovery_key"
             }
         }
         let r: Response = try await request(
             "POST", "/v1/accounts",
-            body: Body(username: username, displayName: displayName, accountPublicKey: accountKey),
+            body: Body(username: username, displayName: displayName,
+                       accountPublicKey: accountKey, recovery: recovery),
             authenticated: false
         )
-        return (APIUser(id: r.userId, username: r.username, displayName: displayName, bio: nil), r.recoveryKey)
+        return APIUser(id: r.userId, username: r.username, displayName: displayName, bio: nil)
     }
 
-    func login(username: String, recoveryKey: String, device: DevicePayload) async throws -> LoginResult {
+    /// Чем доказывается право на аккаунт. Ровно одно значение за вызов.
+    enum RecoveryCredential {
+        /// Производный секрет ключа — обычный вход на этом же устройстве.
+        case secret(Data)
+        /// Билет из /v1/recovery/fetch — вход после восстановления на новом.
+        case ticket(String)
+        /// Сырой ключ. Только для аккаунтов, созданных до escrow.
+        case legacyKey(String)
+    }
+
+    func login(username: String, credential: RecoveryCredential, device: DevicePayload) async throws -> LoginResult {
         struct Body: Encodable {
             let username: String
-            let recoveryKey: String
+            let recoveryKey: String?
+            let authSecret: String?
+            let recoveryTicket: String?
             let device: DevicePayload
             enum CodingKeys: String, CodingKey {
-                case username
+                case username, device
                 case recoveryKey = "recovery_key"
-                case device
+                case authSecret = "auth_secret"
+                case recoveryTicket = "recovery_ticket"
             }
         }
+        var recoveryKey: String?
+        var authSecret: String?
+        var ticket: String?
+        switch credential {
+        case .secret(let value): authSecret = value.base64EncodedString()
+        case .ticket(let value): ticket = value
+        case .legacyKey(let value): recoveryKey = value
+        }
         return try await request("POST", "/v1/auth/login",
-                                 body: Body(username: username, recoveryKey: recoveryKey, device: device),
+                                 body: Body(username: username, recoveryKey: recoveryKey,
+                                            authSecret: authSecret, recoveryTicket: ticket, device: device),
                                  authenticated: false)
+    }
+
+    struct EscrowFetch: Decodable {
+        let ticket: String
+        let expiresIn: Int
+        let accountId: String
+        let escrow: EscrowPayload
+
+        enum CodingKeys: String, CodingKey {
+            case ticket, escrow
+            case expiresIn = "expires_in"
+            case accountId = "account_id"
+        }
+    }
+
+    /// Забирает запечатанный ключ аккаунта. Без сессии: нового устройства ещё
+    /// нет в системе, и единственное доказательство — производный секрет.
+    func fetchEscrow(username: String, authSecret: Data) async throws -> EscrowFetch {
+        struct Body: Encodable {
+            let username: String
+            let authSecret: String
+            enum CodingKeys: String, CodingKey {
+                case username
+                case authSecret = "auth_secret"
+            }
+        }
+        return try await request("POST", "/v1/recovery/fetch",
+                                 body: Body(username: username,
+                                            authSecret: authSecret.base64EncodedString()),
+                                 authenticated: false)
+    }
+
+    struct RecoveryStatus: Decodable {
+        let scheme: String
+        let hasEscrow: Bool
+        let updatedAt: String?
+
+        enum CodingKeys: String, CodingKey {
+            case scheme
+            case hasEscrow = "has_escrow"
+            case updatedAt = "updated_at"
+        }
+    }
+
+    func recoveryStatus() async throws -> RecoveryStatus {
+        try await request("GET", "/v1/recovery/status", body: Optional<Empty>.none)
+    }
+
+    /// Перевыпуск ключа. Требует текущий ключ: одной сессии для этого мало,
+    /// иначе угнанный токен позволял бы запереть владельца снаружи.
+    func rotateRecovery(currentSecret: Data, newSecret: Data, escrow: EscrowPayload) async throws {
+        struct Body: Encodable {
+            let currentAuthSecret: String
+            let authSecret: String
+            let escrow: EscrowPayload
+            enum CodingKeys: String, CodingKey {
+                case escrow
+                case currentAuthSecret = "current_auth_secret"
+                case authSecret = "auth_secret"
+            }
+        }
+        let _: Empty = try await request("POST", "/v1/recovery/rotate",
+                                         body: Body(currentAuthSecret: currentSecret.base64EncodedString(),
+                                                    authSecret: newSecret.base64EncodedString(),
+                                                    escrow: escrow))
     }
 
     /// Explicit refresh used at launch. Goes through the same single-flight

@@ -203,6 +203,112 @@ final class NexusTests: XCTestCase {
         XCTAssertEqual(decoded.preset.title, "Лаванда")
     }
 
+    // MARK: - Ключ восстановления и escrow
+
+    func testRecoveryKeyFormatAndRoundTrip() {
+        for _ in 0..<50 {
+            let key = RecoveryKey.generate()
+            XCTAssertEqual(key.text.count, 32)
+            XCTAssertEqual(key.raw.count, 20)
+            XCTAssertTrue(key.text.allSatisfy { "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".contains($0) })
+            XCTAssertEqual(RecoveryKey.decode(key.text), key.raw)
+            XCTAssertEqual(RecoveryKey.encode(key.raw), key.text)
+            // Человек получает ключ с пробелами и вставляет его как есть.
+            XCTAssertEqual(RecoveryKey.parse(key.grouped), key)
+            XCTAssertEqual(RecoveryKey.parse(key.text.lowercased()), key)
+        }
+    }
+
+    /// 0 и 1 в алфавите не встречаются, поэтому это всегда опечатки вместо
+    /// O и I — их можно исправить молча, а не отправлять человека перепечатывать.
+    func testRecoveryKeyNormalisesInput() {
+        let key = RecoveryKey(text: "AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQT",
+                              raw: Data((0..<20).map { UInt8($0) }))
+        XCTAssertEqual(RecoveryKey.parse("aaa qeay eaud aoca jbif qydi ob4i bceq t"), key)
+        XCTAssertEqual(RecoveryKey.parse("AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQT"), key)
+        XCTAssertEqual(RecoveryKey.parse("AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQT".replacingOccurrences(of: "O", with: "0")), key)
+    }
+
+    func testRecoveryKeyRejectsBadInput() {
+        XCTAssertNil(RecoveryKey.parse(""))
+        XCTAssertNil(RecoveryKey.parse("AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQ"))     // 31
+        XCTAssertNil(RecoveryKey.parse("AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQTT"))   // 33
+        XCTAssertNil(RecoveryKey.parse("AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQ8"))    // 8 не в алфавите
+    }
+
+    /// Вектор посчитан серверной реализацией (Go, internal/mvp/recovery.go).
+    /// Если HKDF, ChaChaPoly или AAD разойдутся, escrow перестанет открываться
+    /// на новом устройстве — и этот тест скажет об этом первым.
+    func testEscrowInteropVectorMatchesServer() throws {
+        let raw = Data((0..<20).map { UInt8($0) })
+        let salt = Data((0..<32).map { UInt8(0x20 + $0) })
+        let nonce = Data((0..<12).map { UInt8(0x40 + $0) })
+        let seed = Data((0..<32).map { UInt8(0x60 + $0) })
+        let key = RecoveryKey(text: "AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQT", raw: raw)
+
+        XCTAssertEqual(RecoveryKey.encode(raw), key.text)
+        XCTAssertEqual(RecoveryCrypto.authSecret(for: key, username: "anna").base64EncodedString(),
+                       "NwXoIdxJR8hQZvI/XvJmnLpKpJFdVVrc3A4JbaKbImQ=")
+
+        let payload = try RecoveryCrypto.seal(seed: seed, username: "anna", key: key,
+                                              salt: salt, nonce: nonce)
+        XCTAssertEqual(payload.version, 1)
+        XCTAssertEqual(payload.kdf, "hkdf-sha256")
+        XCTAssertEqual(payload.cipher, "chacha20poly1305")
+        XCTAssertEqual(payload.fingerprint, "aIlNWPGPLDTUnrL0sRDgQs0PMVCk3DkkPX9jvVmMB4M=")
+        XCTAssertEqual(payload.ciphertext,
+                       "0mcsIdIW26VleHIhMr9Pubm1W6LnVs5Lz6FOZZBj4ZmDchTHg783bdgu6ouUvC8uQM4iiLSTFkoXKzW4aYu4df2U/e8YBa8xlCrhJ5dXX1YQCg==")
+        XCTAssertEqual(try RecoveryCrypto.open(payload, username: "anna", key: key), seed)
+    }
+
+    func testEscrowRoundTripHidesSeed() throws {
+        let key = RecoveryKey.generate()
+        let seed = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+        let payload = try RecoveryCrypto.seal(seed: seed, username: "anna", key: key)
+        XCTAssertNotEqual(payload.ciphertext, seed.base64EncodedString())
+        XCTAssertFalse(payload.ciphertext.contains(seed.base64EncodedString()))
+        XCTAssertEqual(try RecoveryCrypto.open(payload, username: "anna", key: key), seed)
+
+        // Две печати одного и того же ключа не должны совпадать: соль и nonce
+        // новые каждый раз.
+        let second = try RecoveryCrypto.seal(seed: seed, username: "anna", key: key)
+        XCTAssertNotEqual(payload.ciphertext, second.ciphertext)
+        XCTAssertNotEqual(payload.kdfSalt, second.kdfSalt)
+    }
+
+    func testEscrowRejectsWrongKeyAndWrongAccount() throws {
+        let key = RecoveryKey.generate()
+        let seed = Data(repeating: 7, count: 32)
+        let payload = try RecoveryCrypto.seal(seed: seed, username: "anna", key: key)
+
+        XCTAssertThrowsError(try RecoveryCrypto.open(payload, username: "anna", key: RecoveryKey.generate())) { error in
+            XCTAssertEqual(error as? RecoveryKeyError, .decryptionFailed)
+        }
+        // AAD привязан к username: блоб нельзя переклеить на другой аккаунт.
+        XCTAssertThrowsError(try RecoveryCrypto.open(payload, username: "boris", key: key)) { error in
+            XCTAssertEqual(error as? RecoveryKeyError, .decryptionFailed)
+        }
+        // Подмена fingerprint в открытом виде ловится до расшифровки.
+        let tampered = EscrowPayload(version: payload.version, kdf: payload.kdf,
+                                     kdfSalt: payload.kdfSalt, cipher: payload.cipher,
+                                     nonce: payload.nonce, ciphertext: payload.ciphertext,
+                                     fingerprint: Data(repeating: 1, count: 32).base64EncodedString())
+        XCTAssertThrowsError(try RecoveryCrypto.open(tampered, username: "anna", key: key))
+    }
+
+    func testAuthSecretIsDomainSeparated() {
+        let key = RecoveryKey.generate()
+        let secret = RecoveryCrypto.authSecret(for: key, username: "anna")
+        XCTAssertEqual(secret.count, 32)
+        XCTAssertEqual(secret, RecoveryCrypto.authSecret(for: key, username: "ANNA"))
+        XCTAssertNotEqual(secret, RecoveryCrypto.authSecret(for: key, username: "boris"))
+
+        let escrowKey = RecoveryCrypto.escrowKey(for: key, salt: Data(repeating: 9, count: 32))
+        let escrowBytes = escrowKey.withUnsafeBytes { Data($0) }
+        XCTAssertNotEqual(secret, escrowBytes,
+                          "auth_secret и ключ escrow обязаны быть разными")
+    }
+
     private func assertColor(
         _ color: Color,
         light: UInt32,

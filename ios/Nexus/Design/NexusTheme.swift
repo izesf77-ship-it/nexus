@@ -593,7 +593,14 @@ struct NXPrimaryButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity)
             .frame(height: 52)
             .background(
-                NXColor.accentGradient.opacity(enabled ? (configuration.isPressed ? 0.85 : 1) : 0.35),
+                LinearGradient(
+                    colors: [
+                        NXColor.accentSolid.opacity(enabled ? (configuration.isPressed ? 0.85 : 1) : 0.35),
+                        NXColor.bubbleOutEnd.opacity(enabled ? (configuration.isPressed ? 0.85 : 1) : 0.35)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
                 in: RoundedRectangle(cornerRadius: NXMetric.controlRadius, style: .continuous)
             )
             .shadow(color: NXColor.accent.opacity(enabled ? 0.25 : 0), radius: 14, x: 0, y: 8)
