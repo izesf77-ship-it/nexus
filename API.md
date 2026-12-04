@@ -66,6 +66,15 @@ GET /v1/chats/{chat_id}/messages?limit=50&before_seq=4211
 
 ## 2. Auth
 
+> **Что реально работает в Stage 5.** Паролей и passkey нет: аккаунт
+> создаётся после подтверждения email, вход — по recovery key. Эндпоинты
+> `POST /v1/registrations`, `/v1/registrations/{id}/verify`,
+> `/v1/registrations/{id}/resend`, `POST /v1/auth/login` и
+> `POST /v1/auth/refresh`. Подробности и лимиты — в
+> [`docs/stage5/REGISTRATION.md`](docs/stage5/REGISTRATION.md).
+> Таблица ниже — проектный черновик раннего этапа; passkey и OTP-эндпоинты
+> в коде отсутствуют.
+
 | Метод | Путь | Назначение |
 |---|---|---|
 | POST | `/auth/otp/start` | запросить код (email/phone) |
