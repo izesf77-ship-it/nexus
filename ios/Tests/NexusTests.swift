@@ -164,15 +164,15 @@ final class NexusTests: XCTestCase {
     // MARK: - Оформление
 
     func testLightThemeMatchesDesignTokens() {
-        // Светлая тема — продуктовая: фон мягкий, карточки белые, акцент один.
-        // Тест падает, если кто-то вернёт тёмный макет или поменяет токены,
-        // не обновив этот список.
-        assertColor(NXColor.bg, light: 0xF4F5FA, dark: 0x0A0C11)
-        assertColor(NXColor.card, light: 0xFFFFFF, dark: 0x151922)
-        assertColor(NXColor.chatBg, light: 0xEEF1F8, dark: 0x0B0E14)
-        assertColor(NXColor.bubbleOut, light: 0x5B5BF0, dark: 0x6E6FFF)
-        assertColor(NXColor.accent, light: 0x5B5BF0, dark: 0x8B8CFF)
-        assertColor(NXColor.text, light: 0x0E1015, dark: 0xF4F6FA)
+        // Светлая тема — продуктовая: почти нейтральный фон, белые карточки,
+        // один акцент. Тест падает, если кто-то поменяет токены, не обновив
+        // этот список: тогда «О приложении» и скриншоты разойдутся с кодом.
+        assertColor(NXColor.bg, light: 0xF6F6F9, dark: 0x090B0F)
+        assertColor(NXColor.card, light: 0xFFFFFF, dark: 0x14171E)
+        assertColor(NXColor.chatBg, light: 0xEFF1F6, dark: 0x0A0C11)
+        assertColor(NXColor.bubbleOut, light: 0x4E5AF2, dark: 0x5A66FF)
+        assertColor(NXColor.accent, light: 0x4E5AF2, dark: 0x8E96FF)
+        assertColor(NXColor.text, light: 0x0C0E13, dark: 0xF5F6F9)
     }
 
     // MARK: - Recovery key
