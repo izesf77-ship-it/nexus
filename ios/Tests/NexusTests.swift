@@ -309,6 +309,79 @@ final class NexusTests: XCTestCase {
                           "auth_secret и ключ escrow обязаны быть разными")
     }
 
+    // MARK: - Email и регистрация
+
+    func testRegistrationStartDecodesServerShape() throws {
+        let raw = """
+        {"intent_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","email_masked":"a***@example.org",
+         "expires_in":900,"resend_after":60,"delivery":"sent"}
+        """
+        let start = try JSONDecoder().decode(APIRegistrationStart.self, from: Data(raw.utf8))
+        XCTAssertEqual(start.intentId, "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        XCTAssertEqual(start.emailMasked, "a***@example.org")
+        XCTAssertEqual(start.expiresIn, 900)
+        XCTAssertEqual(start.resendAfter, 60)
+    }
+
+    func testEmailErrorsReadAsInstructionsNotCodes() {
+        for (code, expected) in [
+            ("invalid_code", "Код не подошёл"),
+            ("code_expired", "Код истёк"),
+            ("email_taken", "уже есть аккаунт"),
+            ("email_delivery_failed", "Не удалось отправить письмо"),
+            ("account_blocked", "заблокирован"),
+        ] {
+            let message = APIError(code: code, detail: nil).errorDescription ?? ""
+            XCTAssertTrue(message.contains(expected), "\(code): \(message)")
+        }
+    }
+
+    func testRestrictionsDecodeServerShape() throws {
+        let raw = """
+        {"level":"restricted","reason":"Есть подтверждённые жалобы.","reason_code":"reports_upheld",
+         "limits":{"messages_per_minute":3,"messages_per_hour":20,"messages_per_day":60,
+                   "new_chats_per_day":2,"contacts_per_day":5,"reports_per_day":2,
+                   "group_messages_per_minute":1},
+         "appealable":true,"restricted_until":"2026-12-10T09:00:00Z",
+         "appeal":{"id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","status":"open","created_at":"2026-12-04T09:00:00Z"}}
+        """
+        let value = try JSONDecoder().decode(APIRestrictions.self, from: Data(raw.utf8))
+        XCTAssertEqual(value.level, "restricted")
+        XCTAssertEqual(value.limits.messagesPerMinute, 3)
+        XCTAssertEqual(value.limits.reportsPerDay, 2)
+        XCTAssertTrue(value.appealable)
+        XCTAssertEqual(value.appeal?.status, "open")
+        XCTAssertNotNil(value.restrictedUntil)
+    }
+
+    func testRestrictionsWithoutOptionalFieldsStillDecode() throws {
+        let raw = """
+        {"level":"normal","limits":{"messages_per_minute":60,"messages_per_hour":1000,
+         "messages_per_day":5000,"new_chats_per_day":100,"contacts_per_day":200,
+         "reports_per_day":20},"appealable":false}
+        """
+        let value = try JSONDecoder().decode(APIRestrictions.self, from: Data(raw.utf8))
+        XCTAssertEqual(value.level, "normal")
+        XCTAssertNil(value.reason)
+        XCTAssertNil(value.appeal)
+        XCTAssertNil(value.restrictedUntil)
+    }
+
+    func testPendingRegistrationExpiresAndIsNotResumable() {
+        let expired = PendingRegistration(
+            intentId: "i", email: "a@example.org", emailMasked: "a***@example.org",
+            username: "anna", recoveryKey: "KEY",
+            expiresAt: Date().addingTimeInterval(-1),
+            resendAvailableAt: Date().addingTimeInterval(-61))
+        XCTAssertTrue(expired.isExpired)
+        let fresh = PendingRegistration(
+            intentId: "i", email: "a@example.org", emailMasked: "a***@example.org",
+            username: "anna", recoveryKey: "KEY",
+            expiresAt: Date().addingTimeInterval(600),
+            resendAvailableAt: Date().addingTimeInterval(30))
+        XCTAssertFalse(fresh.isExpired)
+    }
+
     private func assertColor(
         _ color: Color,
         light: UInt32,

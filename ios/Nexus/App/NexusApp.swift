@@ -71,6 +71,14 @@ final class AppSession: ObservableObject {
     @Published var recoveryPresentation: RecoveryPresentation?
     /// Что сервер знает про escrow. nil — ещё не спрашивали или нет сети.
     @Published private(set) var recoveryEscrow: APIClient.RecoveryStatus?
+    /// Начатая и не подтверждённая регистрация. Живёт в Keychain, чтобы
+    /// закрытие приложения не отменяло уже отправленный код.
+    @Published private(set) var pendingRegistration: PendingRegistration?
+    /// Email владельца аккаунта. Другим людям он не показывается.
+    @Published private(set) var emailStatus: APIEmailStatus?
+    /// Уровень доверия и лимиты. Читается при входе и на экране ограничений.
+    @Published private(set) var restrictions: APIRestrictions?
+    @Published private(set) var clientConfig: APIClientConfig?
 
     let api: APIClient
     private(set) var crypto: CryptoBridge?
@@ -87,6 +95,7 @@ final class AppSession: ObservableObject {
         let config = AppConfig.current
         self.api = APIClient(baseURL: config.baseURL)
         self.cache = ChatCache.shared
+        self.pendingRegistration = PendingRegistrationStore.load()
 
         do {
             let identity = try DeviceIdentity.loadOrCreate()
@@ -175,6 +184,7 @@ final class AppSession: ObservableObject {
             me = user
             CachedProfile.save(user)
         }
+        await refreshRestrictions()
         await publishKeyPackageIfNeeded()
     }
 
@@ -198,7 +208,11 @@ final class AppSession: ObservableObject {
 
     // MARK: - Вход
 
-    func createAccount(username: String) async {
+    /// Первый шаг регистрации. Аккаунт ещё не создан: сервер отправил код и
+    /// ждёт подтверждения. Ключ восстановления уже родился здесь и лежит в
+    /// Keychain вместе с intent id — иначе закрытое приложение потеряло бы
+    /// ключ, который сервер уже запечатал.
+    func startRegistration(email: String, username: String) async {
         error = nil
         isWorking = true
         defer { isWorking = false }
@@ -207,27 +221,208 @@ final class AppSession: ObservableObject {
             return
         }
         do {
-            // Ключ рождается здесь и отсюда не уходит. Если бы его придумывал
-            // сервер, он мог бы открыть escrow — и «восстановление» было бы
-            // обещанием, а не свойством.
+            if clientConfig == nil {
+                clientConfig = try? await api.clientConfig()
+            }
+            if let config = clientConfig, !config.email.configured {
+                error = "Отправка писем на сервере не настроена. Регистрация временно недоступна."
+                return
+            }
             let key = RecoveryKey.generate()
             let secret = RecoveryCrypto.authSecret(for: key, username: username)
             let escrow = try RecoveryCrypto.seal(seed: identity.accountKey.rawRepresentation,
                                                  username: username, key: key)
-            _ = try await api.register(
+            let attestation = await DeviceAttestation.obtain(
+                api: api, enabled: clientConfig?.attestation.ios ?? false)
+            let start = try await api.startRegistration(
+                email: email,
                 username: username,
                 displayName: username,
                 accountKey: identity.publicKeyBase64,
                 recovery: RecoveryRegistration(scheme: RecoveryCrypto.scheme,
                                                authSecret: secret.base64EncodedString(),
-                                               escrow: escrow))
-            DeviceIdentity.markBound()
-            RecoveryKeyStore.save(key.text, username: username)
-            NXSettings.recoveryConfirmed = false
-            recoveryPresentation = RecoveryPresentation(key: key.text, username: username)
-            try await login(username: username, credential: .secret(secret))
+                                               escrow: escrow),
+                device: RegistrationDevice(deviceId: identity.deviceId,
+                                           platform: "ios",
+                                           name: UIDevice.current.name,
+                                           appVersion: Bundle.main
+                                               .object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"),
+                attestation: attestation,
+                captchaToken: nil)
+            let pending = PendingRegistration(
+                intentId: start.intentId,
+                email: email,
+                emailMasked: start.emailMasked,
+                username: username,
+                recoveryKey: key.text,
+                expiresAt: Date().addingTimeInterval(Double(start.expiresIn)),
+                resendAvailableAt: Date().addingTimeInterval(Double(start.resendAfter)))
+            try PendingRegistrationStore.save(pending)
+            pendingRegistration = pending
+            Haptics.success()
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    /// Подтверждает код и только затем входит. Если вход не удался из-за
+    /// сети, аккаунт уже существует, а ключ сохранён: человек сможет войти
+    /// по нему с экрана входа.
+    func verifyRegistration(code: String) async {
+        error = nil
+        guard let pending = pendingRegistration else {
+            error = "Регистрация не найдена. Начните заново."
+            return
+        }
+        guard let key = RecoveryKey.parse(pending.recoveryKey) else {
+            error = RecoveryKeyError.malformedKey.errorDescription
+            return
+        }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            let result = try await api.verifyRegistration(intentId: pending.intentId, code: code)
+            DeviceIdentity.markBound()
+            RecoveryKeyStore.save(pending.recoveryKey, username: result.username)
+            NXSettings.recoveryConfirmed = false
+            recoveryPresentation = RecoveryPresentation(key: pending.recoveryKey,
+                                                        username: result.username)
+            clearPendingRegistration()
+            let secret = RecoveryCrypto.authSecret(for: key, username: result.username)
+            try await login(username: result.username, credential: .secret(secret))
+        } catch let apiError as APIError {
+            switch apiError.code {
+            case "email_taken":
+                clearPendingRegistration()
+                error = "У этого адреса уже есть аккаунт. Войдите в него."
+            case "username_taken", "code_expired", "invalid_intent", "already_used":
+                clearPendingRegistration()
+                error = apiError.errorDescription
+            default:
+                error = apiError.errorDescription
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func resendRegistrationCode() async {
+        error = nil
+        guard var pending = pendingRegistration else { return }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            let response = try await api.resendRegistration(intentId: pending.intentId)
+            pending.resendAvailableAt = Date().addingTimeInterval(Double(response.resendAfter))
+            pending.expiresAt = Date().addingTimeInterval(Double(response.expiresIn))
+            try PendingRegistrationStore.save(pending)
+            pendingRegistration = pending
+            Haptics.tap()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func cancelRegistration() {
+        clearPendingRegistration()
+        error = nil
+    }
+
+    private func clearPendingRegistration() {
+        PendingRegistrationStore.delete()
+        pendingRegistration = nil
+    }
+
+    // MARK: - Email аккаунта
+
+    func refreshEmailStatus() async {
+        emailStatus = try? await api.emailStatus()
+    }
+
+    var emailSummary: String {
+        guard let status = emailStatus else { return "Проверить" }
+        if status.email.isEmpty { return "Не привязан" }
+        return status.verified ? status.email : "\(status.email) · не подтверждён"
+    }
+
+    func startEmailChange(email: String) async -> APIEmailChangeStart? {
+        error = nil
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            return try await api.startEmailChange(email: email)
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
+    func confirmEmailChange(changeId: String, code: String) async -> Bool {
+        error = nil
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            emailStatus = try await api.confirmEmailChange(changeId: changeId, code: code)
+            Haptics.success()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    func resendEmailChange(changeId: String) async -> APIEmailChangeStart? {
+        error = nil
+        do {
+            return try await api.resendEmailChange(changeId: changeId)
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
+    // MARK: - Ограничения и жалобы
+
+    func refreshRestrictions() async {
+        restrictions = try? await api.restrictions()
+    }
+
+    var restrictionsSummary: String {
+        guard let restrictions else { return "Проверить" }
+        switch restrictions.level {
+        case "blocked": return "Аккаунт заблокирован"
+        case "restricted": return "Временные ограничения"
+        case "new": return "Стартовые лимиты"
+        default: return "Без ограничений"
+        }
+    }
+
+    func submitAppeal(text: String) async -> Bool {
+        error = nil
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            _ = try await api.createAppeal(text: text)
+            await refreshRestrictions()
+            Haptics.success()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Жалоба не должна ломать чтение чата: ошибка показывается баннером, а
+    /// сообщение остаётся на месте.
+    func report(messageId: String, category: String) async -> Bool {
+        error = nil
+        do {
+            try await api.report(messageId: messageId, category: category)
+            Haptics.success()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
         }
     }
 
@@ -313,6 +508,7 @@ final class AppSession: ObservableObject {
         await loadProfile()
         await refreshChats()
         await refreshRecoveryStatus()
+        await refreshEmailStatus()
         phase = .signedIn
         startRealtime()
     }
@@ -392,6 +588,8 @@ final class AppSession: ObservableObject {
         chatModels = [:]
         me = nil
         recoveryPresentation = nil
+        emailStatus = nil
+        clearPendingRegistration()
         phase = .signedOut
     }
 

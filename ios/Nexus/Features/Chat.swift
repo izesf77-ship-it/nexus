@@ -269,11 +269,28 @@ struct ChatView: View {
 }
 
 struct MessageRow: View {
+    @EnvironmentObject private var session: AppSession
+
     let message: ChatMessage
     let isOutgoing: Bool
     let isFirst: Bool
     let isLast: Bool
     let onRetry: () -> Void
+
+    @State private var showReportDialog = false
+    @State private var outcome: ReportOutcome?
+
+    private enum ReportOutcome: Identifiable {
+        case sent
+        case failed(String)
+
+        var id: String {
+            switch self {
+            case .sent: return "sent"
+            case .failed: return "failed"
+            }
+        }
+    }
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 0) {
@@ -326,11 +343,54 @@ struct MessageRow: View {
                         Label("Отправить ещё раз", systemImage: "arrow.clockwise")
                     }
                 }
+                if !isOutgoing, message.seq > 0 {
+                    Button(role: .destructive) {
+                        showReportDialog = true
+                    } label: {
+                        Label("Пожаловаться", systemImage: "exclamationmark.bubble")
+                    }
+                }
             }
 
             if !isOutgoing { Spacer(minLength: 54) }
         }
         .padding(.horizontal, 12)
+        .confirmationDialog("Пожаловаться на сообщение",
+                            isPresented: $showReportDialog,
+                            titleVisibility: .visible) {
+            Button("Спам") { report("spam") }
+            Button("Оскорбления") { report("abuse") }
+            Button("Выдаёт себя за другого") { report("impersonation") }
+            Button("Мошенничество") { report("scam") }
+            Button("Другое") { report("other") }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Модератор увидит автора и время. Текст сообщения сервер прочитать не может.")
+        }
+        .alert(item: $outcome) { outcome in
+            switch outcome {
+            case .sent:
+                return Alert(title: Text("Жалоба отправлена"),
+                             message: Text("Мы посмотрим на этот аккаунт. Повторно жаловаться на то же сообщение не нужно."),
+                             dismissButton: .default(Text("Хорошо")))
+            case .failed(let reason):
+                return Alert(title: Text("Не удалось отправить"),
+                             message: Text(reason),
+                             dismissButton: .default(Text("Закрыть")))
+            }
+        }
+    }
+
+    /// Сервер сам определяет автора и чат по message_id, поэтому клиенту
+    /// достаточно идентификатора: подставить чужое сообщение нельзя.
+    private func report(_ category: String) {
+        Task {
+            if await session.report(messageId: message.id, category: category) {
+                outcome = .sent
+            } else {
+                outcome = .failed(session.error ?? "Попробуйте позже")
+            }
+        }
     }
 
     @ViewBuilder

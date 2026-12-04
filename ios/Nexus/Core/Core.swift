@@ -89,6 +89,45 @@ enum KeychainStore {
     }
 }
 
+/// Регистрация, начатая и не завершённая. Лежит в Keychain, потому что внутри
+/// recovery key: если приложение закроется между кодом и подтверждением,
+/// человек не должен потерять ключ, который уже запечатан на сервере.
+struct PendingRegistration: Codable, Equatable {
+    let intentId: String
+    let email: String
+    let emailMasked: String
+    let username: String
+    let recoveryKey: String
+    var expiresAt: Date
+    var resendAvailableAt: Date
+
+    var isExpired: Bool { expiresAt <= Date() }
+}
+
+enum PendingRegistrationStore {
+    private static let tag = "pendingRegistration"
+
+    static func save(_ pending: PendingRegistration) throws {
+        let data = try JSONEncoder().encode(pending)
+        try KeychainStore.saveVerified(data, for: tag)
+    }
+
+    static func load() -> PendingRegistration? {
+        guard let data = KeychainStore.load(tag),
+              let pending = try? JSONDecoder().decode(PendingRegistration.self, from: data)
+        else { return nil }
+        if pending.isExpired {
+            delete()
+            return nil
+        }
+        return pending
+    }
+
+    static func delete() {
+        KeychainStore.delete(tag)
+    }
+}
+
 /// The device identity is the account signing key plus the device ULID.
 /// Both are permanent: losing the account key means losing the ability to
 /// prove ownership of every device certificate ever issued for this install.

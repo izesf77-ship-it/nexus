@@ -76,6 +76,204 @@ struct LoginResult: Codable {
     let tokens: TokenPair
 }
 
+// MARK: - Email identity
+
+struct APIRegistrationStart: Decodable {
+    let intentId: String
+    let emailMasked: String
+    let expiresIn: Int
+    let resendAfter: Int
+    let delivery: String
+
+    enum CodingKeys: String, CodingKey {
+        case intentId = "intent_id"
+        case emailMasked = "email_masked"
+        case expiresIn = "expires_in"
+        case resendAfter = "resend_after"
+        case delivery
+    }
+}
+
+struct APIRegistrationResult: Decodable {
+    let userId: String
+    let username: String
+    let emailMasked: String
+
+    enum CodingKeys: String, CodingKey {
+        case userId = "user_id"
+        case username
+        case emailMasked = "email_masked"
+    }
+}
+
+struct APIRegistrationStatus: Decodable {
+    let status: String
+    let emailMasked: String
+    let expiresIn: Int
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case emailMasked = "email_masked"
+        case expiresIn = "expires_in"
+    }
+}
+
+struct APIEmailChangeStart: Decodable {
+    let changeId: String
+    let emailMasked: String
+    let expiresIn: Int
+    let resendAfter: Int
+    let delivery: String
+
+    enum CodingKeys: String, CodingKey {
+        case changeId = "change_id"
+        case emailMasked = "email_masked"
+        case expiresIn = "expires_in"
+        case resendAfter = "resend_after"
+        case delivery
+    }
+}
+
+struct APIEmailStatus: Decodable {
+    let email: String
+    let emailMasked: String
+    let verified: Bool
+    let verifiedAt: String?
+    let pendingChange: APIEmailPending?
+
+    struct APIEmailPending: Decodable {
+        let changeId: String
+        let emailMasked: String
+        let expiresIn: Int
+
+        enum CodingKeys: String, CodingKey {
+            case changeId = "change_id"
+            case emailMasked = "email_masked"
+            case expiresIn = "expires_in"
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case email
+        case emailMasked = "email_masked"
+        case verified
+        case verifiedAt = "verified_at"
+        case pendingChange = "pending_change"
+    }
+}
+
+// MARK: - Доверие и модерация
+
+/// Что сервер думает об аккаунте и какие лимиты из этого следуют. Уровни не
+/// секретны: человек видит и причину, и числа, иначе «ограничение» выглядит
+/// как поломка приложения.
+struct APIRestrictions: Decodable {
+    struct Limits: Decodable {
+        let messagesPerMinute: Int
+        let messagesPerHour: Int
+        let messagesPerDay: Int
+        let newChatsPerDay: Int
+        let contactsPerDay: Int
+        let reportsPerDay: Int
+
+        enum CodingKeys: String, CodingKey {
+            case messagesPerMinute = "messages_per_minute"
+            case messagesPerHour = "messages_per_hour"
+            case messagesPerDay = "messages_per_day"
+            case newChatsPerDay = "new_chats_per_day"
+            case contactsPerDay = "contacts_per_day"
+            case reportsPerDay = "reports_per_day"
+        }
+    }
+
+    struct Appeal: Decodable {
+        let id: String
+        let status: String
+        let createdAt: String
+
+        enum CodingKeys: String, CodingKey {
+            case id, status
+            case createdAt = "created_at"
+        }
+    }
+
+    let level: String
+    let reason: String?
+    let reasonCode: String?
+    let limits: Limits
+    let appealable: Bool
+    let restrictedUntil: String?
+    let appeal: Appeal?
+
+    enum CodingKeys: String, CodingKey {
+        case level, reason, limits, appealable, appeal
+        case reasonCode = "reason_code"
+        case restrictedUntil = "restricted_until"
+    }
+}
+
+struct APIAppealReceipt: Decodable {
+    let appealId: String
+    let status: String
+
+    enum CodingKeys: String, CodingKey {
+        case appealId = "appeal_id"
+        case status
+    }
+}
+
+struct APIAttestation: Encodable {
+    let platform: String
+    let token: String
+    let keyId: String
+    let challenge: String
+
+    enum CodingKeys: String, CodingKey {
+        case platform, token, challenge
+        case keyId = "key_id"
+    }
+}
+
+struct APIAttestationChallenge: Decodable {
+    let challenge: String
+    let expiresIn: Int
+
+    enum CodingKeys: String, CodingKey {
+        case challenge
+        case expiresIn = "expires_in"
+    }
+}
+
+struct APIClientConfig: Decodable {
+    struct Email: Decodable {
+        let configured: Bool
+        let provider: String
+    }
+    struct Captcha: Decodable {
+        let enabled: Bool
+    }
+    struct Attestation: Decodable {
+        let ios: Bool
+        let android: Bool
+    }
+    let email: Email
+    let captcha: Captcha
+    let attestation: Attestation
+}
+
+struct RegistrationDevice: Encodable {
+    let deviceId: String
+    let platform: String
+    let name: String
+    let appVersion: String
+
+    enum CodingKeys: String, CodingKey {
+        case deviceId = "device_id"
+        case platform, name
+        case appVersion = "app_version"
+    }
+}
+
 struct APIChat: Codable, Identifiable {
     let id: String
     let type: String
@@ -218,6 +416,20 @@ struct APIError: Codable, Error, LocalizedError {
         case "invalid_escrow": return detail ?? "Ключ аккаунта не удалось запечатать"
         case "invalid_username": return "Username занят или не подходит по формату"
         case "username_taken": return "Этот username уже занят"
+        case "invalid_email": return "Проверьте адрес почты"
+        case "email_required": return "Регистрация теперь требует подтверждения email — обновите приложение"
+        case "email_unavailable": return "Отправка писем на сервере не настроена. Регистрация временно недоступна"
+        case "email_delivery_failed": return "Не удалось отправить письмо. Проверьте адрес и попробуйте ещё раз"
+        case "email_taken": return "У этого адреса уже есть аккаунт. Войдите в него"
+        case "email_unchanged": return "Этот адрес уже привязан к аккаунту"
+        case "invalid_code": return "Код не подошёл. Проверьте цифры"
+        case "code_expired": return "Код истёк. Запросите новый"
+        case "already_used": return "Этот код уже использован"
+        case "invalid_intent": return "Регистрация не найдена. Начните заново"
+        case "account_blocked": return "Аккаунт заблокирован. Откройте настройки ограничений"
+        case "appeal_exists": return "Апелляция уже отправлена"
+        case "captcha_failed", "captcha_required": return "Не удалось пройти проверку. Попробуйте ещё раз"
+        case "attestation_failed": return "Проверка устройства не прошла. Попробуйте ещё раз"
         default:
             if let detail, !detail.isEmpty { return detail }
             return "Ошибка сети (\(code))"
@@ -299,36 +511,123 @@ actor APIClient {
 
     // MARK: auth
 
-    /// Регистрация. Ключ восстановления создан на устройстве и сюда не
-    /// передаётся: уходит производный секрет и запечатанный ключ аккаунта.
-    func register(username: String, displayName: String, accountKey: String,
-                  recovery: RecoveryRegistration) async throws -> APIUser {
+    /// Начинает регистрацию: сервер отправляет код на email и не создаёт
+    /// аккаунт до подтверждения.
+    func startRegistration(email: String, username: String, displayName: String,
+                           accountKey: String, recovery: RecoveryRegistration,
+                           device: RegistrationDevice,
+                           attestation: APIAttestation?,
+                           captchaToken: String?) async throws -> APIRegistrationStart {
         struct Body: Encodable {
+            let email: String
             let username: String
             let displayName: String
             let accountPublicKey: String
             let recovery: RecoveryRegistration
+            let device: RegistrationDevice
+            let attestation: APIAttestation?
+            let captchaToken: String?
             enum CodingKeys: String, CodingKey {
-                case username, recovery
+                case email, username, recovery, device, attestation
                 case displayName = "display_name"
                 case accountPublicKey = "account_public_key"
+                case captchaToken = "captcha_token"
             }
         }
-        struct Response: Decodable {
-            let userId: String
-            let username: String
+        return try await request(
+            "POST", "/v1/registrations",
+            body: Body(email: email, username: username, displayName: displayName,
+                       accountPublicKey: accountKey, recovery: recovery, device: device,
+                       attestation: attestation, captchaToken: captchaToken),
+            authenticated: false)
+    }
+
+    func verifyRegistration(intentId: String, code: String) async throws -> APIRegistrationResult {
+        struct Body: Encodable { let code: String }
+        return try await request("POST", "/v1/registrations/\(intentId)/verify",
+                                 body: Body(code: code), authenticated: false)
+    }
+
+    func resendRegistration(intentId: String) async throws -> APIRegistrationStart {
+        try await request("POST", "/v1/registrations/\(intentId)/resend",
+                          body: Optional<Empty>.none, authenticated: false)
+    }
+
+    func registrationStatus(intentId: String) async throws -> APIRegistrationStatus {
+        try await request("GET", "/v1/registrations/\(intentId)",
+                          body: Optional<Empty>.none, authenticated: false)
+    }
+
+    func attestationChallenge(platform: String) async throws -> APIAttestationChallenge {
+        struct Body: Encodable { let platform: String }
+        return try await request("POST", "/v1/attestation/challenge",
+                                 body: Body(platform: platform), authenticated: false)
+    }
+
+    func clientConfig() async throws -> APIClientConfig {
+        try await request("GET", "/v1/config", body: Optional<Empty>.none, authenticated: false)
+    }
+
+    func emailStatus() async throws -> APIEmailStatus {
+        try await request("GET", "/v1/me/email", body: Optional<Empty>.none)
+    }
+
+    func startEmailChange(email: String) async throws -> APIEmailChangeStart {
+        struct Body: Encodable { let email: String }
+        return try await request("POST", "/v1/me/email/change", body: Body(email: email))
+    }
+
+    func confirmEmailChange(changeId: String, code: String) async throws -> APIEmailStatus {
+        struct Body: Encodable {
+            let changeId: String
+            let code: String
             enum CodingKeys: String, CodingKey {
-                case userId = "user_id"
-                case username
+                case code
+                case changeId = "change_id"
             }
         }
-        let r: Response = try await request(
-            "POST", "/v1/accounts",
-            body: Body(username: username, displayName: displayName,
-                       accountPublicKey: accountKey, recovery: recovery),
-            authenticated: false
-        )
-        return APIUser(id: r.userId, username: r.username, displayName: displayName, bio: nil)
+        // Ответ подтверждения не совпадает по форме с GET, поэтому читаем
+        // только факт успеха и обновляем статус отдельным запросом.
+        struct Ack: Decodable { let email: String }
+        let _: Ack = try await request("POST", "/v1/me/email/confirm",
+                                       body: Body(changeId: changeId, code: code))
+        return try await emailStatus()
+    }
+
+    func resendEmailChange(changeId: String) async throws -> APIEmailChangeStart {
+        struct Body: Encodable {
+            let changeId: String
+            enum CodingKeys: String, CodingKey { case changeId = "change_id" }
+        }
+        return try await request("POST", "/v1/me/email/resend", body: Body(changeId: changeId))
+    }
+
+    // MARK: доверие и жалобы
+
+    func restrictions() async throws -> APIRestrictions {
+        try await request("GET", "/v1/me/restrictions", body: Optional<Empty>.none)
+    }
+
+    /// Апелляция привязывается сервером к активному действию модератора, а не
+    /// к тому, что клиент прислал: подставить чужой action_id нельзя.
+    func createAppeal(text: String) async throws -> APIAppealReceipt {
+        struct Body: Encodable { let text: String }
+        return try await request("POST", "/v1/appeals", body: Body(text: text))
+    }
+
+    /// Жалоба указывает на сообщение: сервер сам определяет автора и чат, так
+    /// что клиент не может пожаловаться на человека, которого не видел.
+    func report(messageId: String, category: String) async throws {
+        struct Body: Encodable {
+            let messageId: String
+            let category: String
+            enum CodingKeys: String, CodingKey {
+                case category
+                case messageId = "message_id"
+            }
+        }
+        let _: Empty = try await request("POST", "/v1/reports",
+                                         body: Body(messageId: messageId, category: category))
     }
 
     /// Чем доказывается право на аккаунт. Ровно одно значение за вызов.

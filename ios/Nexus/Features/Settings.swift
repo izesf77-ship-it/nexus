@@ -83,6 +83,7 @@ struct SettingsTab: View {
             }
             .task {
                 await session.refreshRecoveryStatus()
+                await session.refreshRestrictions()
             }
         }
     }
@@ -373,6 +374,28 @@ struct SettingsTab: View {
                     NXDivider(leading: 62)
 
                     NavigationLink {
+                        EmailSettingsView()
+                    } label: {
+                        NXRow(icon: "envelope", title: "Email",
+                              subtitle: session.emailSummary, showsChevron: true)
+                    }
+                    .buttonStyle(.plain)
+
+                    NXDivider(leading: 62)
+
+                    NavigationLink {
+                        RestrictionsView()
+                    } label: {
+                        NXRow(icon: "shield.lefthalf.filled",
+                              title: "Ограничения",
+                              subtitle: session.restrictionsSummary,
+                              showsChevron: true)
+                    }
+                    .buttonStyle(.plain)
+
+                    NXDivider(leading: 62)
+
+                    NavigationLink {
                         DevicesView()
                     } label: {
                         NXRow(icon: "iphone.gen3", title: "Устройства и сессии",
@@ -443,7 +466,7 @@ struct SettingsTab: View {
                         AboutView()
                     } label: {
                         NXRow(icon: "info.circle", title: "О NEXUS",
-                              subtitle: "\(BuildStamp.version) (\(BuildStamp.build)) · \(BuildStamp.commitShort)",
+                              subtitle: "Версия \(BuildStamp.version)",
                               showsChevron: true)
                     }
                     .buttonStyle(.plain)
@@ -691,6 +714,10 @@ struct DevicesView: View {
 
 struct AboutView: View {
     @State private var copied = false
+    /// Технические сведения нужны разработчику, а не человеку, который
+    /// проверяет версию. Они открываются семью нажатиями на номер версии.
+    @State private var diagnostics = false
+    @State private var taps = 0
 
     var body: some View {
         ScrollView {
@@ -701,9 +728,17 @@ struct AboutView: View {
                         .font(.system(size: 24, weight: .bold))
                         .tracking(1.2)
                         .foregroundStyle(NXColor.text)
-                    Text("Версия \(BuildStamp.version) · сборка \(BuildStamp.build)")
+                    Text("Версия \(BuildStamp.version)")
                         .font(NXFont.caption)
                         .foregroundStyle(NXColor.textSecondary)
+                        .onTapGesture {
+                            taps += 1
+                            if taps >= 7 {
+                                diagnostics.toggle()
+                                taps = 0
+                                Haptics.tap()
+                            }
+                        }
                 }
                 .padding(.top, 12)
 
@@ -711,20 +746,23 @@ struct AboutView: View {
                     VStack(spacing: 0) {
                         infoRow("Канал", BuildStamp.channel)
                         NXDivider(leading: 16)
-                        infoRow("Коммит", BuildStamp.commitShort)
-                        NXDivider(leading: 16)
-                        infoRow("Собрано", BuildStamp.date)
-                        NXDivider(leading: 16)
-                        infoRow("Конфигурация", BuildStamp.configuration)
-                        NXDivider(leading: 16)
-                        infoRow("Bundle ID", BuildStamp.bundleID)
-                        NXDivider(leading: 16)
                         infoRow("Шифрование", "MLS (OpenMLS)")
                         NXDivider(leading: 16)
                         infoRow("Сервер видит", "только шифротекст")
+                        if diagnostics {
+                            NXDivider(leading: 16)
+                            infoRow("Коммит", BuildStamp.commitShort)
+                            NXDivider(leading: 16)
+                            infoRow("Собрано", BuildStamp.date)
+                            NXDivider(leading: 16)
+                            infoRow("Конфигурация", BuildStamp.configuration)
+                            NXDivider(leading: 16)
+                            infoRow("Bundle ID", BuildStamp.bundleID)
+                        }
                     }
                 }
 
+                if diagnostics {
                 Button {
                     UIPasteboard.general.string = BuildStamp.report
                     copied = true
@@ -745,6 +783,7 @@ struct AboutView: View {
                     .background(NXColor.accentSoft, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                }
             }
             .padding(NXMetric.screenPadding)
             .padding(.bottom, 24)
