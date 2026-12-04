@@ -4,10 +4,12 @@
 //
 //  Контакты — это люди, с которыми уже есть диалог, плюс поиск по username.
 //  Отдельной адресной книги нет: сервер не получает доступ к контактам
-//  телефона, и это осознанное решение.
+//  телефона, и это осознанное решение. Поиск идёт через /v1/users/search,
+//  локальной имитации здесь нет.
 //
 
 import SwiftUI
+import UIKit
 
 struct ContactsTab: View {
     @EnvironmentObject private var session: AppSession
@@ -41,30 +43,24 @@ struct ContactsTab: View {
     }
 
     private var filtered: [Contact] {
-        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return contacts }
+        let value = query.trimmingCharacters(in: .whitespaces)
+        guard !value.isEmpty else { return contacts }
         return contacts.filter {
-            $0.name.localizedCaseInsensitiveContains(query) || $0.username.localizedCaseInsensitiveContains(query)
+            $0.name.localizedCaseInsensitiveContains(value) || $0.username.localizedCaseInsensitiveContains(value)
         }
     }
+
+    private var isSearchMode: Bool { query.trimmingCharacters(in: .whitespaces).count >= 3 }
 
     var body: some View {
         NavigationStack {
             ZStack {
-                NXColor.bg.ignoresSafeArea()
+                NXScreenBackground()
 
                 VStack(spacing: 0) {
                     header
 
-                    if query.count >= 3 {
-                        searchResults
-                    } else if contacts.isEmpty {
-                        NXEmptyState(icon: "person.2",
-                                     title: "Пока никого",
-                                     message: "Здесь появятся люди, с которыми вы переписываетесь. Начните с поиска по username.")
-                            .padding(.bottom, 60)
-                    } else {
-                        list
-                    }
+                    content
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
@@ -77,6 +73,170 @@ struct ContactsTab: View {
                 await search()
             }
         }
+    }
+
+    private var header: some View {
+        VStack(spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Контакты")
+                        .font(NXFont.largeTitle)
+                        .tracking(-0.4)
+                        .foregroundStyle(NXColor.text)
+                    Text(contacts.isEmpty ? "Люди из ваших диалогов" : "\(contacts.count) человек")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(NXColor.textSecondary)
+                }
+                Spacer()
+            }
+
+            NXSearchField(text: $query, placeholder: "Имя или @username")
+        }
+        .padding(.horizontal, NXMetric.screenPadding)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if isSearchMode {
+            searchContent
+        } else if contacts.isEmpty {
+            NXEmptyState(icon: "person.2",
+                         title: "Пока никого",
+                         message: "Здесь появятся люди, с которыми вы переписываетесь. Начните с поиска по username.")
+                .padding(.bottom, 60)
+        } else if filtered.isEmpty {
+            NXEmptyState(icon: "magnifyingglass",
+                         title: "Ничего не найдено",
+                         message: "Попробуйте другое имя или username.")
+                .padding(.bottom, 60)
+        } else {
+            List {
+                Section {
+                    ForEach(filtered) { contact in
+                        Button {
+                            Haptics.tap()
+                            pendingChat = contact.chat
+                            openChat = true
+                        } label: {
+                            contactRow(contact)
+                        }
+                        .buttonStyle(ChatRowButtonStyle())
+                        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+                        .listRowBackground(NXColor.card)
+                        .listRowSeparatorTint(NXColor.hairline)
+                        .contextMenu {
+                            Button {
+                                UIPasteboard.general.string = "@" + contact.username
+                                Haptics.tap()
+                            } label: {
+                                Label("Скопировать @\(contact.username)", systemImage: "at")
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Люди в диалогах")
+                        .font(NXFont.sectionTitle)
+                        .foregroundStyle(NXColor.textTertiary)
+                        .textCase(nil)
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .scrollIndicators(.hidden)
+            .contentMargins(.bottom, 96, for: .scrollContent)
+            .refreshable { await session.refreshChats() }
+        }
+    }
+
+    @ViewBuilder
+    private var searchContent: some View {
+        if isSearching && results.isEmpty {
+            VStack(spacing: 10) {
+                ProgressView().tint(NXColor.accent)
+                Text("Ищем в NEXUS…")
+                    .font(NXFont.caption)
+                    .foregroundStyle(NXColor.textSecondary)
+            }
+            .padding(.top, 60)
+            Spacer()
+        } else if results.isEmpty {
+            NXEmptyState(icon: "person.badge.plus",
+                         title: "Никого не нашли",
+                         message: "Проверьте username: он состоит из латиницы, цифр и _.")
+                .padding(.bottom, 60)
+        } else {
+            List {
+                Section {
+                    ForEach(results) { user in
+                        Button {
+                            Task { await start(user) }
+                        } label: {
+                            searchRow(user)
+                        }
+                        .buttonStyle(ChatRowButtonStyle())
+                        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+                        .listRowBackground(NXColor.card)
+                        .listRowSeparatorTint(NXColor.hairline)
+                    }
+                } header: {
+                    Text("Найдено в NEXUS")
+                        .font(NXFont.sectionTitle)
+                        .foregroundStyle(NXColor.textTertiary)
+                        .textCase(nil)
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .scrollIndicators(.hidden)
+            .contentMargins(.bottom, 96, for: .scrollContent)
+        }
+    }
+
+    private func contactRow(_ contact: Contact) -> some View {
+        HStack(spacing: 12) {
+            AvatarView(name: contact.name, size: 46)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(contact.name)
+                    .font(NXFont.chatName)
+                    .foregroundStyle(NXColor.text)
+                    .lineLimit(1)
+                Text("@\(contact.username)")
+                    .font(NXFont.caption)
+                    .foregroundStyle(NXColor.textSecondary)
+            }
+            Spacer()
+            Image(systemName: "bubble.left")
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(NXColor.accent)
+                .frame(width: 32, height: 32)
+                .background(NXColor.accentSoft, in: Circle())
+        }
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
+    }
+
+    private func searchRow(_ user: APIUser) -> some View {
+        HStack(spacing: 12) {
+            AvatarView(name: user.displayName.isEmpty ? user.username : user.displayName, size: 46)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(user.displayName.isEmpty ? user.username : user.displayName)
+                    .font(NXFont.chatName)
+                    .foregroundStyle(NXColor.text)
+                Text("@\(user.username)")
+                    .font(NXFont.caption)
+                    .foregroundStyle(NXColor.textSecondary)
+            }
+            Spacer()
+            Image(systemName: "arrow.up.right")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(NXColor.accent)
+                .frame(width: 30, height: 30)
+                .background(NXColor.accentSoft, in: Circle())
+        }
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
     }
 
     private func search() async {
@@ -94,128 +254,6 @@ struct ContactsTab: View {
         if !Task.isCancelled {
             results = found
             isSearching = false
-        }
-    }
-
-    private var header: some View {
-        VStack(spacing: 14) {
-            HStack {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Контакты")
-                        .font(NXFont.largeTitle)
-                        .foregroundStyle(NXColor.text)
-                    Text(contacts.isEmpty ? "Люди из ваших диалогов" : "\(contacts.count) человек")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(NXColor.textSecondary)
-                }
-                Spacer()
-            }
-
-            NXSearchField(text: $query, placeholder: "Имя или @username")
-        }
-        .padding(.horizontal, NXMetric.screenPadding)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
-    }
-
-    private var list: some View {
-        ScrollView {
-            LazyVStack(spacing: 8) {
-                ForEach(filtered) { contact in
-                    Button {
-                        Haptics.tap()
-                        pendingChat = contact.chat
-                        openChat = true
-                    } label: {
-                        HStack(spacing: 13) {
-                            AvatarView(name: contact.name, size: 48)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(contact.name)
-                                    .font(NXFont.chatName)
-                                    .foregroundStyle(NXColor.text)
-                                    .lineLimit(1)
-                                Text("@\(contact.username)")
-                                    .font(NXFont.caption)
-                                    .foregroundStyle(NXColor.textSecondary)
-                            }
-                            Spacer()
-                            Image(systemName: "bubble.left")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(NXColor.accent)
-                                .frame(width: 34, height: 34)
-                                .background(NXColor.accentSoft, in: Circle())
-                        }
-                        .padding(12)
-                        .background(NXColor.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .stroke(NXColor.separator, lineWidth: 1)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(ChatRowButtonStyle())
-                }
-            }
-            .padding(.horizontal, NXMetric.screenPadding)
-            .padding(.bottom, 110)
-        }
-        .scrollIndicators(.hidden)
-        .refreshable { await session.refreshChats() }
-    }
-
-    @ViewBuilder
-    private var searchResults: some View {
-        if isSearching && results.isEmpty {
-            VStack(spacing: 10) {
-                ProgressView().tint(NXColor.accent)
-                Text("Ищем…").font(NXFont.caption).foregroundStyle(NXColor.textSecondary)
-            }
-            .padding(.top, 50)
-            Spacer()
-        } else if results.isEmpty {
-            NXEmptyState(icon: "person.badge.plus",
-                         title: "Никого не нашли",
-                         message: "Проверьте username: он состоит из латиницы, цифр и _.")
-        } else {
-            ScrollView {
-                LazyVStack(spacing: 8) {
-                    ForEach(results) { user in
-                        Button {
-                            Task { await start(user) }
-                        } label: {
-                            HStack(spacing: 13) {
-                                AvatarView(name: user.displayName.isEmpty ? user.username : user.displayName,
-                                           size: 48)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(user.displayName.isEmpty ? user.username : user.displayName)
-                                        .font(NXFont.chatName)
-                                        .foregroundStyle(NXColor.text)
-                                    Text("@\(user.username)")
-                                        .font(NXFont.caption)
-                                        .foregroundStyle(NXColor.textSecondary)
-                                }
-                                Spacer()
-                                Image(systemName: "arrow.up.right")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(NXColor.accent)
-                                    .frame(width: 32, height: 32)
-                                    .background(NXColor.accentSoft, in: Circle())
-                            }
-                            .padding(12)
-                            .background(NXColor.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .stroke(NXColor.separator, lineWidth: 1)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(ChatRowButtonStyle())
-                    }
-                }
-                .padding(.horizontal, NXMetric.screenPadding)
-                .padding(.bottom, 110)
-            }
-            .scrollIndicators(.hidden)
         }
     }
 

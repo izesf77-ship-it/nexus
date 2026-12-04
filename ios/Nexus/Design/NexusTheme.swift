@@ -2,11 +2,12 @@
 //  NexusTheme.swift
 //  NEXUS
 //
-//  Единственный источник визуальных решений. Экраны не задают цвета,
-//  радиусы и отступы «на месте» — только токены отсюда.
+//  Единственный источник визуальных решений: цвет, типографика, метрики,
+//  движение и базовые компоненты. Экраны не задают размеры «на месте».
 //
-//  Палитра: тёплый светлый фон с лавандовым подтоном, глубокая графитовая
-//  тема, один электрический индиго-акцент и циан для градиентов.
+//  Направление — сдержанный премиальный минимализм: почти нейтральные
+//  поверхности, один акцент, тонкие обводки вместо теней и стекло только
+//  там, где оно отделяет слой (навигация, шапка диалога, композер).
 //
 
 import SwiftUI
@@ -57,34 +58,34 @@ enum NXAccent: String, CaseIterable, Identifiable {
 
     var light: UInt32 {
         switch self {
-        case .iris: return 0x5B5BF0
-        case .ocean: return 0x0E7BD6
-        case .mint: return 0x0E9F6E
-        case .sunset: return 0xE0653A
-        case .berry: return 0xC13D8E
-        case .graphite: return 0x475467
+        case .iris: return 0x4E5AF2
+        case .ocean: return 0x0B72CC
+        case .mint: return 0x0B8F63
+        case .sunset: return 0xD25A32
+        case .berry: return 0xB3357F
+        case .graphite: return 0x445064
         }
     }
 
     var dark: UInt32 {
         switch self {
-        case .iris: return 0x8B8CFF
-        case .ocean: return 0x4FB3FF
-        case .mint: return 0x3DDC97
-        case .sunset: return 0xFF9A6B
-        case .berry: return 0xF07BC0
-        case .graphite: return 0xA9B4C6
+        case .iris: return 0x8E96FF
+        case .ocean: return 0x54B0FF
+        case .mint: return 0x3ED39A
+        case .sunset: return 0xFF9C72
+        case .berry: return 0xF07BBE
+        case .graphite: return 0xADB8CA
         }
     }
 
     var solid: UInt32 {
         switch self {
-        case .iris: return 0x5B5BF0
-        case .ocean: return 0x0E7BD6
-        case .mint: return 0x0E9F6E
-        case .sunset: return 0xD95B31
-        case .berry: return 0xB2357F
-        case .graphite: return 0x3D4A5C
+        case .iris: return 0x4E5AF2
+        case .ocean: return 0x0B72CC
+        case .mint: return 0x0B8F63
+        case .sunset: return 0xC9502A
+        case .berry: return 0xA32F74
+        case .graphite: return 0x3B4759
         }
     }
 }
@@ -94,7 +95,7 @@ enum NXSettings {
     private static let defaults = UserDefaults.standard
 
     static var appearance: String {
-        get { defaults.string(forKey: "appearance") ?? "light" }
+        get { defaults.string(forKey: "appearance") ?? "system" }
         set { defaults.set(newValue, forKey: "appearance") }
     }
 
@@ -148,23 +149,24 @@ final class NXAppearance: ObservableObject {
 
 enum NXColor {
     // Поверхности
-    static let bg          = Color.nx(light: 0xF4F5FA, dark: 0x0A0C11)
-    static let bgDeep      = Color.nx(light: 0xECEEF7, dark: 0x07090D)
-    static let card        = Color.nx(light: 0xFFFFFF, dark: 0x151922)
-    static let cardAlt     = Color.nx(light: 0xFAFBFF, dark: 0x1A1F2A)
-    static let chatBg      = Color.nx(light: 0xEEF1F8, dark: 0x0B0E14)
-    static let field       = Color.nx(light: 0xEBEEF6, dark: 0x1B202B)
-    static let bubbleIn    = Color.nx(light: 0xFFFFFF, dark: 0x1C2230)
-    static let bubbleOut   = Color.nx(light: 0x5B5BF0, dark: 0x6E6FFF)
-    static let bubbleOutEnd = Color.nx(light: 0x7B5BF0, dark: 0x8B6BFF)
+    static let bg           = Color.nx(light: 0xF6F6F9, dark: 0x090B0F)
+    static let bgDeep       = Color.nx(light: 0xEDEEF3, dark: 0x06080B)
+    static let card         = Color.nx(light: 0xFFFFFF, dark: 0x14171E)
+    static let cardAlt      = Color.nx(light: 0xFAFAFC, dark: 0x191D25)
+    static let chatBg       = Color.nx(light: 0xEFF1F6, dark: 0x0A0C11)
+    static let field        = Color.nx(light: 0xEFF0F4, dark: 0x1C2029)
+    static let bubbleIn     = Color.nx(light: 0xFFFFFF, dark: 0x1B1F28)
+    static let bubbleOut    = Color.nx(light: 0x4E5AF2, dark: 0x5A66FF)
+    static let bubbleOutEnd = Color.nx(light: 0x6C4FF0, dark: 0x7B6BFF)
 
     // Текст
-    static let text          = Color.nx(light: 0x0E1015, dark: 0xF4F6FA)
-    static let textSecondary = Color.nx(light: 0x6B7280, dark: 0x9AA3B2)
-    static let textTertiary  = Color.nx(light: 0x9CA3AF, dark: 0x5C6472)
+    static let text          = Color.nx(light: 0x0C0E13, dark: 0xF5F6F9)
+    static let textSecondary = Color.nx(light: 0x6B7280, dark: 0x9BA3B0)
+    static let textTertiary  = Color.nx(light: 0xA1A7B3, dark: 0x5F6672)
 
     // Служебное
-    static let separator = Color.nx(light: 0x0E1015, dark: 0xFFFFFF).opacity(0.07)
+    static let separator = Color.nx(light: 0x0C0E13, dark: 0xFFFFFF).opacity(0.08)
+    static let hairline  = Color.nx(light: 0x0C0E13, dark: 0xFFFFFF).opacity(0.06)
 
     // Computed, not stored: the accent is a user setting, and a `static let`
     // would freeze the value chosen at first launch.
@@ -178,13 +180,14 @@ enum NXColor {
     }
 
     static var accentSoft: Color {
-        accent.opacity(0.12)
+        accent.opacity(0.11)
     }
-    static let online = Color.nx(light: 0x18A957, dark: 0x35D07F)
-    static let danger = Color.nx(light: 0xE5484D, dark: 0xFF6369)
+
+    static let online = Color.nx(light: 0x14A06A, dark: 0x35D07F)
+    static let danger = Color.nx(light: 0xDC3A40, dark: 0xFF6369)
     static let warning = Color.nx(light: 0xB7791F, dark: 0xF5B84B)
 
-    static let bubbleShadow = Color(hex: 0x101828).opacity(0.07)
+    static let bubbleShadow = Color(hex: 0x0B1020).opacity(0.05)
     static let glassTint = Color.nx(light: 0xFFFFFF, dark: 0x161B24)
 
     /// Градиент бренда: индиго → фиолетовый → циан.
@@ -220,8 +223,9 @@ enum NXFont {
     }
 
     static var largeTitle: Font { scaled(32, weight: .bold, textStyle: .largeTitle) }
-    static var title: Font { scaled(24, weight: .semibold, textStyle: .title2) }
-    static var sectionTitle: Font { scaled(13, weight: .semibold, textStyle: .footnote) }
+    static var title: Font { scaled(23, weight: .semibold, textStyle: .title2) }
+    static var headline: Font { scaled(18, weight: .semibold, textStyle: .headline) }
+    static var sectionTitle: Font { scaled(12.5, weight: .semibold, textStyle: .footnote) }
     static var chatName: Font { scaled(16.5, weight: .semibold, textStyle: .body) }
     static var message: Font { scaled(16.5, weight: .regular, textStyle: .body) }
     static var preview: Font { scaled(14.5, weight: .regular, textStyle: .subheadline) }
@@ -240,18 +244,31 @@ enum NXFont {
 
 enum NXMetric {
     static let screenPadding: CGFloat = 18
-    static let cardRadius: CGFloat = 22
-    static let controlRadius: CGFloat = 16
-    static let chipRadius: CGFloat = 14
-    static let rowHeight: CGFloat = 72
-    static let avatar: CGFloat = 54
+    static let cardRadius: CGFloat = 20
+    static let controlRadius: CGFloat = 14
+    static let chipRadius: CGFloat = 12
+    static let rowHeight: CGFloat = 64
+    static let avatar: CGFloat = 52
     static let avatarSmall: CGFloat = 36
-    static let bubbleRadius: CGFloat = 19
-    static let bubbleJoin: CGFloat = 7
-    static let bubbleMaxWidth: CGFloat = 310
-    static let fieldHeight: CGFloat = 50
-    static let tabBarHeight: CGFloat = 64
-    static let sectionGap: CGFloat = 22
+    static let bubbleRadius: CGFloat = 20
+    static let bubbleJoin: CGFloat = 8
+    static let bubbleMaxWidth: CGFloat = 320
+    static let fieldHeight: CGFloat = 52
+    static let tabBarHeight: CGFloat = 60
+    static let sectionGap: CGFloat = 24
+}
+
+// MARK: - Движение
+
+enum NXMotion {
+    static let quick = Animation.easeOut(duration: 0.16)
+    static let smooth = Animation.spring(response: 0.34, dampingFraction: 0.88)
+    static let gentle = Animation.easeInOut(duration: 0.22)
+
+    /// Пользователь может выключить анимации; тогда переходы мгновенные.
+    static func enabled(_ animation: Animation) -> Animation? {
+        NXSettings.animations ? animation : nil
+    }
 }
 
 // MARK: - Формы
@@ -294,28 +311,19 @@ struct BubbleBackground: View {
 
     var body: some View {
         let r = NXMetric.bubbleRadius
-        let j = NXMetric.bubbleJoin
 
-        UnevenRoundedRectangle(
-            topLeadingRadius: isOutgoing ? r : (isFirstInGroup ? r : j),
-            bottomLeadingRadius: isOutgoing ? r : j,
-            bottomTrailingRadius: isOutgoing ? j : r,
-            topTrailingRadius: isOutgoing ? (isFirstInGroup ? r : j) : r,
-            style: .continuous
-        )
-        .fill(fill)
-        .overlay(alignment: isOutgoing ? .bottomTrailing : .bottomLeading) {
-            if isLastInGroup {
-                BubbleTail(isOutgoing: isOutgoing)
-                    .fill(isOutgoing ? NXColor.bubbleOutEnd : NXColor.bubbleIn)
-                    .frame(width: 9, height: 14)
-                    .offset(x: isOutgoing ? 7 : -7)
+        RoundedRectangle(cornerRadius: r, style: .continuous)
+            .fill(fill)
+            .overlay {
+                if !isOutgoing {
+                    RoundedRectangle(cornerRadius: r, style: .continuous)
+                        .stroke(NXColor.hairline, lineWidth: 1)
+                }
             }
-        }
-        .shadow(color: isOutgoing ? Color(hex: 0x4F46E5).opacity(0.18) : NXColor.bubbleShadow,
-                radius: isOutgoing ? 6 : 1,
-                x: 0,
-                y: isOutgoing ? 3 : 1)
+            .shadow(color: isOutgoing ? Color(hex: 0x3B3FD8).opacity(0.14) : NXColor.bubbleShadow,
+                    radius: isOutgoing ? 7 : 2,
+                    x: 0,
+                    y: isOutgoing ? 3 : 1)
     }
 }
 
@@ -336,9 +344,9 @@ struct AvatarView: View {
     }
 
     private static let palettes: [[UInt32]] = [
-        [0xF7B267, 0xEE7B5B], [0x7F9CF5, 0x5B5BF0], [0x38D07A, 0x1FA97A],
-        [0xC084FC, 0x8B5CF6], [0x67E8F9, 0x3B82F6], [0xFCD34D, 0xF59E0B],
-        [0x94A3B8, 0x64748B], [0xFB7185, 0xE11D48]
+        [0xE8A87C, 0xD97757], [0x8FA6E8, 0x5B6BD6], [0x6FCF97, 0x2E9E6B],
+        [0xB79BEA, 0x8B5CF6], [0x76D6E8, 0x3B82F6], [0xE8C56F, 0xD99E2B],
+        [0x9AA7B8, 0x64748B], [0xE88FA5, 0xC94B6B]
     ]
 
     private var colors: [Color] {
@@ -357,9 +365,10 @@ struct AvatarView: View {
                 .frame(width: size, height: size)
                 .overlay {
                     Text(initials)
-                        .font(.system(size: size * 0.36, weight: .semibold))
+                        .font(.system(size: size * 0.35, weight: .semibold))
                         .foregroundStyle(.white)
                 }
+                .overlay { Circle().stroke(Color.white.opacity(0.18), lineWidth: 1) }
 
             if online {
                 Circle()
@@ -386,7 +395,7 @@ struct NXCard<Content: View>: View {
             .background(NXColor.card, in: RoundedRectangle(cornerRadius: NXMetric.cardRadius, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: NXMetric.cardRadius, style: .continuous)
-                    .stroke(NXColor.separator, lineWidth: 1)
+                    .stroke(NXColor.hairline, lineWidth: 1)
             }
     }
 }
@@ -397,24 +406,24 @@ struct NXSectionHeader: View {
     var body: some View {
         Text(title.uppercased())
             .font(NXFont.sectionTitle)
-            .tracking(0.8)
+            .tracking(0.7)
             .foregroundStyle(NXColor.textTertiary)
             .padding(.horizontal, 4)
-            .padding(.bottom, 2)
+            .padding(.bottom, 1)
     }
 }
 
 struct NXIconTile: View {
     let systemName: String
     var tint: Color = NXColor.accent
-    var size: CGFloat = 34
+    var size: CGFloat = 32
 
     var body: some View {
         Image(systemName: systemName)
-            .font(.system(size: size * 0.5, weight: .medium))
+            .font(.system(size: size * 0.47, weight: .medium))
             .foregroundStyle(tint)
             .frame(width: size, height: size)
-            .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: size * 0.31, style: .continuous))
+            .background(tint.opacity(0.11), in: RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
     }
 }
 
@@ -447,7 +456,7 @@ struct NXRow<Trailing: View>: View {
     var body: some View {
         HStack(spacing: 12) {
             if let icon {
-                NXIconTile(systemName: icon, tint: destructive ? NXColor.danger : tint)
+                NXIconTile(systemName: icon, tint: destructive ? NXColor.danger : tint, size: 32)
             }
 
             VStack(alignment: .leading, spacing: 2) {
@@ -460,6 +469,7 @@ struct NXRow<Trailing: View>: View {
                         .font(NXFont.caption)
                         .foregroundStyle(NXColor.textSecondary)
                         .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
@@ -468,12 +478,12 @@ struct NXRow<Trailing: View>: View {
 
             if showsChevron {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(NXColor.textTertiary)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(NXColor.textTertiary.opacity(0.8))
             }
         }
         .padding(.horizontal, 16)
-        .frame(minHeight: 56)
+        .frame(minHeight: NXMetric.rowHeight)
         .contentShape(Rectangle())
     }
 }
@@ -501,7 +511,7 @@ struct NXDivider: View {
     var leading: CGFloat = 16
     var body: some View {
         Rectangle()
-            .fill(NXColor.separator)
+            .fill(NXColor.hairline)
             .frame(height: 0.6)
             .padding(.leading, leading)
     }
@@ -516,6 +526,8 @@ struct NXTextField: View {
     var secure: Bool = false
     var keyboard: UIKeyboardType = .default
     var contentType: UITextContentType? = nil
+
+    @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -535,13 +547,16 @@ struct NXTextField: View {
             .textContentType(contentType)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
-            .padding(.horizontal, 16)
+            .focused($focused)
+            .padding(.horizontal, 15)
             .frame(height: NXMetric.fieldHeight)
             .background(NXColor.field, in: RoundedRectangle(cornerRadius: NXMetric.controlRadius, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: NXMetric.controlRadius, style: .continuous)
-                    .stroke(NXColor.separator, lineWidth: 1)
+                    .stroke(focused ? NXColor.accent.opacity(0.55) : NXColor.hairline,
+                            lineWidth: focused ? 1.5 : 1)
             }
+            .animation(NXMotion.enabled(NXMotion.quick), value: focused)
         }
     }
 }
@@ -550,34 +565,39 @@ struct NXSearchField: View {
     @Binding var text: String
     var placeholder: String = "Поиск"
 
+    @FocusState private var focused: Bool
+
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(NXColor.textTertiary)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(focused ? NXColor.accent : NXColor.textTertiary)
 
             TextField(placeholder, text: $text)
                 .font(NXFont.body)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .focused($focused)
 
             if !text.isEmpty {
                 Button {
                     text = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
                         .foregroundStyle(NXColor.textTertiary)
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 13)
+        .padding(.horizontal, 12)
         .frame(height: 42)
-        .background(NXColor.field, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(NXColor.field, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(NXColor.separator, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(focused ? NXColor.accent.opacity(0.45) : .clear, lineWidth: 1.5)
         }
+        .animation(NXMotion.enabled(NXMotion.quick), value: focused)
     }
 }
 
@@ -593,19 +613,12 @@ struct NXPrimaryButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity)
             .frame(height: 52)
             .background(
-                LinearGradient(
-                    colors: [
-                        NXColor.accentSolid.opacity(enabled ? (configuration.isPressed ? 0.85 : 1) : 0.35),
-                        NXColor.bubbleOutEnd.opacity(enabled ? (configuration.isPressed ? 0.85 : 1) : 0.35)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                in: RoundedRectangle(cornerRadius: NXMetric.controlRadius, style: .continuous)
+                NXColor.accentSolid.opacity(enabled ? (configuration.isPressed ? 0.88 : 1) : 0.32),
+                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
             )
-            .shadow(color: NXColor.accent.opacity(enabled ? 0.25 : 0), radius: 14, x: 0, y: 8)
-            .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .shadow(color: NXColor.accent.opacity(enabled ? 0.22 : 0), radius: 14, x: 0, y: 7)
+            .scaleEffect(configuration.isPressed ? 0.988 : 1)
+            .animation(NXMotion.enabled(NXMotion.quick), value: configuration.isPressed)
     }
 }
 
@@ -619,25 +632,32 @@ struct NXSecondaryButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity)
             .frame(height: 52)
             .background(
-                NXColor.field.opacity(configuration.isPressed ? 0.75 : 1),
-                in: RoundedRectangle(cornerRadius: NXMetric.controlRadius, style: .continuous)
+                NXColor.card.opacity(configuration.isPressed ? 0.72 : 1),
+                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
             )
+            .overlay {
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .stroke(NXColor.hairline, lineWidth: 1)
+            }
+            .scaleEffect(configuration.isPressed ? 0.988 : 1)
+            .animation(NXMotion.enabled(NXMotion.quick), value: configuration.isPressed)
     }
 }
 
 /// Компактная стеклянная кнопка для тулбаров.
 struct NXGlassButton: View {
     let systemName: String
+    var tint: Color = NXColor.text
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(NXColor.text)
+                .font(.system(size: 15.5, weight: .semibold))
+                .foregroundStyle(tint)
                 .frame(width: 38, height: 38)
                 .background(.ultraThinMaterial, in: Circle())
-                .overlay { Circle().stroke(NXColor.separator, lineWidth: 1) }
+                .overlay { Circle().stroke(NXColor.hairline, lineWidth: 1) }
         }
         .buttonStyle(.plain)
     }
@@ -652,9 +672,9 @@ struct NXBadge: View {
         Text(count > 99 ? "99+" : "\(count)")
             .font(NXFont.badge)
             .foregroundStyle(.white)
-            .padding(.horizontal, 7)
-            .frame(minWidth: 22, minHeight: 22)
-            .background(NXColor.accentGradient, in: Capsule())
+            .padding(.horizontal, 6.5)
+            .frame(minWidth: 21, minHeight: 21)
+            .background(NXColor.accentSolid, in: Capsule())
     }
 }
 
@@ -666,16 +686,16 @@ struct NXEmptyState: View {
     var action: (() -> Void)? = nil
 
     var body: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 15) {
             ZStack {
                 Circle()
                     .fill(NXColor.accentSoft)
-                    .frame(width: 92, height: 92)
+                    .frame(width: 88, height: 88)
                 Circle()
-                    .stroke(NXColor.accent.opacity(0.18), lineWidth: 1)
-                    .frame(width: 92, height: 92)
+                    .stroke(NXColor.accent.opacity(0.14), lineWidth: 1)
+                    .frame(width: 88, height: 88)
                 Image(systemName: icon)
-                    .font(.system(size: 34, weight: .light))
+                    .font(.system(size: 31, weight: .light))
                     .foregroundStyle(NXColor.accent)
             }
 
@@ -688,8 +708,8 @@ struct NXEmptyState: View {
                     .font(NXFont.caption)
                     .foregroundStyle(NXColor.textSecondary)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 290)
-                    .lineSpacing(2)
+                    .frame(maxWidth: 300)
+                    .lineSpacing(2.5)
             }
 
             if let actionTitle, let action {
@@ -718,7 +738,7 @@ struct NXErrorBanner: View {
         .foregroundStyle(NXColor.danger)
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(NXColor.danger.opacity(0.09), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(NXColor.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
 }
 
@@ -738,20 +758,30 @@ struct NXLoadingLabel: View {
 /// Скелетон списка чатов.
 struct NXChatSkeleton: View {
     var body: some View {
-        VStack(spacing: 18) {
-            ForEach(0..<7, id: \.self) { _ in
+        VStack(spacing: 0) {
+            ForEach(0..<7, id: \.self) { index in
                 HStack(spacing: 13) {
-                    Circle().fill(NXColor.field).frame(width: 52, height: 52)
+                    Circle().fill(NXColor.field).frame(width: 50, height: 50)
                     VStack(alignment: .leading, spacing: 8) {
                         RoundedRectangle(cornerRadius: 4).fill(NXColor.field).frame(width: 120, height: 12)
                         RoundedRectangle(cornerRadius: 4).fill(NXColor.field.opacity(0.7)).frame(width: 190, height: 10)
                     }
                     Spacer()
                 }
-                .padding(.horizontal, NXMetric.screenPadding)
+                .padding(.horizontal, 16)
+                .frame(height: 72)
+
+                if index < 6 {
+                    Rectangle().fill(NXColor.hairline).frame(height: 0.6).padding(.leading, 79)
+                }
             }
         }
-        .padding(.top, 8)
+        .background(NXColor.card, in: RoundedRectangle(cornerRadius: NXMetric.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: NXMetric.cardRadius, style: .continuous)
+                .stroke(NXColor.hairline, lineWidth: 1)
+        }
+        .padding(.horizontal, NXMetric.screenPadding)
         .redacted(reason: .placeholder)
         .allowsHitTesting(false)
     }
@@ -855,7 +885,7 @@ struct NexusMark: View {
             .padding(size * 0.16)
         }
         .frame(width: size, height: size)
-        .shadow(color: monochrome ? .clear : Color(hex: 0x4F46E5).opacity(0.3),
-                radius: size * 0.18, x: 0, y: size * 0.1)
+        .shadow(color: monochrome ? .clear : Color(hex: 0x4F46E5).opacity(0.28),
+                radius: size * 0.16, x: 0, y: size * 0.08)
     }
 }

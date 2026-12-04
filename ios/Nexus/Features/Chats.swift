@@ -2,7 +2,9 @@
 //  Chats.swift
 //  NEXUS
 //
-//  Список переписок: заголовок, поиск, карточки диалогов, пустое состояние.
+//  Список переписок: заголовок с брендом, поиск, нативный групповой список,
+//  свайпы и контекстные действия. Все данные — из session.chats; никаких
+//  демонстрационных строк здесь нет.
 //
 
 import SwiftUI
@@ -17,37 +19,23 @@ struct ChatsTab: View {
     @State private var openChat = false
 
     private var filtered: [ChatItem] {
-        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return session.chats }
-        return session.chats.filter { $0.title.localizedCaseInsensitiveContains(query) }
+        let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return session.chats }
+        return session.chats.filter {
+            $0.title.localizedCaseInsensitiveContains(value)
+                || ($0.peerUsername?.localizedCaseInsensitiveContains(value) ?? false)
+        }
     }
 
     var body: some View {
         NavigationStack {
             ZStack {
-                NXColor.bg.ignoresSafeArea()
+                NXScreenBackground()
 
                 VStack(spacing: 0) {
                     header
 
-                    if session.chats.isEmpty && session.isLoadingChats {
-                        NXChatSkeleton()
-                        Spacer(minLength: 0)
-                    } else if session.chats.isEmpty {
-                        NXEmptyState(
-                            icon: "bubble.left.and.bubble.right",
-                            title: "Пока тихо",
-                            message: "Найдите человека по username — переписка сразу шифруется на этом устройстве.",
-                            actionTitle: "Начать диалог"
-                        ) {
-                            showNewChat = true
-                        }
-                    } else if filtered.isEmpty {
-                        NXEmptyState(icon: "magnifyingglass",
-                                     title: "Ничего не найдено",
-                                     message: "Попробуйте другое имя или username.")
-                    } else {
-                        list
-                    }
+                    content
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
@@ -73,19 +61,24 @@ struct ChatsTab: View {
         }
     }
 
+    // MARK: Шапка
+
     private var header: some View {
         VStack(spacing: 14) {
-            HStack(alignment: .center) {
+            HStack(alignment: .center, spacing: 12) {
+                NexusMark(size: 30)
+
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Чаты")
                         .font(NXFont.largeTitle)
+                        .tracking(-0.4)
                         .foregroundStyle(NXColor.text)
                     Text(subtitle)
                         .font(.system(size: 12.5))
                         .foregroundStyle(NXColor.textSecondary)
                 }
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 NXGlassButton(systemName: "square.and.pencil") {
                     Haptics.tap()
@@ -93,11 +86,11 @@ struct ChatsTab: View {
                 }
             }
 
-            NXSearchField(text: $query, placeholder: "Поиск по чатам")
+            NXSearchField(text: $query, placeholder: "Поиск по имени или @username")
         }
         .padding(.horizontal, NXMetric.screenPadding)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
     }
 
     private var subtitle: String {
@@ -107,46 +100,135 @@ struct ChatsTab: View {
         return unread > 0 ? "\(total) диалогов · \(unread) новых" : "\(total) диалогов"
     }
 
+    // MARK: Содержимое
+
+    @ViewBuilder
+    private var content: some View {
+        if session.chats.isEmpty && session.isLoadingChats {
+            ScrollView {
+                NXChatSkeleton()
+                    .padding(.top, 4)
+            }
+            .scrollIndicators(.hidden)
+        } else if session.chats.isEmpty {
+            if let error = session.error, !error.isEmpty {
+                NXEmptyState(icon: "wifi.exclamationmark",
+                             title: "Нет связи",
+                             message: error,
+                             actionTitle: "Повторить") {
+                    Task { await session.refreshChats() }
+                }
+            } else {
+                NXEmptyState(
+                    icon: "bubble.left.and.bubble.right",
+                    title: "Пока тихо",
+                    message: "Найдите человека по username — переписка сразу шифруется на этом устройстве.",
+                    actionTitle: "Начать диалог"
+                ) {
+                    showNewChat = true
+                }
+                .padding(.bottom, 60)
+            }
+        } else if filtered.isEmpty {
+            NXEmptyState(icon: "magnifyingglass",
+                         title: "Ничего не найдено",
+                         message: "Попробуйте другое имя или username.")
+                .padding(.bottom, 60)
+        } else {
+            list
+        }
+    }
+
     private var list: some View {
-        ScrollView {
-            LazyVStack(spacing: 8) {
+        List {
+            Section {
                 ForEach(filtered) { item in
                     Button {
-                        guard let chat = session.chatModels[item.id] else { return }
-                        Haptics.tap()
-                        pendingChat = chat
-                        openChat = true
+                        open(item)
                     } label: {
                         ChatRow(item: item)
                     }
                     .buttonStyle(ChatRowButtonStyle())
-                    .contextMenu {
+                    .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+                    .listRowBackground(NXColor.card)
+                    .listRowSeparatorTint(NXColor.hairline)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        if item.unread > 0 {
+                            Button {
+                                markRead(item)
+                            } label: {
+                                Label("Прочитано", systemImage: "checkmark.circle")
+                            }
+                            .tint(NXColor.accentSolid)
+                        }
                         Button {
                             UIPasteboard.general.string = item.title
+                            Haptics.tap()
                         } label: {
-                            Label("Скопировать имя", systemImage: "doc.on.doc")
+                            Label("Имя", systemImage: "doc.on.doc")
+                        }
+                        .tint(NXColor.textSecondary)
+                    }
+                    .contextMenu {
+                        Button {
+                            open(item)
+                        } label: {
+                            Label("Открыть", systemImage: "bubble.left")
+                        }
+                        if item.unread > 0 {
+                            Button {
+                                markRead(item)
+                            } label: {
+                                Label("Отметить прочитанным", systemImage: "checkmark.circle")
+                            }
+                        }
+                        if let username = item.peerUsername, !username.isEmpty {
+                            Button {
+                                UIPasteboard.general.string = "@" + username
+                                Haptics.tap()
+                            } label: {
+                                Label("Скопировать @\(username)", systemImage: "at")
+                            }
                         }
                     }
                 }
             }
-            .padding(.horizontal, NXMetric.screenPadding)
-            .padding(.bottom, 110)
         }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
+        .contentMargins(.bottom, 96, for: .scrollContent)
         .refreshable {
             await session.refreshChats()
         }
     }
+
+    private func open(_ item: ChatItem) {
+        guard let chat = session.chatModels[item.id] else { return }
+        Haptics.tap()
+        pendingChat = chat
+        openChat = true
+    }
+
+    private func markRead(_ item: ChatItem) {
+        guard let chat = session.chatModels[item.id] else { return }
+        Haptics.tap()
+        Task { await session.markRead(chat) }
+    }
 }
+
+// MARK: - Строка
 
 struct ChatRow: View {
     let item: ChatItem
 
-    var body: some View {
-        HStack(spacing: 13) {
-            AvatarView(name: item.title, size: 52, online: false)
+    private var hasUnread: Bool { item.unread > 0 }
 
-            VStack(alignment: .leading, spacing: 4) {
+    var body: some View {
+        HStack(spacing: 12) {
+            AvatarView(name: item.title, size: 50)
+
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(item.title)
                         .font(NXFont.chatName)
@@ -157,32 +239,26 @@ struct ChatRow: View {
 
                     if let date = item.date {
                         Text(NXDate.listStamp(date))
-                            .font(.system(size: 11.5, weight: item.unread > 0 ? .semibold : .regular))
-                            .foregroundStyle(item.unread > 0 ? NXColor.accent : NXColor.textTertiary)
+                            .font(.system(size: 11.5, weight: hasUnread ? .semibold : .regular))
+                            .foregroundStyle(hasUnread ? NXColor.accent : NXColor.textTertiary)
                     }
                 }
 
                 HStack(spacing: 8) {
                     Text(item.preview)
                         .font(NXFont.preview)
-                        .foregroundStyle(item.unread > 0 ? NXColor.textSecondary : NXColor.textTertiary)
+                        .foregroundStyle(hasUnread ? NXColor.textSecondary : NXColor.textTertiary)
                         .lineLimit(1)
 
-                    Spacer(minLength: 4)
+                    Spacer(minLength: 6)
 
-                    if item.unread > 0 {
+                    if hasUnread {
                         NXBadge(count: item.unread)
                     }
                 }
             }
         }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 12)
-        .background(NXColor.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(NXColor.separator, lineWidth: 1)
-        }
+        .padding(.vertical, 11)
         .contentShape(Rectangle())
     }
 }
@@ -190,9 +266,8 @@ struct ChatRow: View {
 struct ChatRowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .opacity(configuration.isPressed ? 0.92 : 1)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.72 : 1)
+            .animation(NXMotion.enabled(NXMotion.quick), value: configuration.isPressed)
     }
 }
 
@@ -216,7 +291,7 @@ struct NewChatView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                NXColor.bg.ignoresSafeArea()
+                NXScreenBackground()
 
                 VStack(spacing: 14) {
                     NXSearchField(text: $query, placeholder: "Имя или @username")
@@ -224,16 +299,17 @@ struct NewChatView: View {
 
                     content
                 }
-                .padding(.top, 10)
+                .padding(.top, 6)
             }
             .navigationTitle("Новый диалог")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Отмена") { dismiss() }
-                        .foregroundStyle(NXColor.accent)
+                        .foregroundStyle(NXColor.textSecondary)
                 }
             }
+            .presentationDragIndicator(.visible)
             .task(id: query) {
                 await search()
             }
@@ -249,7 +325,7 @@ struct NewChatView: View {
                     .font(NXFont.caption)
                     .foregroundStyle(NXColor.textSecondary)
             }
-            .padding(.top, 50)
+            .padding(.top, 60)
             Spacer()
         } else if results.isEmpty {
             NXEmptyState(
@@ -259,18 +335,28 @@ struct NewChatView: View {
                     ? "Введите минимум 3 символа username."
                     : "Проверьте написание или попросите собеседника создать аккаунт."
             )
+            .padding(.bottom, 40)
         } else {
             ScrollView {
-                LazyVStack(spacing: 8) {
-                    ForEach(results) { user in
+                VStack(spacing: 0) {
+                    ForEach(Array(results.enumerated()), id: \.element.id) { pair in
                         Button {
-                            Task { await start(user) }
+                            Task { await start(pair.element) }
                         } label: {
-                            userRow(user)
+                            userRow(pair.element)
                         }
                         .buttonStyle(ChatRowButtonStyle())
                         .disabled(starting != nil)
+
+                        if pair.offset < results.count - 1 {
+                            NXDivider(leading: 60)
+                        }
                     }
+                }
+                .background(NXColor.card, in: RoundedRectangle(cornerRadius: NXMetric.cardRadius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: NXMetric.cardRadius, style: .continuous)
+                        .stroke(NXColor.hairline, lineWidth: 1)
                 }
                 .padding(.horizontal, NXMetric.screenPadding)
                 .padding(.bottom, 30)
@@ -280,8 +366,8 @@ struct NewChatView: View {
     }
 
     private func userRow(_ user: APIUser) -> some View {
-        HStack(spacing: 13) {
-            AvatarView(name: user.displayName.isEmpty ? user.username : user.displayName, size: 46)
+        HStack(spacing: 12) {
+            AvatarView(name: user.displayName.isEmpty ? user.username : user.displayName, size: 44)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(user.displayName.isEmpty ? user.username : user.displayName)
@@ -299,18 +385,14 @@ struct NewChatView: View {
                 ProgressView().tint(NXColor.accent)
             } else {
                 Image(systemName: "arrow.up.right")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(NXColor.accent)
                     .frame(width: 30, height: 30)
                     .background(NXColor.accentSoft, in: Circle())
             }
         }
-        .padding(12)
-        .background(NXColor.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(NXColor.separator, lineWidth: 1)
-        }
+        .padding(.horizontal, 14)
+        .frame(height: 66)
         .contentShape(Rectangle())
     }
 

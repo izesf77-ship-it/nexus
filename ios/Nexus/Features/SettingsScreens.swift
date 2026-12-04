@@ -1,0 +1,630 @@
+//
+//  SettingsScreens.swift
+//  NEXUS
+//
+//  Экраны, на которые ведут настройки: центр безопасности, устройства,
+//  поддержка, сведения о приложении. Всё, что здесь показано, приходит из
+//  API или из сборки; никаких выдуманных сессий и тикетов.
+//
+
+import SwiftUI
+import UIKit
+
+// MARK: - Центр безопасности
+
+struct SecurityCenterView: View {
+    @EnvironmentObject private var session: AppSession
+
+    @State private var devices: [APIDevice] = []
+    @State private var loadingDevices = true
+
+    private var activeDevices: [APIDevice] { devices.filter { !$0.isRevoked } }
+
+    private var recoveryReady: Bool {
+        session.recoveryStatus.hasPrefix("Сохранён")
+    }
+
+    private var emailReady: Bool { session.emailStatus?.verified == true }
+
+    private var restricted: Bool {
+        guard let level = session.restrictions?.level else { return false }
+        return level == "restricted" || level == "blocked"
+    }
+
+    private var attentionCount: Int {
+        var count = 0
+        if !recoveryReady { count += 1 }
+        if !emailReady { count += 1 }
+        if restricted { count += 1 }
+        return count
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                statusCard
+
+                NXSection("Доступ") {
+                    NXGroup {
+                        Button {
+                            Task { await session.presentStoredRecoveryKey() }
+                        } label: {
+                            NXRow(icon: "key.horizontal",
+                                  title: "Ключ восстановления",
+                                  subtitle: session.recoveryStatus,
+                                  tint: recoveryReady ? NXColor.online : NXColor.warning,
+                                  showsChevron: true)
+                        }
+                        .buttonStyle(.plain)
+
+                        NXDivider(leading: 60)
+
+                        NavigationLink {
+                            EmailSettingsView()
+                        } label: {
+                            NXRow(icon: "envelope",
+                                  title: "Email",
+                                  subtitle: session.emailSummary,
+                                  tint: emailReady ? NXColor.online : NXColor.warning,
+                                  showsChevron: true)
+                        }
+                        .buttonStyle(.plain)
+
+                        NXDivider(leading: 60)
+
+                        NavigationLink {
+                            DevicesView()
+                        } label: {
+                            NXRow(icon: "iphone.gen3",
+                                  title: "Устройства",
+                                  subtitle: loadingDevices ? "Считаем…" : "\(activeDevices.count) активных",
+                                  showsChevron: true)
+                        }
+                        .buttonStyle(.plain)
+
+                        NXDivider(leading: 60)
+
+                        NavigationLink {
+                            RestrictionsView()
+                        } label: {
+                            NXRow(icon: "shield.lefthalf.filled",
+                                  title: "Ограничения",
+                                  subtitle: session.restrictionsSummary,
+                                  tint: restricted ? NXColor.warning : NXColor.online,
+                                  showsChevron: true)
+                        }
+                        .buttonStyle(.plain)
+
+                        NXDivider(leading: 60)
+
+                        NavigationLink {
+                            EncryptionInfoView()
+                        } label: {
+                            NXRow(icon: "lock.square.stack",
+                                  title: "Сквозное шифрование",
+                                  subtitle: "MLS, ключи на устройстве",
+                                  showsChevron: true)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                NXSection("Что это значит") {
+                    NXCard {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Ключ восстановления — единственный способ вернуть аккаунт на новом устройстве. Сервер хранит только запечатанную копию и не может открыть её без вашего ключа.")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(NXColor.textSecondary)
+                                .lineSpacing(2.5)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            Text("Отзыв устройства прекращает его доступ к новым сообщениям. История, уже расшифрованная на устройстве, остаётся на нём.")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(NXColor.textSecondary)
+                                .lineSpacing(2.5)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+            .padding(NXMetric.screenPadding)
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.hidden)
+        .background(NXScreenBackground())
+        .navigationTitle("Безопасность")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            devices = await session.devices()
+            loadingDevices = false
+            await session.refreshRecoveryStatus()
+            await session.refreshEmailStatus()
+            await session.refreshRestrictions()
+        }
+    }
+
+    private var statusCard: some View {
+        NXCard {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle()
+                        .fill((attentionCount == 0 ? NXColor.online : NXColor.warning).opacity(0.12))
+                        .frame(width: 54, height: 54)
+                    Image(systemName: attentionCount == 0 ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                        .font(.system(size: 23, weight: .medium))
+                        .foregroundStyle(attentionCount == 0 ? NXColor.online : NXColor.warning)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(attentionCount == 0 ? "Аккаунт защищён" : "Есть что проверить")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(NXColor.text)
+                    Text(attentionCount == 0
+                         ? "Восстановление настроено, почта подтверждена, ограничений нет."
+                         : "Проверьте пункты ниже — это займёт меньше минуты.")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(NXColor.textSecondary)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 0)
+            }
+        }
+    }
+}
+
+// MARK: - Устройства
+
+struct DevicesView: View {
+    @EnvironmentObject private var session: AppSession
+
+    @State private var devices: [APIDevice] = []
+    @State private var isLoading = true
+    @State private var pendingRevoke: APIDevice?
+
+    private var currentDeviceID: String? { session.identity?.deviceId }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                if isLoading {
+                    ProgressView().tint(NXColor.accent).padding(.top, 50)
+                } else if devices.isEmpty {
+                    NXEmptyState(icon: "iphone.slash",
+                                 title: "Нет устройств",
+                                 message: "Список появится, когда вы войдёте с другого устройства.")
+                        .padding(.top, 40)
+                } else {
+                    ForEach(devices) { device in
+                        deviceCard(device)
+                    }
+
+                    Text("Отзыв устройства не удаляет его ключи, но сервер перестаёт принимать его запросы. Вернуть доступ можно только новым входом по recovery key.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(NXColor.textTertiary)
+                        .lineSpacing(2)
+                        .padding(.top, 4)
+                        .padding(.horizontal, 4)
+                }
+            }
+            .padding(NXMetric.screenPadding)
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.hidden)
+        .background(NXScreenBackground())
+        .navigationTitle("Устройства")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            devices = await session.devices()
+            isLoading = false
+        }
+        .refreshable {
+            devices = await session.devices()
+        }
+        .confirmationDialog("Отозвать устройство?",
+                            isPresented: Binding(get: { pendingRevoke != nil },
+                                                 set: { if !$0 { pendingRevoke = nil } }),
+                            presenting: pendingRevoke) { device in
+            Button("Отозвать", role: .destructive) {
+                Task {
+                    await session.revoke(device)
+                    devices = await session.devices()
+                }
+            }
+            Button("Отмена", role: .cancel) { pendingRevoke = nil }
+        } message: { device in
+            Text("«\(device.name)» потеряет доступ к новым сообщениям.")
+        }
+    }
+
+    private func deviceCard(_ device: APIDevice) -> some View {
+        let isCurrent = device.id == currentDeviceID
+
+        return HStack(spacing: 13) {
+            Image(systemName: device.platform == "ios" ? "iphone" : "desktopcomputer")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(device.isRevoked ? NXColor.textTertiary : NXColor.accent)
+                .frame(width: 42, height: 42)
+                .background((device.isRevoked ? NXColor.field : NXColor.accentSoft),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(device.name)
+                        .font(NXFont.bodyMedium)
+                        .foregroundStyle(NXColor.text)
+                        .lineLimit(1)
+
+                    if device.isRevoked {
+                        NXTag(text: "отозвано", color: NXColor.danger)
+                    } else if isCurrent {
+                        NXTag(text: "это устройство", color: NXColor.accent)
+                    } else if device.trusted == true {
+                        NXTag(text: "доверенное", color: NXColor.online)
+                    }
+                }
+
+                Text(isCurrent ? "Текущая сессия" : String(device.id.prefix(12)) + "…")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(NXColor.textTertiary)
+            }
+
+            Spacer(minLength: 6)
+
+            if !device.isRevoked && !isCurrent {
+                Button {
+                    pendingRevoke = device
+                } label: {
+                    Image(systemName: "xmark.circle")
+                        .font(.system(size: 19))
+                        .foregroundStyle(NXColor.textTertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Отозвать устройство")
+            }
+        }
+        .padding(13)
+        .background(NXColor.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(NXColor.hairline, lineWidth: 1)
+        }
+    }
+}
+
+// MARK: - Поддержка
+
+struct SupportCenterView: View {
+    private let issuesURL = URL(string: "https://github.com/izesf77-ship-it/nexus/issues")
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                NXSection("Обращения") {
+                    NXGroup {
+                        NavigationLink {
+                            RestrictionsView()
+                        } label: {
+                            NXRow(icon: "shield.lefthalf.filled",
+                                  title: "Апелляции",
+                                  subtitle: "Оспорить ограничение аккаунта",
+                                  showsChevron: true)
+                        }
+                        .buttonStyle(.plain)
+
+                        NXDivider(leading: 60)
+
+                        if let issuesURL {
+                            Link(destination: issuesURL) {
+                                NXRow(icon: "exclamationmark.bubble",
+                                      title: "Сообщить о проблеме",
+                                      subtitle: "Откроет GitHub Issues проекта",
+                                      showsChevron: true)
+                            }
+                        }
+                    }
+                }
+
+                NXSection("Частые вопросы") {
+                    NXGroup {
+                        faq("Что видит сервер?",
+                            "Только шифротекст, username и время доставки. Ключи создаются на устройстве, сервер не участвует в обмене ими.")
+                        NXDivider(leading: 16)
+                        faq("Что будет, если потерять телефон?",
+                            "Войдите по recovery key на новом устройстве — сервер отдаст запечатанную копию ключа аккаунта, а ключ расшифрует её локально.")
+                        NXDivider(leading: 16)
+                        faq("Почему ограничили отправку?",
+                            "Лимиты зависят от уровня доверия. Причину и срок видно на экране «Ограничения», там же можно подать апелляцию.")
+                        NXDivider(leading: 16)
+                        faq("Как сменить email?",
+                            "Настройки → Email. Код придёт на новый адрес, а на старый уйдёт предупреждение.")
+                    }
+                }
+
+                Text("Полноценные тикеты с перепиской и статусами появятся, когда backend добавит их API. Сейчас обращения по ограничениям идут через апелляции, а технические проблемы — через GitHub. Приложение не изображает отправку тикета, которой нет.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(NXColor.textTertiary)
+                    .lineSpacing(2.5)
+                    .padding(.horizontal, 4)
+            }
+            .padding(NXMetric.screenPadding)
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.hidden)
+        .background(NXScreenBackground())
+        .navigationTitle("Поддержка")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func faq(_ question: String, _ answer: String) -> some View {
+        DisclosureGroup {
+            Text(answer)
+                .font(.system(size: 12.5))
+                .foregroundStyle(NXColor.textSecondary)
+                .lineSpacing(2.5)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 6)
+                .padding(.bottom, 4)
+        } label: {
+            Text(question)
+                .font(NXFont.bodyMedium)
+                .foregroundStyle(NXColor.text)
+                .multilineTextAlignment(.leading)
+        }
+        .tint(NXColor.accent)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+}
+
+// MARK: - О приложении
+
+struct AboutView: View {
+    @State private var copied = false
+    /// Технические сведения нужны разработчику, а не человеку, который
+    /// проверяет версию. Они открываются семью нажатиями на номер версии.
+    @State private var diagnostics = false
+    @State private var taps = 0
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                VStack(spacing: 10) {
+                    NexusMark(size: 76)
+                    Text("NEXUS")
+                        .font(.system(size: 24, weight: .bold))
+                        .tracking(1.2)
+                        .foregroundStyle(NXColor.text)
+                    Text("Версия \(BuildStamp.version)")
+                        .font(NXFont.caption)
+                        .foregroundStyle(NXColor.textSecondary)
+                        .onTapGesture {
+                            taps += 1
+                            if taps >= 7 {
+                                diagnostics.toggle()
+                                taps = 0
+                                Haptics.tap()
+                            }
+                        }
+                }
+                .padding(.top, 10)
+
+                NXGroup {
+                    infoRow("Канал", BuildStamp.channel)
+                    NXDivider(leading: 16)
+                    infoRow("Шифрование", "MLS (OpenMLS)")
+                    NXDivider(leading: 16)
+                    infoRow("Сервер видит", "только шифротекст")
+                    if diagnostics {
+                        NXDivider(leading: 16)
+                        infoRow("Коммит", BuildStamp.commitShort)
+                        NXDivider(leading: 16)
+                        infoRow("Собрано", BuildStamp.date)
+                        NXDivider(leading: 16)
+                        infoRow("Конфигурация", BuildStamp.configuration)
+                        NXDivider(leading: 16)
+                        infoRow("Bundle ID", BuildStamp.bundleID)
+                    }
+                }
+
+                if diagnostics {
+                    Button {
+                        UIPasteboard.general.string = BuildStamp.report
+                        copied = true
+                        Haptics.success()
+                        Task {
+                            try? await Task.sleep(nanoseconds: 1_800_000_000)
+                            copied = false
+                        }
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            Text(copied ? "Скопировано" : "Скопировать сведения о сборке")
+                        }
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(NXColor.accent)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(NXColor.accentSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(NXMetric.screenPadding)
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.hidden)
+        .background(NXScreenBackground())
+        .navigationTitle("О NEXUS")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func infoRow(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(title)
+                .font(NXFont.body)
+                .foregroundStyle(NXColor.text)
+            Spacer(minLength: 8)
+            Text(value)
+                .font(NXFont.caption)
+                .foregroundStyle(NXColor.textSecondary)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+    }
+}
+
+struct LicensesView: View {
+    private let items: [(String, String)] = [
+        ("SwiftUI · UIKit", "Apple Inc. — системные фреймворки iOS"),
+        ("OpenMLS", "Rust, MIT License — реализация MLS (RFC 9420)"),
+        ("NexusCrypto", "Собственная FFI-обёртка над OpenMLS"),
+        ("PostgreSQL", "PostgreSQL License — база данных"),
+        ("Caddy", "Apache License 2.0 — TLS и reverse proxy"),
+        ("Go", "BSD 3-Clause — backend"),
+        ("libsodium", "ISC License — криптографические примитивы")
+    ]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("NEXUS использует открытые компоненты. Полные тексты лицензий поставляются вместе с исходным кодом.")
+                    .font(NXFont.caption)
+                    .foregroundStyle(NXColor.textSecondary)
+                    .lineSpacing(2)
+                    .padding(.horizontal, 4)
+
+                NXGroup {
+                    ForEach(Array(items.enumerated()), id: \.offset) { pair in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(pair.element.0)
+                                .font(NXFont.bodyMedium)
+                                .foregroundStyle(NXColor.text)
+                            Text(pair.element.1)
+                                .font(.system(size: 12))
+                                .foregroundStyle(NXColor.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 13)
+
+                        if pair.offset < items.count - 1 {
+                            NXDivider(leading: 16)
+                        }
+                    }
+                }
+            }
+            .padding(NXMetric.screenPadding)
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.hidden)
+        .background(NXScreenBackground())
+        .navigationTitle("Лицензии")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct PrivacyView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                block("Что видит сервер",
+                      "Только шифротекст сообщений, username, публичные ключи устройств и время доставки. Содержимое переписки не покидает устройство в открытом виде.")
+                block("Что хранится на устройстве",
+                      "Ключи устройства и аккаунта — в Keychain. История — в зашифрованном кэше. Recovery key — в Keychain, только если вы вошли на этом устройстве.")
+                block("Чего мы не собираем",
+                      "Нет телефона, адресной книги, геолокации и рекламных идентификаторов. Нет сторонней аналитики.")
+                block("Ваши права",
+                      "Аккаунт можно удалить вместе со всеми сообщениями. Пока удаление доступно через поддержку — отдельный экран появится позже.")
+                block("Контакты",
+                      "По вопросам данных: GitHub Issues проекта NEXUS.")
+            }
+            .padding(NXMetric.screenPadding)
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.hidden)
+        .background(NXScreenBackground())
+        .navigationTitle("Конфиденциальность")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func block(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(NXColor.text)
+            Text(text)
+                .font(.system(size: 13))
+                .foregroundStyle(NXColor.textSecondary)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(15)
+        .background(NXColor.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(NXColor.hairline, lineWidth: 1)
+        }
+    }
+}
+
+struct EncryptionInfoView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    NXIconTile(systemName: "lock.shield.fill", size: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Сквозное шифрование включено")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(NXColor.text)
+                        Text("MLS (RFC 9420), OpenMLS 0.9")
+                            .font(.system(size: 12))
+                            .foregroundStyle(NXColor.textSecondary)
+                    }
+                }
+                .padding(15)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(NXColor.accentSoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                fact("Ключи", "Приватные ключи создаются на устройстве и хранятся в Keychain с защитой ThisDeviceOnly. Они не экспортируются.")
+                fact("Группы", "Каждый диалог — отдельная MLS-группа. При добавлении устройства выдаётся Welcome, при отзыве — Commit.")
+                fact("Сервер", "Хранит и пересылает только шифротекст. Не участвует в обмене ключами.")
+                fact("Метаданные", "Сервер знает, кто и когда отправил сообщение, но не его содержимое.")
+                fact("Ограничение", "Если устройство потеряно, а recovery key не сохранён, расшифровать старые сообщения невозможно.")
+            }
+            .padding(NXMetric.screenPadding)
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.hidden)
+        .background(NXScreenBackground())
+        .navigationTitle("Шифрование")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func fact(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(NXColor.text)
+            Text(text)
+                .font(.system(size: 12.5))
+                .foregroundStyle(NXColor.textSecondary)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(15)
+        .background(NXColor.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(NXColor.hairline, lineWidth: 1)
+        }
+    }
+}

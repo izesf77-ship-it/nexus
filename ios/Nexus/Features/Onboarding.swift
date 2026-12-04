@@ -27,7 +27,7 @@ struct OnboardingView: View {
     @FocusState private var focus: Field?
 
     private enum Field {
-        case username, email, otp, key
+        case username, email, key
     }
 
     private var cleanUsername: String {
@@ -81,7 +81,7 @@ struct OnboardingView: View {
                     }
                 }
                 .padding(.horizontal, 22)
-                .padding(.top, 34)
+                .padding(.top, 30)
                 .padding(.bottom, 34)
                 .frame(maxWidth: 520)
                 .frame(maxWidth: .infinity)
@@ -94,7 +94,7 @@ struct OnboardingView: View {
             session.error = nil
             switch newValue {
             case .register: focus = .username
-            case .otp: focus = .otp
+            case .otp: focus = nil
             default: focus = nil
             }
         }
@@ -120,12 +120,11 @@ struct OnboardingView: View {
         ZStack {
             NXColor.bg.ignoresSafeArea()
 
-            // Два мягких световых пятна: фон не должен быть плоским.
-            RadialGradient(colors: [NXColor.accent.opacity(0.20), .clear],
+            RadialGradient(colors: [NXColor.accent.opacity(0.16), .clear],
                            center: .topLeading, startRadius: 20, endRadius: 420)
                 .ignoresSafeArea()
 
-            RadialGradient(colors: [Color(hex: 0x22D3EE).opacity(0.10), .clear],
+            RadialGradient(colors: [Color(hex: 0x22D3EE).opacity(0.08), .clear],
                            center: .bottomTrailing, startRadius: 10, endRadius: 380)
                 .ignoresSafeArea()
         }
@@ -135,34 +134,36 @@ struct OnboardingView: View {
 
     private var welcome: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: 26)
+            Spacer(minLength: 18)
 
-            NexusMark(size: 96)
-                .padding(.bottom, 26)
+            NexusMark(size: 84)
+                .padding(.bottom, 22)
 
             Text("NEXUS")
-                .font(.system(size: 38, weight: .bold))
-                .tracking(1.5)
+                .font(.system(size: 36, weight: .bold))
+                .tracking(2)
                 .foregroundStyle(NXColor.text)
 
             Text("Приватный мессенджер.\nСервер видит только шифротекст.")
-                .font(.system(size: 16))
+                .font(.system(size: 15.5))
                 .foregroundStyle(NXColor.textSecondary)
                 .multilineTextAlignment(.center)
                 .lineSpacing(4)
                 .padding(.top, 10)
 
-            VStack(spacing: 10) {
+            NXGroup {
                 feature(icon: "lock.shield.fill", title: "Сквозное шифрование",
                         text: "MLS, ключи создаются на устройстве")
+                NXDivider(leading: 56)
                 feature(icon: "envelope.badge", title: "Email вместо пароля",
                         text: "Код подтверждает адрес, пароль не нужен")
+                NXDivider(leading: 56)
                 feature(icon: "bolt.horizontal.circle.fill", title: "Быстро и офлайн",
                         text: "История читается без сети")
             }
-            .padding(.top, 30)
+            .padding(.top, 26)
 
-            Spacer(minLength: 30)
+            Spacer(minLength: 26)
 
             VStack(spacing: 10) {
                 Button("Создать аккаунт") {
@@ -187,7 +188,7 @@ struct OnboardingView: View {
 
     private func feature(icon: String, title: String, text: String) -> some View {
         HStack(spacing: 12) {
-            NXIconTile(systemName: icon, size: 38)
+            NXIconTile(systemName: icon, size: 34)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(NXFont.captionMedium)
@@ -198,12 +199,8 @@ struct OnboardingView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(12)
-        .background(NXColor.card.opacity(0.75), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(NXColor.separator, lineWidth: 1)
-        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 62)
     }
 
     // MARK: Регистрация
@@ -212,105 +209,57 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 0) {
             backButton
 
-            NexusMark(size: 54)
-                .padding(.top, 18)
+            stepChip("Шаг 1 из 2")
+                .padding(.top, 20)
 
-            Text("Создать аккаунт")
+            Text("Создайте аккаунт")
                 .font(.system(size: 28, weight: .bold))
                 .foregroundStyle(NXColor.text)
-                .padding(.top, 18)
+                .padding(.top, 12)
 
-            Text("Имя пользователя видно собеседникам. Изменить его позже нельзя — выбирайте внимательно.")
+            Text("Username увидят собеседники. Email нужен только для подтверждения и восстановления — его не показывает поиск.")
                 .font(NXFont.caption)
                 .foregroundStyle(NXColor.textSecondary)
                 .lineSpacing(3)
                 .padding(.top, 7)
 
-            VStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Text("@")
-                        .font(.system(size: 19, weight: .medium, design: .rounded))
-                        .foregroundStyle(usernameIsValid ? NXColor.accent : NXColor.textTertiary)
+            VStack(spacing: 14) {
+                inputField("Username",
+                           placeholder: "anna",
+                           text: $username,
+                           field: .username,
+                           keyboard: .asciiCapable,
+                           contentType: .username,
+                           submit: .next) {
+                    focus = .email
+                }
 
-                    TextField("username", text: $username)
-                        .font(.system(size: 19, weight: .medium, design: .rounded))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.asciiCapable)
-                        .focused($focus, equals: .username)
-                        .submitLabel(.next)
-                        .onSubmit {
-                            focus = .email
-                        }
-                        .onChange(of: username) { _, value in
-                            let filtered = value.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "_" }
-                            if filtered != value { username = String(filtered.prefix(32)) }
-                        }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(usernameHint)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(username.isEmpty ? NXColor.textTertiary
+                                         : (usernameIsValid ? NXColor.online : NXColor.danger))
+                        .padding(.horizontal, 4)
+                }
 
-                    if usernameIsValid {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(NXColor.online)
-                            .transition(.scale.combined(with: .opacity))
+                inputField("Email",
+                           placeholder: "you@example.com",
+                           text: $email,
+                           field: .email,
+                           keyboard: .emailAddress,
+                           contentType: .emailAddress,
+                           submit: .continue) {
+                    if canRegister {
+                        Task { await session.startRegistration(email: cleanEmail, username: cleanUsername) }
                     }
-                }
-                .padding(.horizontal, 16)
-                .frame(height: 58)
-                .background(NXColor.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(username.isEmpty ? NXColor.separator
-                                : (usernameIsValid ? NXColor.accent.opacity(0.5) : NXColor.danger.opacity(0.5)),
-                                lineWidth: 1)
-                }
-            }
-            .padding(.top, 24)
-
-            Text(usernameHint)
-                .font(.system(size: 12))
-                .foregroundStyle(username.isEmpty || usernameIsValid ? NXColor.textTertiary : NXColor.danger)
-                .padding(.top, 7)
-                .padding(.horizontal, 4)
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Email")
-                    .font(NXFont.captionMedium)
-                    .foregroundStyle(NXColor.textSecondary)
-                    .padding(.horizontal, 4)
-
-                HStack(spacing: 10) {
-                    Image(systemName: "envelope")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(emailIsValid ? NXColor.accent : NXColor.textTertiary)
-                    TextField("you@example.com", text: $email)
-                        .font(.system(size: 17))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.emailAddress)
-                        .textContentType(.emailAddress)
-                        .focused($focus, equals: .email)
-                        .submitLabel(.continue)
-                        .onSubmit {
-                            if canRegister {
-                                Task { await session.startRegistration(email: cleanEmail, username: cleanUsername) }
-                            }
-                        }
-                }
-                .padding(.horizontal, 16)
-                .frame(height: 58)
-                .background(NXColor.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(email.isEmpty ? NXColor.separator
-                                : (emailIsValid ? NXColor.accent.opacity(0.5) : NXColor.danger.opacity(0.5)),
-                                lineWidth: 1)
                 }
 
                 Text("Адрес виден только вам. Собеседники знают username.")
-                    .font(.system(size: 12))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(NXColor.textTertiary)
                     .padding(.horizontal, 4)
             }
-            .padding(.top, 16)
+            .padding(.top, 22)
 
             if let error = session.error {
                 NXErrorBanner(message: error)
@@ -333,18 +282,16 @@ struct OnboardingView: View {
             .padding(.top, 22)
 
             Text("Мы отправим шесть цифр на этот адрес. После подтверждения NEXUS создаст ключ шифрования и покажет recovery key.")
-                .font(.system(size: 12))
+                .font(.system(size: 11.5))
                 .foregroundStyle(NXColor.textTertiary)
                 .lineSpacing(2)
-                .padding(.top, 18)
+                .padding(.top, 14)
         }
     }
 
     private var usernameHint: String {
-        if username.isEmpty { return "От 5 до 32 символов: латиница, цифры, _; начинается с буквы" }
-        if usernameIsValid { return "Свободный username проверит сервер при создании" }
-        if cleanUsername.count < 5 { return "Слишком коротко — минимум 5 символов" }
-        return "Только латиница в нижнем регистре, цифры и _"
+        if username.isEmpty { return "Латиница, цифры и _, от 5 символов" }
+        return usernameIsValid ? "Формат подходит — свободен ли он, сервер скажет при создании" : "Только латиница в нижнем регистре, цифры и _"
     }
 
     // MARK: Код из письма
@@ -366,17 +313,20 @@ struct OnboardingView: View {
             .buttonStyle(.plain)
             .disabled(session.isWorking)
 
+            stepChip("Шаг 2 из 2")
+                .padding(.top, 20)
+
             Image(systemName: "envelope.badge")
-                .font(.system(size: 30, weight: .medium))
+                .font(.system(size: 28, weight: .medium))
                 .foregroundStyle(NXColor.accent)
-                .frame(width: 64, height: 64)
-                .background(NXColor.accentSoft, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .padding(.top, 22)
+                .frame(width: 62, height: 62)
+                .background(NXColor.accentSoft, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .padding(.top, 20)
 
             Text("Проверьте почту")
                 .font(.system(size: 28, weight: .bold))
                 .foregroundStyle(NXColor.text)
-                .padding(.top, 18)
+                .padding(.top, 16)
 
             Text("Мы отправили код на \(session.pendingRegistration?.emailMasked ?? "ваш адрес"). Он действует 15 минут.")
                 .font(NXFont.caption)
@@ -384,26 +334,8 @@ struct OnboardingView: View {
                 .lineSpacing(3)
                 .padding(.top, 7)
 
-            TextField("000000", text: $otp)
-                .font(.system(size: 32, weight: .semibold, design: .monospaced))
-                .multilineTextAlignment(.center)
-                .keyboardType(.numberPad)
-                .textContentType(.oneTimeCode)
-                .focused($focus, equals: .otp)
-                .padding(.horizontal, 16)
-                .frame(height: 64)
-                .background(NXColor.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(otp.count == 6 ? NXColor.accent.opacity(0.5) : NXColor.separator, lineWidth: 1)
-                }
+            NXCodeField(code: $otp)
                 .padding(.top, 24)
-                .onChange(of: otp) { _, value in
-                    let digits = value.filter { $0.isNumber }
-                    if digits != value || digits.count > 6 {
-                        otp = String(digits.prefix(6))
-                    }
-                }
 
             if let error = session.error {
                 NXErrorBanner(message: error)
@@ -447,7 +379,7 @@ struct OnboardingView: View {
                 .buttonStyle(.plain)
                 .disabled(remaining > 0 || session.isWorking)
             }
-            .padding(.top, 8)
+            .padding(.top, 6)
 
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "lock.shield")
@@ -475,16 +407,16 @@ struct OnboardingView: View {
             backButton
 
             Image(systemName: "key.horizontal.fill")
-                .font(.system(size: 30, weight: .medium))
+                .font(.system(size: 28, weight: .medium))
                 .foregroundStyle(NXColor.accent)
-                .frame(width: 64, height: 64)
-                .background(NXColor.accentSoft, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .padding(.top, 22)
+                .frame(width: 62, height: 62)
+                .background(NXColor.accentSoft, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .padding(.top, 20)
 
-            Text("Вход по ключу")
+            Text("С возвращением")
                 .font(.system(size: 28, weight: .bold))
                 .foregroundStyle(NXColor.text)
-                .padding(.top, 18)
+                .padding(.top, 16)
 
             Text("Введите username и recovery key, который вы сохранили при регистрации. Ключ расшифрует копию ключа аккаунта на этом устройстве.")
                 .font(NXFont.caption)
@@ -493,9 +425,15 @@ struct OnboardingView: View {
                 .padding(.top, 7)
 
             VStack(spacing: 14) {
-                NXTextField(title: "Username", placeholder: "anna", text: $username,
-                            keyboard: .asciiCapable, contentType: .username)
-                    .focused($focus, equals: .username)
+                inputField("Username",
+                           placeholder: "anna",
+                           text: $username,
+                           field: .username,
+                           keyboard: .asciiCapable,
+                           contentType: .username,
+                           submit: .next) {
+                    focus = .key
+                }
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -504,68 +442,56 @@ struct OnboardingView: View {
                             .foregroundStyle(NXColor.textSecondary)
                         Spacer()
                         Button {
-                            if let pasted = UIPasteboard.general.string {
-                                recoveryKey = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if let value = UIPasteboard.general.string {
+                                recoveryKey = value
                                 Haptics.tap()
                             }
                         } label: {
                             Text("Вставить")
-                                .font(.system(size: 12.5, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(NXColor.accent)
                         }
                         .buttonStyle(.plain)
                     }
 
-                    // Не SecureField: ключ нужно сверять по символам, а
-                    // скрытые точки превращают опечатку в невидимую ошибку.
-                    TextField("XXXX XXXX XXXX XXXX XXXX XXXX XXXX XXXX", text: $recoveryKey)
-                        .font(NXFont.mono)
+                    TextField("XXXX XXXX XXXX…", text: $recoveryKey, axis: .vertical)
+                        .font(.system(size: 15, weight: .medium, design: .monospaced))
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
-                        .keyboardType(.asciiCapable)
+                        .lineLimit(2...3)
                         .focused($focus, equals: .key)
-                        .padding(.horizontal, 16)
-                        .frame(height: NXMetric.fieldHeight)
+                        .padding(13)
+                        .frame(minHeight: 64)
                         .background(NXColor.field, in: RoundedRectangle(cornerRadius: NXMetric.controlRadius, style: .continuous))
                         .overlay {
                             RoundedRectangle(cornerRadius: NXMetric.controlRadius, style: .continuous)
-                                .stroke(NXColor.separator, lineWidth: 1)
+                                .stroke(focus == .key ? NXColor.accent.opacity(0.55) : NXColor.hairline,
+                                        lineWidth: focus == .key ? 1.5 : 1)
                         }
+
+                    if !recoveryKey.isEmpty && parsedKey == nil {
+                        Text("Ключ должен состоять из 24 символов. Проверьте, что скопировали его целиком.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(NXColor.danger)
+                            .padding(.horizontal, 4)
+                    }
                 }
             }
-            .padding(.top, 24)
+            .padding(.top, 22)
 
             if let error = session.error {
                 NXErrorBanner(message: error)
                     .padding(.top, 14)
             }
 
-            if DeviceIdentity.isBoundToAccount {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(NXColor.warning)
-                    Text("На этом устройстве уже есть ключи другого аккаунта. После восстановления они и локальная переписка будут удалены.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(NXColor.textSecondary)
-                        .lineSpacing(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(12)
-                .background(NXColor.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .padding(.top, 14)
-            }
-
             Button {
-                Task {
-                    await session.signIn(username: cleanUsername, recoveryKey: recoveryKey)
-                }
+                Task { await session.signIn(username: cleanUsername, recoveryKey: recoveryKey) }
             } label: {
                 ZStack {
                     if session.isWorking {
                         ProgressView().tint(.white)
                     } else {
-                        Text("Восстановить аккаунт")
+                        Text("Войти")
                     }
                 }
             }
@@ -573,22 +499,19 @@ struct OnboardingView: View {
             .disabled(!canSignIn || session.isWorking)
             .padding(.top, 22)
 
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "checkmark.shield")
-                    .font(.system(size: 13))
-                    .foregroundStyle(NXColor.textTertiary)
-                Text("Ключ восстанавливает аккаунт на новом устройстве. Сервер хранит ключ аккаунта только в зашифрованном виде и открыть его не может.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(NXColor.textTertiary)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.top, 18)
+            Text("Ключ проверяется на устройстве. Сервер получит только доказательство владения ключом, а не сам ключ.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(NXColor.textTertiary)
+                .lineSpacing(2)
+                .padding(.top, 14)
         }
     }
 
+    // MARK: Общее
+
     private var backButton: some View {
         Button {
+            session.error = nil
             step = .welcome
         } label: {
             HStack(spacing: 5) {
@@ -600,6 +523,48 @@ struct OnboardingView: View {
             .foregroundStyle(NXColor.textSecondary)
         }
         .buttonStyle(.plain)
-        .disabled(session.isWorking)
+    }
+
+    private func stepChip(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(NXColor.accent)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(NXColor.accentSoft, in: Capsule())
+    }
+
+    private func inputField(_ title: String,
+                            placeholder: String,
+                            text: Binding<String>,
+                            field: Field,
+                            keyboard: UIKeyboardType = .default,
+                            contentType: UITextContentType? = nil,
+                            submit: SubmitLabel = .next,
+                            onSubmit: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(NXFont.captionMedium)
+                .foregroundStyle(NXColor.textSecondary)
+
+            TextField(placeholder, text: text)
+                .font(NXFont.body)
+                .keyboardType(keyboard)
+                .textContentType(contentType)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(submit)
+                .focused($focus, equals: field)
+                .onSubmit(onSubmit)
+                .padding(.horizontal, 15)
+                .frame(height: NXMetric.fieldHeight)
+                .background(NXColor.field, in: RoundedRectangle(cornerRadius: NXMetric.controlRadius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: NXMetric.controlRadius, style: .continuous)
+                        .stroke(focus == field ? NXColor.accent.opacity(0.55) : NXColor.hairline,
+                                lineWidth: focus == field ? 1.5 : 1)
+                }
+                .animation(NXMotion.enabled(NXMotion.quick), value: focus)
+        }
     }
 }

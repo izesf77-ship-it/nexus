@@ -2,9 +2,9 @@
 //  Settings.swift
 //  NEXUS
 //
-//  Настройки: оформление, уведомления, безопасность, данные, о приложении.
-//  Только реальные переключатели: push-уведомлений в сборке ещё нет, поэтому
-//  вместо фальшивого тумблера стоит честная пометка.
+//  Настройки — это хаб, а не свалка строк: аккаунт, оформление, уведомления,
+//  безопасность, поддержка, приложение и данные. Каждый переход ведёт на
+//  экран с реальными данными; неработающие вещи честно помечены.
 //
 
 import SwiftUI
@@ -21,8 +21,8 @@ struct SettingsTab: View {
     @State private var showDefaultBackground = false
     @State private var showClearConfirm = false
     @State private var showRotateConfirm = false
-    @State private var cacheSize: Int64 = 0
     @State private var showSignOutConfirm = false
+    @State private var cacheSize: Int64 = 0
 
     var body: some View {
         NavigationStack {
@@ -30,19 +30,21 @@ struct SettingsTab: View {
                 VStack(spacing: NXMetric.sectionGap) {
                     header
                     profileCard
+                    accountSection
                     appearanceSection
                     notificationsSection
                     securitySection
-                    dataSection
+                    supportSection
                     aboutSection
+                    dataSection
                     signOut
                 }
                 .padding(.horizontal, NXMetric.screenPadding)
-                .padding(.top, 10)
+                .padding(.top, 8)
                 .padding(.bottom, 120)
             }
             .scrollIndicators(.hidden)
-            .background(NXColor.bg.ignoresSafeArea())
+            .background(NXScreenBackground())
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showDefaultBackground) {
                 DefaultBackgroundSheet()
@@ -84,6 +86,7 @@ struct SettingsTab: View {
             .task {
                 await session.refreshRecoveryStatus()
                 await session.refreshRestrictions()
+                await session.refreshEmailStatus()
             }
         }
     }
@@ -92,6 +95,7 @@ struct SettingsTab: View {
         HStack {
             Text("Настройки")
                 .font(NXFont.largeTitle)
+                .tracking(-0.4)
                 .foregroundStyle(NXColor.text)
             Spacer()
         }
@@ -104,12 +108,12 @@ struct SettingsTab: View {
         NavigationLink {
             ProfileView()
         } label: {
-            HStack(spacing: 14) {
-                AvatarView(name: session.myName, size: 62)
+            HStack(spacing: 13) {
+                AvatarView(name: session.myName, size: 56)
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(session.myName)
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(NXColor.text)
                         .lineLimit(1)
                     Text("@\(session.me?.username ?? "")")
@@ -124,128 +128,148 @@ struct SettingsTab: View {
                 Spacer(minLength: 6)
 
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(NXColor.textTertiary)
             }
-            .padding(15)
+            .padding(14)
             .background(NXColor.card, in: RoundedRectangle(cornerRadius: NXMetric.cardRadius, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: NXMetric.cardRadius, style: .continuous)
-                    .stroke(NXColor.separator, lineWidth: 1)
+                    .stroke(NXColor.hairline, lineWidth: 1)
             }
         }
         .buttonStyle(.plain)
     }
 
+    // MARK: Аккаунт
+
+    private var accountSection: some View {
+        NXSection("Аккаунт") {
+            NXGroup {
+                NavigationLink {
+                    ProfileView()
+                } label: {
+                    NXRow(icon: "person.crop.circle", title: "Профиль",
+                          subtitle: "Имя и описание", showsChevron: true)
+                }
+                .buttonStyle(.plain)
+
+                NXDivider(leading: 60)
+
+                NavigationLink {
+                    EmailSettingsView()
+                } label: {
+                    NXRow(icon: "envelope", title: "Email",
+                          subtitle: session.emailSummary, showsChevron: true)
+                }
+                .buttonStyle(.plain)
+
+                NXDivider(leading: 60)
+
+                NavigationLink {
+                    RestrictionsView()
+                } label: {
+                    NXRow(icon: "shield.lefthalf.filled", title: "Ограничения",
+                          subtitle: session.restrictionsSummary, showsChevron: true)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
     // MARK: Внешний вид
 
     private var appearanceSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            NXSectionHeader(title: "Внешний вид")
+        NXSection("Внешний вид") {
+            NXGroup {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Тема")
+                        .font(NXFont.captionMedium)
+                        .foregroundStyle(NXColor.textSecondary)
 
-            NXCard(padding: 14) {
-                VStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Тема")
+                    HStack(spacing: 6) {
+                        themeButton("Светлая", value: "light", icon: "sun.max")
+                        themeButton("Тёмная", value: "dark", icon: "moon")
+                        themeButton("Система", value: "system", icon: "circle.lefthalf.filled")
+                    }
+
+                    Text("Акцент")
+                        .font(NXFont.captionMedium)
+                        .foregroundStyle(NXColor.textSecondary)
+                        .padding(.top, 2)
+
+                    HStack(spacing: 12) {
+                        ForEach(NXAccent.allCases) { accent in
+                            Button {
+                                NXSettings.accent = accent
+                                NXAppearance.shared.bump()
+                                Haptics.tap()
+                            } label: {
+                                Circle()
+                                    .fill(Color(hex: accent.solid))
+                                    .frame(width: 28, height: 28)
+                                    .overlay {
+                                        if NXSettings.accent == accent {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 11, weight: .bold))
+                                                .foregroundStyle(.white)
+                                        }
+                                    }
+                                    .overlay {
+                                        Circle()
+                                            .stroke(NXColor.text.opacity(NXSettings.accent == accent ? 0.22 : 0),
+                                                    lineWidth: 2)
+                                            .padding(-3)
+                                    }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(accent.title)
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    HStack {
+                        Text("Размер текста")
                             .font(NXFont.captionMedium)
                             .foregroundStyle(NXColor.textSecondary)
-
-                        HStack(spacing: 8) {
-                            themeButton("Светлая", value: "light", icon: "sun.max.fill")
-                            themeButton("Тёмная", value: "dark", icon: "moon.fill")
-                            themeButton("Система", value: "system", icon: "circle.lefthalf.filled")
-                        }
+                        Spacer()
+                        Text(textScaleTitle)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(NXColor.textTertiary)
                     }
+                    .padding(.top, 2)
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Акцент")
-                            .font(NXFont.captionMedium)
-                            .foregroundStyle(NXColor.textSecondary)
-
-                        HStack(spacing: 12) {
-                            ForEach(NXAccent.allCases) { accent in
-                                Button {
-                                    NXSettings.accent = accent
-                                    NXAppearance.shared.bump()
-                                    Haptics.tap()
-                                } label: {
-                                    Circle()
-                                        .fill(Color(hex: accent.solid))
-                                        .frame(width: 30, height: 30)
-                                        .overlay {
-                                            if NXSettings.accent == accent {
-                                                Image(systemName: "checkmark")
-                                                    .font(.system(size: 12, weight: .bold))
-                                                    .foregroundStyle(.white)
-                                            }
-                                        }
-                                        .overlay {
-                                            Circle()
-                                                .stroke(NXSettings.accent == accent ? NXColor.text.opacity(0.25) : .clear,
-                                                        lineWidth: 2)
-                                                .padding(-3)
-                                        }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            Spacer(minLength: 0)
-                        }
+                    HStack(spacing: 6) {
+                        scaleButton("Меньше", value: 0.9)
+                        scaleButton("Стандарт", value: 1.0)
+                        scaleButton("Больше", value: 1.15)
                     }
+                }
+                .padding(16)
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("Размер текста")
-                                .font(NXFont.captionMedium)
-                                .foregroundStyle(NXColor.textSecondary)
-                            Spacer()
-                            Text(textScaleTitle)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(NXColor.textTertiary)
-                        }
+                NXDivider(leading: 16)
 
-                        HStack(spacing: 8) {
-                            scaleButton("Меньше", value: 0.9)
-                            scaleButton("Стандарт", value: 1.0)
-                            scaleButton("Больше", value: 1.15)
-                        }
-                    }
+                Button {
+                    showDefaultBackground = true
+                } label: {
+                    NXRow(icon: "photo.on.rectangle.angled",
+                          title: "Фон чатов",
+                          subtitle: defaultBackgroundTitle,
+                          showsChevron: true)
+                }
+                .buttonStyle(.plain)
 
-                    Toggle(isOn: $animations) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Анимации")
-                                .font(NXFont.body)
-                                .foregroundStyle(NXColor.text)
-                            Text("Плавные переходы и пружины")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(NXColor.textSecondary)
-                        }
-                    }
-                    .tint(NXColor.accent)
-                    .onChange(of: animations) { _, value in
-                        NXSettings.animations = value
-                        NXAppearance.shared.bump()
-                    }
+                NXDivider(leading: 60)
 
-                    Button {
-                        showDefaultBackground = true
-                    } label: {
-                        HStack(spacing: 12) {
-                            NXIconTile(systemName: "photo.on.rectangle.angled")
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Фон чатов по умолчанию")
-                                    .font(NXFont.body)
-                                    .foregroundStyle(NXColor.text)
-                                Text(defaultBackgroundTitle)
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(NXColor.textSecondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(NXColor.textTertiary)
-                        }
-                    }
-                    .buttonStyle(.plain)
+                Toggle(isOn: $animations) {
+                    NXRow(icon: "sparkles", title: "Анимации",
+                          subtitle: "Плавные переходы")
+                }
+                .tint(NXColor.accent)
+                .padding(.trailing, 14)
+                .onChange(of: animations) { _, value in
+                    NXSettings.animations = value
+                    NXAppearance.shared.bump()
                 }
             }
         }
@@ -270,21 +294,25 @@ struct SettingsTab: View {
             NXAppearance.shared.bump()
             Haptics.tap()
         } label: {
-            VStack(spacing: 5) {
+            VStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.system(size: 14, weight: .medium))
                 Text(title)
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 54)
-            .foregroundStyle(selected ? .white : NXColor.textSecondary)
+            .frame(height: 50)
+            .foregroundStyle(selected ? NXColor.text : NXColor.textSecondary)
             .background(
-                selected ? AnyShapeStyle(NXColor.accentGradient) : AnyShapeStyle(NXColor.field),
-                in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                selected ? NXColor.bg : NXColor.field,
+                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
             )
+            .overlay {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(selected ? NXColor.separator : .clear, lineWidth: 1)
+            }
         }
         .buttonStyle(.plain)
     }
@@ -297,15 +325,15 @@ struct SettingsTab: View {
             Haptics.tap()
         } label: {
             Text(title)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: 12, weight: .medium))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity)
-                .frame(height: 36)
+                .frame(height: 34)
                 .foregroundStyle(selected ? NXColor.accent : NXColor.textSecondary)
                 .background(
                     selected ? NXColor.accentSoft : NXColor.field,
-                    in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                 )
         }
         .buttonStyle(.plain)
@@ -314,28 +342,24 @@ struct SettingsTab: View {
     // MARK: Уведомления
 
     private var notificationsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            NXSectionHeader(title: "Уведомления")
-
-            NXCard(padding: 0) {
-                VStack(spacing: 0) {
-                    Toggle(isOn: $haptics) {
-                        NXRow(icon: "hand.tap", title: "Звук и вибрация",
-                              subtitle: "Отклик на действия")
-                    }
-                    .tint(NXColor.accent)
-                    .padding(.trailing, 16)
-                    .onChange(of: haptics) { _, value in
-                        NXSettings.haptics = value
-                    }
-
-                    NXDivider(leading: 62)
-
-                    NXRow(icon: "bell.badge",
-                          title: "Push-уведомления",
-                          subtitle: "Ещё не подключены: APNs появится в следующей сборке",
-                          tint: NXColor.textSecondary)
+        NXSection("Уведомления") {
+            NXGroup {
+                Toggle(isOn: $haptics) {
+                    NXRow(icon: "hand.tap", title: "Звук и вибрация",
+                          subtitle: "Отклик на действия")
                 }
+                .tint(NXColor.accent)
+                .padding(.trailing, 14)
+                .onChange(of: haptics) { _, value in
+                    NXSettings.haptics = value
+                }
+
+                NXDivider(leading: 60)
+
+                NXRow(icon: "bell.badge",
+                      title: "Push-уведомления",
+                      subtitle: "Ещё не подключены: APNs появится в следующей сборке",
+                      tint: NXColor.textSecondary)
             }
         }
     }
@@ -343,76 +367,109 @@ struct SettingsTab: View {
     // MARK: Безопасность
 
     private var securitySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            NXSectionHeader(title: "Конфиденциальность и безопасность")
-
-            NXCard(padding: 0) {
-                VStack(spacing: 0) {
-                    Button {
-                        Task { await session.presentStoredRecoveryKey() }
-                    } label: {
-                        NXRow(icon: "key.horizontal",
-                              title: "Ключ восстановления",
-                              subtitle: session.recoveryStatus,
-                              showsChevron: true)
-                    }
-                    .buttonStyle(.plain)
-
-                    NXDivider(leading: 62)
-
-                    Button {
-                        showRotateConfirm = true
-                    } label: {
-                        NXRow(icon: "arrow.triangle.2.circlepath",
-                              title: "Перевыпустить ключ",
-                              subtitle: "Старый ключ перестанет работать",
-                              showsChevron: true)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(session.isWorking)
-
-                    NXDivider(leading: 62)
-
-                    NavigationLink {
-                        EmailSettingsView()
-                    } label: {
-                        NXRow(icon: "envelope", title: "Email",
-                              subtitle: session.emailSummary, showsChevron: true)
-                    }
-                    .buttonStyle(.plain)
-
-                    NXDivider(leading: 62)
-
-                    NavigationLink {
-                        RestrictionsView()
-                    } label: {
-                        NXRow(icon: "shield.lefthalf.filled",
-                              title: "Ограничения",
-                              subtitle: session.restrictionsSummary,
-                              showsChevron: true)
-                    }
-                    .buttonStyle(.plain)
-
-                    NXDivider(leading: 62)
-
-                    NavigationLink {
-                        DevicesView()
-                    } label: {
-                        NXRow(icon: "iphone.gen3", title: "Устройства и сессии",
-                              subtitle: "Отозвать чужой вход", showsChevron: true)
-                    }
-                    .buttonStyle(.plain)
-
-                    NXDivider(leading: 62)
-
-                    NavigationLink {
-                        EncryptionInfoView()
-                    } label: {
-                        NXRow(icon: "lock.shield", title: "Сквозное шифрование",
-                              subtitle: "MLS, ключи только на устройстве", showsChevron: true)
-                    }
-                    .buttonStyle(.plain)
+        NXSection("Безопасность") {
+            NXGroup {
+                NavigationLink {
+                    SecurityCenterView()
+                } label: {
+                    NXRow(icon: "lock.shield", title: "Центр безопасности",
+                          subtitle: "Ключи, устройства, доступ", showsChevron: true)
                 }
+                .buttonStyle(.plain)
+
+                NXDivider(leading: 60)
+
+                NavigationLink {
+                    DevicesView()
+                } label: {
+                    NXRow(icon: "iphone.gen3", title: "Устройства",
+                          subtitle: "Активные входы", showsChevron: true)
+                }
+                .buttonStyle(.plain)
+
+                NXDivider(leading: 60)
+
+                Button {
+                    Task { await session.presentStoredRecoveryKey() }
+                } label: {
+                    NXRow(icon: "key.horizontal", title: "Ключ восстановления",
+                          subtitle: session.recoveryStatus, showsChevron: true)
+                }
+                .buttonStyle(.plain)
+
+                NXDivider(leading: 60)
+
+                Button {
+                    showRotateConfirm = true
+                } label: {
+                    NXRow(icon: "arrow.triangle.2.circlepath",
+                          title: "Перевыпустить ключ",
+                          subtitle: "Старый ключ перестанет работать",
+                          showsChevron: true)
+                }
+                .buttonStyle(.plain)
+                .disabled(session.isWorking)
+
+                NXDivider(leading: 60)
+
+                NavigationLink {
+                    EncryptionInfoView()
+                } label: {
+                    NXRow(icon: "lock.square.stack", title: "Сквозное шифрование",
+                          subtitle: "MLS, ключи только на устройстве", showsChevron: true)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // MARK: Поддержка
+
+    private var supportSection: some View {
+        NXSection("Поддержка") {
+            NXGroup {
+                NavigationLink {
+                    SupportCenterView()
+                } label: {
+                    NXRow(icon: "lifepreserver", title: "Центр поддержки",
+                          subtitle: "Обращения, апелляции, справка", showsChevron: true)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // MARK: О приложении
+
+    private var aboutSection: some View {
+        NXSection("О приложении") {
+            NXGroup {
+                NavigationLink {
+                    AboutView()
+                } label: {
+                    NXRow(icon: "info.circle", title: "О NEXUS",
+                          subtitle: "Версия \(BuildStamp.version)",
+                          showsChevron: true)
+                }
+                .buttonStyle(.plain)
+
+                NXDivider(leading: 60)
+
+                NavigationLink {
+                    LicensesView()
+                } label: {
+                    NXRow(icon: "doc.text", title: "Лицензии", showsChevron: true)
+                }
+                .buttonStyle(.plain)
+
+                NXDivider(leading: 60)
+
+                NavigationLink {
+                    PrivacyView()
+                } label: {
+                    NXRow(icon: "hand.raised", title: "Конфиденциальность", showsChevron: true)
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -420,29 +477,25 @@ struct SettingsTab: View {
     // MARK: Данные
 
     private var dataSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            NXSectionHeader(title: "Данные и хранилище")
-
-            NXCard(padding: 0) {
-                VStack(spacing: 0) {
-                    NXRow(icon: "internaldrive", title: "Локальные данные",
-                          subtitle: "История и фоны на этом iPhone") {
-                        Text(byteString(cacheSize))
-                            .font(.system(size: 12.5, design: .monospaced))
-                            .foregroundStyle(NXColor.textSecondary)
-                    }
-
-                    NXDivider(leading: 62)
-
-                    Button {
-                        showClearConfirm = true
-                    } label: {
-                        NXRow(icon: "trash", title: "Очистить кэш",
-                              subtitle: "Освободить место, не трогая аккаунт",
-                              tint: NXColor.danger, destructive: true)
-                    }
-                    .buttonStyle(.plain)
+        NXSection("Данные") {
+            NXGroup {
+                NXRow(icon: "internaldrive", title: "Локальные данные",
+                      subtitle: "История и фоны на этом iPhone") {
+                    Text(byteString(cacheSize))
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(NXColor.textSecondary)
                 }
+
+                NXDivider(leading: 60)
+
+                Button {
+                    showClearConfirm = true
+                } label: {
+                    NXRow(icon: "trash", title: "Очистить кэш",
+                          subtitle: "Освободить место, не трогая аккаунт",
+                          tint: NXColor.danger, destructive: true)
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -454,65 +507,19 @@ struct SettingsTab: View {
         return formatter.string(fromByteCount: bytes)
     }
 
-    // MARK: О приложении
-
-    private var aboutSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            NXSectionHeader(title: "О приложении")
-
-            NXCard(padding: 0) {
-                VStack(spacing: 0) {
-                    NavigationLink {
-                        AboutView()
-                    } label: {
-                        NXRow(icon: "info.circle", title: "О NEXUS",
-                              subtitle: "Версия \(BuildStamp.version)",
-                              showsChevron: true)
-                    }
-                    .buttonStyle(.plain)
-
-                    NXDivider(leading: 62)
-
-                    NavigationLink {
-                        LicensesView()
-                    } label: {
-                        NXRow(icon: "doc.text", title: "Лицензии", showsChevron: true)
-                    }
-                    .buttonStyle(.plain)
-
-                    NXDivider(leading: 62)
-
-                    NavigationLink {
-                        PrivacyView()
-                    } label: {
-                        NXRow(icon: "hand.raised", title: "Политика конфиденциальности", showsChevron: true)
-                    }
-                    .buttonStyle(.plain)
-
-                    NXDivider(leading: 62)
-
-                    Link(destination: URL(string: "https://github.com/izesf77-ship-it/nexus/issues")!) {
-                        NXRow(icon: "lifepreserver", title: "Поддержка",
-                              subtitle: "Сообщить о проблеме на GitHub", showsChevron: true)
-                    }
-                }
-            }
-        }
-    }
-
     private var signOut: some View {
         Button {
             showSignOutConfirm = true
         } label: {
             Text("Выйти из аккаунта")
-                .font(.system(size: 16, weight: .medium))
+                .font(.system(size: 15.5, weight: .medium))
                 .foregroundStyle(NXColor.danger)
                 .frame(maxWidth: .infinity)
                 .frame(height: 50)
-                .background(NXColor.card, in: RoundedRectangle(cornerRadius: NXMetric.controlRadius, style: .continuous))
+                .background(NXColor.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: NXMetric.controlRadius, style: .continuous)
-                        .stroke(NXColor.separator, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(NXColor.hairline, lineWidth: 1)
                 }
         }
         .buttonStyle(.plain)
@@ -553,7 +560,7 @@ struct DefaultBackgroundSheet: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                                     .overlay {
                                         RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                            .stroke(selected == preset.id ? NXColor.accent : NXColor.separator,
+                                            .stroke(selected == preset.id ? NXColor.accent : NXColor.hairline,
                                                     lineWidth: selected == preset.id ? 2 : 1)
                                     }
                                     Text(preset.title)
@@ -567,7 +574,8 @@ struct DefaultBackgroundSheet: View {
                 }
                 .padding(NXMetric.screenPadding)
             }
-            .background(NXColor.bg.ignoresSafeArea())
+            .scrollIndicators(.hidden)
+            .background(NXScreenBackground())
             .navigationTitle("Фон по умолчанию")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -586,373 +594,6 @@ struct DefaultBackgroundSheet: View {
                     .foregroundStyle(NXColor.accent)
                 }
             }
-        }
-    }
-}
-
-// MARK: - Устройства
-
-struct DevicesView: View {
-    @EnvironmentObject private var session: AppSession
-
-    @State private var devices: [APIDevice] = []
-    @State private var isLoading = true
-    @State private var pendingRevoke: APIDevice?
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                if isLoading {
-                    ProgressView().tint(NXColor.accent).padding(.top, 50)
-                } else if devices.isEmpty {
-                    NXEmptyState(icon: "iphone.slash",
-                                 title: "Нет устройств",
-                                 message: "Список появится, когда вы войдёте с другого устройства.")
-                        .padding(.top, 40)
-                } else {
-                    ForEach(devices) { device in
-                        deviceCard(device)
-                    }
-
-                    Text("Отзыв устройства не удаляет его ключи, но сервер перестаёт принимать его запросы. Вернуть доступ можно только новым входом по recovery key.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(NXColor.textTertiary)
-                        .lineSpacing(2)
-                        .padding(.top, 4)
-                }
-            }
-            .padding(NXMetric.screenPadding)
-            .padding(.bottom, 24)
-        }
-        .scrollIndicators(.hidden)
-        .background(NXColor.bg.ignoresSafeArea())
-        .navigationTitle("Устройства")
-        .navigationBarTitleDisplayMode(.inline)
-        .task {
-            devices = await session.devices()
-            isLoading = false
-        }
-        .refreshable {
-            devices = await session.devices()
-        }
-        .confirmationDialog("Отозвать устройство?",
-                            isPresented: Binding(get: { pendingRevoke != nil },
-                                                 set: { if !$0 { pendingRevoke = nil } }),
-                            presenting: pendingRevoke) { device in
-            Button("Отозвать", role: .destructive) {
-                Task {
-                    await session.revoke(device)
-                    devices = await session.devices()
-                }
-            }
-            Button("Отмена", role: .cancel) { pendingRevoke = nil }
-        } message: { device in
-            Text("«\(device.name)» потеряет доступ к новым сообщениям.")
-        }
-    }
-
-    private func deviceCard(_ device: APIDevice) -> some View {
-        HStack(spacing: 13) {
-            Image(systemName: device.platform == "ios" ? "iphone" : "desktopcomputer")
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(device.isRevoked ? NXColor.textTertiary : NXColor.accent)
-                .frame(width: 42, height: 42)
-                .background((device.isRevoked ? NXColor.field : NXColor.accentSoft),
-                            in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(device.name)
-                        .font(NXFont.bodyMedium)
-                        .foregroundStyle(NXColor.text)
-                        .lineLimit(1)
-
-                    if device.isRevoked {
-                        tag("отозвано", color: NXColor.danger)
-                    } else if device.trusted == true {
-                        tag("доверенное", color: NXColor.online)
-                    }
-                }
-
-                Text(String(device.id.prefix(12)) + "…")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(NXColor.textTertiary)
-            }
-
-            Spacer(minLength: 6)
-
-            if !device.isRevoked {
-                Button {
-                    pendingRevoke = device
-                } label: {
-                    Image(systemName: "xmark.circle")
-                        .font(.system(size: 19))
-                        .foregroundStyle(NXColor.textTertiary)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(13)
-        .background(NXColor.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(NXColor.separator, lineWidth: 1)
-        }
-    }
-
-    private func tag(_ text: String, color: Color) -> some View {
-        Text(text)
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(color)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(color.opacity(0.12), in: Capsule())
-    }
-}
-
-// MARK: - О приложении
-
-struct AboutView: View {
-    @State private var copied = false
-    /// Технические сведения нужны разработчику, а не человеку, который
-    /// проверяет версию. Они открываются семью нажатиями на номер версии.
-    @State private var diagnostics = false
-    @State private var taps = 0
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 18) {
-                VStack(spacing: 10) {
-                    NexusMark(size: 76)
-                    Text("NEXUS")
-                        .font(.system(size: 24, weight: .bold))
-                        .tracking(1.2)
-                        .foregroundStyle(NXColor.text)
-                    Text("Версия \(BuildStamp.version)")
-                        .font(NXFont.caption)
-                        .foregroundStyle(NXColor.textSecondary)
-                        .onTapGesture {
-                            taps += 1
-                            if taps >= 7 {
-                                diagnostics.toggle()
-                                taps = 0
-                                Haptics.tap()
-                            }
-                        }
-                }
-                .padding(.top, 12)
-
-                NXCard(padding: 0) {
-                    VStack(spacing: 0) {
-                        infoRow("Канал", BuildStamp.channel)
-                        NXDivider(leading: 16)
-                        infoRow("Шифрование", "MLS (OpenMLS)")
-                        NXDivider(leading: 16)
-                        infoRow("Сервер видит", "только шифротекст")
-                        if diagnostics {
-                            NXDivider(leading: 16)
-                            infoRow("Коммит", BuildStamp.commitShort)
-                            NXDivider(leading: 16)
-                            infoRow("Собрано", BuildStamp.date)
-                            NXDivider(leading: 16)
-                            infoRow("Конфигурация", BuildStamp.configuration)
-                            NXDivider(leading: 16)
-                            infoRow("Bundle ID", BuildStamp.bundleID)
-                        }
-                    }
-                }
-
-                if diagnostics {
-                Button {
-                    UIPasteboard.general.string = BuildStamp.report
-                    copied = true
-                    Haptics.success()
-                    Task {
-                        try? await Task.sleep(nanoseconds: 1_800_000_000)
-                        copied = false
-                    }
-                } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        Text(copied ? "Скопировано" : "Скопировать сведения о сборке")
-                    }
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(NXColor.accent)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(NXColor.accentSoft, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                }
-            }
-            .padding(NXMetric.screenPadding)
-            .padding(.bottom, 24)
-        }
-        .scrollIndicators(.hidden)
-        .background(NXColor.bg.ignoresSafeArea())
-        .navigationTitle("О NEXUS")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func infoRow(_ title: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(title)
-                .font(NXFont.body)
-                .foregroundStyle(NXColor.text)
-            Spacer(minLength: 8)
-            Text(value)
-                .font(NXFont.caption)
-                .foregroundStyle(NXColor.textSecondary)
-                .multilineTextAlignment(.trailing)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-    }
-}
-
-struct LicensesView: View {
-    private let items: [(String, String)] = [
-        ("SwiftUI · UIKit", "Apple Inc. — системные фреймворки iOS"),
-        ("OpenMLS", "Rust, MIT License — реализация MLS (RFC 9420)"),
-        ("NexusCrypto", "Собственная FFI-обёртка над OpenMLS"),
-        ("PostgreSQL", "PostgreSQL License — база данных"),
-        ("Caddy", "Apache License 2.0 — TLS и reverse proxy"),
-        ("Go", "BSD 3-Clause — backend"),
-        ("libsodium", "ISC License — криптографические примитивы")
-    ]
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("NEXUS использует открытые компоненты. Полные тексты лицензий поставляются вместе с исходным кодом.")
-                    .font(NXFont.caption)
-                    .foregroundStyle(NXColor.textSecondary)
-                    .lineSpacing(2)
-
-                ForEach(items, id: \.0) { item in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(item.0)
-                            .font(NXFont.bodyMedium)
-                            .foregroundStyle(NXColor.text)
-                        Text(item.1)
-                            .font(.system(size: 12))
-                            .foregroundStyle(NXColor.textSecondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
-                    .background(NXColor.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(NXColor.separator, lineWidth: 1)
-                    }
-                }
-            }
-            .padding(NXMetric.screenPadding)
-            .padding(.bottom, 24)
-        }
-        .scrollIndicators(.hidden)
-        .background(NXColor.bg.ignoresSafeArea())
-        .navigationTitle("Лицензии")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-struct PrivacyView: View {
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                block("Что видит сервер",
-                      "Только шифротекст сообщений, username, публичные ключи устройств и время доставки. Содержимое переписки не покидает устройство в открытом виде.")
-                block("Что хранится на устройстве",
-                      "Ключи устройства и аккаунта — в Keychain. История — в зашифрованном кэше. Recovery key — в Keychain, только если вы вошли на этом устройстве.")
-                block("Чего мы не собираем",
-                      "Нет email, телефона, адресной книги, геолокации и рекламных идентификаторов. Нет сторонней аналитики.")
-                block("Ваши права",
-                      "Аккаунт можно удалить вместе со всеми сообщениями. Пока удаление доступно через поддержку — отдельный экран появится позже.")
-                block("Контакты",
-                      "По вопросам данных: GitHub-issues проекта NEXUS.")
-            }
-            .padding(NXMetric.screenPadding)
-            .padding(.bottom, 24)
-        }
-        .scrollIndicators(.hidden)
-        .background(NXColor.bg.ignoresSafeArea())
-        .navigationTitle("Конфиденциальность")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func block(_ title: String, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(NXColor.text)
-            Text(text)
-                .font(.system(size: 13))
-                .foregroundStyle(NXColor.textSecondary)
-                .lineSpacing(3)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(NXColor.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(NXColor.separator, lineWidth: 1)
-        }
-    }
-}
-
-struct EncryptionInfoView: View {
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 12) {
-                    NXIconTile(systemName: "lock.shield.fill", size: 44)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Сквозное шифрование включено")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(NXColor.text)
-                        Text("MLS (RFC 9420), OpenMLS 0.9")
-                            .font(.system(size: 12))
-                            .foregroundStyle(NXColor.textSecondary)
-                    }
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(NXColor.accentSoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-                fact("Ключи", "Приватные ключи создаются на устройстве и хранятся в Keychain с защитой ThisDeviceOnly. Они не экспортируются.")
-                fact("Группы", "Каждый диалог — отдельная MLS-группа. При добавлении устройства выдаётся Welcome, при отзыве — Commit.")
-                fact("Сервер", "Хранит и пересылает только шифротекст. Не участвует в обмене ключами.")
-                fact("Метаданные", "Сервер знает, кто и когда отправил сообщение, но не его содержимое.")
-                fact("Ограничение", "Если устройство потеряно, а recovery key не сохранён, расшифровать старые сообщения невозможно.")
-            }
-            .padding(NXMetric.screenPadding)
-            .padding(.bottom, 24)
-        }
-        .scrollIndicators(.hidden)
-        .background(NXColor.bg.ignoresSafeArea())
-        .navigationTitle("Шифрование")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func fact(_ title: String, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(NXColor.text)
-            Text(text)
-                .font(.system(size: 12.5))
-                .foregroundStyle(NXColor.textSecondary)
-                .lineSpacing(2)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(NXColor.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(NXColor.separator, lineWidth: 1)
         }
     }
 }

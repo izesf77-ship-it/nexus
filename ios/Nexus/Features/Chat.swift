@@ -2,8 +2,9 @@
 //  Chat.swift
 //  NEXUS
 //
-//  Диалог: собственный фон, аккуратные бабблы, стеклянный композер и шит
-//  оформления переписки.
+//  Диалог: собственная тема, аккуратные пузырьки, стеклянный композер и
+//  меню с реальными действиями. Шифрование остаётся на месте: экран только
+//  показывает то, что уже расшифровано на устройстве.
 //
 
 import SwiftUI
@@ -32,40 +33,7 @@ struct ChatView: View {
 
             VStack(spacing: 0) {
                 header
-
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            if isLoading && items.isEmpty {
-                                skeleton
-                            } else if items.isEmpty && !isLoading {
-                                emptyChat
-                            }
-
-                            ForEach(Array(items.enumerated()), id: \.element.id) { pair in
-                                messageRow(pair.element, at: pair.offset)
-                            }
-
-                            Color.clear.frame(height: 1).id("bottom")
-                        }
-                        .padding(.vertical, 10)
-                    }
-                    .scrollDismissesKeyboard(.interactively)
-                    .scrollIndicators(.hidden)
-                    .onChange(of: items.count) { _, _ in
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo("bottom", anchor: .bottom)
-                        }
-                        Task { await session.markRead(chat) }
-                    }
-                    .onChange(of: isLoading) { _, _ in
-                        proxy.scrollTo("bottom", anchor: .bottom)
-                    }
-                    .onAppear {
-                        proxy.scrollTo("bottom", anchor: .bottom)
-                    }
-                }
-
+                transcript
                 composer
             }
         }
@@ -87,7 +55,7 @@ struct ChatView: View {
     // MARK: Шапка
 
     private var header: some View {
-        HStack(spacing: 11) {
+        HStack(spacing: 10) {
             Button {
                 dismiss()
             } label: {
@@ -96,50 +64,98 @@ struct ChatView: View {
                     .foregroundStyle(NXColor.text)
                     .frame(width: 36, height: 36)
                     .background(.ultraThinMaterial, in: Circle())
-                    .overlay { Circle().stroke(NXColor.separator, lineWidth: 1) }
+                    .overlay { Circle().stroke(NXColor.hairline, lineWidth: 1) }
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Назад")
 
-            AvatarView(name: chat.displayTitle, size: 38)
+            AvatarView(name: chat.displayTitle, size: 36)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(chat.displayTitle)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15.5, weight: .semibold))
                     .foregroundStyle(NXColor.text)
                     .lineLimit(1)
                 HStack(spacing: 4) {
                     Image(systemName: "lock.fill")
-                        .font(.system(size: 8.5, weight: .bold))
+                        .font(.system(size: 8, weight: .bold))
                     Text("сквозное шифрование")
-                        .font(.system(size: 11))
+                        .font(.system(size: 10.5))
                 }
                 .foregroundStyle(NXColor.textSecondary)
             }
 
             Spacer(minLength: 4)
 
-            Button {
-                Haptics.tap()
-                showBackgrounds = true
+            Menu {
+                Button {
+                    showBackgrounds = true
+                } label: {
+                    Label("Оформление", systemImage: "paintbrush.pointed")
+                }
+
+                if let username = chat.peer?.username, !username.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = "@" + username
+                        Haptics.tap()
+                    } label: {
+                        Label("Скопировать @\(username)", systemImage: "at")
+                    }
+                }
             } label: {
-                Image(systemName: "paintbrush.pointed")
-                    .font(.system(size: 15.5, weight: .medium))
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(NXColor.text)
                     .frame(width: 36, height: 36)
                     .background(.ultraThinMaterial, in: Circle())
-                    .overlay { Circle().stroke(NXColor.separator, lineWidth: 1) }
+                    .overlay { Circle().stroke(NXColor.hairline, lineWidth: 1) }
             }
-            .buttonStyle(.plain)
+            .accessibilityLabel("Действия")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
         .background(.ultraThinMaterial)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(NXColor.separator).frame(height: 0.6)
+            Rectangle().fill(NXColor.hairline).frame(height: 0.6)
         }
     }
 
-    // MARK: Сообщения
+    // MARK: Лента
+
+    private var transcript: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    if isLoading && items.isEmpty {
+                        skeleton
+                    } else if items.isEmpty && !isLoading {
+                        emptyChat
+                    }
+
+                    ForEach(Array(items.enumerated()), id: \.element.id) { pair in
+                        messageRow(pair.element, at: pair.offset)
+                    }
+
+                    Color.clear.frame(height: 1).id("bottom")
+                }
+                .padding(.vertical, 12)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .scrollIndicators(.hidden)
+            .onChange(of: items.count) { _, _ in
+                withAnimation(NXMotion.enabled(.easeOut(duration: 0.2))) {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+                Task { await session.markRead(chat) }
+            }
+            .onChange(of: isLoading) { _, _ in
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
+            .onAppear {
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
+        }
+    }
 
     private func messageRow(_ message: ChatMessage, at index: Int) -> some View {
         let previous = index > 0 ? items[index - 1] : nil
@@ -150,27 +166,29 @@ struct ChatView: View {
         let closeBefore = previous.map { message.createdAt.timeIntervalSince($0.createdAt) < 300 } ?? false
         let sameSenderAfter = next.map { $0.senderId == message.senderId } ?? false
         let closeAfter = next.map { $0.createdAt.timeIntervalSince(message.createdAt) < 300 } ?? false
+        let first = showsDay || !sameSenderBefore || !closeBefore
+        let last = !sameSenderAfter || !closeAfter
 
         return VStack(spacing: 0) {
             if showsDay {
                 Text(NXDate.dayHeader(message.createdAt))
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(NXColor.textSecondary)
-                    .padding(.horizontal, 11)
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(.ultraThinMaterial, in: Capsule())
-                    .overlay { Capsule().stroke(NXColor.separator, lineWidth: 1) }
-                    .padding(.vertical, 10)
+                    .overlay { Capsule().stroke(NXColor.hairline, lineWidth: 1) }
+                    .padding(.vertical, 12)
             }
 
             MessageRow(
                 message: message,
                 isOutgoing: message.senderId == session.userId,
-                isFirst: showsDay || !sameSenderBefore || !closeBefore,
-                isLast: !sameSenderAfter || !closeAfter,
+                isFirst: first,
+                isLast: last,
                 onRetry: { Task { await session.retry(message, in: chat) } }
             )
-            .padding(.top, showsDay || !sameSenderBefore || !closeBefore ? 8 : 2)
+            .padding(.top, first ? 7 : 2)
             .onAppear {
                 if index == 0 {
                     Task { await session.loadOlder(for: chat) }
@@ -184,8 +202,8 @@ struct ChatView: View {
             ForEach(0..<6, id: \.self) { index in
                 HStack {
                     if index % 2 == 0 { Spacer() }
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(NXColor.card.opacity(0.75))
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(NXColor.card.opacity(0.7))
                         .frame(width: index % 3 == 0 ? 220 : 160, height: 40)
                     if index % 2 != 0 { Spacer() }
                 }
@@ -201,7 +219,7 @@ struct ChatView: View {
             ZStack {
                 Circle().fill(NXColor.accentSoft).frame(width: 78, height: 78)
                 Image(systemName: "lock.shield")
-                    .font(.system(size: 28, weight: .light))
+                    .font(.system(size: 27, weight: .light))
                     .foregroundStyle(NXColor.accent)
             }
             Text("Начните разговор")
@@ -215,47 +233,49 @@ struct ChatView: View {
                 .lineSpacing(2)
         }
         .padding(.top, 70)
+        .padding(.bottom, 20)
     }
 
     // MARK: Композер
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 9) {
-            TextField("Сообщение", text: $draft, axis: .vertical)
-                .font(NXFont.message)
-                .lineLimit(1...5)
-                .focused($inputFocused)
-                .padding(.horizontal, 15)
-                .padding(.vertical, 11)
-                .background(NXColor.card.opacity(0.92), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .stroke(NXColor.separator, lineWidth: 1)
-                }
+        HStack(alignment: .bottom, spacing: 8) {
+            HStack(alignment: .bottom, spacing: 6) {
+                TextField("Сообщение", text: $draft, axis: .vertical)
+                    .font(NXFont.message)
+                    .lineLimit(1...5)
+                    .focused($inputFocused)
+                    .padding(.leading, 12)
+                    .padding(.vertical, 9)
 
-            Button(action: send) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background {
-                        if canSend {
-                            Circle().fill(NXColor.accentGradient)
-                        } else {
-                            Circle().fill(NXColor.textTertiary.opacity(0.35))
+                Button(action: send) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background {
+                            Circle().fill(canSend ? NXColor.accentSolid : NXColor.textTertiary.opacity(0.3))
                         }
-                    }
-                    .shadow(color: canSend ? NXColor.accent.opacity(0.3) : .clear, radius: 8, y: 3)
+                        .shadow(color: canSend ? NXColor.accent.opacity(0.25) : .clear, radius: 6, y: 2)
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .padding(.trailing, 4)
+                .padding(.bottom, 4)
+                .animation(NXMotion.enabled(NXMotion.quick), value: canSend)
+                .accessibilityLabel("Отправить")
             }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .animation(.easeOut(duration: 0.15), value: canSend)
+            .background(NXColor.card.opacity(0.94), in: RoundedRectangle(cornerRadius: 21, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 21, style: .continuous)
+                    .stroke(NXColor.hairline, lineWidth: 1)
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .background(.ultraThinMaterial)
         .overlay(alignment: .top) {
-            Rectangle().fill(NXColor.separator).frame(height: 0.6)
+            Rectangle().fill(NXColor.hairline).frame(height: 0.6)
         }
     }
 
@@ -294,7 +314,7 @@ struct MessageRow: View {
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 0) {
-            if isOutgoing { Spacer(minLength: 54) }
+            if isOutgoing { Spacer(minLength: 52) }
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .bottom, spacing: 7) {
@@ -307,8 +327,8 @@ struct MessageRow: View {
                         Text(NXDate.timeString(message.createdAt))
                         statusIcon
                     }
-                    .font(NXFont.meta)
-                    .foregroundStyle(isOutgoing ? Color.white.opacity(0.8) : NXColor.textTertiary)
+                    .font(.system(size: 10.5, weight: .regular))
+                    .foregroundStyle(isOutgoing ? Color.white.opacity(0.72) : NXColor.textTertiary)
                     .padding(.bottom, 1)
                 }
 
@@ -324,7 +344,7 @@ struct MessageRow: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.init(top: 7, leading: 12, bottom: 8, trailing: 12))
+            .padding(.init(top: 7, leading: 12, bottom: 7, trailing: 11))
             .frame(maxWidth: NXMetric.bubbleMaxWidth, alignment: .leading)
             .background {
                 BubbleBackground(isOutgoing: isOutgoing, isFirstInGroup: isFirst, isLastInGroup: isLast)
@@ -352,9 +372,9 @@ struct MessageRow: View {
                 }
             }
 
-            if !isOutgoing { Spacer(minLength: 54) }
+            if !isOutgoing { Spacer(minLength: 52) }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .confirmationDialog("Пожаловаться на сообщение",
                             isPresented: $showReportDialog,
                             titleVisibility: .visible) {

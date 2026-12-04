@@ -4,7 +4,8 @@
 //
 //  Профиль: большой заголовок, username с копированием, bio, безопасность.
 //  Редактируются только те поля, которые принимает backend (имя и bio);
-//  аватара в API пока нет, поэтому UI её и не обещает.
+//  аватара в API пока нет, поэтому UI её и не обещает. Публичный
+//  предпросмотр показывает ровно то, что видят другие люди.
 //
 
 import SwiftUI
@@ -12,10 +13,9 @@ import UIKit
 
 struct ProfileView: View {
     @EnvironmentObject private var session: AppSession
-    @ObservedObject private var appearance = NXAppearance.shared
 
     @State private var showEdit = false
-    @State private var showDevices = false
+    @State private var showPublicPreview = false
     @State private var copied = false
 
     private var user: APIUser? { session.me }
@@ -24,70 +24,55 @@ struct ProfileView: View {
         ScrollView {
             VStack(spacing: 18) {
                 header
-                stats
                 actions
+                stats
                 security
                 about
             }
             .padding(.horizontal, NXMetric.screenPadding)
+            .padding(.top, 4)
             .padding(.bottom, 30)
         }
         .scrollIndicators(.hidden)
-        .background(NXColor.bg.ignoresSafeArea())
+        .background(NXScreenBackground())
         .navigationTitle("Профиль")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showEdit) {
             EditProfileView()
         }
-        .navigationDestination(isPresented: $showDevices) {
-            DevicesView()
+        .sheet(isPresented: $showPublicPreview) {
+            PublicProfileSheet()
+        }
+        .task {
+            await session.refreshEmailStatus()
         }
     }
 
     // MARK: Шапка
 
     private var header: some View {
-        VStack(spacing: 14) {
-            ZStack(alignment: .bottomTrailing) {
-                AvatarView(name: session.myName, size: 104)
-
-                Circle()
-                    .fill(NXColor.accentGradient)
-                    .frame(width: 30, height: 30)
-                    .overlay {
-                        Image(systemName: "checkmark.seal.fill")
-                            .font(.system(size: 14))
-                            .foregroundStyle(.white)
-                    }
-                    .overlay { Circle().stroke(NXColor.bg, lineWidth: 3) }
-                    .offset(x: 2, y: 2)
-            }
-            .padding(.top, 12)
+        VStack(spacing: 12) {
+            AvatarView(name: session.myName, size: 92)
+                .padding(.top, 8)
 
             VStack(spacing: 5) {
                 Text(session.myName)
-                    .font(.system(size: 26, weight: .bold))
+                    .font(.system(size: 25, weight: .bold))
                     .foregroundStyle(NXColor.text)
                     .multilineTextAlignment(.center)
 
                 Button {
-                    UIPasteboard.general.string = "@" + (user?.username ?? "")
-                    copied = true
-                    Haptics.tap()
-                    Task {
-                        try? await Task.sleep(nanoseconds: 1_800_000_000)
-                        copied = false
-                    }
+                    copyUsername()
                 } label: {
                     HStack(spacing: 5) {
                         Text("@\(user?.username ?? "")")
-                            .font(.system(size: 14.5, weight: .medium))
+                            .font(.system(size: 14, weight: .medium))
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 10.5, weight: .semibold))
                     }
                     .foregroundStyle(NXColor.accent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
                     .background(NXColor.accentSoft, in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -98,7 +83,7 @@ struct ProfileView: View {
                         .foregroundStyle(NXColor.textSecondary)
                         .multilineTextAlignment(.center)
                         .lineSpacing(2)
-                        .padding(.top, 4)
+                        .padding(.top, 2)
                         .padding(.horizontal, 12)
                 } else {
                     Text("Добавьте короткое описание — его увидят собеседники.")
@@ -112,34 +97,6 @@ struct ProfileView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private var stats: some View {
-        HStack(spacing: 10) {
-            stat(value: "\(session.chats.count)", title: "диалогов")
-            stat(value: "\(session.chats.reduce(0) { $0 + $1.unread })", title: "непрочитанных")
-            stat(value: "E2EE", title: "шифрование")
-        }
-    }
-
-    private func stat(value: String, title: String) -> some View {
-        VStack(spacing: 3) {
-            Text(value)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(NXColor.text)
-            Text(title)
-                .font(.system(size: 11))
-                .foregroundStyle(NXColor.textSecondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
-        .background(NXColor.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(NXColor.separator, lineWidth: 1)
-        }
-    }
-
     private var actions: some View {
         HStack(spacing: 10) {
             Button {
@@ -151,70 +108,171 @@ struct ProfileView: View {
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
                     .frame(height: 48)
-                    .background(NXColor.accentGradient, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .background(NXColor.accentSolid, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(.plain)
 
             Button {
-                UIPasteboard.general.string = "@" + (user?.username ?? "")
                 Haptics.tap()
+                showPublicPreview = true
             } label: {
-                Image(systemName: "square.and.arrow.up")
+                Image(systemName: "eye")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(NXColor.accent)
                     .frame(width: 48, height: 48)
-                    .background(NXColor.accentSoft, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .background(NXColor.accentSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Как вас видят другие")
+        }
+    }
+
+    private var stats: some View {
+        HStack(spacing: 0) {
+            NXStat(value: "\(session.chats.count)", title: "диалогов")
+            Rectangle().fill(NXColor.hairline).frame(width: 0.6, height: 30)
+            NXStat(value: "\(session.chats.reduce(0) { $0 + $1.unread })", title: "непрочитанных")
+            Rectangle().fill(NXColor.hairline).frame(width: 0.6, height: 30)
+            NXStat(value: "E2EE", title: "шифрование")
+        }
+        .background(NXColor.card, in: RoundedRectangle(cornerRadius: NXMetric.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: NXMetric.cardRadius, style: .continuous)
+                .stroke(NXColor.hairline, lineWidth: 1)
         }
     }
 
     private var security: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            NXSectionHeader(title: "Безопасность")
-
-            NXCard(padding: 0) {
-                VStack(spacing: 0) {
-                    Button {
-                        Task { await session.presentStoredRecoveryKey() }
-                    } label: {
-                        NXRow(icon: "key.horizontal",
-                              title: "Ключ восстановления",
-                              subtitle: session.recoveryStatus,
-                              showsChevron: true)
-                    }
-                    .buttonStyle(.plain)
-
-                    NXDivider(leading: 62)
-
-                    Button {
-                        showDevices = true
-                    } label: {
-                        NXRow(icon: "iphone.gen3",
-                              title: "Устройства",
-                              subtitle: "Управление входами и отзыв",
-                              showsChevron: true)
-                    }
-                    .buttonStyle(.plain)
+        NXSection("Безопасность") {
+            NXGroup {
+                Button {
+                    Task { await session.presentStoredRecoveryKey() }
+                } label: {
+                    NXRow(icon: "key.horizontal",
+                          title: "Ключ восстановления",
+                          subtitle: session.recoveryStatus,
+                          showsChevron: true)
                 }
+                .buttonStyle(.plain)
+
+                NXDivider(leading: 60)
+
+                NavigationLink {
+                    DevicesView()
+                } label: {
+                    NXRow(icon: "iphone.gen3",
+                          title: "Устройства",
+                          subtitle: "Управление входами и отзыв",
+                          showsChevron: true)
+                }
+                .buttonStyle(.plain)
+
+                NXDivider(leading: 60)
+
+                NavigationLink {
+                    EmailSettingsView()
+                } label: {
+                    NXRow(icon: "envelope", title: "Email",
+                          subtitle: session.emailSummary, showsChevron: true)
+                }
+                .buttonStyle(.plain)
             }
         }
     }
 
     private var about: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            NXSectionHeader(title: "Приложение")
+        NXSection("Приложение") {
+            NXGroup {
+                NavigationLink {
+                    AboutView()
+                } label: {
+                    NXRow(icon: "info.circle", title: "О NEXUS",
+                          subtitle: "\(BuildStamp.version) (\(BuildStamp.build))",
+                          showsChevron: true)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
 
-            NXCard(padding: 0) {
-                VStack(spacing: 0) {
-                    NavigationLink {
-                        AboutView()
-                    } label: {
-                        NXRow(icon: "info.circle", title: "О NEXUS",
-                              subtitle: "\(BuildStamp.version) (\(BuildStamp.build))",
-                              showsChevron: true)
+    private func copyUsername() {
+        guard let username = user?.username else { return }
+        UIPasteboard.general.string = "@" + username
+        copied = true
+        Haptics.tap()
+        Task {
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            copied = false
+        }
+    }
+}
+
+// MARK: - Публичный предпросмотр
+
+struct PublicProfileSheet: View {
+    @EnvironmentObject private var session: AppSession
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                NXScreenBackground()
+
+                ScrollView {
+                    VStack(spacing: 18) {
+                        VStack(spacing: 12) {
+                            AvatarView(name: session.myName, size: 88)
+                                .padding(.top, 10)
+
+                            Text(session.myName)
+                                .font(.system(size: 23, weight: .bold))
+                                .foregroundStyle(NXColor.text)
+
+                            Text("@\(session.me?.username ?? "")")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(NXColor.textSecondary)
+
+                            if let bio = session.me?.bio, !bio.isEmpty {
+                                Text(bio)
+                                    .font(NXFont.caption)
+                                    .foregroundStyle(NXColor.textSecondary)
+                                    .multilineTextAlignment(.center)
+                                    .lineSpacing(2)
+                                    .padding(.horizontal, 20)
+                            }
+                        }
+
+                        NXCard {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "eye")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(NXColor.accent)
+                                    Text("Так вас видят другие")
+                                        .font(NXFont.bodyMedium)
+                                        .foregroundStyle(NXColor.text)
+                                }
+
+                                Text("Имя, username и описание видны собеседникам. Email остаётся приватным: его не показывает ни поиск, ни профиль.")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(NXColor.textSecondary)
+                                    .lineSpacing(2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(.horizontal, NXMetric.screenPadding)
+
+                        Spacer(minLength: 20)
                     }
-                    .buttonStyle(.plain)
+                }
+                .scrollIndicators(.hidden)
+            }
+            .navigationTitle("Публичный профиль")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") { dismiss() }
+                        .foregroundStyle(NXColor.accent)
                 }
             }
         }
@@ -264,11 +322,11 @@ struct EditProfileView: View {
                                 .font(NXFont.body)
                                 .lineLimit(3...5)
                                 .focused($focus, equals: .bio)
-                                .padding(14)
+                                .padding(13)
                                 .background(NXColor.field, in: RoundedRectangle(cornerRadius: NXMetric.controlRadius, style: .continuous))
                                 .overlay {
                                     RoundedRectangle(cornerRadius: NXMetric.controlRadius, style: .continuous)
-                                        .stroke(NXColor.separator, lineWidth: 1)
+                                        .stroke(NXColor.hairline, lineWidth: 1)
                                 }
                                 .onChange(of: bio) { _, value in
                                     if value.count > 160 { bio = String(value.prefix(160)) }
@@ -303,7 +361,7 @@ struct EditProfileView: View {
                 .padding(.bottom, 24)
             }
             .scrollDismissesKeyboard(.interactively)
-            .background(NXColor.bg.ignoresSafeArea())
+            .background(NXScreenBackground())
             .navigationTitle("Профиль")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -323,7 +381,7 @@ struct EditProfileView: View {
 
     private var preview: some View {
         VStack(spacing: 10) {
-            AvatarView(name: displayName.isEmpty ? session.myName : displayName, size: 82)
+            AvatarView(name: displayName.isEmpty ? session.myName : displayName, size: 78)
             Text(displayName.isEmpty ? "Ваше имя" : displayName)
                 .font(.system(size: 19, weight: .semibold))
                 .foregroundStyle(NXColor.text)
