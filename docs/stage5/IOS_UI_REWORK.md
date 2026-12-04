@@ -114,15 +114,31 @@ B: получает mls_application             → process() → plaintext
 
 ```
 ios/Nexus/
-  Design/NexusTheme.swift     цвета, шрифты, метрики, аватар, формы
-  Core/Models.swift           ChatMessage, ChatItem, MemberAddition, парсинг дат
-  Core/API.swift              DTO + клиент (single-flight refresh, read, keypackage, revoke)
-  Core/Cache.swift            локальный кэш, черновики, haptics
-  Core/Realtime.swift         WebSocket-транспорт: тикет, реконнект, ACK
-  Core/Core.swift             Keychain, identity, ULID (без темы)
-  App/NexusApp.swift          AppSession: bootstrap, чаты, сообщения, MLS
-  Features/Views.swift        экраны
-  Crypto/CryptoBridge.swift   классификация ошибок, joinGroup, epoch, members, addMember
+  App/NexusApp.swift              AppSession: bootstrap, чаты, сообщения, MLS, канал NEXUS
+  Core/API.swift                  DTO + клиент (single-flight refresh, read, keypackage, revoke)
+  Core/Models.swift               ChatMessage, ChatItem, SystemCard, парсинг дат
+  Core/Cache.swift                локальный кэш, черновики, haptics
+  Core/Core.swift                 Keychain, identity, ULID
+  Core/Realtime.swift             WebSocket-транспорт: тикет, реконнект, ACK
+  Core/DeviceAttestation.swift    App Attest, когда сервер его просит
+  Crypto/CryptoBridge.swift       классификация ошибок, joinGroup, epoch, members, addMember
+  Crypto/RecoveryCrypto.swift     escrow: запечатывание ключа аккаунта ключом восстановления
+  Design/NexusTheme.swift         цвета, шрифты, метрики, аватар
+  Design/Components.swift         группы, поля, NXOTPField, пустые состояния
+  Design/ChatBackdrop.swift       фон диалога и его настройки
+  Features/Shell.swift            вкладки и переходы между ними
+  Features/Chats.swift            список чатов, строка, новый диалог
+  Features/Chat.swift             диалог: шапка, лента, композер; развилка на канал
+  Features/SystemChat.swift       официальный канал: карточки событий, галочка, аватар
+  Features/Contacts.swift         контакты из диалогов и поиск по username
+  Features/Onboarding.swift       вход и начало регистрации
+  Features/OTPVerification.swift  шесть цифр, повтор, честные причины отказа
+  Features/RecoveryKey.swift      показ и подтверждение ключа восстановления
+  Features/Profile.swift          профиль, устройства, удаление данных
+  Features/Settings.swift         настройки и их разделы
+  Features/SettingsScreens.swift  безопасность, устройства, поддержка, о приложении
+  Features/EmailSettings.swift    адрес аккаунта и его смена по коду
+  Features/Restrictions.swift     уровень доверия, лимиты, апелляция
 ```
 
 ---
@@ -146,7 +162,7 @@ ios/Nexus/
 `GET /v1/ws?ticket=…&since_seq=…` — одно событие на устройство, `seq` монотонный.
 Тикет одноразовый (60 c), access-токен в URL не передаётся. Клиент подтверждает
 событие только после применения; неподтверждённые остаются в `device_outbox` и
-приходят повторно. Подробный контракт — `API.md` §15.
+приходят повторно. Подробный контракт — `API.md` §16.
 
 Сервер: `internal/mvp/ws.go` (маршрут) + `internal/poc/delivery/ws.go` (насос) +
 `Dispatcher` в `cmd/nexus-mvp`, без которого события уходили бы только при
