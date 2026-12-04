@@ -160,6 +160,30 @@ jobs:
             -output build/NexusCrypto.xcframework
           ls -R build/NexusCrypto.xcframework | head -40
 
+      - name: Check the app icon before anything is compiled
+        run: |
+          set -euo pipefail
+          ICON="ios/Nexus/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
+          if [ ! -f "$ICON" ]; then
+            echo "::error::app icon is missing: $ICON"
+            exit 1
+          fi
+          sips -g pixelWidth -g pixelHeight -g hasAlpha "$ICON"
+          WIDTH="$(sips -g pixelWidth "$ICON" | awk '/pixelWidth/ {print $2}')"
+          HEIGHT="$(sips -g pixelHeight "$ICON" | awk '/pixelHeight/ {print $2}')"
+          ALPHA="$(sips -g hasAlpha "$ICON" | awk '/hasAlpha/ {print $2}')"
+          # App Store Connect rejects anything but an opaque 1024x1024 icon,
+          # and the rejection arrives days later. Catch it here instead.
+          if [ "$WIDTH" != "1024" ] || [ "$HEIGHT" != "1024" ]; then
+            echo "::error::app icon is ${WIDTH}x${HEIGHT}, expected 1024x1024"
+            exit 1
+          fi
+          if [ "$ALPHA" != "no" ]; then
+            echo "::error::app icon has an alpha channel; App Store rejects it"
+            exit 1
+          fi
+          echo "app icon: ${WIDTH}x${HEIGHT}, opaque"
+
       - name: Generate build config and Xcode project
         run: |
           set -euo pipefail
