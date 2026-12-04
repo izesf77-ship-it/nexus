@@ -1129,7 +1129,10 @@ func (s *Server) sendMail(ctx context.Context, msg email.Message) error {
 		return err
 	}
 	var de *email.DeliveryError
-	if errors.As(err, &de) && de.Permanent && de.Code != "invalid_message" {
+	// Only a rejected recipient justifies suppressing the address. A 5xx at
+	// auth or at MAIL FROM is our own misconfiguration, and remembering it
+	// would lock real people out until someone deletes a row by hand.
+	if errors.As(err, &de) && de.Permanent && de.Phase == "rcpt" {
 		// A hard bounce is worth remembering: retrying a dead mailbox only
 		// burns sender reputation.
 		normalized := strings.ToLower(msg.To)

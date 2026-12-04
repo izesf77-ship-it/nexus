@@ -70,7 +70,7 @@ func (s *SMTP) Send(ctx context.Context, m Message) error {
 
 	client, err := smtp.NewClient(conn, s.cfg.SMTPHost)
 	if err != nil {
-		return classify(err)
+		return classify(err, "greet")
 	}
 	defer client.Close()
 
@@ -79,7 +79,7 @@ func (s *SMTP) Send(ctx context.Context, m Message) error {
 			return &DeliveryError{Permanent: true, Code: "starttls_unavailable"}
 		}
 		if err := client.StartTLS(tlsConfig); err != nil {
-			return classify(err)
+			return classify(err, "tls")
 		}
 	}
 	if s.cfg.SMTPUsername != "" {
@@ -95,24 +95,24 @@ func (s *SMTP) Send(ctx context.Context, m Message) error {
 			return &DeliveryError{Permanent: true, Code: "auth_unsupported"}
 		}
 		if err := client.Auth(auth); err != nil {
-			return classify(err)
+			return classify(err, "auth")
 		}
 	}
 	if err := client.Mail(from.Address); err != nil {
-		return classify(err)
+		return classify(err, "mail")
 	}
 	if err := client.Rcpt(m.To); err != nil {
-		return classify(err)
+		return classify(err, "rcpt")
 	}
 	w, err := client.Data()
 	if err != nil {
-		return classify(err)
+		return classify(err, "data")
 	}
 	if _, err := w.Write(raw); err != nil {
-		return classify(err)
+		return classify(err, "data")
 	}
 	if err := w.Close(); err != nil {
-		return classify(err)
+		return classify(err, "data")
 	}
 	if err := client.Quit(); err != nil {
 		// The message was accepted before QUIT; a failed goodbye is not a
@@ -192,16 +192,20 @@ func (a *loginAuth) Next(fromServer []byte, more bool) ([]byte, error) {
 	}
 }
 
-func classify(err error) error {
+// classify records both the SMTP reply code and the phase it arrived in.
+// The phase is what tells a rejected recipient from a rejected password: both
+// are 5xx, but only the first says anything about the address.
+func classify(err error, phase string) error {
 	var protoErr *textproto.Error
 	if ok := asTextProto(err, &protoErr); ok {
 		return &DeliveryError{
 			Permanent: protoErr.Code >= 500 && protoErr.Code < 600,
 			Code:      strconv.Itoa(protoErr.Code),
+			Phase:     phase,
 			Err:       err,
 		}
 	}
-	return &DeliveryError{Code: "smtp", Err: err}
+	return &DeliveryError{Code: "smtp", Phase: phase, Err: err}
 }
 
 func asTextProto(err error, target **textproto.Error) bool {

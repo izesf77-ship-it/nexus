@@ -47,7 +47,11 @@ type Message struct {
 type DeliveryError struct {
 	Permanent bool
 	Code      string
-	Err       error
+	// Phase is the SMTP step that failed: greet, tls, auth, mail, rcpt, data.
+	// A 550 at rcpt means the mailbox is gone; the same 550 at auth means the
+	// password is wrong. Callers that remember failures must tell them apart.
+	Phase string
+	Err   error
 }
 
 func (e *DeliveryError) Error() string {
