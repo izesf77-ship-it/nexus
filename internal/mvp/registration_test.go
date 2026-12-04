@@ -83,6 +83,39 @@ func TestRegistrationEmailToFirstMessage(t *testing.T) {
 	}
 }
 
+// Registration is two letters, and they must be different: the code that
+// proves the mailbox, then the welcome that says the account exists. A test
+// that only reads the code would not notice if the welcome stopped being sent.
+func TestRegistrationSendsCodeThenWelcome(t *testing.T) {
+	e := newEnv(t)
+	address := "letters@example.org"
+	e.registerWithEmail("letters_user", address)
+
+	var subjects []string
+	var welcome string
+	for _, m := range e.mail.Messages() {
+		if !strings.EqualFold(m.To, address) {
+			continue
+		}
+		subjects = append(subjects, m.Subject)
+		if m.Subject == "Аккаунт NEXUS создан" {
+			welcome = m.Text
+		}
+	}
+	if len(subjects) != 2 {
+		t.Fatalf("letters = %v, want code and welcome", subjects)
+	}
+	if subjects[0] != "Код подтверждения NEXUS" {
+		t.Fatalf("first letter = %q", subjects[0])
+	}
+	if welcome == "" {
+		t.Fatalf("no welcome letter: %v", subjects)
+	}
+	if !strings.Contains(welcome, "@letters_user") {
+		t.Fatal("welcome letter does not name the account")
+	}
+}
+
 func TestConcurrentRegistrationsSameEmail(t *testing.T) {
 	e := newEnv(t)
 	address := "race@example.org"
