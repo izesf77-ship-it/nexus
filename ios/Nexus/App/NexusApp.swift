@@ -184,8 +184,21 @@ final class AppSession: ObservableObject {
             me = user
             CachedProfile.save(user)
         }
+        await openSystemChat()
         await refreshRestrictions()
         await publishKeyPackageIfNeeded()
+    }
+
+    /// Официальный канал есть у каждого аккаунта, включая созданные до его
+    /// появления: сервер создаёт чат по первому запросу. Сбой здесь не должен
+    /// мешать входу — канал всё равно появится вместе с первым уведомлением,
+    /// потому что доставка события создаёт его сама.
+    private func openSystemChat() async {
+        do {
+            _ = try await api.systemChat()
+        } catch {
+            NexusLog.error("system chat: \(error.localizedDescription)")
+        }
     }
 
     /// Публикуем KeyPackage только когда на сервере нет ни одного годного.
@@ -690,22 +703,26 @@ final class AppSession: ObservableObject {
 
         chats = list.map { chat in
             let last = cache.cachedMessages(for: chat.id).last
+            let official = chat.isOfficial
             let preview: String
             if let last {
                 preview = last.text
+            } else if let card = chat.lastMessage?.systemCard {
+                preview = card.title
             } else if chat.lastMessage != nil {
-                preview = "Новое сообщение"
+                preview = official ? "Официальный канал" : "Новое сообщение"
             } else {
-                preview = "Нет сообщений"
+                preview = official ? "Уведомления безопасности" : "Нет сообщений"
             }
             return ChatItem(
                 id: chat.id,
                 title: chat.displayTitle,
                 preview: preview,
-                date: last?.createdAt ?? DateParsing.date(from: chat.createdAt),
+                date: last?.createdAt ?? DateParsing.date(from: chat.lastMessage?.createdAt ?? chat.createdAt),
                 unread: chat.unreadCount,
                 peerId: chat.peer?.id,
-                peerUsername: chat.peer?.username
+                peerUsername: chat.peer?.username,
+                official: official
             )
         }
         .sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
@@ -741,7 +758,7 @@ final class AppSession: ObservableObject {
             // Если группы на этом устройстве нет, welcome мог уехать дальше
             // первой страницы. Догружаем историю до начала — иначе чат
             // навсегда останется нечитаемым набором шифротекста.
-            if crypto?.epoch(groupId: chat.id) == nil {
+            if chat.type != "system", crypto?.epoch(groupId: chat.id) == nil {
                 await backfillHistory(for: chat)
             }
             await markRead(chat)
@@ -785,6 +802,21 @@ final class AppSession: ObservableObject {
         for item in incoming.sorted(by: { $0.chatSeq < $1.chatSeq }) {
             if item.type == "mls_commit" {
                 applyCommit(item, chatId: chat.id)
+                continue
+            }
+            if item.type == "system_event" {
+                guard !known.contains(item.id), let card = item.systemCard else { continue }
+                confirmed.append(ChatMessage(
+                    id: item.id,
+                    chatId: chat.id,
+                    seq: item.chatSeq,
+                    senderId: item.senderId,
+                    text: card.title,
+                    createdAt: DateParsing.date(from: item.createdAt) ?? Date(),
+                    status: .sent,
+                    system: card
+                ))
+                known.insert(item.id)
                 continue
             }
             guard item.type == "mls_application", !known.contains(item.id) else { continue }
@@ -990,7 +1022,25 @@ final class AppSession: ObservableObject {
         guard let chatId = event.chatId else { return }
         let incoming = event.payload
 
-        if incoming.type == "mls_commit" {
+        if incoming.type == "system_event" {
+            let known = messages[chatId]?.contains(where: { $0.id == incoming.id }) ?? false
+            if !known, let card = incoming.systemCard {
+                var list = messages[chatId] ?? cache.cachedMessages(for: chatId)
+                list.append(ChatMessage(
+                    id: incoming.id,
+                    chatId: chatId,
+                    seq: incoming.chatSeq,
+                    senderId: incoming.senderId,
+                    text: card.title,
+                    createdAt: DateParsing.date(from: incoming.createdAt) ?? Date(),
+                    status: .sent,
+                    system: card
+                ))
+                list.sort { $0.seq < $1.seq }
+                messages[chatId] = list
+                cache.saveMessages(list, for: chatId)
+            }
+        } else if incoming.type == "mls_commit" {
             applyCommit(incoming, chatId: chatId)
         } else if incoming.type == "mls_application" {
             let known = messages[chatId]?.contains(where: { $0.id == incoming.id }) ?? false

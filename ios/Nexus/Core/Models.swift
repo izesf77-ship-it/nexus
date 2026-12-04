@@ -22,8 +22,60 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var text: String
     var createdAt: Date
     var status: MessageStatus
+    /// Заполнено только для сообщений официального канала NEXUS. Такие
+    /// сообщения не шифруются MLS: их пишет сервер, и карточка говорит об этом
+    /// прямо, а не притворяется расшифрованным текстом.
+    var system: SystemCard? = nil
 
     var isPending: Bool { status == .sending }
+}
+
+// MARK: - Официальный канал
+
+struct SystemCardField: Codable, Equatable, Identifiable {
+    var id: String { label + "\u{0}" + value }
+    let label: String
+    let value: String
+}
+
+struct SystemCardAction: Codable, Equatable {
+    let type: String
+    let label: String
+    let url: String?
+}
+
+struct SystemCard: Codable, Equatable {
+    let eventId: String?
+    let kind: String
+    let title: String
+    let body: String
+    let fields: [SystemCardField]?
+    let action: SystemCardAction?
+    let createdAt: String?
+
+    // Сервер пишет event_id и created_at. Без этих ключей оба поля молча
+    // декодировались бы в nil — карточка рисовалась бы, но теряла ссылку на
+    // событие, которым её можно сверить с очередью доставки.
+    enum CodingKeys: String, CodingKey {
+        case eventId = "event_id"
+        case kind, title, body, fields, action
+        case createdAt = "created_at"
+    }
+
+    var linkURL: URL? {
+        guard action?.type == "link", let raw = action?.url else { return nil }
+        return URL(string: raw)
+    }
+}
+
+extension APIMessage {
+    /// Карточка события, если это сообщение официального канала. Полезная
+    /// нагрузка — обычный JSON: сервер уже подписал её своим происхождением.
+    var systemCard: SystemCard? {
+        guard type == "system_event" else { return nil }
+        guard let data = try? JSONEncoder().encode(payload) else { return nil }
+        return try? JSONDecoder().decode(SystemCard.self, from: data)
+    }
 }
 
 struct ChatItem: Identifiable, Equatable {
@@ -34,6 +86,8 @@ struct ChatItem: Identifiable, Equatable {
     var unread: Int
     var peerId: String?
     var peerUsername: String?
+    /// Чат с официальным NEXUS: рисуется с галочкой и без композера.
+    var official: Bool = false
 }
 
 /// Result of `nexus_add_member`: the commit goes to existing members, the
@@ -50,6 +104,12 @@ extension APIChat {
         if let peer { return peer.displayName.isEmpty ? "@\(peer.username)" : peer.displayName }
         return "Диалог"
     }
+
+    /// Официальный канал NEXUS. Флаг ставит сервер; тип проверяется как
+    /// страховка — кэш, записанный до появления флага, всё равно должен
+    /// открываться правильным экраном. Выводить это из имени собеседника
+    /// нельзя: имя может взять кто угодно, флаг — нет.
+    var isOfficial: Bool { official == true || type == "system" }
 }
 
 enum DateParsing {

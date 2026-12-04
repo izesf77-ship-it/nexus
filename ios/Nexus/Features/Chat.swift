@@ -11,7 +11,24 @@ import SwiftUI
 import UIKit
 import PhotosUI
 
+/// Точка входа для любого чата из списка. Официальный канал обслуживает
+/// SystemChatView: у него нет композера, нет MLS и другая шапка. Развилка
+/// стоит здесь, а не в списке, чтобы старый маршрут, ссылка из уведомления
+/// или будущий вызов не открыли канал с полем ввода, которое сервер всё
+/// равно отвергнет кодом system_chat_readonly.
 struct ChatView: View {
+    let chat: APIChat
+
+    var body: some View {
+        if chat.isOfficial {
+            SystemChatView(chat: chat)
+        } else {
+            DialogueView(chat: chat)
+        }
+    }
+}
+
+struct DialogueView: View {
     @EnvironmentObject private var session: AppSession
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var backgrounds = ChatBackgroundStore.shared

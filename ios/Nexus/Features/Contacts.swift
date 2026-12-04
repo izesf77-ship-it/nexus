@@ -31,6 +31,9 @@ struct ContactsTab: View {
         var seen = Set<String>()
         var list: [Contact] = []
         for chat in session.chats {
+            // Официальный канал — не человек: он живёт в списке чатов и не
+            // должен попадать в адресную книгу или в свайп «написать».
+            guard !chat.official else { continue }
             guard let peerId = chat.peerId, !seen.contains(peerId),
                   let model = session.chatModels[chat.id] else { continue }
             seen.insert(peerId)

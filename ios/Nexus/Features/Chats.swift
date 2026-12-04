@@ -41,7 +41,14 @@ struct ChatsTab: View {
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(isPresented: $openChat) {
                 if let chat = pendingChat {
-                    ChatView(chat: chat)
+                    // Официальный канал — отдельный экран: в нём нет композера
+                    // и нет MLS. Ветка стоит здесь, а не внутри ChatView,
+                    // чтобы обычный диалог не мог отрисоваться как канал.
+                    if chat.isOfficial {
+                        SystemChatView(chat: chat)
+                    } else {
+                        ChatView(chat: chat)
+                    }
                 }
             }
             .sheet(isPresented: $showNewChat) {
@@ -161,13 +168,17 @@ struct ChatsTab: View {
                             }
                             .tint(NXColor.accentSolid)
                         }
-                        Button {
-                            UIPasteboard.general.string = item.title
-                            Haptics.tap()
-                        } label: {
-                            Label("Имя", systemImage: "doc.on.doc")
+                        // У официального канала нет человека за именем —
+                        // копировать «@nexus» в буфер как контакт незачем.
+                        if !item.official {
+                            Button {
+                                UIPasteboard.general.string = item.title
+                                Haptics.tap()
+                            } label: {
+                                Label("Имя", systemImage: "doc.on.doc")
+                            }
+                            .tint(NXColor.textSecondary)
                         }
-                        .tint(NXColor.textSecondary)
                     }
                     .contextMenu {
                         Button {
@@ -182,7 +193,7 @@ struct ChatsTab: View {
                                 Label("Отметить прочитанным", systemImage: "checkmark.circle")
                             }
                         }
-                        if let username = item.peerUsername, !username.isEmpty {
+                        if !item.official, let username = item.peerUsername, !username.isEmpty {
                             Button {
                                 UIPasteboard.general.string = "@" + username
                                 Haptics.tap()
@@ -226,7 +237,11 @@ struct ChatRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            AvatarView(name: item.title, size: 50)
+            if item.official {
+                NXOfficialAvatar(size: 50)
+            } else {
+                AvatarView(name: item.title, size: 50)
+            }
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -234,6 +249,13 @@ struct ChatRow: View {
                         .font(NXFont.chatName)
                         .foregroundStyle(NXColor.text)
                         .lineLimit(1)
+
+                    if item.official {
+                        NXVerifiedBadge(size: 12)
+                            // У картинки нет базовой линии текста: без этого
+                            // галочка повиснет выше имени.
+                            .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+                    }
 
                     Spacer(minLength: 4)
 
@@ -260,6 +282,8 @@ struct ChatRow: View {
         }
         .padding(.vertical, 11)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(item.official ? "\(item.title), официальный аккаунт. \(item.preview)" : "\(item.title). \(item.preview)")
     }
 }
 

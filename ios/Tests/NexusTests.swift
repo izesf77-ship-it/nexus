@@ -382,6 +382,99 @@ final class NexusTests: XCTestCase {
         XCTAssertFalse(fresh.isExpired)
     }
 
+    // MARK: - Официальный канал
+
+    func testSystemChatIsOfficialFromTheServerFlag() throws {
+        let raw = """
+        {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAW","type":"system","official":true,
+         "unread_count":2,"last_seq":4,"created_at":"2026-12-01T21:46:43Z",
+         "peer":{"id":"00000000000000000000000000","username":"nexus","display_name":"NEXUS"}}
+        """
+        let chat = try JSONDecoder().decode(APIChat.self, from: Data(raw.utf8))
+        XCTAssertTrue(chat.isOfficial)
+        XCTAssertEqual(chat.displayTitle, "NEXUS")
+    }
+
+    func testSystemChatStaysOfficialWithoutTheFlag() throws {
+        // Кэш, записанный до появления флага: official помечен omitempty и
+        // его может не быть вовсе. Тип чата всё равно выдаёт канал.
+        let raw = """
+        {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAW","type":"system","unread_count":0,
+         "last_seq":0,"created_at":"2026-12-01T21:46:43Z"}
+        """
+        let chat = try JSONDecoder().decode(APIChat.self, from: Data(raw.utf8))
+        XCTAssertNil(chat.official)
+        XCTAssertTrue(chat.isOfficial)
+    }
+
+    func testOfficialStatusIsNotDerivedFromTheName() throws {
+        // Имя «nexus» у обычного собеседника не делает его официальным:
+        // галочку ставит сервер, а не совпадение строки.
+        let raw = """
+        {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAW","type":"direct","unread_count":0,
+         "last_seq":0,"created_at":"2026-12-01T21:46:43Z",
+         "peer":{"id":"01ARZ3NDEKTSV4RRFFQ69G5FAX","username":"nexus","display_name":"NEXUS"}}
+        """
+        let chat = try JSONDecoder().decode(APIChat.self, from: Data(raw.utf8))
+        XCTAssertFalse(chat.isOfficial)
+    }
+
+    func testSystemEventMessageDecodesIntoACard() throws {
+        // Ровно то, что пишет internal/mvp/system.go: SystemEvent.payload.
+        let raw = """
+        {"message_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","chat_id":"01ARZ3NDEKTSV4RRFFQ69G5FAW",
+         "chat_seq":3,"sender_id":"00000000000000000000000000",
+         "sender_device_id":"00000000000000000000000001",
+         "client_msg_id":"6f1c2a9e-1d3b-4c5a-8e9f-0a1b2c3d4e5f","type":"system_event",
+         "payload":{"event_id":"01ARZ3NDEKTSV4RRFFQ69G5FAA","kind":"login_new_device",
+                    "title":"Новый вход в аккаунт","body":"Выполнен вход с нового устройства.",
+                    "fields":[{"label":"Устройство","value":"iPhone 15"},
+                              {"label":"Система","value":"iOS"}],
+                    "action":{"type":"sessions","label":"Проверить активные сеансы"},
+                    "created_at":"2026-12-01T21:46:43Z"},
+         "created_at":"2026-12-01T21:46:43Z"}
+        """
+        let message = try JSONDecoder().decode(APIMessage.self, from: Data(raw.utf8))
+        let card = try XCTUnwrap(message.systemCard)
+        XCTAssertEqual(card.eventId, "01ARZ3NDEKTSV4RRFFQ69G5FAA")
+        XCTAssertEqual(card.kind, "login_new_device")
+        XCTAssertEqual(card.fields?.count, 2)
+        XCTAssertEqual(card.fields?.first?.value, "iPhone 15")
+        XCTAssertEqual(card.action?.type, "sessions")
+        XCTAssertEqual(card.createdAt, "2026-12-01T21:46:43Z")
+        XCTAssertNil(card.linkURL)
+    }
+
+    func testAnnouncementCardOpensItsLink() throws {
+        let raw = """
+        {"message_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","chat_id":"01ARZ3NDEKTSV4RRFFQ69G5FAW",
+         "chat_seq":9,"sender_id":"00000000000000000000000000",
+         "sender_device_id":"00000000000000000000000001",
+         "client_msg_id":"6f1c2a9e-1d3b-4c5a-8e9f-0a1b2c3d4e5f","type":"system_event",
+         "payload":{"kind":"announcement","title":"Обновление",
+                    "body":"Вышла новая версия.","action":{"type":"link",
+                    "label":"Что нового","url":"https://nexus.chat/changelog"},
+                    "created_at":"2026-12-01T21:46:43Z"},
+         "created_at":"2026-12-01T21:46:43Z"}
+        """
+        let message = try JSONDecoder().decode(APIMessage.self, from: Data(raw.utf8))
+        let card = try XCTUnwrap(message.systemCard)
+        XCTAssertNil(card.eventId)
+        XCTAssertEqual(card.linkURL?.absoluteString, "https://nexus.chat/changelog")
+    }
+
+    func testOrdinaryMessageCarriesNoCard() throws {
+        let raw = """
+        {"message_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","chat_id":"01ARZ3NDEKTSV4RRFFQ69G5FAW",
+         "chat_seq":1,"sender_id":"01ARZ3NDEKTSV4RRFFQ69G5FAX",
+         "sender_device_id":"01ARZ3NDEKTSV4RRFFQ69G5FAY",
+         "client_msg_id":"6f1c2a9e-1d3b-4c5a-8e9f-0a1b2c3d4e5f","type":"mls_application",
+         "payload":{"ciphertext_hex":"aa11"},"created_at":"2026-12-01T21:46:43Z"}
+        """
+        let message = try JSONDecoder().decode(APIMessage.self, from: Data(raw.utf8))
+        XCTAssertNil(message.systemCard)
+    }
+
     private func assertColor(
         _ color: Color,
         light: UInt32,

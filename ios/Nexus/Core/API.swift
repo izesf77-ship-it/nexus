@@ -283,9 +283,12 @@ struct APIChat: Codable, Identifiable {
     let lastSeq: Int64
     let lastMessage: APIMessage?
     let createdAt: String?
+    /// Официальный канал NEXUS. Сервер выставляет флаг сам; клиент его только
+    /// отображает и никогда не выводит из имени собеседника.
+    let official: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case id, type, title, peer
+        case id, type, title, peer, official
         case unreadCount = "unread_count"
         case lastSeq = "last_seq"
         case lastMessage = "last_message"
@@ -311,6 +314,22 @@ struct APIMessage: Codable, Identifiable {
         case type, payload
         case createdAt = "created_at"
         case replyTo = "reply_to"
+    }
+}
+
+/// Ответ `GET /v1/system/chat`: идентификатор канала и подтверждённая
+/// сервером личность его автора. Поле verified приходит с сервера, а не
+/// выводится клиентом из имени.
+struct APISystemChat: Codable {
+    let chatId: String
+    let userId: String
+    let username: String
+    let verified: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case chatId = "chat_id"
+        case userId = "user_id"
+        case username, verified
     }
 }
 
@@ -778,6 +797,13 @@ actor APIClient {
 
     func chats() async throws -> [APIChat] {
         try await request("GET", "/v1/chats", body: Optional<Empty>.none)
+    }
+
+    /// Открывает (и при первом обращении создаёт) чат с официальным NEXUS.
+    /// Нужен аккаунтам, созданным до появления канала: без этого вызова
+    /// официальный чат появился бы только вместе с первым уведомлением.
+    func systemChat() async throws -> APISystemChat {
+        try await request("GET", "/v1/system/chat", body: Optional<Empty>.none)
     }
 
     func createDirectChat(peerId: String) async throws -> APIChat {
