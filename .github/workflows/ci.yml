@@ -59,6 +59,12 @@ jobs:
           go install github.com/pressly/goose/v3/cmd/goose@latest
           goose -dir migrations postgres "$NEXUS_DATABASE_URL" up
 
+      # `goose up` alone never exercises the down half. This rolls the newest
+      # migration back with a system chat already in the table, which is the
+      # state a rollback would actually meet.
+      - name: migration rollback (down then up)
+        run: ./deploy/scripts/migration-roundtrip.sh
+
       # Every package truncates the same test database in newEnv(), so packages
       # must not run concurrently: `-p 1` is a correctness requirement here,
       # not a speed trade-off. Without it, packages truncate each other's rows
