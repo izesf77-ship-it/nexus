@@ -198,26 +198,44 @@ jobs:
           set -euo pipefail
           cd ios
 
-          SIMULATOR_INFO="$(xcrun simctl list devices available --json | python3 -c '
-          import json, sys
+          SIMULATOR_INFO="$(python3 -c '
+          import json, subprocess
 
-          data = json.load(sys.stdin)
+          def load(args):
+              return json.loads(subprocess.check_output(["xcrun", "simctl"] + args + ["--json"]))
+
           prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
+
+          # A device can be listed as available while its runtime is a broken
+          # cryptex mount, and booting it fails after the build has been made.
+          # Ask the runtime list first, then match devices to a usable runtime.
+          runtimes = load(["list", "runtimes"])
+          versions = {}
+          for runtime in runtimes.get("runtimes", []):
+              identifier = runtime.get("identifier", "")
+              if not identifier.startswith(prefix):
+                  continue
+              if not runtime.get("isAvailable", False):
+                  continue
+              versions[identifier] = runtime.get("version", "0")
+
+          devices = load(["list", "devices"])
           candidates = []
-          for runtime, devices in data.get("devices", {}).items():
-              if not runtime.startswith(prefix):
+          for identifier, items in devices.get("devices", {}).items():
+              if identifier not in versions:
                   continue
               try:
-                  version = tuple(int(part) for part in runtime[len(prefix):].split("-"))
+                  version = tuple(int(part) for part in versions[identifier].split("."))
               except ValueError:
                   continue
-              for device in devices:
+              for device in items:
                   if not device.get("isAvailable", False):
                       continue
                   name = device.get("name", "")
                   if not name.startswith("iPhone"):
                       continue
-                  candidates.append((version, device.get("state") == "Booted", name, device.get("udid", ""), device.get("state", "Unknown")))
+                  candidates.append((version, device.get("state") == "Booted", name,
+                                     device.get("udid", ""), device.get("state", "Unknown")))
 
           if candidates:
               candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
@@ -227,6 +245,7 @@ jobs:
 
           if [ -z "$SIMULATOR_INFO" ]; then
             echo "::error::No available iPhone simulator found on this runner."
+            xcrun simctl list runtimes
             xcrun simctl list devices available
             exit 1
           fi
