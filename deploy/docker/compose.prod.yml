@@ -55,6 +55,24 @@ services:
       NEXUS_DATABASE_URL: ${NEXUS_DATABASE_URL:?NEXUS_DATABASE_URL is required}
       NEXUS_ADDR: ":8080"
       NEXUS_BLOB_DIR: /data/blobs
+      # Email identity. Registration is gated by a code sent here, so an
+      # unconfigured provider means no new accounts — the API says so instead
+      # of pretending. Every value has to be listed: a variable in .env that
+      # is not forwarded here is invisible to the container.
+      NEXUS_EMAIL_PROVIDER: ${NEXUS_EMAIL_PROVIDER:-disabled}
+      NEXUS_EMAIL_FROM: ${NEXUS_EMAIL_FROM:-}
+      NEXUS_EMAIL_FROM_NAME: ${NEXUS_EMAIL_FROM_NAME:-NEXUS}
+      NEXUS_EMAIL_TIMEOUT: ${NEXUS_EMAIL_TIMEOUT:-10s}
+      NEXUS_EMAIL_FILE_DIR: ${NEXUS_EMAIL_FILE_DIR:-/data/mail}
+      NEXUS_SMTP_HOST: ${NEXUS_SMTP_HOST:-}
+      NEXUS_SMTP_PORT: ${NEXUS_SMTP_PORT:-587}
+      NEXUS_SMTP_USERNAME: ${NEXUS_SMTP_USERNAME:-}
+      NEXUS_SMTP_PASSWORD: ${NEXUS_SMTP_PASSWORD:-}
+      NEXUS_SMTP_TLS: ${NEXUS_SMTP_TLS:-starttls}
+      # Without a stable pepper every pending code dies on restart.
+      NEXUS_OTP_PEPPER: ${NEXUS_OTP_PEPPER:-}
+      NEXUS_ADMIN_TOKEN: ${NEXUS_ADMIN_TOKEN:-}
+      NEXUS_POLICY_FILE: ${NEXUS_POLICY_FILE:-}
     volumes:
       - blobs:/data/blobs
     expose:
