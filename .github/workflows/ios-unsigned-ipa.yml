@@ -198,65 +198,106 @@ jobs:
           set -euo pipefail
           cd ios
 
-          SIMULATOR_INFO="$(python3 -c '
+          # A GitHub image can ship a runtime that simctl lists as available
+          # while its bundle is malformed; xcodebuild then fails to prepare
+          # any device with "runtime path not found". Pick a runtime that is
+          # not newer than the SDK, then prove it can actually execute a
+          # process before handing it to xcodebuild. If the first candidate
+          # cannot, try the next one instead of failing the whole build.
+          CANDIDATES="$(python3 -c '
           import json, subprocess
 
           def load(args):
               return json.loads(subprocess.check_output(["xcrun", "simctl"] + args + ["--json"]))
 
           prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
+          sdk = subprocess.check_output(
+              ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"]).decode().strip()
+          try:
+              sdk_version = tuple(int(part) for part in sdk.split("."))
+          except ValueError:
+              sdk_version = (999,)
 
-          # A device can be listed as available while its runtime is a broken
-          # cryptex mount, and booting it fails after the build has been made.
-          # Ask the runtime list first, then match devices to a usable runtime.
           runtimes = load(["list", "runtimes"])
-          versions = {}
+          usable = {}
           for runtime in runtimes.get("runtimes", []):
               identifier = runtime.get("identifier", "")
               if not identifier.startswith(prefix):
                   continue
               if not runtime.get("isAvailable", False):
                   continue
-              versions[identifier] = runtime.get("version", "0")
+              label = runtime.get("version", "0")
+              try:
+                  version = tuple(int(part) for part in label.split("."))
+              except ValueError:
+                  continue
+              # A runtime newer than the SDK is not the one this Xcode was
+              # built against, and the image has shipped a 27.2 whose bundle
+              # is malformed while 27.0 and 27.1 are fine.
+              if version > sdk_version:
+                  continue
+              usable[identifier] = (version, label)
 
           devices = load(["list", "devices"])
           candidates = []
           for identifier, items in devices.get("devices", {}).items():
-              if identifier not in versions:
+              if identifier not in usable:
                   continue
-              try:
-                  version = tuple(int(part) for part in versions[identifier].split("."))
-              except ValueError:
-                  continue
+              version, label = usable[identifier]
               for device in items:
                   if not device.get("isAvailable", False):
                       continue
                   name = device.get("name", "")
                   if not name.startswith("iPhone"):
                       continue
-                  candidates.append((version, device.get("state") == "Booted", name,
-                                     device.get("udid", ""), device.get("state", "Unknown")))
+                  candidates.append((version, device.get("state") == "Booted",
+                                     name, device.get("udid", ""), label))
 
-          if candidates:
-              candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
-              selected = candidates[0]
-              print(f"{selected[3]}\t{selected[2]}\t{selected[4]}")
+          candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+          for version, booted, name, udid, label in candidates:
+              print(f"{udid}\t{name}\t{label}")
           ')"
 
-          if [ -z "$SIMULATOR_INFO" ]; then
-            echo "::error::No available iPhone simulator found on this runner."
+          if [ -z "$CANDIDATES" ]; then
+            echo "::error::No iPhone simulator for an iOS runtime not newer than the SDK."
             xcrun simctl list runtimes
             xcrun simctl list devices available
             exit 1
           fi
 
-          IFS=$'\t' read -r SIMULATOR_ID SIMULATOR_NAME SIMULATOR_STATE <<< "$SIMULATOR_INFO"
-          echo "Selected simulator: $SIMULATOR_NAME ($SIMULATOR_ID), state=$SIMULATOR_STATE"
+          SIMULATOR_ID=""
+          while IFS=$'\t' read -r CANDIDATE_ID CANDIDATE_NAME CANDIDATE_VERSION; do
+            [ -n "$CANDIDATE_ID" ] || continue
+            echo "Trying $CANDIDATE_NAME ($CANDIDATE_ID), iOS $CANDIDATE_VERSION"
+            xcrun simctl shutdown "$CANDIDATE_ID" >/dev/null 2>&1 || true
+            if ! perl -e 'alarm shift; exec @ARGV' 120 xcrun simctl boot "$CANDIDATE_ID"; then
+              # "current state: Booted" is not a failure; bootstatus below
+              # decides whether the device is actually usable.
+              echo "::warning::$CANDIDATE_NAME did not accept a boot request; checking its state"
+            fi
+            if ! perl -e 'alarm shift; exec @ARGV' 180 xcrun simctl bootstatus "$CANDIDATE_ID" -b; then
+              echo "::warning::$CANDIDATE_NAME did not finish booting; trying the next runtime"
+              continue
+            fi
+            # bootstatus can return success for a device whose runtime cannot
+            # launch anything. Spawning a process is the cheapest proof that
+            # this runtime is actually usable.
+            if ! perl -e 'alarm shift; exec @ARGV' 60 xcrun simctl spawn "$CANDIDATE_ID" launchctl print system >/dev/null; then
+              echo "::warning::$CANDIDATE_NAME booted but cannot execute a process; trying the next runtime"
+              continue
+            fi
+            SIMULATOR_ID="$CANDIDATE_ID"
+            SIMULATOR_NAME="$CANDIDATE_NAME"
+            echo "Selected simulator: $SIMULATOR_NAME ($SIMULATOR_ID), iOS $CANDIDATE_VERSION"
+            break
+          done <<< "$CANDIDATES"
 
-          if [ "$SIMULATOR_STATE" != "Booted" ]; then
-            xcrun simctl boot "$SIMULATOR_ID"
+          if [ -z "$SIMULATOR_ID" ]; then
+            echo "::error::No iOS simulator on this runner could boot and execute a process."
+            xcrun simctl list runtimes
+            xcrun simctl list devices available
+            exit 1
           fi
-          xcrun simctl bootstatus "$SIMULATOR_ID" -b
 
           mkdir -p ../build
           # xcodebuild test launches the app in the simulator, so a crash on
