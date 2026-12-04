@@ -225,12 +225,20 @@ func asTextProto(err error, target **textproto.Error) bool {
 
 // renderMessage produces a multipart/alternative message with CRLF endings.
 // Header values are encoded, so a Russian subject or display name is legal.
+//
+// Both parts are quoted-printable. The letters are Russian, and 8bit bodies
+// survive only as long as every relay in the path agrees to keep them 8bit;
+// quoted-printable is 7-bit on the wire and therefore survives anything,
+// including an old corporate gateway that would otherwise mangle the code
+// itself. The code stays readable to a human reading the raw message — QP
+// leaves digits and Latin letters alone.
 func renderMessage(from *mail.Address, m Message) ([]byte, error) {
 	var boundaryBytes [16]byte
 	if _, err := rand.Read(boundaryBytes[:]); err != nil {
 		return nil, err
 	}
 	boundary := "nexus-" + hex.EncodeToString(boundaryBytes[:])
+	messageID := "<" + hex.EncodeToString(boundaryBytes[:]) + "@" + messageIDDomain(from.Address) + ">"
 
 	var b strings.Builder
 	writeHeader := func(k, v string) {
@@ -243,29 +251,91 @@ func renderMessage(from *mail.Address, m Message) ([]byte, error) {
 	writeHeader("To", (&mail.Address{Address: m.To}).String())
 	writeHeader("Subject", mime.QEncoding.Encode("utf-8", m.Subject))
 	writeHeader("Date", time.Now().UTC().Format(time.RFC1123Z))
+	writeHeader("Message-ID", messageID)
 	writeHeader("MIME-Version", "1.0")
 	writeHeader("Content-Type", "multipart/alternative; boundary=\""+boundary+"\"")
+	writeHeader("Content-Language", "ru")
 	writeHeader("Auto-Submitted", "auto-generated")
+	writeHeader("X-Auto-Response-Suppress", "All")
 	b.WriteString("\r\n")
 
 	b.WriteString("--" + boundary + "\r\n")
 	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
-	b.WriteString("Content-Transfer-Encoding: 8bit\r\n\r\n")
-	b.WriteString(normalizeCRLF(m.Text))
+	b.WriteString("Content-Transfer-Encoding: quoted-printable\r\n\r\n")
+	b.WriteString(quotedPrintable(m.Text))
 	b.WriteString("\r\n")
 
 	if m.HTML != "" {
 		b.WriteString("--" + boundary + "\r\n")
 		b.WriteString("Content-Type: text/html; charset=utf-8\r\n")
-		b.WriteString("Content-Transfer-Encoding: 8bit\r\n\r\n")
-		b.WriteString(normalizeCRLF(m.HTML))
+		b.WriteString("Content-Transfer-Encoding: quoted-printable\r\n\r\n")
+		b.WriteString(quotedPrintable(m.HTML))
 		b.WriteString("\r\n")
 	}
 	b.WriteString("--" + boundary + "--\r\n")
 	return []byte(b.String()), nil
 }
 
+// messageIDDomain uses the sender's domain, so the identifier is plausible to
+// a receiver that checks it against the From header. A missing domain falls
+// back to localhost, which is legal inside a Message-ID.
+func messageIDDomain(address string) string {
+	if at := strings.LastIndex(address, "@"); at >= 0 && at+1 < len(address) {
+		return address[at+1:]
+	}
+	return "localhost"
+}
+
 func normalizeCRLF(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
 	return strings.ReplaceAll(s, "\n", "\r\n")
+}
+
+// quotedPrintable encodes a body per RFC 2045: bytes outside printable ASCII,
+// the equals sign, and trailing whitespace are escaped; lines are folded with
+// a soft break so no line exceeds 76 characters.
+func quotedPrintable(s string) string {
+	s = normalizeCRLF(s)
+	var b strings.Builder
+	line := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\r' && i+1 < len(s) && s[i+1] == '\n' {
+			b.WriteString("\r\n")
+			i++
+			line = 0
+			continue
+		}
+		var token string
+		switch {
+		case c == '=':
+			token = "=3D"
+		case c == ' ' || c == '\t':
+			// Whitespace at the end of a line would be stripped by a
+			// transport agent, so it must be encoded.
+			atEnd := i+1 == len(s) || (s[i+1] == '\r' && i+2 < len(s) && s[i+2] == '\n')
+			if atEnd {
+				token = "=" + hexByte(c)
+			} else {
+				token = string(c)
+			}
+		case c < 32 || c > 126:
+			token = "=" + hexByte(c)
+		default:
+			token = string(c)
+		}
+		if line+len(token) > 73 {
+			b.WriteString("=\r\n")
+			line = 0
+		}
+		b.WriteString(token)
+		line += len(token)
+	}
+	return b.String()
+}
+
+func hexByte(c byte) string {
+	const digits = "0123456789ABCDEF"
+	return string([]byte{digits[c>>4], digits[c&0x0F]})
 }
