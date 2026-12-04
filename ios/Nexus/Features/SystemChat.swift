@@ -95,6 +95,9 @@ struct SystemChatView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
+        // Канал занимает экран так же, как диалог: плавающая панель вкладок
+        // иначе легла бы поверх подвала «ответить нельзя».
+        .preference(key: NXChatOpenKey.self, value: true)
         .task {
             await session.loadMessages(for: chat)
             isLoading = false
