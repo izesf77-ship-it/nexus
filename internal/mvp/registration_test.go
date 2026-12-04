@@ -195,6 +195,23 @@ func TestResendCooldownAndCodeRotation(t *testing.T) {
 	if first == second {
 		t.Fatal("resend did not rotate the code")
 	}
+
+	// A resend is a different letter, not the first one again. If the second
+	// letter still says "Добро пожаловать", the person cannot tell whether
+	// the old code is dead — and it is.
+	var subject, text string
+	for _, m := range e.mail.Messages() {
+		if strings.EqualFold(m.To, address) {
+			subject, text = m.Subject, m.Text
+		}
+	}
+	if subject != "Новый код подтверждения NEXUS" {
+		t.Fatalf("resend subject = %q", subject)
+	}
+	if !strings.Contains(text, "Прежний код больше не действует") {
+		t.Fatal("resend letter does not say the old code is dead")
+	}
+
 	// The old code must be dead, not merely older.
 	e.do(http.MethodPost, "/v1/registrations/"+id+"/verify", "", "",
 		map[string]any{"code": first}, http.StatusUnauthorized, nil)

@@ -411,7 +411,10 @@ func (s *Server) ResendRegistration(w http.ResponseWriter, r *http.Request) {
 	if disabled {
 		msg = email.ExistingAccount(emailDisplay)
 	} else {
-		msg = email.OTP(emailDisplay, code, registrationTTL)
+		// "Send again" must read as a second letter, not as the first one
+		// arriving twice. ResentOTP says the previous code is dead, which is
+		// the one fact the person needs after asking for another.
+		msg = email.ResentOTP(emailDisplay, code, registrationTTL)
 	}
 	if err := s.sendMail(ctx, msg); err != nil {
 		writeError(w, http.StatusBadGateway, "email_delivery_failed", "the code could not be delivered")
@@ -978,7 +981,7 @@ func (s *Server) ResendEmailChange(w http.ResponseWriter, r *http.Request, c ses
 	if disabled {
 		msg = email.ExistingAccount(newEmail)
 	} else {
-		msg = email.OTP(newEmail, code, emailChangeTTL)
+		msg = email.ResentOTP(newEmail, code, emailChangeTTL)
 	}
 	if err := s.sendMail(ctx, msg); err != nil {
 		writeError(w, http.StatusBadGateway, "email_delivery_failed", "the code could not be delivered")
