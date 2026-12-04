@@ -10,9 +10,10 @@ import (
 // One layout, one palette, one set of components — every letter NEXUS sends is
 // assembled from these pieces, so a change to the brand is a change in one
 // file. The result is deliberately plain HTML: tables for structure, inline
-// CSS for anything that matters, no JavaScript, no external stylesheet, no
-// web font, no remote image. A mail client that blocks everything still shows
-// the whole letter, because the logo is a glyph and the code is text.
+// CSS for anything that matters, one media query for phones, no JavaScript,
+// no external stylesheet, no web font, no remote image. A mail client that
+// blocks everything still shows the whole letter, because the logo is a glyph
+// and the code is text.
 //
 // The letter is dark in every client. That is a design decision, not an
 // accident: a dark card on a dark page survives Gmail's and Outlook's forced
@@ -72,6 +73,19 @@ func layout(l letter, content string) string {
 	b.WriteString(`<meta name="format-detection" content="telephone=no,address=no,email=no,date=no,url=no">`)
 	b.WriteString(`<title>` + html.EscapeString(l.title) + `</title>`)
 	b.WriteString(`<!--[if mso]><style>body,table,td,p,div,span{font-family:Arial,Helvetica,sans-serif !important;}</style><![endif]-->`)
+	// A phone gives the card 20px less on each side. Without this the 30px
+	// padding eats the width the six digits need, and Gmail on a 360px screen
+	// is the most likely place a code is read. Outlook ignores the query and
+	// keeps the desktop values, which is exactly what it should do.
+	b.WriteString(`<style>` +
+		`@media only screen and (max-width:480px){` +
+		`.nx-shell{padding:22px 10px 30px 10px !important;}` +
+		`.nx-card{padding:24px 20px 22px 20px !important;border-radius:18px !important;}` +
+		`.nx-h1{font-size:23px !important;letter-spacing:-0.2px !important;}` +
+		`.nx-code{font-size:30px !important;letter-spacing:8px !important;padding-left:8px !important;}` +
+		`.nx-p{font-size:14.5px !important;}` +
+		`}` +
+		`</style>`)
 	b.WriteString(`</head>`)
 	b.WriteString(`<body style="margin:0;padding:0;background-color:` + colPage + `;` +
 		`-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;">`)
@@ -87,7 +101,12 @@ func layout(l letter, content string) string {
 
 	b.WriteString(`<table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" ` +
 		`bgcolor="` + colPage + `" style="background-color:` + colPage + `;">`)
-	b.WriteString(`<tr><td align="center" style="padding:34px 14px 40px 14px;">`)
+	b.WriteString(`<tr><td align="center" class="nx-shell" style="padding:34px 14px 40px 14px;">`)
+	// Word (Outlook 2007–2019) has no max-width. Without the conditional
+	// wrapper it stretches the letter across the whole reading pane; with it,
+	// Outlook gets a real 560px table and every other client ignores the
+	// comment and keeps the responsive one.
+	b.WriteString(`<!--[if mso]><table role="presentation" width="560" border="0" cellpadding="0" cellspacing="0"><tr><td><![endif]-->`)
 	b.WriteString(`<table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" ` +
 		`style="width:100%;max-width:560px;">`)
 
@@ -95,14 +114,16 @@ func layout(l letter, content string) string {
 	b.WriteString(`<tr><td style="padding:0 2px 20px 2px;">` + brandRow() + `</td></tr>`)
 
 	// Card
-	b.WriteString(`<tr><td bgcolor="` + colCard + `" style="background-color:` + colCard + `;` +
+	b.WriteString(`<tr><td class="nx-card" bgcolor="` + colCard + `" style="background-color:` + colCard + `;` +
 		`border:1px solid ` + colBorder + `;border-radius:22px;padding:32px 30px 30px 30px;">`)
 	b.WriteString(content)
 	b.WriteString(`</td></tr>`)
 
 	// Footer
 	b.WriteString(`<tr><td style="padding:22px 8px 0 8px;">` + footer(l.footnote) + `</td></tr>`)
-	b.WriteString(`</table></td></tr></table></body></html>`)
+	b.WriteString(`</table>`)
+	b.WriteString(`<!--[if mso]></td></tr></table><![endif]-->`)
+	b.WriteString(`</td></tr></table></body></html>`)
 	return b.String()
 }
 
@@ -148,7 +169,7 @@ func eyebrow(text string) string {
 }
 
 func heading(text string) string {
-	return `<h1 style="margin:0;padding:0;font-family:` + fontUI + `;font-size:26px;line-height:1.28;` +
+	return `<h1 class="nx-h1" style="margin:0;padding:0;font-family:` + fontUI + `;font-size:26px;line-height:1.28;` +
 		`font-weight:700;letter-spacing:-0.3px;color:` + colText + `;">` + html.EscapeString(text) + `</h1>`
 }
 
@@ -161,7 +182,7 @@ func paragraphs(items []string) string {
 		} else {
 			top = 12
 		}
-		b.WriteString(`<p style="margin:` + itoa(top) + `px 0 0 0;font-family:` + fontUI + `;font-size:15px;` +
+		b.WriteString(`<p class="nx-p" style="margin:` + itoa(top) + `px 0 0 0;font-family:` + fontUI + `;font-size:15px;` +
 			`line-height:1.65;color:` + colTextSoft + `;">` + html.EscapeString(p) + `</p>`)
 	}
 	return b.String()
@@ -182,7 +203,7 @@ func codeCard(code, label, note string) string {
 		`text-transform:uppercase;color:` + colTextMuted + `;">` + html.EscapeString(label) + `</div>`)
 	// The trailing letter-spacing of the last digit is compensated with
 	// padding-left, so the code is optically centred rather than shifted.
-	b.WriteString(`<div style="padding:12px 0 0 10px;font-family:` + fontMono + `;font-size:36px;line-height:1.1;` +
+	b.WriteString(`<div class="nx-code" style="padding:12px 0 0 10px;font-family:` + fontMono + `;font-size:36px;line-height:1.1;` +
 		`font-weight:600;letter-spacing:10px;color:#FFFFFF;">` + html.EscapeString(code) + `</div>`)
 	if note != "" {
 		b.WriteString(`<div style="padding:14px 0 0 0;font-family:` + fontUI + `;font-size:12.5px;line-height:1.5;` +

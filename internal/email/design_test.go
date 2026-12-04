@@ -41,6 +41,47 @@ func TestOTPLetterIsSelfContained(t *testing.T) {
 	}
 }
 
+// The letter is read on a phone far more often than on a desktop, and in
+// Outlook far more often than the design would like. These are the two places
+// where a fixed-width table quietly ruins the one thing the letter is for.
+func TestLetterAdaptsToPhoneAndOutlook(t *testing.T) {
+	msg := OTP("anna@example.org", "482915", 15*time.Minute)
+
+	// Phones: the card has to give back the horizontal room the 30px desktop
+	// padding takes. Without the query the code card overflows at 360px.
+	for _, want := range []string{
+		"@media only screen and (max-width:480px)",
+		".nx-shell{",
+		".nx-card{",
+		".nx-code{",
+		".nx-p{",
+	} {
+		if !strings.Contains(msg.HTML, want) {
+			t.Fatalf("mobile layout is missing %q", want)
+		}
+	}
+
+	// Outlook: Word ignores max-width, so the same letter needs a real 560px
+	// table behind a conditional comment. Three conditionals are expected —
+	// the font override, the table opening and the table closing — and every
+	// one must be closed or the comment swallows the rest of the document.
+	if strings.Count(msg.HTML, "<!--[if mso]>") != 3 || strings.Count(msg.HTML, "<![endif]-->") != 3 {
+		t.Fatalf("MSO conditionals are unbalanced: %d open, %d close",
+			strings.Count(msg.HTML, "<!--[if mso]>"), strings.Count(msg.HTML, "<![endif]-->"))
+	}
+	if !strings.Contains(msg.HTML, `<!--[if mso]><table role="presentation" width="560"`) ||
+		!strings.Contains(msg.HTML, `<!--[if mso]></td></tr></table><![endif]-->`) {
+		t.Fatal("Outlook has no fixed-width table wrapper")
+	}
+
+	// A width that cannot fit a 320px screen is the classic regression.
+	for _, bad := range []string{`width="600"`, `width="640"`, `width="700"`, "min-width:560px"} {
+		if strings.Contains(msg.HTML, bad) {
+			t.Fatalf("letter forces a desktop width: %q", bad)
+		}
+	}
+}
+
 func TestEveryLetterHasBothBodiesAndNoSecretSubject(t *testing.T) {
 	now := time.Now()
 	letters := []Message{
