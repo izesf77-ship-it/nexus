@@ -5,6 +5,7 @@
 **Статус:** Stage 4–5. Backend MVP (auth, чаты, сообщения, sync, вложения) и iOS-клиент с E2EE на MLS.
 Клиент: светлая тема по умолчанию, локальный кэш, черновики, статусы доставки, устройства.
 Регистрация с подтверждением email, уровни доверия, жалобы и апелляции.
+Официальный канал NEXUS: уведомления безопасности от сервера, без права ответа.
 Что закрыто и что осталось — [`docs/stage5/IOS_UI_REWORK.md`](docs/stage5/IOS_UI_REWORK.md).
 
 ---
@@ -29,6 +30,7 @@
 | [docs/stage5/IOS_BUILDS.md](docs/stage5/IOS_BUILDS.md) | iOS: идентификаторы сборок, версии, проверка IPA и артефакты |
 | [docs/stage5/DEPLOY_VPS.md](docs/stage5/DEPLOY_VPS.md) | Живой сервер: что где лежит, обновление, бэкап, сборка IPA под него |
 | [docs/stage5/REGISTRATION.md](docs/stage5/REGISTRATION.md) | Email-регистрация, коды, лимиты, уровни доверия, жалобы и апелляции |
+| [docs/stage5/OFFICIAL_CHANNEL.md](docs/stage5/OFFICIAL_CHANNEL.md) | Официальный канал NEXUS: гарантии аккаунта, события, доставка, рассылки |
 
 ---
 

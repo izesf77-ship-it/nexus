@@ -507,7 +507,71 @@ URL живёт 5 минут; для E2EE — только шифротекст.
 
 ---
 
-## 12. Конфигурация
+## 12. Официальный канал NEXUS
+
+> **Что реально работает в Stage 5.** У каждого аккаунта есть один чат с
+> официальным аккаунтом `nexus`. Чат создаётся при регистрации; для аккаунтов,
+> созданных раньше, — по `GET /v1/system/chat`. Чат только для чтения: сообщения
+> в нём пишет сервер, `POST /v1/chats/{id}/messages` отвечает
+> `403 system_chat_readonly`. Рассылки ведутся только через административный
+> контур с `X-Admin-Token`. Гарантии, каталог событий и ограничения базы —
+> в [`docs/stage5/OFFICIAL_CHANNEL.md`](docs/stage5/OFFICIAL_CHANNEL.md).
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/v1/system/chat` | открыть (и при первом обращении создать) свой канал |
+| POST | `/v1/admin/broadcasts` | черновик рассылки |
+| GET | `/v1/admin/broadcasts` | список рассылок |
+| GET | `/v1/admin/broadcasts/{id}` | черновик: счёт получателей и превью карточки |
+| POST | `/v1/admin/broadcasts/{id}/confirm` | отправить: требует `{"confirm": true}` |
+| POST | `/v1/admin/broadcasts/{id}/cancel` | отменить до отправки |
+
+```json
+// GET /v1/system/chat → 200
+{ "chat_id": "01J8ZB...", "user_id": "00000000000000000000000000",
+  "username": "nexus", "verified": true }
+```
+
+```json
+// GET /v1/admin/broadcasts/{id} → 200
+{ "id": "01J8ZC...", "title": "NEXUS 0.2", "body": "Вышла новая версия.",
+  "audience": "all", "status": "draft", "recipient_count": 1284,
+  "delivered_count": 0, "created_at": "2026-12-05T09:00:00Z",
+  "preview": { "kind": "announcement", "title": "NEXUS 0.2",
+               "body": "Вышла новая версия.",
+               "action": { "type": "link", "label": "Открыть ссылку",
+                           "url": "https://nexus.chat/changelog" } } }
+```
+
+Сообщение официального канала отличается от обычного типом конверта:
+
+```json
+{ "message_id": "01J8ZD...", "chat_id": "01J8ZB...", "chat_seq": 3,
+  "sender_id": "00000000000000000000000000", "type": "system_event",
+  "payload": { "event_id": "01J8ZE...", "kind": "login_new_device",
+               "title": "Новый вход в аккаунт", "body": "Выполнен вход с устройства...",
+               "fields": [{ "label": "Устройство", "value": "iPhone 15" }],
+               "action": { "type": "sessions", "label": "Проверить активные сеансы" },
+               "created_at": "2026-12-05T09:00:00Z" },
+  "created_at": "2026-12-05T09:00:00Z" }
+```
+
+`type: system_event` не расшифровывается: `payload` — открытый JSON, потому что
+его автор сервер, а не устройство. Типы `action`: `sessions`, `security`,
+`email`, `link`; неизвестный тип клиент не рисует кнопкой.
+
+Новые коды ошибок:
+
+| `code` | HTTP | Когда |
+|---|---|---|
+| `system_chat_readonly` | 403 | попытка отправить сообщение в канал |
+| `system_account` | 403 | диалог с NEXUS, блокировка NEXUS |
+| `confirmation_required` | 400 | подтверждение рассылки без `{"confirm": true}` |
+| `already_queued` | 409 | повторное подтверждение той же рассылки |
+
+---
+
+## 13. Конфигурация
 
 | Метод | Путь | Назначение |
 |---|---|---|
@@ -526,7 +590,7 @@ URL живёт 5 минут; для E2EE — только шифротекст.
 
 ---
 
-## 13. Коды ошибок (полный список MVP)
+## 14. Коды ошибок (полный список MVP)
 
 | `code` | HTTP | Когда |
 |---|---|---|
@@ -549,7 +613,7 @@ URL живёт 5 минут; для E2EE — только шифротекст.
 
 ---
 
-## 14. OpenAPI
+## 15. OpenAPI
 
 Схема хранится в `api/openapi.yaml` и генерируется вручную/из аннотаций. CI проверяет:
 - валидность OpenAPI 3.1;
@@ -558,7 +622,7 @@ URL живёт 5 минут; для E2EE — только шифротекст.
 
 ---
 
-## 15. WebSocket transport (delivery stream)
+## 16. WebSocket transport (delivery stream)
 
 Commands stay on HTTPS. Events are pushed over one WebSocket per device.
 

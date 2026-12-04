@@ -317,6 +317,47 @@ CREATE INDEX dialogs_user_sort_idx ON dialogs (user_id, pinned DESC, last_messag
 
 **Обновление:** в транзакции отправки сообщения (для MVP). При росте — асинхронная проекция из outbox (ADR-0003).
 
+### 4.9. `system_chats`, `system_events`
+
+```sql
+-- Официальный аккаунт: одна строка в users, помеченная is_system.
+ALTER TABLE users ADD COLUMN is_system boolean NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN verified  boolean NOT NULL DEFAULT false;
+CREATE UNIQUE INDEX users_single_system_idx ON users (is_system) WHERE is_system;
+ALTER TABLE users ADD CONSTRAINT users_verified_is_system_check
+    CHECK (NOT verified OR is_system);           -- галочку нельзя выдать обычному
+
+-- Один канал на человека, неудаляемый (триггеры в 0011).
+CREATE TABLE system_chats (
+    chat_id    text PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+    user_id    text NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Очередь серверных уведомлений: намерение доставить, а не доставка.
+CREATE TABLE system_events (
+    id           text PRIMARY KEY CHECK (id ~ '^[0-9A-HJKMNP-TV-Z]{26}$'),
+    user_id      text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind         text NOT NULL,
+    title        text NOT NULL,
+    body         text NOT NULL,
+    payload      jsonb NOT NULL DEFAULT '{}'::jsonb,
+    dedupe_key   text NOT NULL,
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    delivered_at timestamptz,
+    message_id   text,
+    UNIQUE (user_id, dedupe_key)
+);
+CREATE INDEX system_events_pending_idx ON system_events (created_at) WHERE delivered_at IS NULL;
+CREATE INDEX system_events_user_idx ON system_events (user_id, created_at DESC);
+```
+
+**Инварианты:**
+- `chats.encryption = 'none'` для типа `system`: текст пишет сервер, MLS над ним был бы ложью. Переписки людей остаются `'mls'`.
+- `system_chats.user_id` уникален — второго канала у человека быть не может.
+- `UNIQUE (user_id, dedupe_key)` превращает повторный вход, повторный вебхук и повторное подтверждение рассылки в no-op.
+- `delivered_at IS NULL` — единственный признак, по которому воркер понимает, что доставка не состоялась. Запись события и его доставка (messages + outbox) идут одной транзакцией.
+
 ---
 
 ## 5. Медиа
@@ -488,6 +529,34 @@ CREATE TABLE appeals (
 ```
 
 **Инвариант:** `appeals.case_id` уникален на пользователя и волну (нельзя спамить); повторная апелляция — только при новых обстоятельствах (флаг).
+
+### 7.3. `broadcasts`, `broadcast_recipients`
+
+```sql
+CREATE TABLE broadcasts (
+    id              text PRIMARY KEY,
+    title           text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 120),
+    body            text NOT NULL CHECK (char_length(body) BETWEEN 1 AND 4000),
+    link_url        text,
+    audience        text NOT NULL DEFAULT 'all' CHECK (audience IN ('all','active','new')),
+    status          text NOT NULL DEFAULT 'draft'
+                    CHECK (status IN ('draft','queued','sending','sent','cancelled')),
+    created_by      text NOT NULL DEFAULT 'admin',
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    queued_at       timestamptz,
+    sent_at         timestamptz,
+    recipient_count integer NOT NULL DEFAULT 0
+);
+
+CREATE TABLE broadcast_recipients (
+    broadcast_id text NOT NULL REFERENCES broadcasts(id) ON DELETE CASCADE,
+    user_id      text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    enqueued_at  timestamptz,
+    PRIMARY KEY (broadcast_id, user_id)
+);
+```
+
+**Зачем отдельная таблица получателей.** Подтверждение фиксирует аудиторию на момент нажатия: зарегистрировавшийся позже в уже подтверждённую рассылку не попадает, а `enqueued_at IS NULL` позволяет доставить очередь после падения, не отправляя никому дважды. `dedupe_key = 'broadcast:<id>'` страхует второй раз.
 
 ---
 
