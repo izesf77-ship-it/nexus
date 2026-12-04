@@ -104,7 +104,13 @@ struct ChatsTab: View {
         let total = session.chats.count
         if total == 0 { return "Личные диалоги" }
         let unread = session.chats.reduce(0) { $0 + $1.unread }
-        return unread > 0 ? "\(total) диалогов · \(unread) новых" : "\(total) диалогов"
+        // Раньше здесь стояло «\(total) диалогов» без согласования. С
+        // появлением официального канала у каждого аккаунта есть минимум один
+        // чат, поэтому «1 диалогов» видел бы каждый новый пользователь.
+        let dialogs = RussianPlural.of(total, "диалог", "диалога", "диалогов")
+        guard unread > 0 else { return "\(total) \(dialogs)" }
+        let fresh = RussianPlural.of(unread, "новое", "новых", "новых")
+        return "\(total) \(dialogs) · \(unread) \(fresh)"
     }
 
     // MARK: Содержимое

@@ -475,6 +475,22 @@ final class NexusTests: XCTestCase {
         XCTAssertNil(message.systemCard)
     }
 
+    // MARK: - Согласование чисел
+
+    func testRussianPluralAgreesWithTheNumber() {
+        let cases: [(Int, String)] = [
+            (0, "диалогов"), (1, "диалог"), (2, "диалога"), (4, "диалога"),
+            (5, "диалогов"), (10, "диалогов"),
+            (11, "диалогов"), (12, "диалогов"), (13, "диалогов"), (14, "диалогов"),
+            (21, "диалог"), (22, "диалога"), (25, "диалогов"),
+            (101, "диалог"), (102, "диалога"), (111, "диалогов"), (112, "диалогов"),
+        ]
+        for (n, expected) in cases {
+            XCTAssertEqual(RussianPlural.of(n, "диалог", "диалога", "диалогов"),
+                           expected, "\(n)")
+        }
+    }
+
     private func assertColor(
         _ color: Color,
         light: UInt32,

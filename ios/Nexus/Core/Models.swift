@@ -112,6 +112,23 @@ extension APIChat {
     var isOfficial: Bool { official == true || type == "system" }
 }
 
+/// Согласование существительного с числом: 1 диалог, 2 диалога, 5 диалогов,
+/// 11 диалогов, 21 диалог. В русском три формы, и «1 диалогов» читается как
+/// ошибка иностранца — а увидеть её теперь мог каждый новый аккаунт, потому
+/// что официальный канал есть у всех с момента регистрации.
+enum RussianPlural {
+    static func of(_ count: Int, _ one: String, _ few: String, _ many: String) -> String {
+        let n = abs(count)
+        // 11–14 — исключение: «одиннадцать диалогов», а не «диалог».
+        if (11...14).contains(n % 100) { return many }
+        switch n % 10 {
+        case 1: return one
+        case 2...4: return few
+        default: return many
+        }
+    }
+}
+
 enum DateParsing {
     static let iso: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
