@@ -265,23 +265,33 @@ final class AppSession: ObservableObject {
         }
     }
 
-    /// Подтверждает код и только затем входит. Если вход не удался из-за
-    /// сети, аккаунт уже существует, а ключ сохранён: человек сможет войти
-    /// по нему с экрана входа.
-    func verifyRegistration(code: String) async {
-        error = nil
+    /// What the verification screen needs to know, so it can show the right
+    /// message instead of a generic banner. The account is created on the
+    /// server before login, so a network failure after that point is not a
+    /// wrong code — it is an account that already exists.
+    enum VerifyOutcome: Equatable {
+        case verified
+        case invalidCode
+        case expired
+        case locked
+        case network
+        case failed(String)
+    }
+
+    /// Подтверждает код и только затем входит.
+    func verifyRegistration(code: String) async -> VerifyOutcome {
         guard let pending = pendingRegistration else {
-            error = "Регистрация не найдена. Начните заново."
-            return
+            return .failed("Регистрация не найдена. Начните заново.")
         }
         guard let key = RecoveryKey.parse(pending.recoveryKey) else {
-            error = RecoveryKeyError.malformedKey.errorDescription
-            return
+            return .failed(RecoveryKeyError.malformedKey.errorDescription ?? "Ключ повреждён")
         }
         isWorking = true
         defer { isWorking = false }
+        var accountCreated = false
         do {
             let result = try await api.verifyRegistration(intentId: pending.intentId, code: code)
+            accountCreated = true
             DeviceIdentity.markBound()
             RecoveryKeyStore.save(pending.recoveryKey, username: result.username)
             NXSettings.recoveryConfirmed = false
@@ -290,25 +300,39 @@ final class AppSession: ObservableObject {
             clearPendingRegistration()
             let secret = RecoveryCrypto.authSecret(for: key, username: result.username)
             try await login(username: result.username, credential: .secret(secret))
+            return .verified
         } catch let apiError as APIError {
             switch apiError.code {
+            case "invalid_code":
+                return .invalidCode
+            case "code_expired", "already_used", "invalid_intent":
+                clearPendingRegistration()
+                return .expired
+            case "too_many_attempts":
+                return .locked
             case "email_taken":
                 clearPendingRegistration()
-                error = "У этого адреса уже есть аккаунт. Войдите в него."
-            case "username_taken", "code_expired", "invalid_intent", "already_used":
+                return .failed("У этого адреса уже есть аккаунт. Войдите в него.")
+            case "username_taken":
                 clearPendingRegistration()
-                error = apiError.errorDescription
+                return .failed("Этот username только что заняли. Выберите другой.")
             default:
-                error = apiError.errorDescription
+                return .failed(apiError.errorDescription ?? "Не удалось подтвердить код")
             }
         } catch {
-            self.error = error.localizedDescription
+            if error is URLError {
+                return accountCreated
+                    ? .failed("Аккаунт создан, но войти не удалось: нет связи. Войдите по ключу восстановления.")
+                    : .network
+            }
+            return .failed(error.localizedDescription)
         }
     }
 
-    func resendRegistrationCode() async {
-        error = nil
-        guard var pending = pendingRegistration else { return }
+    /// Отправляет код повторно. Возвращает текст ошибки или nil: экран
+    /// показывает причину на месте, не поднимая общий алерт.
+    func resendRegistrationCode() async -> String? {
+        guard var pending = pendingRegistration else { return "Регистрация не найдена. Начните заново." }
         isWorking = true
         defer { isWorking = false }
         do {
@@ -317,9 +341,13 @@ final class AppSession: ObservableObject {
             pending.expiresAt = Date().addingTimeInterval(Double(response.expiresIn))
             try PendingRegistrationStore.save(pending)
             pendingRegistration = pending
-            Haptics.tap()
+            return nil
+        } catch let apiError as APIError {
+            return apiError.errorDescription ?? "Не удалось отправить код"
         } catch {
-            self.error = error.localizedDescription
+            return error is URLError
+                ? "Нет связи с сервером. Проверьте интернет и попробуйте снова."
+                : error.localizedDescription
         }
     }
 

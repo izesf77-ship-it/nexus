@@ -161,64 +161,120 @@ struct NXSheetTitle: View {
 
 // MARK: - Код из письма
 
-/// Шесть отдельных ячеек поверх одного скрытого поля. Так работает
-/// автозаполнение кода из письма, но выглядит это как нормальный ввод,
-/// а не как строка моноширинного текста.
-struct NXCodeField: View {
+enum NXOTPTone {
+    case normal, error, success, muted
+}
+
+/// Шесть ячеек поверх одного прозрачного поля.
+///
+/// Одно поле — не компромисс, а единственный способ сохранить системное
+/// автозаполнение: iOS предлагает код из письма над клавиатурой только полю с
+/// `textContentType = .oneTimeCode`, а вставка шести цифр и Backspace работают
+/// в нём так же, как в обычном текстовом поле. Ячейки — только отрисовка.
+struct NXOTPField: View {
     @Binding var code: String
     var length: Int = 6
+    var tone: NXOTPTone = .normal
+    var ghost: String = ""
+    var isEnabled: Bool = true
+    @FocusState.Binding var focused: Bool
 
-    @FocusState private var focused: Bool
-
-    private var digits: [Character] { Array(code) }
+    private var digits: [Character] { Array(code.isEmpty ? ghost : code) }
+    private var isGhost: Bool { code.isEmpty && !ghost.isEmpty }
 
     var body: some View {
         ZStack {
-            TextField("", text: $code)
-                .keyboardType(.numberPad)
-                .textContentType(.oneTimeCode)
-                .focused($focused)
-                .frame(width: 1, height: 1)
-                .opacity(0.01)
-
             HStack(spacing: 8) {
                 ForEach(0..<length, id: \.self) { index in
                     cell(at: index)
                 }
             }
+            .accessibilityHidden(true)
+
+            // Поле растянуто на все ячейки: касание в любом месте попадает в
+            // него, а не в декорацию. Текст и каретка прозрачны — рисуют ячейки.
+            TextField("", text: normalized)
+                .keyboardType(.numberPad)
+                .textContentType(.oneTimeCode)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($focused)
+                .foregroundStyle(.clear)
+                .tint(.clear)
+                .opacity(0.02)
+                .disabled(!isEnabled)
+                .accessibilityLabel("Код подтверждения")
+                .accessibilityValue("\(code.count) из \(length) цифр")
+                .accessibilityHint("Шесть цифр из письма")
         }
+        .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
-        .onTapGesture { focused = true }
-        .onChange(of: code) { _, value in
-            let clean = value.filter { $0.isNumber }
-            if clean != value || clean.count > length {
-                code = String(clean.prefix(length))
+        .onTapGesture { if isEnabled { focused = true } }
+        .animation(NXMotion.enabled(.spring(response: 0.3, dampingFraction: 0.82)), value: code)
+        .animation(NXMotion.enabled(NXMotion.quick), value: tone)
+    }
+
+    private var normalized: Binding<String> {
+        Binding(
+            get: { code },
+            set: { raw in
+                var value = String(raw.filter { $0.isNumber })
+                if value.count > length { value = String(value.prefix(length)) }
+                if value != code { code = value }
             }
-        }
-        .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                focused = true
-            }
-        }
+        )
     }
 
     private func cell(at index: Int) -> some View {
         let filled = index < digits.count
-        let active = focused && index == min(digits.count, length - 1)
-
-        return Text(filled ? String(digits[index]) : "")
-            .font(.system(size: 24, weight: .semibold, design: .rounded))
-            .foregroundStyle(NXColor.text)
-            .frame(maxWidth: .infinity)
-            .frame(height: 58)
-            .background(NXColor.card, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .stroke(active ? NXColor.accent : (filled ? NXColor.accent.opacity(0.3) : NXColor.hairline),
-                            lineWidth: active ? 1.8 : 1)
+        let active = focused && isEnabled && index == min(code.count, length - 1) && code.count < length
+        let border: Color = {
+            switch tone {
+            case .error: return NXColor.danger
+            case .success: return NXColor.online
+            case .muted: return NXColor.hairline
+            case .normal: return active ? NXColor.accent : (filled ? NXColor.accent.opacity(0.34) : NXColor.hairline)
             }
-            .animation(NXMotion.enabled(NXMotion.quick), value: filled)
-            .animation(NXMotion.enabled(NXMotion.quick), value: active)
+        }()
+
+        return ZStack {
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(active ? NXColor.card : NXColor.card.opacity(filled ? 1 : 0.72))
+
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .stroke(border, lineWidth: active || tone != .normal ? 1.8 : 1)
+
+            if filled {
+                Text(String(digits[index]))
+                    .font(.system(size: 26, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(digitColor)
+                    .minimumScaleFactor(0.65)
+                    .lineLimit(1)
+                    .transition(.scale(scale: 0.72).combined(with: .opacity))
+            } else if active {
+                // Тонкая каретка вместо пустоты: видно, где ждут ввод.
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(NXColor.accent)
+                    .frame(width: 2, height: 24)
+                    .opacity(0.9)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 60)
+        .shadow(color: active ? NXColor.accent.opacity(0.22) : .clear, radius: 12, y: 4)
+        .scaleEffect(active ? 1.02 : 1)
+        .animation(NXMotion.enabled(.spring(response: 0.28, dampingFraction: 0.8)), value: active)
+    }
+
+    private var digitColor: Color {
+        if isGhost { return NXColor.danger.opacity(0.5) }
+        switch tone {
+        case .error: return NXColor.danger
+        case .success: return NXColor.online
+        case .muted: return NXColor.textTertiary
+        case .normal: return NXColor.text
+        }
     }
 }
 

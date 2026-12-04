@@ -21,9 +21,7 @@ struct OnboardingView: View {
     @State private var step: Step = .welcome
     @State private var username = ""
     @State private var email = ""
-    @State private var otp = ""
     @State private var recoveryKey = ""
-    @State private var resendDeadline: Date?
     @FocusState private var focus: Field?
 
     private enum Field {
@@ -75,7 +73,10 @@ struct OnboardingView: View {
                     case .register:
                         registerForm
                     case .otp:
-                        otpForm
+                        OTPVerificationView {
+                            session.cancelRegistration()
+                            step = .register
+                        }
                     case .login:
                         loginForm
                     }
@@ -99,8 +100,13 @@ struct OnboardingView: View {
             }
         }
         .onChange(of: session.pendingRegistration?.intentId) { _, id in
-            guard id != nil else { return }
-            restorePending()
+            if id != nil {
+                restorePending()
+            } else if step == .otp {
+                // Регистрация исчезла (истекла, адрес занят, аккаунт создан):
+                // экран кода больше не к чему привязать.
+                step = .register
+            }
         }
     }
 
@@ -110,7 +116,6 @@ struct OnboardingView: View {
         guard let pending = session.pendingRegistration else { return }
         email = pending.email
         username = pending.username
-        resendDeadline = pending.resendAvailableAt
         step = .otp
     }
 
@@ -292,112 +297,6 @@ struct OnboardingView: View {
     private var usernameHint: String {
         if username.isEmpty { return "Латиница, цифры и _, от 5 символов" }
         return usernameIsValid ? "Формат подходит — свободен ли он, сервер скажет при создании" : "Только латиница в нижнем регистре, цифры и _"
-    }
-
-    // MARK: Код из письма
-
-    private var otpForm: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                session.cancelRegistration()
-                step = .register
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("Изменить email")
-                        .font(.system(size: 14, weight: .medium))
-                }
-                .foregroundStyle(NXColor.textSecondary)
-            }
-            .buttonStyle(.plain)
-            .disabled(session.isWorking)
-
-            stepChip("Шаг 2 из 2")
-                .padding(.top, 20)
-
-            Image(systemName: "envelope.badge")
-                .font(.system(size: 28, weight: .medium))
-                .foregroundStyle(NXColor.accent)
-                .frame(width: 62, height: 62)
-                .background(NXColor.accentSoft, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .padding(.top, 20)
-
-            Text("Проверьте почту")
-                .font(.system(size: 28, weight: .bold))
-                .foregroundStyle(NXColor.text)
-                .padding(.top, 16)
-
-            Text("Мы отправили код на \(session.pendingRegistration?.emailMasked ?? "ваш адрес"). Он действует 15 минут.")
-                .font(NXFont.caption)
-                .foregroundStyle(NXColor.textSecondary)
-                .lineSpacing(3)
-                .padding(.top, 7)
-
-            NXCodeField(code: $otp)
-                .padding(.top, 24)
-
-            if let error = session.error {
-                NXErrorBanner(message: error)
-                    .padding(.top, 14)
-            }
-
-            Button {
-                Task { await session.verifyRegistration(code: otp) }
-            } label: {
-                ZStack {
-                    if session.isWorking {
-                        ProgressView().tint(.white)
-                    } else {
-                        Text("Подтвердить")
-                    }
-                }
-            }
-            .buttonStyle(NXPrimaryButtonStyle(enabled: otp.count == 6))
-            .disabled(otp.count != 6 || session.isWorking)
-            .padding(.top, 22)
-
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                let remaining = resendRemaining(at: context.date)
-                Button {
-                    otp = ""
-                    Task {
-                        await session.resendRegistrationCode()
-                        if let pending = session.pendingRegistration {
-                            resendDeadline = pending.resendAvailableAt
-                        }
-                    }
-                } label: {
-                    Text(remaining > 0
-                         ? "Отправить снова через \(remaining) с"
-                         : "Отправить код снова")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(remaining > 0 ? NXColor.textTertiary : NXColor.accent)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 44)
-                }
-                .buttonStyle(.plain)
-                .disabled(remaining > 0 || session.isWorking)
-            }
-            .padding(.top, 6)
-
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "lock.shield")
-                    .font(.system(size: 13))
-                    .foregroundStyle(NXColor.textTertiary)
-                Text("Код не приходит? Проверьте папку «Спам». Адрес можно изменить — аккаунт ещё не создан.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(NXColor.textTertiary)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.top, 14)
-        }
-    }
-
-    private func resendRemaining(at date: Date) -> Int {
-        guard let deadline = resendDeadline else { return 0 }
-        return max(0, Int(deadline.timeIntervalSince(date).rounded(.up)))
     }
 
     // MARK: Вход
