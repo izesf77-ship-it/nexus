@@ -22,7 +22,13 @@ func (s *Server) Routes() http.Handler {
 	})
 
 	// auth
+	mux.HandleFunc("GET /v1/config", s.ClientConfig)
 	mux.HandleFunc("POST /v1/accounts", s.Register)
+	mux.HandleFunc("POST /v1/registrations", s.StartRegistration)
+	mux.HandleFunc("POST /v1/registrations/{id}/resend", s.ResendRegistration)
+	mux.HandleFunc("POST /v1/registrations/{id}/verify", s.VerifyRegistration)
+	mux.HandleFunc("GET /v1/registrations/{id}", s.RegistrationStatus)
+	mux.HandleFunc("POST /v1/attestation/challenge", s.AttestationChallenge)
 	mux.HandleFunc("POST /v1/auth/login", s.Login)
 	mux.HandleFunc("POST /v1/auth/refresh", s.RefreshSession)
 	mux.HandleFunc("POST /v1/auth/logout", s.auth(s.Logout))
@@ -37,6 +43,13 @@ func (s *Server) Routes() http.Handler {
 	// profile / discovery
 	mux.HandleFunc("GET /v1/users/me", s.auth(s.GetMe))
 	mux.HandleFunc("PATCH /v1/users/me", s.auth(s.UpdateMe))
+	mux.HandleFunc("GET /v1/me/email", s.auth(s.GetEmail))
+	mux.HandleFunc("GET /v1/me/restrictions", s.auth(s.MyRestrictions))
+	mux.HandleFunc("POST /v1/reports", s.auth(s.CreateReport))
+	mux.HandleFunc("POST /v1/appeals", s.auth(s.CreateAppeal))
+	mux.HandleFunc("POST /v1/me/email/change", s.auth(s.StartEmailChange))
+	mux.HandleFunc("POST /v1/me/email/confirm", s.auth(s.ConfirmEmailChange))
+	mux.HandleFunc("POST /v1/me/email/resend", s.auth(s.ResendEmailChange))
 	mux.HandleFunc("GET /v1/users/search", s.auth(s.SearchUsers))
 	mux.HandleFunc("GET /v1/lookup/username/{username}", s.LookupUsername)
 	mux.HandleFunc("GET /v1/users/{id}", s.auth(s.GetUser))
@@ -75,6 +88,15 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /v1/blocks/{id}", s.auth(s.BlockUser))
 	mux.HandleFunc("DELETE /v1/blocks/{id}", s.auth(s.UnblockUser))
 
+	// moderation. Admin routes disappear entirely when NEXUS_ADMIN_TOKEN is
+	// unset, which is safer than an open console.
+	mux.HandleFunc("GET /v1/admin/reports", s.admin(s.AdminListReports))
+	mux.HandleFunc("POST /v1/admin/reports/{id}/resolve", s.admin(s.AdminResolveReport))
+	mux.HandleFunc("GET /v1/admin/appeals", s.admin(s.AdminListAppeals))
+	mux.HandleFunc("POST /v1/admin/appeals/{id}/resolve", s.admin(s.AdminResolveAppeal))
+	mux.HandleFunc("POST /v1/admin/users/{id}/actions", s.admin(s.AdminUserAction))
+	mux.HandleFunc("GET /v1/admin/users/{id}/actions", s.admin(s.AdminUserActions))
+
 	// attachments
 	mux.HandleFunc("POST /v1/attachments/uploads", s.auth(s.InitUpload))
 	mux.HandleFunc("PUT /v1/attachments/uploads/{id}/chunks/{index}", s.auth(s.UploadChunk))
@@ -83,6 +105,25 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /v1/attachments/{id}", s.auth(s.DownloadAttachment))
 
 	return mux
+}
+
+// ClientConfig is the small public surface a client needs before it draws a
+// registration form: whether mail can be delivered, whether a challenge may be
+// requested, and whether device attestation is available. It carries no
+// secrets and no build identifiers.
+func (s *Server) ClientConfig(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"registration": "email_otp",
+		"email": map[string]any{
+			"configured": s.mailStatus.Configured,
+			"provider":   s.mailStatus.Provider,
+		},
+		"captcha": map[string]any{"enabled": s.captcha.Enabled()},
+		"attestation": map[string]any{
+			"ios":     s.attestation.Available("ios"),
+			"android": s.attestation.Available("android"),
+		},
+	})
 }
 
 // RefreshSession rotates the token pair. No access token required.

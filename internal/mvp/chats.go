@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
+	"github.com/nexusgram/nexus/internal/abuse"
 	"github.com/nexusgram/nexus/internal/poc/delivery"
 	"github.com/nexusgram/nexus/internal/session"
+	"github.com/nexusgram/nexus/internal/trust"
 )
 
 type Chat struct {
@@ -61,6 +64,24 @@ func (s *Server) CreateDirectChat(w http.ResponseWriter, r *http.Request, c sess
 	}
 	if blocked {
 		writeError(w, http.StatusForbidden, "blocked", "user is blocked")
+		return
+	}
+	st, err := s.trust.For(ctx, c.UserID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "trust")
+		return
+	}
+	if st.Level == trust.LevelBlocked {
+		writeError(w, http.StatusForbidden, "account_blocked", "this account cannot start chats")
+		return
+	}
+	if dec, err := s.abuse.Consume(ctx, abuse.User(c.UserID),
+		abuse.Rule{Name: "chat:day", Window: 24 * time.Hour, Limit: st.Limits.NewChatsPerDay}); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	} else if !dec.Allowed {
+		s.trust.RecordViolation(ctx, c.UserID, c.DeviceID, "rate_limited_chat")
+		writeLimit(w, dec, "too many new conversations today")
 		return
 	}
 
@@ -282,7 +303,51 @@ func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request, c session.C
 		writeError(w, http.StatusBadRequest, "invalid_payload", "payload must be 1..65536 bytes")
 		return
 	}
-	res, err := s.delivery.Send(r.Context(), delivery.Claims{UserID: c.UserID, DeviceID: c.DeviceID},
+	ctx := r.Context()
+	st, err := s.trust.For(ctx, c.UserID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "trust")
+		return
+	}
+	if st.Level == trust.LevelBlocked {
+		writeError(w, http.StatusForbidden, "account_blocked", "this account cannot send messages")
+		return
+	}
+	dec, err := s.abuse.Consume(ctx, abuse.User(c.UserID),
+		abuse.Rule{Name: "msg:min", Window: time.Minute, Limit: st.Limits.MessagesPerMinute},
+		abuse.Rule{Name: "msg:hour", Window: time.Hour, Limit: st.Limits.MessagesPerHour},
+		abuse.Rule{Name: "msg:day", Window: 24 * time.Hour, Limit: st.Limits.MessagesPerDay})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
+	if !dec.Allowed {
+		s.trust.RecordViolation(ctx, c.UserID, c.DeviceID, "rate_limited_message")
+		writeLimit(w, dec, "too many messages, slow down")
+		return
+	}
+	// A freshly joined group member gets a much smaller per-chat budget. This
+	// is where automated "join and blast" behaviour is stopped, without the
+	// server reading a single message: it counts envelopes, not content.
+	var chatType string
+	var joined time.Time
+	if err := s.pool.QueryRow(ctx, `
+		SELECT c.type, m.joined_at FROM chats c
+		JOIN chat_members m ON m.chat_id = c.id AND m.user_id = $2
+		WHERE c.id = $1`, chatID, c.UserID).Scan(&chatType, &joined); err == nil {
+		if chatType == "group" && time.Since(joined) < 24*time.Hour {
+			if dec, err := s.abuse.Consume(ctx, abuse.User(c.UserID)+":chat:"+chatID,
+				abuse.Rule{Name: "group:min", Window: time.Minute, Limit: st.Limits.GroupMessagesPerMinute}); err != nil {
+				writeError(w, http.StatusInternalServerError, "internal", "storage")
+				return
+			} else if !dec.Allowed {
+				s.trust.RecordViolation(ctx, c.UserID, c.DeviceID, "rate_limited_message")
+				writeLimit(w, dec, "too many messages in this group")
+				return
+			}
+		}
+	}
+	res, err := s.delivery.Send(ctx, delivery.Claims{UserID: c.UserID, DeviceID: c.DeviceID},
 		chatID, delivery.SendRequest{ClientMsgID: req.ClientMsgID, Type: req.Type, Payload: req.Payload, ReplyTo: req.ReplyTo})
 	if err != nil {
 		switch {
@@ -291,6 +356,7 @@ func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request, c session.C
 		case err == delivery.ErrValidation:
 			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		default:
+			slog.Error("send message failed", "err", err.Error())
 			writeError(w, http.StatusInternalServerError, "internal", "could not persist message")
 		}
 		return
@@ -366,7 +432,26 @@ func (s *Server) AddContact(w http.ResponseWriter, r *http.Request, c session.Cl
 		writeError(w, http.StatusBadRequest, "invalid_request", "user_id is required")
 		return
 	}
-	if _, err := s.pool.Exec(r.Context(), `
+	ctx := r.Context()
+	st, err := s.trust.For(ctx, c.UserID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "trust")
+		return
+	}
+	if st.Level == trust.LevelBlocked {
+		writeError(w, http.StatusForbidden, "account_blocked", "this account cannot add contacts")
+		return
+	}
+	if dec, err := s.abuse.Consume(ctx, abuse.User(c.UserID),
+		abuse.Rule{Name: "contact:day", Window: 24 * time.Hour, Limit: st.Limits.ContactsPerDay}); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	} else if !dec.Allowed {
+		s.trust.RecordViolation(ctx, c.UserID, c.DeviceID, "rate_limited_contact")
+		writeLimit(w, dec, "too many new contacts today")
+		return
+	}
+	if _, err := s.pool.Exec(ctx, `
 		INSERT INTO contacts (owner_id, user_id, alias) VALUES ($1, $2, nullif($3, ''))
 		ON CONFLICT (owner_id, user_id) DO UPDATE SET alias = EXCLUDED.alias`,
 		c.UserID, req.UserID, req.Alias); err != nil {

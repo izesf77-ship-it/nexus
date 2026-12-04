@@ -345,11 +345,17 @@ func TestRegisterRequiresEscrow(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := map[string]any{
+		"email":              "no_escrow@example.org",
 		"username":           "no_escrow_user",
 		"display_name":       "No Escrow",
 		"account_public_key": base64.StdEncoding.EncodeToString(pub),
+		"device": map[string]any{
+			"device_id": newULID(),
+			"platform":  "ios",
+			"name":      "Test iPhone",
+		},
 	}
-	e.do(http.MethodPost, "/v1/accounts", "", "", base, http.StatusBadRequest, nil)
+	e.do(http.MethodPost, "/v1/registrations", "", "", base, http.StatusBadRequest, nil)
 
 	key, raw := testRecoveryKey(t)
 	escrow := testSealEscrow(t, priv.Seed(), "no_escrow_user", raw)
@@ -364,7 +370,7 @@ func TestRegisterRequiresEscrow(t *testing.T) {
 		"auth_secret": base64.StdEncoding.EncodeToString(testAuthSecret(raw, "no_escrow_user")),
 		"escrow":      escrow,
 	}
-	e.do(http.MethodPost, "/v1/accounts", "", "", withBadFingerprint, http.StatusBadRequest, nil)
+	e.do(http.MethodPost, "/v1/registrations", "", "", withBadFingerprint, http.StatusBadRequest, nil)
 	_ = key
 }
 

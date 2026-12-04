@@ -14,14 +14,33 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/nexusgram/nexus/internal/abuse"
+	"github.com/nexusgram/nexus/internal/attestation"
+	"github.com/nexusgram/nexus/internal/captcha"
+	"github.com/nexusgram/nexus/internal/email"
 	"github.com/nexusgram/nexus/internal/poc/delivery"
 	"github.com/nexusgram/nexus/internal/session"
+	"github.com/nexusgram/nexus/internal/trust"
 )
 
 type Config struct {
 	BlobDir   string
 	PublicURL string
 	Limits    Limits
+
+	// Email delivery. A nil provider means "not configured": registration
+	// refuses to start instead of claiming a letter was sent.
+	Email       email.Provider
+	EmailStatus email.Status
+
+	// OTPPepper keys the HMAC around one-time codes. It must survive restarts,
+	// otherwise every pending code becomes invalid.
+	OTPPepper []byte
+
+	Policy      trust.Policy
+	AdminToken  string
+	Captcha     captcha.Verifier
+	Attestation attestation.Verifier
 }
 
 type Server struct {
@@ -33,21 +52,61 @@ type Server struct {
 	blobs    BlobStore
 	limits   *attemptLimiter
 	argon    *argonGate
+
+	mail        email.Provider
+	mailStatus  email.Status
+	otpPepper   []byte
+	abuse       *abuse.Limiter
+	trust       *trust.Service
+	policy      trust.Policy
+	captcha     captcha.Verifier
+	attestation attestation.Verifier
+	adminToken  string
 }
 
 func NewServer(pool *pgxpool.Pool, sessions *session.Service, cfg Config,
 	eng *delivery.Engine, hub *delivery.Hub, blobs BlobStore) *Server {
 	limits := cfg.Limits.withDefaults()
 	cfg.Limits = limits
+	if cfg.Email == nil {
+		cfg.Email = email.Disabled{}
+	}
+	if cfg.EmailStatus.Provider == "" {
+		cfg.EmailStatus = email.StatusOf(cfg.Email)
+	}
+	if len(cfg.OTPPepper) == 0 {
+		// A random pepper keeps tests and single-process development working.
+		// Production passes NEXUS_OTP_PEPPER so a restart does not invalidate
+		// codes that are already in flight.
+		cfg.OTPPepper = randomBytes(32)
+	}
+	if cfg.Policy.Levels == nil {
+		cfg.Policy = trust.DefaultPolicy()
+	}
+	if cfg.Captcha == nil {
+		cfg.Captcha = captcha.Disabled{}
+	}
+	if cfg.Attestation == nil {
+		cfg.Attestation = attestation.None{}
+	}
 	return &Server{
-		pool:     pool,
-		sessions: sessions,
-		cfg:      cfg,
-		delivery: eng,
-		hub:      hub,
-		blobs:    blobs,
-		limits:   newAttemptLimiter(limits),
-		argon:    newArgonGate(limits.ArgonParallel),
+		pool:        pool,
+		sessions:    sessions,
+		cfg:         cfg,
+		delivery:    eng,
+		hub:         hub,
+		blobs:       blobs,
+		limits:      newAttemptLimiter(limits),
+		argon:       newArgonGate(limits.ArgonParallel),
+		mail:        cfg.Email,
+		mailStatus:  cfg.EmailStatus,
+		otpPepper:   cfg.OTPPepper,
+		abuse:       abuse.New(pool),
+		trust:       trust.New(pool, cfg.Policy),
+		policy:      cfg.Policy,
+		captcha:     cfg.Captcha,
+		attestation: cfg.Attestation,
+		adminToken:  cfg.AdminToken,
 	}
 }
 
@@ -109,93 +168,13 @@ type registerResponse struct {
 	Username string `json:"username"`
 }
 
-// Register creates an account. The client keeps the account signing key; the
-// server stores only its public part. The recovery key is generated on the
-// device and never sent: the request carries a derived secret and the sealed
-// account key, so the server can authenticate recovery without being able to
-// perform it.
+// Register is the pre-email endpoint. It is closed rather than kept as a
+// second way in: an account created here would have no proven mailbox, and
+// two registration paths would drift apart. Existing accounts are unaffected —
+// they log in through /v1/auth/login as before.
 func (s *Server) Register(w http.ResponseWriter, r *http.Request) {
-	var req registerRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
-		return
-	}
-	username := strings.ToLower(strings.TrimSpace(req.Username))
-	if !usernameRe.MatchString(username) {
-		writeError(w, http.StatusBadRequest, "invalid_username", "username must match ^[a-z][a-z0-9_]{4,31}$")
-		return
-	}
-	if strings.TrimSpace(req.DisplayName) == "" || len(req.DisplayName) > 64 {
-		writeError(w, http.StatusBadRequest, "invalid_request", "display_name is required (max 64)")
-		return
-	}
-	pub, err := decodePubkey(req.AccountPublicKey)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_key", err.Error())
-		return
-	}
-
-	// An account without an escrow is an account that dies with the phone. The
-	// field is required rather than optional so that cannot happen by omission.
-	if req.Recovery == nil || req.Recovery.Scheme != recoverySchemeHKDF {
-		writeError(w, http.StatusBadRequest, "recovery_required",
-			"recovery.scheme must be hkdf-v1 and an escrow must be provided")
-		return
-	}
-	secret, err := decodeB64(req.Recovery.AuthSecret)
-	if err != nil || len(secret) != 32 {
-		writeError(w, http.StatusBadRequest, "invalid_request", "recovery.auth_secret must be 32 bytes base64")
-		return
-	}
-	escrow, err := parseEscrow(req.Recovery.Escrow, pub)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_escrow", err.Error())
-		return
-	}
-
-	// The expensive part is done before opening a transaction: holding a pool
-	// connection through 64 MiB of Argon2 wastes the pool for no reason.
-	salt := randomBytes(16)
-	hash, err := s.hashSecret(r.Context(), secret, salt)
-	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "busy", "server is busy, try again")
-		return
-	}
-	userID := newULID()
-
-	ctx := r.Context()
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "storage")
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO users (id, username, display_name, recovery_hash, recovery_salt, recovery_scheme, status)
-		VALUES ($1, $2, $3, $4, $5, $6, 'active')`,
-		userID, username, strings.TrimSpace(req.DisplayName), hash, salt, recoverySchemeHKDF); err != nil {
-		if isUnique(err) {
-			writeError(w, http.StatusConflict, "username_taken", "username is already taken")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "internal", "could not create account")
-		return
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO account_keys (account_id, public_key) VALUES ($1, $2)`, userID, pub); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "could not store account key")
-		return
-	}
-	if err := saveEscrow(ctx, tx, userID, escrow); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "could not store recovery escrow")
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "commit")
-		return
-	}
-	s.sessions.Event(ctx, userID, "", "account_created", "info")
-	writeJSON(w, http.StatusCreated, registerResponse{UserID: userID, Username: username})
+	writeError(w, http.StatusGone, "email_required",
+		"registration now requires email verification; use POST /v1/registrations")
 }
 
 type devicePayload struct {
@@ -261,6 +240,14 @@ func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 	if !authorised {
 		s.sessions.Event(ctx, userID, "", "login_failed", "warning")
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "unknown username or recovery key")
+		return
+	}
+	// A blocked account can still prove its key; it just cannot use it. The
+	// check runs after verification so it is not a cheap way to probe which
+	// usernames are blocked.
+	if st, err := s.trust.For(ctx, userID); err == nil && st.Level == trust.LevelBlocked {
+		s.sessions.Event(ctx, userID, "", "login_blocked", "warning")
+		writeError(w, http.StatusForbidden, "account_blocked", "this account is blocked")
 		return
 	}
 	if err := s.verifyDeviceCertificate(ctx, userID, req.Device); err != nil {

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,8 +22,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/nexusgram/nexus/internal/attestation"
+	"github.com/nexusgram/nexus/internal/captcha"
+	"github.com/nexusgram/nexus/internal/email"
 	"github.com/nexusgram/nexus/internal/poc/delivery"
 	"github.com/nexusgram/nexus/internal/session"
+	"github.com/nexusgram/nexus/internal/trust"
 )
 
 type env struct {
@@ -33,6 +38,7 @@ type env struct {
 	blobs  *LocalBlobStore
 	dir    string
 	secret []byte
+	mail   *email.Memory
 }
 
 func newEnv(t *testing.T) *env {
@@ -49,7 +55,9 @@ func newEnv(t *testing.T) *env {
 	if err := pool.Ping(ctx); err != nil {
 		t.Fatalf("ping: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `TRUNCATE users, chats CASCADE`); err != nil {
+	if _, err := pool.Exec(ctx, `TRUNCATE users, chats, usage_counters, registration_intents,
+		email_changes, email_suppressions, attestation_challenges, email_history,
+		reports, moderation_actions, appeals CASCADE`); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
 	dir := t.TempDir()
@@ -62,7 +70,17 @@ func newEnv(t *testing.T) *env {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := delivery.NewEngine(store, log)
 	hub := delivery.NewHub(log)
-	srv := NewServer(pool, sessions, Config{BlobDir: dir}, engine, hub, blobs)
+	mail := email.NewMemory()
+	srv := NewServer(pool, sessions, Config{
+		BlobDir:     dir,
+		Email:       mail,
+		EmailStatus: email.StatusOf(mail),
+		OTPPepper:   []byte("test-otp-pepper"),
+		Policy:      trust.DefaultPolicy(),
+		AdminToken:  "test-admin-token",
+		Captcha:     captcha.Disabled{},
+		Attestation: attestation.None{},
+	}, engine, hub, blobs)
 
 	// The production binary runs a dispatcher to push outbox rows onto live
 	// connections. Tests get the same wiring so WebSocket delivery is exercised
@@ -77,7 +95,7 @@ func newEnv(t *testing.T) *env {
 		httpSrv.Close()
 		pool.Close()
 	})
-	return &env{t: t, pool: pool, srv: srv, http: httpSrv, blobs: blobs, dir: dir}
+	return &env{t: t, pool: pool, srv: srv, http: httpSrv, blobs: blobs, dir: dir, mail: mail}
 }
 
 type account struct {
@@ -93,6 +111,14 @@ type account struct {
 
 func (e *env) register(username string) account {
 	e.t.Helper()
+	return e.registerWithEmail(username, username+"@example.org")
+}
+
+// registerWithEmail drives the real flow: start, read the code from the
+// in-memory mailbox, verify. Nothing reaches into the database to fake a
+// confirmed account.
+func (e *env) registerWithEmail(username, emailAddress string) account {
+	e.t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		e.t.Fatal(err)
@@ -100,6 +126,7 @@ func (e *env) register(username string) account {
 	key, raw := testRecoveryKey(e.t)
 	secret := testAuthSecret(raw, username)
 	body := map[string]any{
+		"email":              emailAddress,
 		"username":           username,
 		"display_name":       strings.Title(username),
 		"account_public_key": base64.StdEncoding.EncodeToString(pub),
@@ -108,11 +135,75 @@ func (e *env) register(username string) account {
 			"auth_secret": base64.StdEncoding.EncodeToString(secret),
 			"escrow":      testSealEscrow(e.t, priv.Seed(), username, raw),
 		},
+		"device": map[string]any{
+			"device_id": delivery.NewULID(),
+			"platform":  "ios",
+			"name":      "Test iPhone",
+		},
 	}
-	var out registerResponse
-	e.do(http.MethodPost, "/v1/accounts", "", "", body, http.StatusCreated, &out)
+	var start registrationStartResponse
+	e.do(http.MethodPost, "/v1/registrations", "", "", body, http.StatusAccepted, &start)
+	code := e.lastCode()
+	var out registrationVerifyResponse
+	e.do(http.MethodPost, "/v1/registrations/"+start.IntentID+"/verify", "", "",
+		map[string]any{"code": code}, http.StatusCreated, &out)
+	if out.Username != username {
+		e.t.Fatalf("registered %q, got %q", username, out.Username)
+	}
 	return account{UserID: out.UserID, Username: out.Username,
 		RecoveryKey: key, KeyRaw: raw, AuthSecret: secret, Key: priv}
+}
+
+// postRaw returns the status and body without failing the test, so concurrent
+// calls can report their own outcome.
+func (e *env) postRaw(path string, body any) (int, []byte) {
+	e.t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	resp, err := http.Post(e.http.URL+path, "application/json", bytes.NewReader(raw))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, out
+}
+
+// lastCodeFor finds the newest letter to one address that actually carries a
+// code. Notices are skipped: they are sent to the same mailbox and have no
+// digits to find.
+func (e *env) lastCodeFor(address string) string {
+	e.t.Helper()
+	msgs := e.mail.Messages()
+	re := regexp.MustCompile(`\b([0-9]{6})\b`)
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if !strings.EqualFold(msgs[i].To, address) {
+			continue
+		}
+		if m := re.FindStringSubmatch(msgs[i].Text); len(m) == 2 {
+			return m[1]
+		}
+	}
+	e.t.Fatalf("no code sent to %s", address)
+	return ""
+}
+
+// lastCode reads the six-digit code out of the most recent letter. The code is
+// not exposed through an API, so the test uses the same mailbox a person does.
+func (e *env) lastCode() string {
+	e.t.Helper()
+	msg, ok := e.mail.Last()
+	if !ok {
+		e.t.Fatal("no email was sent")
+	}
+	re := regexp.MustCompile(`\b([0-9]{6})\b`)
+	m := re.FindStringSubmatch(msg.Text)
+	if len(m) != 2 {
+		e.t.Fatalf("no code in email: %q", msg.Text)
+	}
+	return m[1]
 }
 
 type device struct {
@@ -150,6 +241,34 @@ func (e *env) login(acc account, deviceID, name string) device {
 	e.do(http.MethodPost, "/v1/auth/login", "", "", body, http.StatusOK, &out)
 	return device{ID: deviceID, Name: name, Token: out.Tokens.AccessToken,
 		Refresh: out.Tokens.RefreshToken, Acc: acc}
+}
+
+func (e *env) admin(method, path string, body any, want int, out any) {
+	e.t.Helper()
+	var rdr io.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		rdr = bytes.NewReader(raw)
+	}
+	req, _ := http.NewRequest(method, e.http.URL+path, rdr)
+	req.Header.Set("X-Admin-Token", "test-admin-token")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != want {
+		raw, _ := io.ReadAll(resp.Body)
+		e.t.Fatalf("%s %s: status %d want %d: %s", method, path, resp.StatusCode, want, raw)
+	}
+	if out != nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			e.t.Fatal(err)
+		}
+	}
 }
 
 func (e *env) do(method, path, token, deviceID string, body any, want int, out any) *http.Response {

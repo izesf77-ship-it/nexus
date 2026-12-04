@@ -14,9 +14,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/nexusgram/nexus/internal/attestation"
+	"github.com/nexusgram/nexus/internal/captcha"
+	"github.com/nexusgram/nexus/internal/email"
 	"github.com/nexusgram/nexus/internal/mvp"
 	"github.com/nexusgram/nexus/internal/poc/delivery"
 	"github.com/nexusgram/nexus/internal/session"
+	"github.com/nexusgram/nexus/internal/trust"
 )
 
 func main() {
@@ -54,11 +58,48 @@ func main() {
 		os.Exit(1)
 	}
 
+	mailProvider, err := email.New(email.FromEnv())
+	if err != nil {
+		log.Error("email provider", "err", err)
+		os.Exit(1)
+	}
+	if !email.StatusOf(mailProvider).Configured {
+		log.Warn("email delivery is disabled: new registrations will be refused until NEXUS_EMAIL_PROVIDER is configured")
+	}
+
+	policy, err := trust.LoadPolicy(envOr("NEXUS_POLICY_FILE", ""))
+	if err != nil {
+		log.Error("trust policy", "err", err)
+		os.Exit(1)
+	}
+	attestationVerifier, err := attestation.FromEnv()
+	if err != nil {
+		log.Error("attestation", "err", err)
+		os.Exit(1)
+	}
+
+	otpPepper := []byte(os.Getenv("NEXUS_OTP_PEPPER"))
+	if len(otpPepper) < 16 {
+		log.Warn("NEXUS_OTP_PEPPER is missing or short; a random pepper will be used and pending codes will not survive a restart")
+		otpPepper = nil
+	}
+
 	sessions := session.New(pool, session.DefaultConfig())
 	store := delivery.NewStore(pool)
 	engine := delivery.NewEngine(store, log)
 	hub := delivery.NewHub(log)
-	server := mvp.NewServer(pool, sessions, mvp.Config{BlobDir: *blobDir}, engine, hub, blobs)
+	server := mvp.NewServer(pool, sessions, mvp.Config{
+		BlobDir:     *blobDir,
+		Email:       mailProvider,
+		EmailStatus: email.StatusOf(mailProvider),
+		OTPPepper:   otpPepper,
+		Policy:      policy,
+		AdminToken:  os.Getenv("NEXUS_ADMIN_TOKEN"),
+		Captcha:     captcha.FromEnv(),
+		Attestation: attestationVerifier,
+	}, engine, hub, blobs)
+
+	go server.RunMaintenance(ctx)
 
 	// Without a dispatcher the outbox only drains when a device reconnects and
 	// replays it, so live WebSocket delivery silently never happens.
