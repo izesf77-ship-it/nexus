@@ -8,7 +8,7 @@ PostgreSQL, бэкап в локальный каталог.
 | Параметр | Значение |
 |---|---|
 | IP | `85.198.71.15` |
-| Домен API | `85-198-71-15.sslip.io` (временный, без покупки домена) |
+| Домен API | `nexus.valhalla.zoomix-one.ru` (A-запись → `85.198.71.15`) |
 | ОС | Ubuntu 22.04.5 LTS, KVM, 2 vCPU, 3.9 ГБ RAM, 39 ГБ SSD, swap 2 ГБ |
 | Каталог | `/opt/nexus/repo` — git-клон, `/opt/nexus/.env` — секреты (0600) |
 | Compose | `deploy/docker/compose.prod.yml`, project name `nexus` |
@@ -29,8 +29,28 @@ POSTGRES_USER=nexus
 POSTGRES_PASSWORD=<32 символа>
 POSTGRES_DB=nexus
 NEXUS_DATABASE_URL=postgres://nexus:<пароль>@postgres:5432/nexus?sslmode=disable
-NEXUS_DOMAIN=85-198-71-15.sslip.io
+NEXUS_DOMAIN=nexus.valhalla.zoomix-one.ru
+
+# Почта: без неё регистрация отвечает 503 email_unavailable
+NEXUS_EMAIL_PROVIDER=smtp
+NEXUS_EMAIL_FROM=nexus@zoomix-one.ru
+NEXUS_EMAIL_FROM_NAME=NEXUS
+NEXUS_SMTP_HOST=smtp.beget.com
+NEXUS_SMTP_PORT=465
+NEXUS_SMTP_TLS=tls
+NEXUS_SMTP_USERNAME=nexus@zoomix-one.ru
+NEXUS_SMTP_PASSWORD=<пароль ящика>
+
+# Без стабильного pepper все ожидающие коды умирают при рестарте
+NEXUS_OTP_PEPPER=<openssl rand -base64 32>
 ```
+
+Почта должна быть на домене, который обслуживает сам провайдер отправки:
+Beget отказывает в `MAIL FROM` для доменов с чужими MX (`550 ... only domains
+with BeGet MX records`), даже если ящик существует и пароль верный. Поэтому
+`zoomix.ru` (MX → ImprovMX) для отправки не годится, а `zoomix-one.ru`
+(MX → Beget) — годится. Сервер умеет `AUTH LOGIN`, `PLAIN` и `CRAM-MD5` и
+выбирает механизм из ответа EHLO.
 
 Compose читает его через `--env-file`, а не из каталога проекта: файл лежит
 рядом с клоном, а не внутри него, поэтому `git clean` его не тронет.
@@ -78,8 +98,8 @@ docker compose --env-file /opt/nexus/.env -f deploy/docker/compose.prod.yml star
 ## Сборка приложения под этот сервер
 
 ```bash
-gh workflow run ios-unsigned-ipa.yml --ref stage4-5 \
-  -f channel=dev -f api_url=https://85-198-71-15.sslip.io
+gh workflow run ios-unsigned-ipa.yml --ref stage5-registration \
+  -f channel=dev -f api_url=https://nexus.valhalla.zoomix-one.ru
 ```
 
 Адрес компилируется в `BuildStamp.apiURL`; `verify-ipa.sh` проверяет, что
@@ -87,9 +107,9 @@ gh workflow run ios-unsigned-ipa.yml --ref stage4-5 \
 
 ## Ограничения стенда
 
-- Домен `sslip.io` — временный. Для постоянного адреса нужен свой домен с
-  A-записью на `85.198.71.15`; менять только `NEXUS_DOMAIN` в `.env`.
+- Смена `NEXUS_DOMAIN` перевыпускает сертификат; старый адрес после этого
+  перестаёт отвечать, и установленные сборки нужно обновить.
 - Нет rate limiting на `/v1/auth/login`: каждая попытка — 64 МБ Argon2id.
 - Recovery key не восстанавливает аккаунт на новом устройстве.
-- Нет удаления аккаунта и модерации.
+- Нет удаления аккаунта; модерация есть, но без админ-интерфейса — только API.
 - Бэкапы не вывозятся за пределы машины.
