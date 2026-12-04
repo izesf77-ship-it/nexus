@@ -144,6 +144,73 @@ func TestSystemChatIsCreatedWithTheAccount(t *testing.T) {
 	}
 }
 
+// An account that existed before the channel was added has no system_chats
+// row. The feature must adopt it on first use — by an event or by opening the
+// chat — and must still end up with exactly one chat, not one per path.
+func TestExistingAccountIsAdoptedOnce(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+
+	const id = "01ARZ3NDEKTSV4RRFFQ69G5FAZ"
+	if _, err := e.pool.Exec(ctx, `
+		INSERT INTO users (id, username, display_name) VALUES ($1, 'olduser', 'Old User')`, id); err != nil {
+		t.Fatal(err)
+	}
+	var before int
+	if err := e.pool.QueryRow(ctx,
+		`SELECT count(*) FROM system_chats WHERE user_id = $1`, id).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if before != 0 {
+		t.Fatalf("a fresh pre-channel account already has %d chats", before)
+	}
+
+	// The first notice creates the chat; nobody has to run a backfill.
+	if err := e.srv.EmitSystemEvent(ctx, id, SystemEvent{
+		Kind: EventSecurityChanged, Title: "Тест", Body: "Первое событие", Dedupe: "existing:first",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var chatID string
+	if err := e.pool.QueryRow(ctx,
+		`SELECT chat_id FROM system_chats WHERE user_id = $1`, id).Scan(&chatID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Opening the chat is idempotent and returns the same row.
+	again, err := e.srv.EnsureSystemChat(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != chatID {
+		t.Fatalf("EnsureSystemChat returned %q, want %q", again, chatID)
+	}
+	var chats int
+	if err := e.pool.QueryRow(ctx,
+		`SELECT count(*) FROM system_chats WHERE user_id = $1`, id).Scan(&chats); err != nil {
+		t.Fatal(err)
+	}
+	if chats != 1 {
+		t.Fatalf("system chats for the adopted account = %d", chats)
+	}
+
+	// A second event lands in the same chat instead of creating another one.
+	if err := e.srv.EmitSystemEvent(ctx, id, SystemEvent{
+		Kind: EventSecurityChanged, Title: "Тест", Body: "Второе событие", Dedupe: "existing:second",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var messages int
+	if err := e.pool.QueryRow(ctx, `
+		SELECT count(*) FROM messages WHERE chat_id = $1 AND type = 'system_event'`, chatID).
+		Scan(&messages); err != nil {
+		t.Fatal(err)
+	}
+	if messages != 2 {
+		t.Fatalf("messages in the adopted chat = %d, want 2", messages)
+	}
+}
+
 func TestSystemChatIsReadOnlyAndUnforgeable(t *testing.T) {
 	e := newEnv(t)
 	alice := e.register("alice")
