@@ -18,6 +18,7 @@ import (
 	"github.com/nexusgram/nexus/internal/attestation"
 	"github.com/nexusgram/nexus/internal/captcha"
 	"github.com/nexusgram/nexus/internal/email"
+	"github.com/nexusgram/nexus/internal/geoip"
 	"github.com/nexusgram/nexus/internal/poc/delivery"
 	"github.com/nexusgram/nexus/internal/session"
 	"github.com/nexusgram/nexus/internal/trust"
@@ -41,6 +42,15 @@ type Config struct {
 	AdminToken  string
 	Captcha     captcha.Verifier
 	Attestation attestation.Verifier
+
+	// GeoIP resolves an approximate place for a sign-in. The default is
+	// "unknown", which the letters and cards render as an omitted line.
+	GeoIP geoip.Resolver
+
+	// SyncMail sends security letters on the caller's goroutine. Tests use it
+	// to assert on the mailbox without waiting for a worker; production queues
+	// them so a slow SMTP server never delays a login.
+	SyncMail bool
 }
 
 type Server struct {
@@ -62,6 +72,9 @@ type Server struct {
 	captcha     captcha.Verifier
 	attestation attestation.Verifier
 	adminToken  string
+	geo         geoip.Resolver
+	syncMail    bool
+	mailCh      chan email.Message
 }
 
 func NewServer(pool *pgxpool.Pool, sessions *session.Service, cfg Config,
@@ -89,6 +102,9 @@ func NewServer(pool *pgxpool.Pool, sessions *session.Service, cfg Config,
 	if cfg.Attestation == nil {
 		cfg.Attestation = attestation.None{}
 	}
+	if cfg.GeoIP == nil {
+		cfg.GeoIP = geoip.None{}
+	}
 	return &Server{
 		pool:        pool,
 		sessions:    sessions,
@@ -107,6 +123,9 @@ func NewServer(pool *pgxpool.Pool, sessions *session.Service, cfg Config,
 		captcha:     cfg.Captcha,
 		attestation: cfg.Attestation,
 		adminToken:  cfg.AdminToken,
+		geo:         cfg.GeoIP,
+		syncMail:    cfg.SyncMail,
+		mailCh:      make(chan email.Message, 64),
 	}
 }
 
@@ -220,9 +239,13 @@ func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	var userID string
 	var hash, salt []byte
+	// recovery_hash IS NOT NULL also excludes the official account, which has
+	// no credential at all: there is no path through this endpoint that could
+	// ever authenticate as NEXUS.
 	err := s.pool.QueryRow(ctx, `
 		SELECT id, recovery_hash, recovery_salt FROM users
-		WHERE lower(username) = $1 AND status = 'active' AND deleted_at IS NULL`, username).
+		WHERE lower(username) = $1 AND status = 'active' AND deleted_at IS NULL
+		  AND NOT is_system AND recovery_hash IS NOT NULL`, username).
 		Scan(&userID, &hash, &salt)
 	if isNoRows(err) {
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "unknown username or recovery key")
@@ -254,7 +277,8 @@ func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "invalid_certificate", err.Error())
 		return
 	}
-	if err := s.upsertDevice(ctx, userID, req.Device); err != nil {
+	created, err := s.upsertDevice(ctx, userID, req.Device)
+	if err != nil {
 		status := http.StatusInternalServerError
 		if err == ErrConflict {
 			status = http.StatusConflict
@@ -268,6 +292,7 @@ func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.sessions.Event(ctx, userID, req.Device.DeviceID, "login_success", "info")
+	s.announceLogin(ctx, r, userID, req, tokens.SessionID, created)
 	user, _ := s.loadUser(ctx, userID)
 	writeJSON(w, http.StatusOK, loginResponse{
 		User:   user,
@@ -329,7 +354,33 @@ func (s *Server) verifyDeviceCertificate(ctx context.Context, userID string, d d
 	return nil
 }
 
-func (s *Server) upsertDevice(ctx context.Context, userID string, d devicePayload) error {
+// announceLogin turns a successful sign-in into the notification the product
+// promises: a card in the NEXUS chat, and a letter for a device the account
+// has not seen before. It never fails the login.
+func (s *Server) announceLogin(ctx context.Context, r *http.Request, userID string,
+	req loginRequest, sessionID string, newDevice bool) {
+	addr := s.userEmail(ctx, userID)
+	ip := clientIP(r)
+	recovered := req.RecoveryTicket != "" || req.RecoveryKey != ""
+	if recovered {
+		s.notifyRecovered(ctx, userID, addr, req.Device.Name, req.Device.Platform, ip, sessionID)
+		return
+	}
+	if !newDevice {
+		return
+	}
+	// The first device of an account is the phone that just registered; a
+	// "new device" warning for it would be noise at the worst moment.
+	var others int
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM devices WHERE user_id = $1 AND id <> $2`,
+		userID, req.Device.DeviceID).Scan(&others); err != nil || others == 0 {
+		return
+	}
+	s.notifyNewDevice(ctx, userID, addr, req.Device.Name, req.Device.Platform, ip, sessionID)
+}
+
+func (s *Server) upsertDevice(ctx context.Context, userID string, d devicePayload) (bool, error) {
 	platform := d.Platform
 	if platform != "ios" && platform != "android" && platform != "web" && platform != "desktop" {
 		platform = "ios"
@@ -340,12 +391,13 @@ func (s *Server) upsertDevice(ctx context.Context, userID string, d devicePayloa
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var owner string
 	var revoked *time.Time
+	created := false
 	err = tx.QueryRow(ctx, `SELECT user_id, revoked_at FROM devices WHERE id = $1`, d.DeviceID).
 		Scan(&owner, &revoked)
 	switch {
@@ -353,14 +405,15 @@ func (s *Server) upsertDevice(ctx context.Context, userID string, d devicePayloa
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO devices (id, user_id, platform, name, last_seen_at)
 			VALUES ($1, $2, $3, $4, now())`, d.DeviceID, userID, platform, name); err != nil {
-			return err
+			return false, err
 		}
+		created = true
 	case err != nil:
-		return err
+		return false, err
 	case owner != userID:
-		return fmt.Errorf("%w: device belongs to another account", ErrConflict)
+		return false, fmt.Errorf("%w: device belongs to another account", ErrConflict)
 	case revoked != nil:
-		return fmt.Errorf("%w: device is revoked", ErrForbidden)
+		return false, fmt.Errorf("%w: device is revoked", ErrForbidden)
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO device_certificates (device_id, account_id, public_key, certificate, issued_at)
@@ -369,11 +422,14 @@ func (s *Server) upsertDevice(ctx context.Context, userID string, d devicePayloa
 			certificate = EXCLUDED.certificate, issued_at = EXCLUDED.issued_at`,
 		d.DeviceID, userID, mustDecode(d.PublicKey), mustDecodeSig(d.Certificate), d.IssuedAt); err != nil {
 		if isUnique(err) {
-			return fmt.Errorf("%w: public key already used by another device", ErrConflict)
+			return false, fmt.Errorf("%w: public key already used by another device", ErrConflict)
 		}
-		return err
+		return false, err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return created, nil
 }
 
 // --- profile / discovery ---------------------------------------------------
@@ -384,6 +440,9 @@ type User struct {
 	DisplayName string `json:"display_name"`
 	Bio         string `json:"bio,omitempty"`
 	CreatedAt   string `json:"created_at,omitempty"`
+	// Official is the verified badge. Only the single NEXUS account can have
+	// it; the database refuses any other row with verified = true.
+	Official bool `json:"official,omitempty"`
 }
 
 type Device struct {
@@ -401,9 +460,9 @@ func (s *Server) loadUser(ctx context.Context, id string) (User, error) {
 	var u User
 	var created time.Time
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, coalesce(username, ''), display_name, coalesce(bio, ''), created_at
+		SELECT id, coalesce(username, ''), display_name, coalesce(bio, ''), created_at, verified
 		FROM users WHERE id = $1 AND deleted_at IS NULL AND status = 'active'`, id).
-		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio, &created)
+		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio, &created, &u.Official)
 	if err != nil {
 		return u, err
 	}
@@ -453,10 +512,13 @@ func (s *Server) SearchUsers(w http.ResponseWriter, r *http.Request, _ session.C
 		writeJSON(w, http.StatusOK, []User{})
 		return
 	}
+	// The official account is not a person to chat with; it is reachable only
+	// through the system chat the server creates.
 	rows, err := s.pool.Query(r.Context(), `
-		SELECT id, coalesce(username, ''), display_name, coalesce(bio, '')
+		SELECT id, coalesce(username, ''), display_name, coalesce(bio, ''), verified
 		FROM users
-		WHERE deleted_at IS NULL AND status = 'active' AND lower(username) LIKE $1
+		WHERE deleted_at IS NULL AND status = 'active' AND NOT is_system
+		  AND lower(username) LIKE $1
 		ORDER BY username LIMIT 20`, q+"%")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "search failed")
@@ -466,7 +528,7 @@ func (s *Server) SearchUsers(w http.ResponseWriter, r *http.Request, _ session.C
 	out := []User{}
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio); err != nil {
+		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio, &u.Official); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "search failed")
 			return
 		}
@@ -614,6 +676,9 @@ func (s *Server) RevokeDevice(w http.ResponseWriter, r *http.Request, c session.
 		return
 	}
 	s.sessions.Event(ctx, c.UserID, deviceID, "device_revoked", "warning")
+	var deviceName string
+	_ = s.pool.QueryRow(ctx, `SELECT name FROM devices WHERE id = $1`, deviceID).Scan(&deviceName)
+	s.notifySessionsRevoked(ctx, c.UserID, s.userEmail(ctx, c.UserID), deviceName, EventDeviceRevoked, deviceID)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
 }
 

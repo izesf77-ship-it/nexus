@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/nexusgram/nexus/internal/email"
 	"github.com/nexusgram/nexus/internal/session"
 )
 
@@ -387,6 +388,16 @@ func (s *Server) RotateRecovery(w http.ResponseWriter, r *http.Request, c sessio
 		return
 	}
 	s.sessions.Event(ctx, c.UserID, c.DeviceID, "recovery_rotated", "warning")
+	_ = s.EmitSystemEvent(ctx, c.UserID, SystemEvent{
+		Kind:   EventRecoveryRotated,
+		Title:  "Ключ восстановления перевыпущен",
+		Body:   "Старый ключ больше не действует. Сохраните новый — без него доступ не восстановить.",
+		Action: &SystemAction{Type: "security", Label: "Открыть безопасность"},
+		Dedupe: "recovery-rotated:" + newULID(),
+	})
+	if addr := s.userEmail(ctx, c.UserID); addr != "" {
+		s.queueMail(email.SecurityChanged(addr, "Ключ восстановления перевыпущен", time.Now()))
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 

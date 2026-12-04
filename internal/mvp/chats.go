@@ -15,9 +15,12 @@ import (
 )
 
 type Chat struct {
-	ID          string   `json:"id"`
-	Type        string   `json:"type"`
-	Title       string   `json:"title,omitempty"`
+	ID    string `json:"id"`
+	Type  string `json:"type"`
+	Title string `json:"title,omitempty"`
+	// Official marks the one chat the server writes to. The client uses it to
+	// show the verified header and to refuse a composer.
+	Official    bool     `json:"official,omitempty"`
 	Peer        *User    `json:"peer,omitempty"`
 	LastMessage *Message `json:"last_message,omitempty"`
 	UnreadCount int      `json:"unread_count"`
@@ -50,6 +53,11 @@ func (s *Server) CreateDirectChat(w http.ResponseWriter, r *http.Request, c sess
 	}
 	if req.PeerID == "" || req.PeerID == c.UserID {
 		writeError(w, http.StatusBadRequest, "invalid_request", "peer_id must be another user")
+		return
+	}
+	if req.PeerID == SystemUserID {
+		writeError(w, http.StatusForbidden, "system_account",
+			"NEXUS is reachable through its system chat, not a direct chat")
 		return
 	}
 	ctx := r.Context()
@@ -182,9 +190,10 @@ func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Cla
 				CreatedAt: lmCreated.UTC().Format(time.RFC3339),
 			}
 		}
-		if chat.Type == "direct" {
+		if chat.Type == "direct" || chat.Type == "system" {
 			chat.Peer = s.peerOf(r, chat.ID, c.UserID)
 		}
+		chat.Official = chat.Type == "system"
 		out = append(out, chat)
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -202,9 +211,10 @@ func (s *Server) loadChat(ctx context.Context, chatID, userID string) (Chat, err
 		return chat, err
 	}
 	chat.CreatedAt = created.UTC().Format(time.RFC3339)
-	if chat.Type == "direct" {
+	if chat.Type == "direct" || chat.Type == "system" {
 		chat.Peer = s.peerOfID(chatID, userID)
 	}
+	chat.Official = chat.Type == "system"
 	return chat, nil
 }
 
@@ -215,10 +225,10 @@ func (s *Server) peerOf(r *http.Request, chatID, userID string) *User {
 func (s *Server) peerOfID(chatID, userID string) *User {
 	var u User
 	err := s.pool.QueryRow(context.Background(), `
-		SELECT u.id, coalesce(u.username, ''), u.display_name, coalesce(u.bio, '')
+		SELECT u.id, coalesce(u.username, ''), u.display_name, coalesce(u.bio, ''), u.verified
 		FROM chat_members cm JOIN users u ON u.id = cm.user_id
 		WHERE cm.chat_id = $1 AND cm.user_id <> $2 AND cm.left_at IS NULL LIMIT 1`, chatID, userID).
-		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio)
+		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio, &u.Official)
 	if err != nil {
 		return nil
 	}
@@ -283,6 +293,16 @@ func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request, c session.C
 	role, err := s.membership(r, chatID, c.UserID)
 	if err != nil || role == "banned" {
 		writeError(w, http.StatusForbidden, "forbidden", "not a member of this chat")
+		return
+	}
+	// The system chat is read-only for people. Its messages are authored by
+	// the server and verified as such; accepting a user envelope there would
+	// let anyone put words into the official account's mouth.
+	var kind string
+	if err := s.pool.QueryRow(r.Context(), `SELECT type FROM chats WHERE id = $1`, chatID).
+		Scan(&kind); err == nil && kind == "system" {
+		writeError(w, http.StatusForbidden, "system_chat_readonly",
+			"the NEXUS chat is read-only")
 		return
 	}
 	var req struct {
@@ -501,6 +521,10 @@ func (s *Server) BlockUser(w http.ResponseWriter, r *http.Request, c session.Cla
 	userID := r.PathValue("id")
 	if userID == c.UserID {
 		writeError(w, http.StatusBadRequest, "invalid_request", "cannot block yourself")
+		return
+	}
+	if userID == SystemUserID {
+		writeError(w, http.StatusForbidden, "system_account", "the official account cannot be blocked")
 		return
 	}
 	if _, err := s.pool.Exec(r.Context(), `

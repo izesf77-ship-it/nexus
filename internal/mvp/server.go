@@ -45,6 +45,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("PATCH /v1/users/me", s.auth(s.UpdateMe))
 	mux.HandleFunc("GET /v1/me/email", s.auth(s.GetEmail))
 	mux.HandleFunc("GET /v1/me/restrictions", s.auth(s.MyRestrictions))
+	mux.HandleFunc("GET /v1/system/chat", s.auth(s.GetSystemChat))
 	mux.HandleFunc("POST /v1/reports", s.auth(s.CreateReport))
 	mux.HandleFunc("POST /v1/appeals", s.auth(s.CreateAppeal))
 	mux.HandleFunc("POST /v1/me/email/change", s.auth(s.StartEmailChange))
@@ -96,6 +97,14 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /v1/admin/appeals/{id}/resolve", s.admin(s.AdminResolveAppeal))
 	mux.HandleFunc("POST /v1/admin/users/{id}/actions", s.admin(s.AdminUserAction))
 	mux.HandleFunc("GET /v1/admin/users/{id}/actions", s.admin(s.AdminUserActions))
+
+	// Official announcements. Draft, preview, count, confirm, history — the
+	// same account and the same system chat as the security notices.
+	mux.HandleFunc("POST /v1/admin/broadcasts", s.admin(s.AdminCreateBroadcast))
+	mux.HandleFunc("GET /v1/admin/broadcasts", s.admin(s.AdminListBroadcasts))
+	mux.HandleFunc("GET /v1/admin/broadcasts/{id}", s.admin(s.AdminGetBroadcast))
+	mux.HandleFunc("POST /v1/admin/broadcasts/{id}/confirm", s.admin(s.AdminConfirmBroadcast))
+	mux.HandleFunc("POST /v1/admin/broadcasts/{id}/cancel", s.admin(s.AdminCancelBroadcast))
 
 	// attachments
 	mux.HandleFunc("POST /v1/attachments/uploads", s.auth(s.InitUpload))
@@ -156,6 +165,13 @@ func (s *Server) LogoutAll(w http.ResponseWriter, r *http.Request, c session.Cla
 		writeError(w, http.StatusInternalServerError, "internal", "logout failed")
 		return
 	}
+	_ = s.EmitSystemEvent(r.Context(), c.UserID, SystemEvent{
+		Kind:   EventSecurityChanged,
+		Title:  "Все сеансы завершены",
+		Body:   "Вы завершили все сеансы аккаунта. На каждом устройстве потребуется войти заново.",
+		Action: &SystemAction{Type: "sessions", Label: "Открыть активные сеансы"},
+		Dedupe: "logout-all:" + c.SessionID,
+	})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -179,6 +195,12 @@ func (s *Server) RevokeSession(w http.ResponseWriter, r *http.Request, c session
 		writeError(w, http.StatusInternalServerError, "internal", "storage")
 		return
 	}
+	var deviceName string
+	_ = s.pool.QueryRow(r.Context(), `
+		SELECT d.name FROM sessions s JOIN devices d ON d.id = s.device_id WHERE s.id = $1`, id).
+		Scan(&deviceName)
+	s.notifySessionsRevoked(r.Context(), c.UserID, s.userEmail(r.Context(), c.UserID),
+		deviceName, EventSessionEnded, id)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
 }
 

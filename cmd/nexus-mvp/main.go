@@ -17,6 +17,7 @@ import (
 	"github.com/nexusgram/nexus/internal/attestation"
 	"github.com/nexusgram/nexus/internal/captcha"
 	"github.com/nexusgram/nexus/internal/email"
+	"github.com/nexusgram/nexus/internal/geoip"
 	"github.com/nexusgram/nexus/internal/mvp"
 	"github.com/nexusgram/nexus/internal/poc/delivery"
 	"github.com/nexusgram/nexus/internal/session"
@@ -84,6 +85,18 @@ func main() {
 		otpPepper = nil
 	}
 
+	// Location is optional and never invented: a missing database means the
+	// notice simply omits the line. A configured but unreadable file is an
+	// operator error worth shouting about, not a reason to stop the API.
+	geo, err := geoip.FromEnv()
+	if err != nil {
+		log.Error("geoip database is unusable, location will be omitted", "err", err.Error())
+		geo = geoip.None{}
+	}
+	if geo.Name() == "none" {
+		log.Info("geoip is disabled: sign-in notices will not claim a location")
+	}
+
 	sessions := session.New(pool, session.DefaultConfig())
 	store := delivery.NewStore(pool)
 	engine := delivery.NewEngine(store, log)
@@ -97,9 +110,20 @@ func main() {
 		AdminToken:  os.Getenv("NEXUS_ADMIN_TOKEN"),
 		Captcha:     captcha.FromEnv(),
 		Attestation: attestationVerifier,
+		GeoIP:       geo,
 	}, engine, hub, blobs)
 
+	// The official account is seeded by the migration; this makes the API
+	// self-healing if the row is ever missing.
+	if err := server.EnsureSystemAccount(ctx); err != nil {
+		log.Error("could not ensure the official NEXUS account", "err", err.Error())
+	}
+
 	go server.RunMaintenance(ctx)
+	go server.RunMailer(ctx)
+	// The system dispatcher is the retry path for notices and the delivery
+	// path for broadcast fan-out.
+	go server.RunSystemDispatcher(ctx)
 
 	// Without a dispatcher the outbox only drains when a device reconnects and
 	// replays it, so live WebSocket delivery silently never happens.

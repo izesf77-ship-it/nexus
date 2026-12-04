@@ -111,6 +111,12 @@ func (s *Server) StartRegistration(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_username", "username must match ^[a-z][a-z0-9_]{4,31}$")
 		return
 	}
+	// The official account owns its name. The database enforces this too, but
+	// a person who asks for "nexus" deserves a clear answer, not a 500.
+	if isReservedUsername(username) {
+		writeError(w, http.StatusConflict, "username_reserved", "this username is reserved")
+		return
+	}
 	if strings.TrimSpace(req.DisplayName) == "" || len(req.DisplayName) > 64 {
 		writeError(w, http.StatusBadRequest, "invalid_request", "display_name is required (max 64)")
 		return
@@ -332,13 +338,12 @@ func (s *Server) ResendRegistration(w http.ResponseWriter, r *http.Request) {
 	var emailDisplay, normalized string
 	var lastSent time.Time
 	var sends int
-	var expires time.Time
 	var consumed *time.Time
 	var disabled bool
 	err := s.pool.QueryRow(ctx, `
-		SELECT email, email_normalized, last_sent_at, send_count, expires_at, consumed_at, otp_disabled
+		SELECT email, email_normalized, last_sent_at, send_count, consumed_at, otp_disabled
 		FROM registration_intents WHERE id = $1`, id).
-		Scan(&emailDisplay, &normalized, &lastSent, &sends, &expires, &consumed, &disabled)
+		Scan(&emailDisplay, &normalized, &lastSent, &sends, &consumed, &disabled)
 	if err == pgx.ErrNoRows {
 		writeError(w, http.StatusNotFound, "invalid_intent", "registration not found")
 		return
@@ -351,10 +356,10 @@ func (s *Server) ResendRegistration(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusGone, "already_used", "this registration is already complete")
 		return
 	}
-	if time.Now().After(expires) {
-		writeError(w, http.StatusGone, "code_expired", "this registration has expired")
-		return
-	}
+	// An expired intent can be re-armed: the person is still the same person,
+	// the mailbox is still theirs, and the alternative — "start over and pick
+	// a username again" — punishes someone who simply took a coffee break.
+	// The cooldown, the per-intent cap and the hourly limits still apply.
 	if sends >= registrationMaxSends {
 		writeError(w, http.StatusTooManyRequests, "too_many_attempts", "too many codes for this registration")
 		return
@@ -577,6 +582,13 @@ func (s *Server) VerifyRegistration(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "could not initialise trust")
 		return
 	}
+	// The chat with NEXUS is part of the account, not an afterthought: it is
+	// created in the same transaction as the account and the welcome card.
+	if _, err := s.emitSystemEventTx(ctx, tx, userID, welcomeEvent(in.Username, in.Email)); err != nil {
+		slog.Error("welcome event failed", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "internal", "could not create the account")
+		return
+	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE registration_intents SET consumed_at = now(), user_id = $2
 		WHERE id = $1 AND consumed_at IS NULL`, id, userID); err != nil {
@@ -598,6 +610,7 @@ func (s *Server) VerifyRegistration(w http.ResponseWriter, r *http.Request) {
 		in.EmailNormalized, id)
 
 	s.sessions.Event(ctx, userID, "", "account_created", "info")
+	s.queueMail(email.Welcome(in.Email, in.Username, time.Now()))
 	writeJSON(w, http.StatusCreated, registrationVerifyResponse{
 		UserID:      userID,
 		Username:    in.Username,
@@ -748,6 +761,13 @@ func (s *Server) StartEmailChange(w http.ResponseWriter, r *http.Request, c sess
 		_ = s.sendMail(ctx, email.EmailChangeRequested(current, identity.Mask(addr.Display)))
 	}
 	s.sessions.Event(ctx, c.UserID, c.DeviceID, "email_change_started", "warning")
+	_ = s.EmitSystemEvent(ctx, c.UserID, SystemEvent{
+		Kind:   EventEmailChange,
+		Title:  "Запрошена смена почты",
+		Body:   "Код подтверждения отправлен на " + identity.Mask(addr.Display) + ". Адрес изменится только после ввода кода.",
+		Action: &SystemAction{Type: "email", Label: "Открыть настройки почты"},
+		Dedupe: "email-change:" + changeID,
+	})
 	writeJSON(w, http.StatusAccepted, emailChangeResponse{
 		ChangeID:    changeID,
 		EmailMasked: identity.Mask(addr.Display),
@@ -880,6 +900,14 @@ func (s *Server) ConfirmEmailChange(w http.ResponseWriter, r *http.Request, c se
 	}
 	_ = s.sendMail(ctx, email.EmailChangedConfirmed(change.NewEmail))
 	s.sessions.Event(ctx, c.UserID, c.DeviceID, "email_changed", "warning")
+	_ = s.EmitSystemEvent(ctx, c.UserID, SystemEvent{
+		Kind:   EventEmailChanged,
+		Title:  "Почта аккаунта изменена",
+		Body:   "Новый адрес " + identity.Mask(change.NewEmail) + " подтверждён и привязан к аккаунту.",
+		Fields: []SystemField{{Label: "Новый адрес", Value: identity.Mask(change.NewEmail)}},
+		Action: &SystemAction{Type: "email", Label: "Открыть настройки почты"},
+		Dedupe: "email-changed:" + req.ChangeID,
+	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"email":        change.NewEmail,
 		"email_masked": identity.Mask(change.NewEmail),

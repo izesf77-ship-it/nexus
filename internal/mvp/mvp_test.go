@@ -57,7 +57,7 @@ func newEnv(t *testing.T) *env {
 	}
 	if _, err := pool.Exec(ctx, `TRUNCATE users, chats, usage_counters, registration_intents,
 		email_changes, email_suppressions, attestation_challenges, email_history,
-		reports, moderation_actions, appeals CASCADE`); err != nil {
+		reports, moderation_actions, appeals, broadcasts CASCADE`); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
 	dir := t.TempDir()
@@ -80,7 +80,16 @@ func newEnv(t *testing.T) *env {
 		AdminToken:  "test-admin-token",
 		Captcha:     captcha.Disabled{},
 		Attestation: attestation.None{},
+		// Security letters go out on the calling goroutine so a test can read
+		// the mailbox without racing a worker.
+		SyncMail: true,
 	}, engine, hub, blobs)
+
+	// TRUNCATE removed the seeded official account; put it back so the
+	// invariant "NEXUS always exists" holds in tests too.
+	if err := srv.EnsureSystemAccount(ctx); err != nil {
+		t.Fatalf("system account: %v", err)
+	}
 
 	// The production binary runs a dispatcher to push outbox rows onto live
 	// connections. Tests get the same wiring so WebSocket delivery is exercised
@@ -368,7 +377,18 @@ func TestMVPBackendChain(t *testing.T) {
 	// Chats list shows unread.
 	var chats []Chat
 	e.do(http.MethodGet, "/v1/chats", b1.Token, b1.ID, nil, http.StatusOK, &chats)
-	if len(chats) != 1 || chats[0].UnreadCount != 1 || chats[0].LastMessage == nil {
+	// Every account also owns a read-only chat with the official NEXUS
+	// account; the direct chat is the one under test here.
+	var direct *Chat
+	for i := range chats {
+		if chats[i].Type == "direct" {
+			direct = &chats[i]
+		}
+		if chats[i].Type == "system" && !chats[i].Official {
+			t.Fatalf("system chat is not marked official: %+v", chats[i])
+		}
+	}
+	if direct == nil || direct.UnreadCount != 1 || direct.LastMessage == nil {
 		t.Fatalf("chats = %+v", chats)
 	}
 	e.do(http.MethodPost, "/v1/chats/"+chat.ID+"/read", b1.Token, b1.ID, map[string]any{"seq": 1}, http.StatusOK, nil)
@@ -478,7 +498,13 @@ func TestMVPBackendChain(t *testing.T) {
 	t.Cleanup(restarted.Close)
 	var chatsAfter []Chat
 	e.do(http.MethodGet, "/v1/chats", a1.Token, a1.ID, nil, http.StatusOK, &chatsAfter)
-	if len(chatsAfter) != 1 {
+	directs := 0
+	for _, ch := range chatsAfter {
+		if ch.Type == "direct" {
+			directs++
+		}
+	}
+	if directs != 1 {
 		t.Fatalf("chats after restart = %+v", chatsAfter)
 	}
 
