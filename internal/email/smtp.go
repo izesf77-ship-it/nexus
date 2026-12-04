@@ -83,10 +83,17 @@ func (s *SMTP) Send(ctx context.Context, m Message) error {
 		}
 	}
 	if s.cfg.SMTPUsername != "" {
-		if ok, _ := client.Extension("AUTH"); !ok {
+		ok, mechs := client.Extension("AUTH")
+		if !ok {
 			return &DeliveryError{Permanent: true, Code: "auth_unavailable"}
 		}
-		auth := smtp.PlainAuth("", s.cfg.SMTPUsername, s.cfg.SMTPPassword, s.cfg.SMTPHost)
+		auth := pickAuth(mechs, s.cfg.SMTPUsername, s.cfg.SMTPPassword, s.cfg.SMTPHost)
+		if auth == nil {
+			// Saying which mechanisms were offered would help an operator; it
+			// would also put server details in a client-visible error, so only
+			// the fact that none matched is reported.
+			return &DeliveryError{Permanent: true, Code: "auth_unsupported"}
+		}
 		if err := client.Auth(auth); err != nil {
 			return classify(err)
 		}
@@ -137,6 +144,52 @@ func validateMessage(m Message) error {
 		return fmt.Errorf("empty body")
 	}
 	return nil
+}
+
+// pickAuth chooses the strongest mechanism the server actually advertises.
+// PLAIN is preferred, then LOGIN, then CRAM-MD5.
+//
+// LOGIN exists because real providers still ship it alone: Beget, for one,
+// advertises "AUTH LOGIN" and answers a PLAIN attempt with 504, which looks
+// like a server bug until the mechanism list is read.
+func pickAuth(mechanisms, username, password, host string) smtp.Auth {
+	for _, m := range strings.Fields(strings.ToUpper(mechanisms)) {
+		switch m {
+		case "PLAIN":
+			return smtp.PlainAuth("", username, password, host)
+		case "LOGIN":
+			return &loginAuth{username: username, password: password}
+		case "CRAM-MD5":
+			return smtp.CRAMMD5Auth(username, password)
+		}
+	}
+	return nil
+}
+
+// loginAuth implements the LOGIN mechanism. It was never published as an RFC
+// and lives only as a de-facto standard, but the exchange is trivial: the
+// server asks for the username, then for the password, both base64.
+type loginAuth struct {
+	username string
+	password string
+}
+
+func (a *loginAuth) Start(*smtp.ServerInfo) (string, []byte, error) {
+	return "LOGIN", nil, nil
+}
+
+func (a *loginAuth) Next(fromServer []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	switch strings.ToLower(strings.TrimSpace(string(fromServer))) {
+	case "username:", "username":
+		return []byte(a.username), nil
+	case "password:", "password":
+		return []byte(a.password), nil
+	default:
+		return nil, fmt.Errorf("smtp: unexpected LOGIN challenge %q", fromServer)
+	}
 }
 
 func classify(err error) error {

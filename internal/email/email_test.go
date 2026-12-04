@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -97,5 +98,50 @@ func TestTemplatesCarryNoSecretsInSubject(t *testing.T) {
 		if m.Text == "" || m.HTML == "" {
 			t.Fatalf("%s: empty body", m.Kind)
 		}
+	}
+}
+
+func TestPickAuthUsesAdvertisedMechanism(t *testing.T) {
+	// Beget advertises only LOGIN and answers PLAIN with 504. Choosing from
+	// the EHLO list is what makes that server usable at all.
+	if got := pickAuth("LOGIN", "u", "p", "h"); got == nil {
+		t.Fatal("LOGIN not selected")
+	} else if _, ok := got.(*loginAuth); !ok {
+		t.Fatalf("expected loginAuth, got %T", got)
+	}
+
+	if got := pickAuth("PLAIN LOGIN", "u", "p", "h"); got == nil {
+		t.Fatal("PLAIN not selected")
+	} else if name := reflect.TypeOf(got).String(); name != "*smtp.plainAuth" {
+		t.Fatalf("expected plainAuth, got %s", name)
+	}
+
+	if got := pickAuth("CRAM-MD5", "u", "p", "h"); got == nil {
+		t.Fatal("CRAM-MD5 not selected")
+	}
+
+	if got := pickAuth("XOAUTH2", "u", "p", "h"); got != nil {
+		t.Fatalf("unsupported mechanism accepted: %T", got)
+	}
+}
+
+func TestLoginAuthExchangesUsernameThenPassword(t *testing.T) {
+	a := &loginAuth{username: "nexus@example.org", password: "s3cret"}
+
+	mech, initial, err := a.Start(nil)
+	if err != nil || mech != "LOGIN" || initial != nil {
+		t.Fatalf("start = %q, %v, %v", mech, initial, err)
+	}
+	if got, err := a.Next([]byte("Username:"), true); err != nil || string(got) != "nexus@example.org" {
+		t.Fatalf("username step = %q, %v", got, err)
+	}
+	if got, err := a.Next([]byte("Password:"), true); err != nil || string(got) != "s3cret" {
+		t.Fatalf("password step = %q, %v", got, err)
+	}
+	if got, err := a.Next(nil, false); err != nil || got != nil {
+		t.Fatalf("final step = %q, %v", got, err)
+	}
+	if _, err := a.Next([]byte("OTP:"), true); err == nil {
+		t.Fatal("unexpected challenge accepted")
 	}
 }
