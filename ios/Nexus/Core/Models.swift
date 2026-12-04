@@ -32,6 +32,27 @@ struct ChatMessage: Identifiable, Codable, Equatable {
 
 // MARK: - Официальный канал
 
+/// The fixed id of the official account (`internal/mvp/system.go`). A card is
+/// not a card because of its `type` alone: an envelope that claims
+/// `system_event` but was sent by anybody else must not borrow the official
+/// voice.
+enum NXSystemIdentity {
+    static let userID = "00000000000000000000000000"
+}
+
+/// The digits a code field accepts. Paste, autofill and Backspace all pass
+/// through here, so `"Ваш код: 482 915"` becomes six digits, a seventh digit
+/// is ignored, and a letter is dropped instead of becoming part of the code.
+enum OTPCode {
+    static func normalize(_ raw: String, length: Int = 6) -> String {
+        var value = String(raw.filter { $0.isASCII && $0.isNumber })
+        if value.count > length {
+            value = String(value.prefix(length))
+        }
+        return value
+    }
+}
+
 struct SystemCardField: Codable, Equatable, Identifiable {
     var id: String { label + "\u{0}" + value }
     let label: String
@@ -71,8 +92,13 @@ struct SystemCard: Codable, Equatable {
 extension APIMessage {
     /// Карточка события, если это сообщение официального канала. Полезная
     /// нагрузка — обычный JSON: сервер уже подписал её своим происхождением.
+    ///
+    /// Проверяются два признака, а не один: тип и автор. Тип `system_event`
+    /// может прийти только от серверного аккаунта — API не принимает такой
+    /// конверт от человека, — но клиент не должен полагаться на это молча:
+    /// чужая карточка с тем же типом остаётся обычным сообщением.
     var systemCard: SystemCard? {
-        guard type == "system_event" else { return nil }
+        guard type == "system_event", senderId == NXSystemIdentity.userID else { return nil }
         guard let data = try? JSONEncoder().encode(payload) else { return nil }
         return try? JSONDecoder().decode(SystemCard.self, from: data)
     }

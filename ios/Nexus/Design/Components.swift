@@ -218,8 +218,7 @@ struct NXOTPField: View {
         Binding(
             get: { code },
             set: { raw in
-                var value = String(raw.filter { $0.isNumber })
-                if value.count > length { value = String(value.prefix(length)) }
+                let value = OTPCode.normalize(raw, length: length)
                 if value != code { code = value }
             }
         )

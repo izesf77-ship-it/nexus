@@ -382,6 +382,29 @@ final class NexusTests: XCTestCase {
         XCTAssertFalse(fresh.isExpired)
     }
 
+    // MARK: - Код подтверждения
+
+    func testOTPAcceptsPasteAndIgnoresNoise() {
+        // Autofill inserts six digits; a person pasting from the letter often
+        // brings the label and a space with them. Both must work.
+        XCTAssertEqual(OTPCode.normalize("482915"), "482915")
+        XCTAssertEqual(OTPCode.normalize("Ваш код: 482 915"), "482915")
+        XCTAssertEqual(OTPCode.normalize("482-915"), "482915")
+        XCTAssertEqual(OTPCode.normalize(" 482915\n"), "482915")
+    }
+
+    func testOTPStopsAtSixAndKeepsBackspaceWorking() {
+        // A seventh digit must not be appended: the field would submit a code
+        // the server rejects while the person sees six cells filled.
+        XCTAssertEqual(OTPCode.normalize("4829157"), "482915")
+        // Backspace is just a shorter string; the filter must not resurrect
+        // the deleted digit.
+        XCTAssertEqual(OTPCode.normalize("48291"), "48291")
+        XCTAssertEqual(OTPCode.normalize(""), "")
+        // Full-width digits are not the ASCII code the server compares.
+        XCTAssertEqual(OTPCode.normalize("４８２９１５"), "")
+    }
+
     // MARK: - Официальный канал
 
     func testSystemChatIsOfficialFromTheServerFlag() throws {
@@ -470,6 +493,22 @@ final class NexusTests: XCTestCase {
          "sender_device_id":"01ARZ3NDEKTSV4RRFFQ69G5FAY",
          "client_msg_id":"6f1c2a9e-1d3b-4c5a-8e9f-0a1b2c3d4e5f","type":"mls_application",
          "payload":{"ciphertext_hex":"aa11"},"created_at":"2026-12-01T21:46:43Z"}
+        """
+        let message = try JSONDecoder().decode(APIMessage.self, from: Data(raw.utf8))
+        XCTAssertNil(message.systemCard)
+    }
+
+    func testSystemCardRequiresTheOfficialSender() throws {
+        // The type alone is not proof. An envelope with system_event from an
+        // ordinary account is a user message wearing the official type, and
+        // the client must not draw it as a card.
+        let raw = """
+        {"message_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","chat_id":"01ARZ3NDEKTSV4RRFFQ69G5FAW",
+         "chat_seq":4,"sender_id":"01ARZ3NDEKTSV4RRFFQ69G5FAX",
+         "sender_device_id":"01ARZ3NDEKTSV4RRFFQ69G5FAY",
+         "client_msg_id":"6f1c2a9e-1d3b-4c5a-8e9f-0a1b2c3d4e5f","type":"system_event",
+         "payload":{"kind":"announcement","title":"Не от NEXUS","body":"Подделка"},
+         "created_at":"2026-12-01T21:46:43Z"}
         """
         let message = try JSONDecoder().decode(APIMessage.self, from: Data(raw.utf8))
         XCTAssertNil(message.systemCard)
