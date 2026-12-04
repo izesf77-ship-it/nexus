@@ -22,6 +22,10 @@ on:
         description: "Backend URL baked into the build (empty = https://api.nexus.chat)"
         type: string
         default: ""
+      skip_simulator_tests:
+        description: "Skip the simulator tests. Only for a runner whose simulator stack cannot boot anything; the resulting IPA is then not a tested build."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -218,6 +222,7 @@ jobs:
           xcodegen generate
 
       - name: Simulator smoke test (app launch and unit tests)
+        if: ${{ inputs.skip_simulator_tests != true }}
         run: |
           set -euo pipefail
           cd ios
@@ -337,6 +342,11 @@ jobs:
               -derivedDataPath ../build/DerivedDataTests \
               -resultBundlePath ../build/NexusTests.xcresult \
               CODE_SIGNING_ALLOWED=NO | tee ../test.log
+
+      - name: Say out loud that this build was not tested
+        if: ${{ inputs.skip_simulator_tests == true }}
+        run: |
+          echo "::warning::Simulator tests were skipped by dispatch input. This IPA is built and verified, but no test ran against it."
 
       - name: Build unsigned device app
         run: |
