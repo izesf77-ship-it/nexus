@@ -326,12 +326,17 @@ jobs:
           mkdir -p ../build
           # xcodebuild test launches the app in the simulator, so a crash on
           # startup fails here even if the device build would have succeeded.
-          xcodebuild test -project Nexus.xcodeproj -scheme Nexus \
-            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
-            -destination-timeout 60 -parallel-testing-enabled NO \
-            -derivedDataPath ../build/DerivedDataTests \
-            -resultBundlePath ../build/NexusTests.xcresult \
-            CODE_SIGNING_ALLOWED=NO | tee ../test.log
+          # Every step before this one is bounded; this one was not, and a
+          # simulator that boots but never finishes a run can hold the runner
+          # until the job timeout. Twenty minutes is twice the slowest passing
+          # run measured on this image.
+          perl -e 'alarm shift; exec @ARGV' 1200 \
+            xcodebuild test -project Nexus.xcodeproj -scheme Nexus \
+              -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+              -destination-timeout 60 -parallel-testing-enabled NO \
+              -derivedDataPath ../build/DerivedDataTests \
+              -resultBundlePath ../build/NexusTests.xcresult \
+              CODE_SIGNING_ALLOWED=NO | tee ../test.log
 
       - name: Build unsigned device app
         run: |
