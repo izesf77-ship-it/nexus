@@ -180,6 +180,13 @@ DROP TABLE IF EXISTS broadcasts;
 DROP TABLE IF EXISTS system_events;
 DROP TRIGGER IF EXISTS chats_guard_system_delete ON chats;
 DROP TRIGGER IF EXISTS system_chats_guard_delete ON system_chats;
+-- The chats rows have to go before the old CHECK can be restored: they carry
+-- type = 'system', which the schema without this migration does not allow.
+-- They hold no user content — the channel is read-only and every message in it
+-- was written by the server — so this drops notices, not conversations. The
+-- guards are already gone by now, otherwise the cascade from chats to
+-- system_chats would refuse the delete.
+DELETE FROM chats WHERE type = 'system';
 DROP TABLE IF EXISTS system_chats;
 DROP FUNCTION IF EXISTS nexus_guard_system_chat_delete();
 DROP FUNCTION IF EXISTS nexus_guard_system_chat_soft_delete();
