@@ -362,9 +362,15 @@ jobs:
           # first, redirect to a file, then give every simulator attempt its
           # own short bound.
           set +e
+          # ARCHS is pinned because a generic simulator destination otherwise
+          # builds arm64 and x86_64, and the Rust XCFramework on the line
+          # above has only the aarch64-apple-ios-sim slice: the x86_64 link
+          # fails with undefined _nexus_* symbols. A concrete device
+          # destination never hit this, a generic one does.
           perl -e 'alarm shift; exec @ARGV' 1500 \
             xcodebuild build-for-testing -project Nexus.xcodeproj -scheme Nexus \
               -destination "generic/platform=iOS Simulator" \
+              ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
               -derivedDataPath ../build/DerivedDataTests \
               CODE_SIGNING_ALLOWED=NO > ../build-test.log 2>&1
           BUILD_STATUS=$?
@@ -384,6 +390,7 @@ jobs:
               xcodebuild test-without-building -project Nexus.xcodeproj -scheme Nexus \
                 -destination "platform=iOS Simulator,id=$device" \
                 -destination-timeout 60 -parallel-testing-enabled NO \
+                ARCHS=arm64 \
                 -derivedDataPath ../build/DerivedDataTests \
                 -resultBundlePath "../build/NexusTests-$attempt.xcresult" \
                 CODE_SIGNING_ALLOWED=NO > "../test-$attempt.log" 2>&1
