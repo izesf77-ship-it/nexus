@@ -949,22 +949,33 @@ func (s *Server) FeedSearch(w http.ResponseWriter, r *http.Request, c session.Cl
 		}
 	}
 	if kind == "" || kind == "channels" || kind == "all" {
+		// A private channel is searchable only by people who already belong to
+		// it. Its handle and title are not public metadata: a search result is
+		// enough to confirm that a channel exists, and that is exactly what a
+		// private channel promises not to leak.
 		rows, err := s.pool.Query(ctx, `
-			SELECT c.id, c.handle, c.title, c.description,
+			SELECT c.id, c.handle, c.title, c.description, c.is_private,
 			       EXISTS (SELECT 1 FROM feed_verifications v
 			               WHERE v.subject_type = 'channel' AND v.subject_id = c.id AND v.revoked_at IS NULL)
 			FROM feed_channels c
-			WHERE c.handle ILIKE $1 OR c.title ILIKE $1
-			ORDER BY c.created_at DESC LIMIT 20`, like)
+			WHERE (c.handle ILIKE $1 OR c.title ILIKE $1)
+			  AND (NOT c.is_private
+			       OR EXISTS (SELECT 1 FROM feed_channel_admins a
+			                  WHERE a.channel_id = c.id AND a.user_id = $2)
+			       OR EXISTS (SELECT 1 FROM feed_follows f
+			                  WHERE f.target_type = 'channel' AND f.target_id = c.id
+			                    AND f.follower_id = $2))
+			ORDER BY c.created_at DESC LIMIT 20`, like, c.UserID)
 		if err == nil {
 			channels := []map[string]any{}
 			for rows.Next() {
 				var id, handle, title, description string
-				var verified bool
-				if err := rows.Scan(&id, &handle, &title, &description, &verified); err == nil {
+				var private, verified bool
+				if err := rows.Scan(&id, &handle, &title, &description, &private, &verified); err == nil {
 					channels = append(channels, map[string]any{
 						"id": id, "handle": handle, "title": title,
 						"description": description, "verified": verified,
+						"private": private,
 					})
 				}
 			}
@@ -1002,6 +1013,8 @@ func (s *Server) FeedTrends(w http.ResponseWriter, r *http.Request, c session.Cl
 		JOIN posts p ON p.id = ph.post_id AND p.deleted_at IS NULL
 		JOIN hashtags h ON h.tag = ph.tag
 		WHERE p.created_at > now() - interval '24 hours'
+		  AND (p.channel_id IS NULL OR NOT EXISTS (
+		          SELECT 1 FROM feed_channels c WHERE c.id = p.channel_id AND c.is_private))
 		GROUP BY h.tag
 		HAVING count(*) >= 2
 		ORDER BY recent DESC, day DESC

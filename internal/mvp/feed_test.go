@@ -525,3 +525,70 @@ func TestFeedQuoteChainStopsAtOneLevel(t *testing.T) {
 		t.Fatalf("quoted body lost: %q", c.RepostOf.Body)
 	}
 }
+
+// A private channel is not "hidden in the UI". Its handle must not surface in
+// search for strangers, and a hashtag used only behind a closed door must not
+// become a public trend.
+func TestFeedPrivateChannelStaysOutOfSearchAndTrends(t *testing.T) {
+	e := newEnv(t)
+	alice := e.feedDevice(e.register("alicepriv"), "Alice")
+	bob := e.feedDevice(e.register("bobpriv"), "Bob")
+
+	var channel struct {
+		ID     string `json:"id"`
+		Handle string `json:"handle"`
+	}
+	e.do(http.MethodPost, "/v1/feed/channels", alice.Token, alice.ID, map[string]any{
+		"handle": "hidden_room", "title": "Закрытая комната", "private": true,
+	}, http.StatusCreated, &channel)
+
+	for i, body := range []string{"первый секрет #hidden_tag", "второй секрет #hidden_tag"} {
+		e.feedPost(alice.Token, alice.ID, map[string]any{
+			"client_post_id": "private-tagged-" + string(rune('a'+i)),
+			"body":           body,
+			"channel_id":     channel.ID,
+		})
+	}
+
+	type searchResult struct {
+		Channels []struct {
+			ID      string `json:"id"`
+			Private bool   `json:"private"`
+		} `json:"channels"`
+	}
+	var asAdmin searchResult
+	e.do(http.MethodGet, "/v1/feed/search?q=hidden_room", alice.Token, alice.ID, nil, http.StatusOK, &asAdmin)
+	if len(asAdmin.Channels) != 1 || asAdmin.Channels[0].ID != channel.ID || !asAdmin.Channels[0].Private {
+		t.Fatalf("admin must find the private channel: %+v", asAdmin.Channels)
+	}
+
+	var asStranger searchResult
+	e.do(http.MethodGet, "/v1/feed/search?q=hidden_room", bob.Token, bob.ID, nil, http.StatusOK, &asStranger)
+	if len(asStranger.Channels) != 0 {
+		t.Fatalf("private channel leaked into a stranger's search: %+v", asStranger.Channels)
+	}
+
+	var trends struct {
+		Topics []struct {
+			Tag string `json:"tag"`
+		} `json:"topics"`
+	}
+	e.do(http.MethodGet, "/v1/feed/trends", bob.Token, bob.ID, nil, http.StatusOK, &trends)
+	for _, topic := range trends.Topics {
+		if topic.Tag == "hidden_tag" {
+			t.Fatal("hashtag from a private channel became a public trend")
+		}
+	}
+
+	var tagged struct {
+		Posts []testPost `json:"posts"`
+	}
+	e.do(http.MethodGet, "/v1/feed/hashtags/hidden_tag", bob.Token, bob.ID, nil, http.StatusOK, &tagged)
+	if len(tagged.Posts) != 0 {
+		t.Fatalf("hashtag feed leaked private posts: %d", len(tagged.Posts))
+	}
+	e.do(http.MethodGet, "/v1/feed/hashtags/hidden_tag", alice.Token, alice.ID, nil, http.StatusOK, &tagged)
+	if len(tagged.Posts) != 2 {
+		t.Fatalf("admin should see both tagged posts, got %d", len(tagged.Posts))
+	}
+}
