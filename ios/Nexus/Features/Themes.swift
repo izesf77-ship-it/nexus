@@ -897,7 +897,9 @@ struct NXThemeEditorView: View {
     private func save() {
         var theme = draft
         theme.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        theme.author = session.myName
+        // display_name может быть длиннее 40 символов, а поле автора в пакете
+        // ограничено: обрезаем, иначе сохранение упадёт на ровном месте.
+        theme.author = String(session.myName.prefix(40))
         if theme.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             theme.summary = "Своя тема NEXUS."
         }
