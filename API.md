@@ -833,7 +833,7 @@ outbox only drains on reconnect.
 | `unsupported_media` | 415 | не JPEG/PNG/MP4 (SVG отклоняется) |
 | `image_too_large` | 413 | больше 8 МиБ (видео — 64 МиБ) |
 | `invalid_quote`, `invalid_repost` | 400 | цитата/репост самого себя или удалённого поста |
-| `thread_too_deep` | 409 | ответ глубже третьего уровня |
+| `thread_too_deep` | 400 | ответ глубже третьего уровня |
 | `channel_forbidden` | 403 | публикация в канал без админства |
 | `private_channel` | 403 | подписка на приватный канал без приглашения |
 | `handle_taken`, `handle_reserved` | 409 | `handle` канала занят или служебный |
