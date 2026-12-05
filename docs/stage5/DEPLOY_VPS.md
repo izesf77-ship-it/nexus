@@ -103,12 +103,36 @@ docker compose --env-file /opt/nexus/.env -f deploy/docker/compose.prod.yml star
 ## Сборка приложения под этот сервер
 
 ```bash
-gh workflow run ios-unsigned-ipa.yml --ref stage5-registration \
+gh workflow run ios-unsigned-ipa.yml --ref stage4-5 \
   -f channel=dev -f api_url=https://nexus.valhalla.zoomix-one.ru
 ```
 
 Адрес компилируется в `BuildStamp.apiURL`; `verify-ipa.sh` проверяет, что
 строка присутствует в бинарнике, иначе сборка не публикуется.
+
+## Состояние стенда
+
+Обновлено 2026-12-05, ветка `stage4-5`.
+
+| Параметр | Значение |
+|---|---|
+| Коммит | `3c81f9c` |
+| Схема | 14 (`0014_feed`), применена сервисом `migrate` |
+| Таблиц ленты | 15 |
+| Дамп перед миграцией | `/var/backups/nexus/nexus-20261205T182122Z.dump` |
+| Образы | `nexus-api` и `nexus-migrate` собраны на сервере из этого коммита |
+
+Проверено после деплоя:
+
+| Что | Результат |
+|---|---|
+| `GET /healthz` | 200 |
+| `GET /v1/feed/for-you` без токена | 401 |
+| `GET /v1/feed/no-such-route` | 404 |
+| Пост → лента → лайк → закладка → ветка до 3 уровня | 201/200/200/200/201; четвёртый уровень — `thread_too_deep` |
+| `reason` у нового поста без реакций | `Свежий пост` |
+| Удаление поста | 204, повторное чтение — 404 |
+| `users` / `posts` после проверки | 3 / 0 — тестовый зонд удалён каскадом |
 
 ## Ограничения стенда
 
