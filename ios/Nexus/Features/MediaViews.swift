@@ -1,0 +1,991 @@
+//
+//  MediaViews.swift
+//  NEXUS
+//
+//  Пузыри вложений и полноэкранный просмотр. Всё, что показывает открытый
+//  файл, сначала спрашивает MediaStore: кэш уже расшифрован на этом
+//  устройстве, повторно скачивать и расшифровывать нечего.
+//
+
+import Foundation
+import SwiftUI
+import UIKit
+import AVFoundation
+import AVKit
+import Photos
+import QuickLook
+import UniformTypeIdentifiers
+
+// MARK: - Форматирование
+
+enum MediaFormat {
+    static func duration(_ seconds: Double?) -> String {
+        guard let seconds, seconds.isFinite, seconds > 0 else { return "0:00" }
+        let total = Int(seconds.rounded())
+        if total >= 3600 {
+            return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+        }
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    static func bytes(_ value: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowedUnits = [.useKB, .useMB, .useGB]
+        return formatter.string(fromByteCount: value)
+    }
+
+    static func icon(for media: NXMedia) -> String {
+        if media.kind == .document || media.kind == .audio {
+            switch media.fileExtension {
+            case "pdf": return "doc.richtext"
+            case "zip", "rar", "7z", "gz": return "archivebox"
+            case "doc", "docx": return "doc.text"
+            case "xls", "xlsx", "csv": return "tablecells"
+            case "ppt", "pptx": return "rectangle.on.rectangle"
+            case "txt", "md": return "doc.plaintext"
+            case "mp3", "m4a", "wav", "aac", "flac": return "music.note"
+            default: return "doc"
+            }
+        }
+        return media.kind.symbol
+    }
+}
+
+// MARK: - Плеер голосовых
+
+@MainActor
+final class NXVoicePlayer: ObservableObject {
+    static let shared = NXVoicePlayer()
+
+    @Published private(set) var currentId: String?
+    @Published private(set) var isPlaying = false
+    @Published private(set) var progress: Double = 0
+    @Published private(set) var rate: Float = 1
+
+    private var player: AVAudioPlayer?
+    private var timer: Timer?
+
+    func toggle(media: NXMedia, url: URL) {
+        if currentId == media.mediaId, let player {
+            if player.isPlaying {
+                player.pause()
+                isPlaying = false
+                stopTimer()
+            } else {
+                if player.currentTime >= player.duration - 0.05 {
+                    player.currentTime = 0
+                    progress = 0
+                }
+                activateSession()
+                player.enableRate = true
+                player.rate = rate
+                player.play()
+                isPlaying = true
+                startTimer()
+            }
+            return
+        }
+        stop()
+        do {
+            activateSession()
+            let player = try AVAudioPlayer(contentsOf: url)
+            player.enableRate = true
+            player.rate = rate
+            player.prepareToPlay()
+            player.play()
+            self.player = player
+            currentId = media.mediaId
+            isPlaying = true
+            progress = 0
+            startTimer()
+        } catch {
+            NexusLog.error("voice play: \(error.localizedDescription)")
+        }
+    }
+
+    func seek(media: NXMedia, to fraction: Double) {
+        guard currentId == media.mediaId, let player else { return }
+        let value = min(0.99, max(0, fraction))
+        player.currentTime = player.duration * value
+        progress = value
+    }
+
+    func cycleRate() {
+        rate = rate == 1 ? 1.5 : (rate == 1.5 ? 2 : 1)
+        player?.rate = rate
+    }
+
+    func stop() {
+        player?.stop()
+        player = nil
+        stopTimer()
+        currentId = nil
+        isPlaying = false
+        progress = 0
+    }
+
+    private func startTimer() {
+        stopTimer()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+    }
+
+    private func tick() {
+        guard let player else { return }
+        progress = player.duration > 0 ? min(1, player.currentTime / player.duration) : 0
+        if !player.isPlaying {
+            isPlaying = false
+            stopTimer()
+            if progress >= 0.99 {
+                progress = 0
+                player.currentTime = 0
+            }
+        }
+    }
+
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func activateSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio)
+        try? session.setActive(true)
+    }
+}
+
+// MARK: - Волна
+
+struct WaveformView: View {
+    let bars: [Int]
+    let progress: Double
+    let tint: Color
+    let dim: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let count = max(bars.count, 1)
+            let spacing: CGFloat = 2
+            let width = max(1.5, (geo.size.width - spacing * CGFloat(count - 1)) / CGFloat(count))
+            HStack(alignment: .center, spacing: spacing) {
+                ForEach(Array(bars.enumerated()), id: \.offset) { index, value in
+                    Capsule()
+                        .fill(Double(index) / Double(max(count - 1, 1)) <= progress ? tint : dim)
+                        .frame(width: width, height: max(3, CGFloat(value) / 100 * geo.size.height))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        }
+    }
+}
+
+// MARK: - Содержимое пузыря
+
+struct MediaContent: View {
+    @EnvironmentObject private var session: AppSession
+
+    let message: ChatMessage
+    let media: NXMedia
+    let isOutgoing: Bool
+    let onOpen: (MediaViewerItem) -> Void
+    let onCancelUpload: () -> Void
+
+    var body: some View {
+        ZStack {
+            switch media.kind {
+            case .photo, .video, .videoNote:
+                visual
+            case .voice:
+                VoiceBubble(media: media, isOutgoing: isOutgoing)
+            case .document, .audio:
+                DocumentBubble(media: media, isOutgoing: isOutgoing) {
+                    onOpen(.document(media))
+                }
+            }
+
+            if message.status == .sending {
+                uploadOverlay
+            }
+        }
+    }
+
+    private var visual: some View {
+        let size = MediaContent.size(for: media)
+        return Button {
+            onOpen(MediaViewerItem.item(for: media))
+        } label: {
+            ZStack {
+                if let image = media.thumbnailImage {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    LinearGradient(colors: [NXColor.accentSoft, NXColor.cardAlt],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Image(systemName: media.kind.symbol)
+                        .font(.system(size: 30, weight: .light))
+                        .foregroundStyle(NXColor.textSecondary)
+                }
+
+                if media.kind == .video || media.kind == .videoNote {
+                    ZStack {
+                        Circle().fill(.black.opacity(0.42)).frame(width: 46, height: 46)
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .offset(x: 1)
+                    }
+                }
+
+                if media.kind != .videoNote, let duration = media.duration, duration > 0 {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            Text(MediaFormat.duration(duration))
+                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(.black.opacity(0.48), in: Capsule())
+                                .padding(7)
+                        }
+                    }
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .clipShape(media.kind == .videoNote
+                       ? AnyShape(Circle())
+                       : AnyShape(RoundedRectangle(cornerRadius: 16, style: .continuous)))
+            .overlay {
+                if media.kind == .videoNote {
+                    Circle().stroke(.white.opacity(0.16), lineWidth: 1)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(media.kind.title)
+    }
+
+    private var uploadOverlay: some View {
+        let progress = message.uploadProgress ?? 0
+        return ZStack {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(.black.opacity(0.42))
+            VStack(spacing: 7) {
+                if media.isUploaded {
+                    ProgressView().tint(.white)
+                    Text("Отправка…")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.white)
+                } else {
+                    ZStack {
+                        Circle()
+                            .stroke(.white.opacity(0.22), lineWidth: 3)
+                            .frame(width: 42, height: 42)
+                        Circle()
+                            .trim(from: 0, to: max(0.02, progress))
+                            .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                            .frame(width: 42, height: 42)
+                            .rotationEffect(.degrees(-90))
+                        Text("\(Int(progress * 100))")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white)
+                    }
+                    Text("Загрузка")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+                Button(action: onCancelUpload) {
+                    Text("Отмена")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(.white.opacity(0.18), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    static func size(for media: NXMedia) -> CGSize {
+        if media.kind == .videoNote {
+            return CGSize(width: 196, height: 196)
+        }
+        let maxWidth: CGFloat = 258
+        let maxHeight: CGFloat = 330
+        var width = maxWidth
+        var height = width / media.aspectRatio
+        if height > maxHeight {
+            height = maxHeight
+            width = height * media.aspectRatio
+        }
+        if width < 132 {
+            width = 132
+            height = width / media.aspectRatio
+        }
+        return CGSize(width: width.rounded(), height: height.rounded())
+    }
+}
+
+// MARK: - Голосовое
+
+struct VoiceBubble: View {
+    @EnvironmentObject private var session: AppSession
+    @ObservedObject private var player = NXVoicePlayer.shared
+
+    let media: NXMedia
+    let isOutgoing: Bool
+
+    @State private var loading = false
+    @State private var failed = false
+
+    private var active: Bool { player.currentId == media.mediaId }
+    private var tint: Color { isOutgoing ? NXColor.bubbleOutText : NXColor.accent }
+    private var dim: Color { isOutgoing ? NXColor.bubbleOutText.opacity(0.32) : NXColor.textTertiary.opacity(0.35) }
+    private var bars: [Int] {
+        if let waveform = media.waveform, !waveform.isEmpty { return waveform }
+        return Array(repeating: 14, count: 40)
+    }
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Button(action: play) {
+                ZStack {
+                    Circle().fill(tint.opacity(0.14)).frame(width: 36, height: 36)
+                    if loading {
+                        ProgressView().scaleEffect(0.7).tint(tint)
+                    } else {
+                        Image(systemName: active && player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(tint)
+                            .offset(x: active && player.isPlaying ? 0 : 1)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(active && player.isPlaying ? "Пауза" : "Воспроизвести")
+
+            VStack(alignment: .leading, spacing: 3) {
+                GeometryReader { geo in
+                    WaveformView(bars: bars, progress: active ? player.progress : 0,
+                                 tint: tint, dim: dim)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onEnded { value in
+                                    guard active else { return }
+                                    player.seek(media: media,
+                                                to: value.location.x / max(geo.size.width, 1))
+                                }
+                        )
+                }
+                .frame(height: 24)
+
+                HStack(spacing: 8) {
+                    Text(MediaFormat.duration(media.duration))
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.textSecondary)
+                    if active {
+                        Button {
+                            player.cycleRate()
+                        } label: {
+                            Text(rateLabel)
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(tint)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(tint.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if failed {
+                        Text("Не удалось загрузить")
+                            .font(.system(size: 10))
+                            .foregroundStyle(NXColor.danger)
+                    }
+                }
+            }
+        }
+        .frame(width: 214)
+    }
+
+    private var rateLabel: String {
+        player.rate == 1 ? "1×" : (player.rate == 1.5 ? "1,5×" : "2×")
+    }
+
+    private func play() {
+        guard !loading else { return }
+        if let url = MediaStore.shared.cachedFile(for: media) {
+            player.toggle(media: media, url: url)
+            return
+        }
+        loading = true
+        failed = false
+        Task {
+            do {
+                let url = try await MediaStore.shared.file(for: media)
+                player.toggle(media: media, url: url)
+            } catch {
+                failed = true
+                session.error = error.localizedDescription
+            }
+            loading = false
+        }
+    }
+}
+
+// MARK: - Документ
+
+struct DocumentBubble: View {
+    @EnvironmentObject private var session: AppSession
+
+    let media: NXMedia
+    let isOutgoing: Bool
+    let onOpen: () -> Void
+
+    @State private var loading = false
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill((isOutgoing ? NXColor.bubbleOutText : NXColor.accent).opacity(0.13))
+                        .frame(width: 40, height: 40)
+                    Image(systemName: MediaFormat.icon(for: media))
+                        .font(.system(size: 17, weight: .regular))
+                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutText : NXColor.accent)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(media.name)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutText : NXColor.text)
+                        .lineLimit(1)
+                    Text(MediaFormat.bytes(media.size))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.textSecondary)
+                }
+
+                Spacer(minLength: 6)
+
+                if loading {
+                    ProgressView().scaleEffect(0.7)
+                        .tint(isOutgoing ? NXColor.bubbleOutText : NXColor.accent)
+                } else {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.system(size: 17, weight: .regular))
+                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.textSecondary)
+                }
+            }
+            .frame(width: 230)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func open() {
+        if MediaStore.shared.cachedFile(for: media) != nil {
+            onOpen()
+            return
+        }
+        guard !loading else { return }
+        loading = true
+        Task {
+            do {
+                _ = try await MediaStore.shared.file(for: media)
+                onOpen()
+            } catch {
+                session.error = error.localizedDescription
+            }
+            loading = false
+        }
+    }
+}
+
+// MARK: - Просмотр
+
+enum MediaViewerItem: Identifiable {
+    case photo(NXMedia)
+    case video(NXMedia)
+    case videoNote(NXMedia)
+    case document(NXMedia)
+
+    var id: String { media.mediaId }
+    var media: NXMedia {
+        switch self {
+        case .photo(let media), .video(let media), .videoNote(let media), .document(let media):
+            return media
+        }
+    }
+
+    static func item(for media: NXMedia) -> MediaViewerItem {
+        switch media.kind {
+        case .photo: return .photo(media)
+        case .video: return .video(media)
+        case .videoNote: return .videoNote(media)
+        default: return .document(media)
+        }
+    }
+}
+
+struct MediaViewer: View {
+    let item: MediaViewerItem
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var fileURL: URL?
+    @State private var image: UIImage?
+    @State private var loading = true
+    @State private var error: String?
+    @State private var showShare = false
+    @State private var saved = false
+
+    private var media: NXMedia { item.media }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            content
+            VStack {
+                topBar
+                Spacer()
+            }
+            if loading {
+                ProgressView().tint(.white).scaleEffect(1.2)
+            }
+            if let error {
+                Text(error)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(16)
+                    .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 14))
+                    .padding(30)
+            }
+        }
+        .task { await load() }
+        .sheet(isPresented: $showShare) {
+            if let fileURL {
+                ShareSheet(items: [fileURL])
+            }
+        }
+        .alert("Сохранено в Photos", isPresented: $saved) {
+            Button("Хорошо", role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch item {
+        case .photo:
+            if let image {
+                ZoomableImage(image: image)
+            } else if let thumb = media.thumbnailImage {
+                Image(uiImage: thumb).resizable().scaledToFit().blur(radius: loading ? 6 : 0)
+            }
+        case .video:
+            if let fileURL {
+                VideoPlayerView(url: fileURL)
+            }
+        case .videoNote:
+            if let fileURL {
+                LoopingVideoView(url: fileURL)
+                    .frame(width: 330, height: 330)
+                    .clipShape(Circle())
+            }
+        case .document:
+            if let fileURL {
+                QuickLookView(url: fileURL)
+            }
+        }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(.black.opacity(0.4), in: Circle())
+            }
+            .accessibilityLabel("Закрыть")
+
+            Text(media.kind == .document ? media.name : media.kind.title)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+
+            Spacer()
+
+            if item.isVisual {
+                Button { save() } label: {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(.black.opacity(0.4), in: Circle())
+                }
+                .accessibilityLabel("Сохранить в Photos")
+            }
+
+            if fileURL != nil {
+                Button { showShare = true } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(.black.opacity(0.4), in: Circle())
+                }
+                .accessibilityLabel("Поделиться")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let url = try await MediaStore.shared.file(for: media)
+            fileURL = url
+            if item.isPhoto {
+                image = UIImage(contentsOfFile: url.path)
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func save() {
+        Task {
+            do {
+                switch item {
+                case .photo:
+                    guard let image else { return }
+                    try await MediaSave.photo(image)
+                case .video, .videoNote:
+                    guard let fileURL else { return }
+                    try await MediaSave.video(fileURL)
+                case .document:
+                    return
+                }
+                saved = true
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+extension MediaViewerItem {
+    var isPhoto: Bool {
+        if case .photo = self { return true }
+        return false
+    }
+
+    var isVisual: Bool {
+        switch self {
+        case .photo, .video, .videoNote: return true
+        case .document: return false
+        }
+    }
+}
+
+// MARK: - Полноэкранные контроллеры
+
+struct ZoomableImage: View {
+    let image: UIImage
+
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+
+    var body: some View {
+        GeometryReader { geo in
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .scaleEffect(scale)
+                .offset(offset)
+                .frame(width: geo.size.width, height: geo.size.height)
+                .gesture(
+                    MagnificationGesture()
+                        .onChanged { value in
+                            scale = min(4, max(1, lastScale * value))
+                        }
+                        .onEnded { _ in
+                            lastScale = scale
+                            if scale <= 1 {
+                                offset = .zero
+                                lastOffset = .zero
+                            }
+                        }
+                )
+                .simultaneousGesture(
+                    DragGesture()
+                        .onChanged { value in
+                            guard scale > 1 else { return }
+                            offset = CGSize(width: lastOffset.width + value.translation.width,
+                                            height: lastOffset.height + value.translation.height)
+                        }
+                        .onEnded { _ in
+                            if scale > 1 { lastOffset = offset }
+                        }
+                )
+                .onTapGesture(count: 2) {
+                    withAnimation(NXMotion.smooth) {
+                        scale = scale > 1 ? 1 : 2.5
+                        lastScale = scale
+                        if scale == 1 {
+                            offset = .zero
+                            lastOffset = .zero
+                        }
+                    }
+                }
+        }
+    }
+}
+
+struct VideoPlayerView: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        let player = AVPlayer(url: url)
+        controller.player = player
+        controller.showsPlaybackControls = true
+        controller.videoGravity = .resizeAspect
+        player.play()
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: ()) {
+        uiViewController.player?.pause()
+        uiViewController.player = nil
+    }
+}
+
+struct LoopingVideoView: UIViewRepresentable {
+    let url: URL
+
+    func makeUIView(context: Context) -> PlayerView {
+        PlayerView(url: url)
+    }
+
+    func updateUIView(_ uiView: PlayerView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: PlayerView, coordinator: ()) {
+        uiView.pause()
+    }
+
+    final class PlayerView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        private let player = AVQueuePlayer()
+        private var looper: AVPlayerLooper?
+
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+
+        init(url: URL) {
+            super.init(frame: .zero)
+            let item = AVPlayerItem(url: url)
+            looper = AVPlayerLooper(player: player, templateItem: item)
+            playerLayer.player = player
+            playerLayer.videoGravity = .resizeAspectFill
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playback, mode: .spokenAudio)
+            try? session.setActive(true)
+            player.play()
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        func pause() {
+            player.pause()
+            playerLayer.player = nil
+        }
+    }
+}
+
+struct QuickLookView: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> QLPreviewController {
+        let controller = QLPreviewController()
+        controller.dataSource = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: QLPreviewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
+
+    final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        let url: URL
+        init(url: URL) { self.url = url }
+
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+
+        func previewController(_ controller: QLPreviewController,
+                               previewItemAt index: Int) -> QLPreviewItem {
+            url as NSURL
+        }
+    }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+enum MediaSave {
+    static func photo(_ image: UIImage) async throws {
+        try await requestAccess()
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.creationRequestForAsset(from: image)
+        }
+    }
+
+    static func video(_ url: URL) async throws {
+        try await requestAccess()
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+        }
+    }
+
+    private static func requestAccess() async throws {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            throw NXMediaError.corrupt("Разрешите доступ к Photos в Настройках")
+        }
+    }
+}
+
+// MARK: - Галерея чата
+
+struct MediaGalleryView: View {
+    @EnvironmentObject private var session: AppSession
+    @Environment(\.dismiss) private var dismiss
+
+    let chat: APIChat
+
+    @State private var filter: Filter = .all
+    @State private var viewer: MediaViewerItem?
+
+    enum Filter: String, CaseIterable, Identifiable {
+        case all = "Все"
+        case photo = "Фото"
+        case video = "Видео"
+        case files = "Файлы"
+        var id: String { rawValue }
+    }
+
+    private var items: [NXMedia] {
+        let all = (session.messages[chat.id] ?? []).compactMap(\.media)
+        switch filter {
+        case .all: return all
+        case .photo: return all.filter { $0.kind == .photo }
+        case .video: return all.filter { $0.kind == .video || $0.kind == .videoNote }
+        case .files: return all.filter { $0.kind == .document || $0.kind == .audio }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                if items.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "photo.on.rectangle.angled")
+                            .font(.system(size: 30, weight: .light))
+                            .foregroundStyle(NXColor.textSecondary)
+                        Text("Здесь появятся фото, видео и файлы из этого чата")
+                            .font(NXFont.caption)
+                            .foregroundStyle(NXColor.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 240)
+                    }
+                    .padding(.top, 90)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 3)], spacing: 3) {
+                        ForEach(items) { media in
+                            Button {
+                                viewer = MediaViewerItem.item(for: media)
+                            } label: {
+                                tile(media)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(3)
+                }
+            }
+            .background(NXColor.bg)
+            .navigationTitle("Медиа")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Закрыть") { dismiss() }
+                }
+                ToolbarItem(placement: .principal) {
+                    Picker("Фильтр", selection: $filter) {
+                        ForEach(Filter.allCases) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 250)
+                }
+            }
+        }
+        .fullScreenCover(item: $viewer) { item in
+            MediaViewer(item: item)
+        }
+    }
+
+    private func tile(_ media: NXMedia) -> some View {
+        ZStack {
+            if let image = media.thumbnailImage, media.kind != .document, media.kind != .audio {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                NXColor.cardAlt
+                VStack(spacing: 6) {
+                    Image(systemName: MediaFormat.icon(for: media))
+                        .font(.system(size: 24, weight: .light))
+                        .foregroundStyle(NXColor.textSecondary)
+                    if media.kind == .document || media.kind == .audio {
+                        Text(media.name)
+                            .font(.system(size: 9))
+                            .foregroundStyle(NXColor.textSecondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 5)
+                    }
+                }
+            }
+
+            if media.kind == .video || media.kind == .videoNote {
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 24))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .shadow(radius: 3)
+            }
+        }
+        .frame(width: 104, height: 104)
+        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+    }
+}

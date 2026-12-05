@@ -22,12 +22,24 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var text: String
     var createdAt: Date
     var status: MessageStatus
+    /// Вложение. Текст рядом — подпись, а не отдельное сообщение.
+    var media: NXMedia? = nil
+    /// 0…1, пока файл едет на сервер. nil у обычных сообщений.
+    var uploadProgress: Double? = nil
     /// Заполнено только для сообщений официального канала NEXUS. Такие
     /// сообщения не шифруются MLS: их пишет сервер, и карточка говорит об этом
     /// прямо, а не притворяется расшифрованным текстом.
     var system: SystemCard? = nil
 
     var isPending: Bool { status == .sending }
+
+    /// Строка для списка чатов: подпись, если она есть, иначе тип вложения.
+    var previewText: String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if let media { return media.kind.title }
+        return ""
+    }
 }
 
 // MARK: - Официальный канал

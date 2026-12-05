@@ -60,6 +60,10 @@ final class ChatCache {
         store.messages[chatId] ?? []
     }
 
+    func allMessages() -> [ChatMessage] {
+        store.messages.values.flatMap { $0 }
+    }
+
     func saveMessages(_ messages: [ChatMessage], for chatId: String) {
         // Держим последние 300 на чат: достаточно для офлайна, не растёт бесконечно.
         store.messages[chatId] = Array(messages.suffix(300))

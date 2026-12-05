@@ -78,8 +78,10 @@ targets:
           NSAllowsLocalNetworking: true
         NSLocalNetworkUsageDescription: "Локальный сервер для тестовой сборки NEXUS."
         NSFaceIDUsageDescription: "Face ID защищает ключи NEXUS."
-        NSCameraUsageDescription: "Камера нужна для QR-проверки устройств."
+        NSCameraUsageDescription: "Камера нужна для фото, видео, видеосообщений и QR-проверки устройств."
+        NSMicrophoneUsageDescription: "Микрофон нужен для голосовых сообщений и видеосообщений."
         NSPhotoLibraryUsageDescription: "Фото и видео отправляются в зашифрованном виде."
+        NSPhotoLibraryAddUsageDescription: "NEXUS сохраняет полученные фото и видео в Photos только по вашей команде."
         UIBackgroundModes: [remote-notification]
     settings:
       base:

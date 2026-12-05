@@ -325,6 +325,10 @@ struct APIMessage: Codable, Identifiable {
     let payload: [String: JSONValue]
     let createdAt: String
     let replyTo: String?
+    /// Present on messages this device sent. It lets the client match a
+    /// confirmed message to its pending bubble after a lost response instead of
+    /// showing the same photo twice.
+    let clientMsgId: String?
 
     enum CodingKeys: String, CodingKey {
         case id = "message_id"
@@ -334,6 +338,7 @@ struct APIMessage: Codable, Identifiable {
         case type, payload
         case createdAt = "created_at"
         case replyTo = "reply_to"
+        case clientMsgId = "client_msg_id"
     }
 }
 
@@ -374,6 +379,52 @@ struct SendResult: Codable {
         case chatSeq = "chat_seq"
         case createdAt = "created_at"
         case duplicate
+    }
+}
+
+// MARK: - Вложения
+
+struct UploadInit: Codable {
+    let uploadId: String
+    let chunkSize: Int
+    let totalChunks: Int
+
+    enum CodingKeys: String, CodingKey {
+        case uploadId = "upload_id"
+        case chunkSize = "chunk_size"
+        case totalChunks = "total_chunks"
+    }
+}
+
+struct UploadState: Codable {
+    let uploadId: String
+    let status: String
+    let size: Int64
+    let chunkSize: Int
+    let totalChunks: Int
+    let receivedChunks: [Int]
+    let mime: String
+    let kind: String
+
+    enum CodingKeys: String, CodingKey {
+        case uploadId = "upload_id"
+        case status, size, mime, kind
+        case chunkSize = "chunk_size"
+        case totalChunks = "total_chunks"
+        case receivedChunks = "received_chunks"
+    }
+}
+
+struct AttachmentReceipt: Codable {
+    let attachmentId: String
+    let size: Int64
+    let sha256: String
+    let mime: String
+    let kind: String
+
+    enum CodingKeys: String, CodingKey {
+        case attachmentId = "attachment_id"
+        case size, sha256, mime, kind
     }
 }
 
@@ -894,6 +945,113 @@ actor APIClient {
                                     replyTo: String? = nil) async throws -> SendResult {
         let envelope = Envelope(clientMsgId: clientMsgId, type: type, payload: payload, replyTo: replyTo)
         return try await request("POST", "/v1/chats/\(chatId)/messages", body: envelope)
+    }
+
+    // MARK: вложения
+
+    func initUpload(chatId: String, size: Int64, chunkSize: Int, totalChunks: Int,
+                    sha256: Data, mime: String, kind: String) async throws -> UploadInit {
+        struct Body: Encodable {
+            let chatId: String
+            let size: Int64
+            let chunkSize: Int
+            let totalChunks: Int
+            let sha256: String
+            let mime: String
+            let kind: String
+            enum CodingKeys: String, CodingKey {
+                case size, sha256, mime, kind
+                case chatId = "chat_id"
+                case chunkSize = "chunk_size"
+                case totalChunks = "total_chunks"
+            }
+        }
+        return try await request("POST", "/v1/attachments/uploads",
+                                 body: Body(chatId: chatId, size: size, chunkSize: chunkSize,
+                                            totalChunks: totalChunks,
+                                            sha256: sha256.base64EncodedString(),
+                                            mime: mime, kind: kind))
+    }
+
+    /// What the server already has, so a retry after a broken connection can
+    /// continue instead of re-uploading every chunk.
+    func uploadStatus(uploadId: String) async throws -> UploadState {
+        try await request("GET", "/v1/attachments/uploads/\(uploadId)", body: Optional<Empty>.none)
+    }
+
+    func uploadChunk(uploadId: String, index: Int, data: Data) async throws {
+        try await uploadChunk(uploadId: uploadId, index: index, data: data, allowRetry: true)
+    }
+
+    private func uploadChunk(uploadId: String, index: Int, data: Data, allowRetry: Bool) async throws {
+        var req = URLRequest(url: url("/v1/attachments/uploads/\(uploadId)/chunks/\(index)"))
+        req.httpMethod = "PUT"
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        req.setValue(UUID().uuidString, forHTTPHeaderField: "X-Request-Id")
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let deviceId { req.setValue(deviceId, forHTTPHeaderField: "X-Device-Id") }
+        req.httpBody = data
+
+        let (body, response) = try await urlSession.data(for: req)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        if http.statusCode == 401, allowRetry {
+            do {
+                _ = try await coordinatedRefresh()
+            } catch {
+                onSessionExpired?()
+                throw SessionExpiredError()
+            }
+            return try await uploadChunk(uploadId: uploadId, index: index, data: data, allowRetry: false)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw decodeError(body, status: http.statusCode)
+        }
+    }
+
+    func completeUpload(uploadId: String) async throws -> AttachmentReceipt {
+        try await request("POST", "/v1/attachments/uploads/\(uploadId)/complete",
+                          body: Optional<Empty>.none)
+    }
+
+    func abortUpload(uploadId: String) async throws {
+        let _: Empty = try await request("DELETE", "/v1/attachments/uploads/\(uploadId)",
+                                         body: Optional<Empty>.none)
+    }
+
+    /// Downloads the ciphertext to a temporary file. Returning a file URL
+    /// instead of Data keeps a 500 MiB video out of memory.
+    func downloadAttachment(id: String) async throws -> URL {
+        try await downloadAttachment(id: id, allowRetry: true)
+    }
+
+    private func downloadAttachment(id: String, allowRetry: Bool) async throws -> URL {
+        var req = URLRequest(url: url("/v1/attachments/\(id)"))
+        req.httpMethod = "GET"
+        req.setValue(UUID().uuidString, forHTTPHeaderField: "X-Request-Id")
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let deviceId { req.setValue(deviceId, forHTTPHeaderField: "X-Device-Id") }
+
+        let (file, response) = try await urlSession.download(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            try? FileManager.default.removeItem(at: file)
+            throw URLError(.badServerResponse)
+        }
+        if http.statusCode == 401, allowRetry {
+            try? FileManager.default.removeItem(at: file)
+            do {
+                _ = try await coordinatedRefresh()
+            } catch {
+                onSessionExpired?()
+                throw SessionExpiredError()
+            }
+            return try await downloadAttachment(id: id, allowRetry: false)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let body = (try? Data(contentsOf: file)) ?? Data()
+            try? FileManager.default.removeItem(at: file)
+            throw decodeError(body, status: http.statusCode)
+        }
+        return file
     }
 
     // MARK: устройства и ключи

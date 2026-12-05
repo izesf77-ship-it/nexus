@@ -560,6 +560,87 @@ final class NexusTests: XCTestCase {
         }
     }
 
+    // MARK: - Медиа
+
+    func testMediaPayloadRoundTrip() throws {
+        let media = NXMedia(mediaId: "media-1", attachmentId: "att-1", kind: .videoNote,
+                            name: "clip.mov", mime: "video/quicktime", size: 1234,
+                            key: Data(repeating: 1, count: 32),
+                            noncePrefix: Data(repeating: 2, count: 4),
+                            cipherSHA256: Data(repeating: 3, count: 32),
+                            width: 480, height: 480, duration: 12.5,
+                            waveform: [10, 50, 100], thumbnail: Data([0xFF, 0xD8]))
+        let payload = NXMessagePayload(v: 2, text: "подпись", media: media.wire)
+        let encoded = try JSONEncoder().encode(payload)
+
+        let object = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        let wire = object?["media"] as? [String: Any]
+        XCTAssertEqual(wire?["kind"] as? String, "video_note")
+        XCTAssertEqual(wire?["attachment"] as? String, "att-1")
+        XCTAssertNotNil(wire?["key"] as? String, "ключ должен ехать base64-строкой")
+
+        let decoded = try JSONDecoder().decode(NXMessagePayload.self, from: encoded)
+        XCTAssertEqual(decoded.text, "подпись")
+        XCTAssertEqual(decoded.media?.kind, .videoNote)
+        XCTAssertEqual(decoded.media?.attachment, "att-1")
+        XCTAssertEqual(decoded.media.map(NXMedia.init(wire:))?.duration, 12.5)
+        XCTAssertEqual(decoded.media.map(NXMedia.init(wire:))?.waveform, [10, 50, 100])
+    }
+
+    func testMediaKindMapsToServerKinds() {
+        XCTAssertEqual(NXMediaKind.photo.uploadKind, "image")
+        XCTAssertEqual(NXMediaKind.videoNote.uploadKind, "video")
+        XCTAssertEqual(NXMediaKind.voice.uploadKind, "voice")
+        XCTAssertEqual(NXMediaKind.document.uploadKind, "document")
+    }
+
+    func testMediaCipherRoundTripAndDeterministicResume() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let plainURL = directory.appendingPathComponent("plain.bin")
+        let plain = Data((0..<(2 * 1024 * 1024 + 321)).map { UInt8($0 % 251) })
+        try plain.write(to: plainURL)
+
+        let key = NXMediaCipher.randomKey()
+        let prefix = NXMediaCipher.randomNoncePrefix()
+        let first = directory.appendingPathComponent("first.nxmf")
+        let second = directory.appendingPathComponent("second.nxmf")
+        let result = try NXMediaCipher.encrypt(fileAt: plainURL, mediaId: "m-1", to: first,
+                                               key: key, noncePrefix: prefix)
+        let repeated = try NXMediaCipher.encrypt(fileAt: plainURL, mediaId: "m-1", to: second,
+                                                 key: key, noncePrefix: prefix)
+        XCTAssertEqual(result.sha256, repeated.sha256,
+                       "повторное шифрование тем же ключом должно совпадать: на этом держится resume")
+        XCTAssertEqual(result.plaintextSize, Int64(plain.count))
+
+        let output = directory.appendingPathComponent("output.bin")
+        try NXMediaCipher.decrypt(fileAt: first, mediaId: "m-1", key: key,
+                                  noncePrefix: prefix, to: output)
+        XCTAssertEqual(try Data(contentsOf: output), plain)
+
+        XCTAssertThrowsError(try NXMediaCipher.decrypt(fileAt: first, mediaId: "m-2", key: key,
+                                                       noncePrefix: prefix, to: output),
+                             "AAD привязывает блоки к mediaId")
+    }
+
+    func testThumbnailFitsTheEnvelope() {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1200, height: 800))
+        let image = renderer.image { context in
+            UIColor.systemIndigo.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 1200, height: 800))
+            UIColor.systemPink.setFill()
+            context.fill(CGRect(x: 100, y: 100, width: 500, height: 400))
+        }
+        guard let data = NXThumbnail.jpeg(from: image) else {
+            return XCTFail("миниатюра не построилась")
+        }
+        XCTAssertLessThanOrEqual(data.count, NXMediaLimits.thumbnailBytes)
+        XCTAssertNotNil(UIImage(data: data))
+    }
+
     private func assertColor(
         _ color: Color,
         light: UInt32,

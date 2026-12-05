@@ -87,6 +87,10 @@ final class AppSession: ObservableObject {
     private let cache: ChatCache
     private let readMarkerPrefix = "readSent."
     private var realtime: RealtimeClient?
+    /// Uploads run as tasks so the composer stays usable and the bubble can
+    /// show progress. The key is the client message id, which is also the id of
+    /// the pending bubble.
+    private var uploadTasks: [String: Task<Void, Never>] = [:]
     /// Вход, начатый после подтверждения кода. Экран ключа ждёт его перед
     /// закрытием, иначе при медленной сети человек возвращается на OTP.
     private var entryTask: Task<Void, Error>?
@@ -113,12 +117,14 @@ final class AppSession: ObservableObject {
             self.crypto = nil
             self.phase = .blocked(error.localizedDescription)
         }
+        MediaStore.shared.attach(self.api)
     }
 
     // MARK: - Запуск
 
     func bootstrap() async {
         if case .blocked = phase { return }
+        cleanOutbox()
 
         await api.setRefreshHandler { [weak self] pair in
             Task { @MainActor in self?.persist(pair) }
@@ -167,6 +173,18 @@ final class AppSession: ObservableObject {
     private func restoreCachedShell() {
         me = CachedProfile.load()
         applyChats(cache.cachedChats())
+    }
+
+    /// Файлы, на которые больше не ссылается ни одно сообщение, удаляются при
+    /// запуске: иначе отменённая или упавшая отправка оставляла бы копии на
+    /// диске навсегда.
+    private func cleanOutbox() {
+        var keep = Set<String>()
+        for message in cache.allMessages() {
+            if let path = message.media?.localPath { keep.insert(path) }
+            if let path = message.media?.cipherPath { keep.insert(path) }
+        }
+        MediaOutbox.clean(keeping: keep)
     }
 
     private func apply(_ pair: TokenPair) async {
@@ -764,7 +782,7 @@ final class AppSession: ObservableObject {
             let official = chat.isOfficial
             let preview: String
             if let last {
-                preview = last.text
+                preview = last.previewText.isEmpty ? "Нет сообщений" : last.previewText
             } else if let card = chat.lastMessage?.systemCard {
                 preview = card.title
             } else if chat.lastMessage != nil {
@@ -858,6 +876,12 @@ final class AppSession: ObservableObject {
         var known = Set(confirmed.map { $0.id })
 
         for item in incoming.sorted(by: { $0.chatSeq < $1.chatSeq }) {
+            // A message this device sent may arrive before the send response
+            // did. Matching by client id removes the pending bubble instead of
+            // showing the same photo twice.
+            if let clientMsgId = item.clientMsgId, !clientMsgId.isEmpty {
+                pending.removeAll { $0.id == clientMsgId }
+            }
             if item.type == "mls_commit" {
                 applyCommit(item, chatId: chat.id)
                 continue
@@ -878,15 +902,16 @@ final class AppSession: ObservableObject {
                 continue
             }
             guard item.type == "mls_application", !known.contains(item.id) else { continue }
-            guard let text = decrypt(item, chatId: chat.id) else { continue }
+            guard let payload = decrypt(item, chatId: chat.id) else { continue }
             confirmed.append(ChatMessage(
                 id: item.id,
                 chatId: chat.id,
                 seq: item.chatSeq,
                 senderId: item.senderId,
-                text: text,
+                text: payload.text ?? "",
                 createdAt: DateParsing.date(from: item.createdAt) ?? Date(),
-                status: .sent
+                status: .sent,
+                media: payload.media.map(NXMedia.init(wire:))
             ))
             known.insert(item.id)
         }
@@ -899,13 +924,21 @@ final class AppSession: ObservableObject {
         cache.saveMessages(result, for: chat.id)
     }
 
-    private func decrypt(_ item: APIMessage, chatId: String) -> String? {
+    private func decrypt(_ item: APIMessage, chatId: String) -> NXMessagePayload? {
         guard let hex = item.payload["ciphertext_hex"]?.stringValue,
               let data = Data(hexString: hex),
               let processed = crypto?.process(groupId: chatId, message: data),
               processed.0 == 0
         else { return nil }
-        return String(data: processed.1, encoding: .utf8)
+        // Version 2 is a JSON descriptor; version 1 was the bare UTF-8 text.
+        // A plain message that happens to start with "{" fails to decode and
+        // falls through to the text branch instead of disappearing.
+        if let payload = try? JSONDecoder().decode(NXMessagePayload.self, from: processed.1),
+           payload.v >= 2, payload.media != nil || payload.text != nil {
+            return payload
+        }
+        guard let text = String(data: processed.1, encoding: .utf8) else { return nil }
+        return NXMessagePayload(v: 1, text: text, media: nil)
     }
 
     /// Commit и welcome — разные сообщения. Устройство без группы входит по
@@ -976,8 +1009,258 @@ final class AppSession: ObservableObject {
         cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
     }
 
+    // MARK: - Медиа
+
+    /// Each draft becomes its own message, in the order it was picked. A caption
+    /// belongs to the first one, which is how a multi-photo send reads in a
+    /// chat: one line of text, then the rest of the frames.
+    func sendMedia(_ drafts: [NXMediaDraft], caption: String, to chat: APIChat) async {
+        guard !drafts.isEmpty else { return }
+        let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        for (index, draft) in drafts.enumerated() {
+            let clientMsgId = UUID().uuidString.lowercased()
+            let media = NXMedia(mediaId: UUID().uuidString.lowercased(),
+                                kind: draft.kind,
+                                name: draft.name,
+                                mime: draft.mime,
+                                size: draft.size,
+                                width: draft.width,
+                                height: draft.height,
+                                duration: draft.duration,
+                                waveform: draft.waveform,
+                                thumbnail: draft.thumbnail,
+                                localPath: draft.localURL.path)
+            let pending = ChatMessage(id: clientMsgId,
+                                      chatId: chat.id,
+                                      seq: 0,
+                                      senderId: me?.id ?? "",
+                                      text: index == 0 ? trimmed : "",
+                                      createdAt: Date(),
+                                      status: .sending,
+                                      media: media,
+                                      uploadProgress: 0)
+            messages[chat.id, default: []].append(pending)
+            cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
+            updatePreview(for: chat.id, text: index == 0 && !trimmed.isEmpty
+                          ? trimmed : media.kind.title)
+            Haptics.tap()
+
+            let task = Task { await self.uploadAndSend(clientMsgId: clientMsgId,
+                                                       media: media,
+                                                       text: pending.text,
+                                                       chat: chat) }
+            uploadTasks[clientMsgId] = task
+            await task.value
+        }
+    }
+
+    private func uploadAndSend(clientMsgId: String, media initial: NXMedia,
+                               text: String, chat: APIChat) async {
+        defer { uploadTasks[clientMsgId] = nil }
+        do {
+            try Task.checkCancellation()
+            try await ensureGroup(for: chat)
+            var media = initial
+            if media.attachmentId == nil {
+                media = try await upload(media, chat: chat, clientMsgId: clientMsgId)
+            }
+            try Task.checkCancellation()
+
+            let payload = NXMessagePayload(v: 2,
+                                           text: text.isEmpty ? nil : text,
+                                           media: media.wire)
+            let data = try JSONEncoder().encode(payload)
+            guard let crypto,
+                  let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: data) else {
+                throw NXError.crypto
+            }
+            let result = try await api.sendEnvelope(
+                chatId: chat.id,
+                clientMsgId: clientMsgId,
+                type: "mls_application",
+                payload: CiphertextPayload(ciphertextHex: ciphertext.hexString))
+            update(clientMsgId, in: chat.id) { message in
+                message.id = result.messageId
+                message.seq = result.chatSeq
+                message.status = .sent
+                message.uploadProgress = nil
+                message.media = media
+            }
+            updatePreview(for: chat.id, text: text.isEmpty ? media.kind.title : text)
+
+            // The file this device sent is already plaintext on disk; keep it
+            // in the media cache so tapping the bubble does not download it
+            // back. The encrypted intermediate has no further use.
+            if let path = media.localPath {
+                MediaStore.shared.adopt(URL(fileURLWithPath: path), for: media)
+            }
+            MediaOutbox.remove(media.cipherPath)
+            if var list = messages[chat.id],
+               let index = list.firstIndex(where: { $0.id == result.messageId }) {
+                list[index].media?.localPath = nil
+                list[index].media?.cipherPath = nil
+                list[index].media?.uploadId = nil
+                messages[chat.id] = list
+            }
+        } catch is CancellationError {
+            // cancel() has already removed the bubble and aborted the upload.
+        } catch {
+            update(clientMsgId, in: chat.id) {
+                $0.status = .failed
+                $0.uploadProgress = nil
+            }
+            self.error = error.localizedDescription
+            Haptics.error()
+        }
+        cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
+    }
+
+    private func upload(_ initial: NXMedia, chat: APIChat, clientMsgId: String) async throws -> NXMedia {
+        var media = initial
+        guard let localPath = media.localPath,
+              FileManager.default.fileExists(atPath: localPath) else {
+            throw NXMediaError.missingFile
+        }
+        var key = media.key
+        var prefix = media.noncePrefix
+        if key.count != 32 || prefix.count != 4 {
+            key = NXMediaCipher.randomKey()
+            prefix = NXMediaCipher.randomNoncePrefix()
+            media.key = key
+            media.noncePrefix = prefix
+        }
+
+        // The key and nonce are chosen once. Re-encrypting after a restart
+        // therefore produces byte-identical ciphertext, and chunks the server
+        // already has stay valid.
+        let cipherURL = MediaOutbox.cipherURL(mediaId: media.mediaId)
+        if !FileManager.default.fileExists(atPath: cipherURL.path) || media.cipherSHA256.isEmpty {
+            updateProgress(clientMsgId, in: chat.id, 0.02)
+            let plain = URL(fileURLWithPath: localPath)
+            let mediaId = media.mediaId
+            let chatId = chat.id
+            let result = try await Task.detached(priority: .userInitiated) {
+                try NXMediaCipher.encrypt(fileAt: plain, mediaId: mediaId, to: cipherURL,
+                                          key: key, noncePrefix: prefix) { value in
+                    Task { @MainActor [weak self] in
+                        self?.updateProgress(clientMsgId, in: chatId, value * 0.15)
+                    }
+                }
+            }.value
+            media.key = result.key
+            media.noncePrefix = result.noncePrefix
+            media.cipherSHA256 = result.sha256
+            media.size = result.plaintextSize
+            media.cipherPath = cipherURL.path
+            update(clientMsgId, in: chat.id) { $0.media = media }
+            cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
+        }
+
+        let cipherSize = Self.fileSize(cipherURL)
+        guard cipherSize > 0 else { throw NXMediaError.emptyFile }
+        let chunkSize = NXMediaLimits.chunkSize
+        let total = Int((cipherSize + Int64(chunkSize) - 1) / Int64(chunkSize))
+        var uploadId = media.uploadId
+        var received = Set<Int>()
+
+        if let existing = uploadId, let state = try? await api.uploadStatus(uploadId: existing) {
+            switch state.status {
+            case "open":
+                received = Set(state.receivedChunks)
+            case "complete":
+                // The blob was assembled before the connection broke. Complete
+                // again to recover its attachment id without re-uploading.
+                let receipt = try await api.completeUpload(uploadId: existing)
+                media.attachmentId = receipt.attachmentId
+                media.size = receipt.size
+                update(clientMsgId, in: chat.id) { $0.media = media; $0.uploadProgress = 1 }
+                return media
+            default:
+                uploadId = nil
+            }
+        }
+
+        if uploadId == nil {
+            let started = try await api.initUpload(chatId: chat.id,
+                                                   size: cipherSize,
+                                                   chunkSize: chunkSize,
+                                                   totalChunks: total,
+                                                   sha256: media.cipherSHA256,
+                                                   mime: media.mime,
+                                                   kind: media.kind.uploadKind)
+            uploadId = started.uploadId
+            media.uploadId = uploadId
+            update(clientMsgId, in: chat.id) { $0.media = media }
+            cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
+        }
+        guard let uploadId else { throw NXMediaError.corrupt("сервер не выдал upload id") }
+
+        for index in 1...total where !received.contains(index) {
+            try Task.checkCancellation()
+            let data = try Self.readChunk(cipherURL, index: index, chunkSize: chunkSize)
+            try await api.uploadChunk(uploadId: uploadId, index: index, data: data)
+            updateProgress(clientMsgId, in: chat.id,
+                           0.15 + 0.8 * Double(index) / Double(total))
+        }
+
+        let receipt = try await api.completeUpload(uploadId: uploadId)
+        media.attachmentId = receipt.attachmentId
+        media.size = receipt.size
+        update(clientMsgId, in: chat.id) { $0.media = media; $0.uploadProgress = 1 }
+        return media
+    }
+
+    func cancel(_ message: ChatMessage, in chat: APIChat) async {
+        guard message.status == .sending, let media = message.media else { return }
+        uploadTasks[message.id]?.cancel()
+        uploadTasks[message.id] = nil
+        if let uploadId = media.uploadId {
+            try? await api.abortUpload(uploadId: uploadId)
+        }
+        MediaOutbox.remove(media.localPath)
+        MediaOutbox.remove(media.cipherPath)
+        messages[chat.id]?.removeAll { $0.id == message.id }
+        cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
+        Haptics.tap()
+    }
+
+    private func updateProgress(_ clientMsgId: String, in chatId: String, _ value: Double) {
+        guard var list = messages[chatId],
+              let index = list.firstIndex(where: { $0.id == clientMsgId }) else { return }
+        list[index].uploadProgress = min(1, max(0, value))
+        messages[chatId] = list
+    }
+
+    private static func fileSize(_ url: URL) -> Int64 {
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey])
+        return Int64(values?.fileSize ?? 0)
+    }
+
+    private static func readChunk(_ url: URL, index: Int, chunkSize: Int) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: UInt64((index - 1) * chunkSize))
+        guard let data = try handle.read(upToCount: chunkSize), !data.isEmpty else {
+            throw NXMediaError.corrupt("блок \(index) не читается")
+        }
+        return data
+    }
+
     func retry(_ message: ChatMessage, in chat: APIChat) async {
         guard message.status == .failed else { return }
+        if let media = message.media {
+            update(message.id, in: chat.id) {
+                $0.status = .sending
+                $0.uploadProgress = 0
+            }
+            cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
+            let task = Task { await self.uploadAndSend(clientMsgId: message.id,
+                                                       media: media,
+                                                       text: message.text,
+                                                       chat: chat) }
+            uploadTasks[message.id] = task
+            return
+        }
         messages[chat.id]?.removeAll { $0.id == message.id }
         await send(message.text, to: chat)
     }
@@ -1102,16 +1385,20 @@ final class AppSession: ObservableObject {
             applyCommit(incoming, chatId: chatId)
         } else if incoming.type == "mls_application" {
             let known = messages[chatId]?.contains(where: { $0.id == incoming.id }) ?? false
-            if !known, let text = decrypt(incoming, chatId: chatId) {
+            if !known, let payload = decrypt(incoming, chatId: chatId) {
                 var list = messages[chatId] ?? cache.cachedMessages(for: chatId)
+                if let clientMsgId = incoming.clientMsgId, !clientMsgId.isEmpty {
+                    list.removeAll { $0.seq == 0 && $0.id == clientMsgId }
+                }
                 list.append(ChatMessage(
                     id: incoming.id,
                     chatId: chatId,
                     seq: incoming.chatSeq,
                     senderId: incoming.senderId,
-                    text: text,
+                    text: payload.text ?? "",
                     createdAt: DateParsing.date(from: incoming.createdAt) ?? Date(),
-                    status: .sent
+                    status: .sent,
+                    media: payload.media.map(NXMedia.init(wire:))
                 ))
                 list.sort { $0.seq < $1.seq }
                 messages[chatId] = list

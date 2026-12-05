@@ -1,0 +1,159 @@
+//
+//  MediaPickers.swift
+//  NEXUS
+//
+//  Приведение того, что выбрал человек, к одному виду: файл в outbox плюс
+//  метаданные, которые уедут в шифрованном конверте. Ни один пикер не отдаёт
+//  наружу временный URL из Photos или Files — он живёт ровно до копирования.
+//
+
+import Foundation
+import UIKit
+import SwiftUI
+import PhotosUI
+import AVFoundation
+import UniformTypeIdentifiers
+import CoreTransferable
+
+enum MediaImport {
+    static func image(from data: Data, name: String) -> NXMediaDraft? {
+        guard let image = UIImage(data: data) else { return nil }
+        let resized = NXThumbnail.scaled(image, maxDimension: NXMediaLimits.imageMaxDimension)
+        guard let jpeg = resized.jpegData(compressionQuality: 0.9) else { return nil }
+        guard let url = try? MediaOutbox.write(jpeg, name: name) else { return nil }
+        return NXMediaDraft(kind: .photo, name: name, mime: "image/jpeg", localURL: url,
+                            width: Int(resized.size.width * resized.scale),
+                            height: Int(resized.size.height * resized.scale),
+                            thumbnail: NXThumbnail.jpeg(from: resized))
+    }
+
+    static func image(_ image: UIImage) -> NXMediaDraft? {
+        guard let data = image.jpegData(compressionQuality: 0.9) else { return nil }
+        return self.image(from: data, name: "Фото \(Self.stamp()).jpg")
+    }
+
+    static func video(from source: URL,
+                      name: String,
+                      kind: NXMediaKind = .video,
+                      squareThumbnail: Bool = false,
+                      copy: Bool = true) async -> NXMediaDraft? {
+        let url: URL
+        if copy {
+            guard let copied = try? MediaOutbox.copy(from: source, name: name) else { return nil }
+            url = copied
+        } else {
+            url = source
+            MediaOutbox.protect(url)
+        }
+        let asset = AVURLAsset(url: url)
+        let loadedDuration = try? await asset.load(.duration)
+        let duration = loadedDuration?.seconds ?? 0
+        var width: Int?
+        var height: Int?
+        if let tracks = try? await asset.loadTracks(withMediaType: .video),
+           let track = tracks.first {
+            if let natural = try? await track.load(.naturalSize),
+               let transform = try? await track.load(.preferredTransform) {
+                let transformed = natural.applying(transform)
+                width = Int(abs(transformed.width))
+                height = Int(abs(transformed.height))
+            }
+        }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 640, height: 640)
+        var thumb: Data?
+        if let (cgImage, _) = try? await generator.image(at: .zero) {
+            let image = UIImage(cgImage: cgImage)
+            thumb = NXThumbnail.jpeg(from: squareThumbnail ? NXThumbnail.square(image) : image)
+        }
+        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+            ?? "video/quicktime"
+        return NXMediaDraft(kind: kind, name: name, mime: mime, localURL: url,
+                            width: width, height: height, duration: duration,
+                            thumbnail: thumb)
+    }
+
+    static func document(from source: URL) -> NXMediaDraft? {
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        let name = source.lastPathComponent.isEmpty ? "Документ" : source.lastPathComponent
+        guard let copied = try? MediaOutbox.copy(from: source, name: name) else { return nil }
+        let mime = UTType(filenameExtension: source.pathExtension)?.preferredMIMEType
+            ?? "application/octet-stream"
+        return NXMediaDraft(kind: .document, name: name, mime: mime, localURL: copied)
+    }
+
+    static func stamp() -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        return formatter.string(from: Date())
+    }
+}
+
+extension MediaOutbox {
+    static func write(_ data: Data, name: String) throws -> URL {
+        let url = self.url(for: name)
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        return url
+    }
+}
+
+/// Photos hands a video over as a file in a temporary location that disappears
+/// with the picker. Copy it before returning.
+struct PickedMovie: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { movie in
+            SentTransferredFile(movie.url)
+        } importing: { received in
+            let copy = try MediaOutbox.copy(from: received.file,
+                                            name: received.file.lastPathComponent)
+            return PickedMovie(url: copy)
+        }
+    }
+}
+
+/// Camera for a single photo or a regular video. Video notes have their own
+/// recorder: they are square, front-facing and held, not a picker.
+struct CameraPicker: UIViewControllerRepresentable {
+    let onPicked: (UIImage?, URL?) -> Void
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
+        picker.mediaTypes = [UTType.image.identifier, UTType.movie.identifier]
+        picker.videoQuality = .typeHigh
+        picker.videoMaximumDuration = 60
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        private let parent: CameraPicker
+
+        init(_ parent: CameraPicker) { self.parent = parent }
+
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let image = info[.originalImage] as? UIImage {
+                parent.onPicked(image, nil)
+            } else if let url = info[.mediaURL] as? URL {
+                parent.onPicked(nil, url)
+            } else {
+                parent.onPicked(nil, nil)
+            }
+            picker.dismiss(animated: true)
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            parent.onPicked(nil, nil)
+            picker.dismiss(animated: true)
+        }
+    }
+}

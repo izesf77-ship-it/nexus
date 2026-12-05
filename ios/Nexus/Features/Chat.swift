@@ -10,6 +10,7 @@
 import SwiftUI
 import UIKit
 import PhotosUI
+import UniformTypeIdentifiers
 
 /// Точка входа для любого чата из списка. Официальный канал обслуживает
 /// SystemChatView: у него нет композера, нет MLS и другая шапка. Развилка
@@ -39,6 +40,18 @@ struct DialogueView: View {
     @State private var isLoading = true
     @State private var showBackgrounds = false
     @State private var showProfile = false
+    @State private var showGallery = false
+    @State private var showAttachments = false
+    @State private var showPhotoPicker = false
+    @State private var showCamera = false
+    @State private var showFiles = false
+    @State private var showVideoNote = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @StateObject private var voice = VoiceRecorder()
+    @State private var voiceLocked = false
+    @State private var voiceCancelArmed = false
+    @State private var voiceStarting = false
+    @State private var voiceReleasePending = false
     @FocusState private var inputFocused: Bool
 
     private var items: [ChatMessage] { session.messages[chat.id] ?? [] }
@@ -66,6 +79,51 @@ struct DialogueView: View {
                             fallbackUsername: chat.peer?.username ?? "",
                             official: false)
         }
+        .sheet(isPresented: $showGallery) {
+            MediaGalleryView(chat: chat)
+        }
+        .sheet(isPresented: $showCamera) {
+            CameraPicker { image, url in
+                if let image, let draft = MediaImport.image(image) {
+                    sendDrafts([draft])
+                } else if let url {
+                    Task {
+                        if let draft = await MediaImport.video(
+                            from: url, name: "Видео \(MediaImport.stamp()).mov") {
+                            sendDrafts([draft])
+                        }
+                    }
+                }
+            }
+            .ignoresSafeArea()
+        }
+        .fullScreenCover(isPresented: $showVideoNote) {
+            VideoNoteRecorderView { draft in
+                sendDrafts([draft])
+            }
+        }
+        .photosPicker(isPresented: $showPhotoPicker,
+                      selection: $photoItems,
+                      maxSelectionCount: 10,
+                      matching: .any(of: [.images, .videos]))
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            Task { await importPhotos(items) }
+        }
+        .fileImporter(isPresented: $showFiles,
+                      allowedContentTypes: [.data],
+                      allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            let drafts = urls.compactMap { MediaImport.document(from: $0) }
+            sendDrafts(drafts)
+        }
+        .confirmationDialog("Прикрепить", isPresented: $showAttachments, titleVisibility: .visible) {
+            Button("Фото или видео") { showPhotoPicker = true }
+            Button("Камера") { showCamera = true }
+            Button("Документ") { showFiles = true }
+            Button("Видеосообщение") { showVideoNote = true }
+            Button("Отмена", role: .cancel) {}
+        }
         .task {
             draft = Drafts.text(for: chat.id)
             await session.loadMessages(for: chat)
@@ -73,6 +131,9 @@ struct DialogueView: View {
         }
         .onChange(of: draft) { _, value in
             Drafts.save(value, for: chat.id)
+        }
+        .onDisappear {
+            if voice.isRecording { voice.cancel() }
         }
     }
 
@@ -108,6 +169,12 @@ struct DialogueView: View {
             Spacer(minLength: 4)
 
             Menu {
+                Button {
+                    showGallery = true
+                } label: {
+                    Label("Медиа и файлы", systemImage: "photo.on.rectangle.angled")
+                }
+
                 Button {
                     showBackgrounds = true
                 } label: {
@@ -226,7 +293,8 @@ struct DialogueView: View {
                 isOutgoing: message.senderId == session.userId,
                 isFirst: first,
                 isLast: last,
-                onRetry: { Task { await session.retry(message, in: chat) } }
+                onRetry: { Task { await session.retry(message, in: chat) } },
+                onCancelUpload: { Task { await session.cancel(message, in: chat) } }
             )
             .padding(.top, first ? 7 : 2)
             .onAppear {
@@ -279,7 +347,38 @@ struct DialogueView: View {
     // MARK: Композер
 
     private var composer: some View {
+        Group {
+            if voice.isRecording {
+                VoiceRecordingBar(recorder: voice,
+                                  locked: voiceLocked,
+                                  cancelArmed: voiceCancelArmed,
+                                  onCancel: cancelVoice,
+                                  onSend: sendVoice)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else {
+                normalComposer
+            }
+        }
+        .animation(NXMotion.enabled(NXMotion.smooth), value: voice.isRecording)
+    }
+
+    private var normalComposer: some View {
         HStack(alignment: .bottom, spacing: 8) {
+            Button {
+                inputFocused = false
+                showAttachments = true
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(NXColor.text)
+                    .frame(width: 36, height: 36)
+                    .background(NXColor.card.opacity(0.94), in: Circle())
+                    .overlay { Circle().stroke(NXColor.hairline, lineWidth: 1) }
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, 4)
+            .accessibilityLabel("Прикрепить")
+
             HStack(alignment: .bottom, spacing: 6) {
                 TextField("Сообщение", text: $draft, axis: .vertical)
                     .font(NXFont.message)
@@ -288,28 +387,30 @@ struct DialogueView: View {
                     .padding(.leading, 12)
                     .padding(.vertical, 9)
 
-                Button(action: send) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(NXColor.accentText)
-                        .frame(width: 34, height: 34)
-                        .background {
-                            Circle().fill(canSend ? NXColor.accentSolid : NXColor.textTertiary.opacity(0.3))
-                        }
-                        .shadow(color: canSend ? NXColor.accent.opacity(0.25) : .clear, radius: 6, y: 2)
+                if canSend {
+                    Button(action: send) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(NXColor.accentText)
+                            .frame(width: 34, height: 34)
+                            .background { Circle().fill(NXColor.accentSolid) }
+                            .shadow(color: NXColor.accent.opacity(0.25), radius: 6, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 4)
+                    .padding(.bottom, 4)
+                    .transition(.scale.combined(with: .opacity))
+                    .accessibilityLabel("Отправить")
+                } else {
+                    micButton
                 }
-                .buttonStyle(.plain)
-                .disabled(!canSend)
-                .padding(.trailing, 4)
-                .padding(.bottom, 4)
-                .animation(NXMotion.enabled(NXMotion.quick), value: canSend)
-                .accessibilityLabel("Отправить")
             }
             .background(NXColor.card.opacity(0.94), in: RoundedRectangle(cornerRadius: 21, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 21, style: .continuous)
                     .stroke(NXColor.hairline, lineWidth: 1)
             }
+            .animation(NXMotion.enabled(NXMotion.quick), value: canSend)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -317,6 +418,122 @@ struct DialogueView: View {
         .overlay(alignment: .top) {
             Rectangle().fill(NXColor.hairline).frame(height: 0.6)
         }
+    }
+
+    private var micButton: some View {
+        Image(systemName: "mic.fill")
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(NXColor.text)
+            .frame(width: 34, height: 34)
+            .contentShape(Circle())
+            .padding(.trailing, 4)
+            .padding(.bottom, 4)
+            .onLongPressGesture(minimumDuration: 0.12, maximumDistance: .infinity, pressing: { pressing in
+                if pressing {
+                    beginVoice()
+                } else {
+                    finishVoiceGesture()
+                }
+            }, perform: {})
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        if value.translation.height < -52 { voiceLocked = true }
+                        voiceCancelArmed = value.translation.width < -90
+                    }
+            )
+            .accessibilityLabel("Голосовое сообщение")
+            .accessibilityHint("Удерживайте для записи, вверх — зафиксировать, влево — отмена")
+    }
+
+    private func beginVoice() {
+        guard !voice.isRecording, !voiceStarting else { return }
+        voiceStarting = true
+        voiceReleasePending = false
+        voiceLocked = false
+        voiceCancelArmed = false
+        Task {
+            let started = await voice.start()
+            voiceStarting = false
+            if !started {
+                voiceLocked = false
+                voiceCancelArmed = false
+                voiceReleasePending = false
+                return
+            }
+            if voiceReleasePending {
+                voiceReleasePending = false
+                if voiceCancelArmed {
+                    cancelVoice()
+                } else if !voiceLocked, voice.elapsed >= 0.5 {
+                    sendVoice()
+                }
+                // A short press becomes hands-free recording: the bar stays
+                // with a send button instead of failing with "too short".
+            }
+        }
+    }
+
+    private func finishVoiceGesture() {
+        guard voice.isRecording else { return }
+        if voiceStarting {
+            voiceReleasePending = true
+            return
+        }
+        if voiceCancelArmed {
+            cancelVoice()
+        } else if !voiceLocked {
+            if voice.elapsed >= 0.5 {
+                sendVoice()
+            }
+            // Otherwise keep recording hands-free.
+        }
+    }
+
+    private func cancelVoice() {
+        voice.cancel()
+        voiceLocked = false
+        voiceCancelArmed = false
+        voiceReleasePending = false
+    }
+
+    private func sendVoice() {
+        guard let draft = voice.stop() else {
+            voiceLocked = false
+            voiceCancelArmed = false
+            return
+        }
+        voiceLocked = false
+        voiceCancelArmed = false
+        sendDrafts([draft])
+    }
+
+    private func sendDrafts(_ drafts: [NXMediaDraft]) {
+        guard !drafts.isEmpty else { return }
+        let caption = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft = ""
+        Drafts.clear(chat.id)
+        Task { await session.sendMedia(drafts, caption: caption, to: chat) }
+    }
+
+    private func importPhotos(_ items: [PhotosPickerItem]) async {
+        var drafts: [NXMediaDraft] = []
+        for (index, item) in items.enumerated() {
+            if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+                if let movie = try? await item.loadTransferable(type: PickedMovie.self),
+                   let draft = await MediaImport.video(from: movie.url,
+                                                       name: movie.url.lastPathComponent,
+                                                       copy: false) {
+                    drafts.append(draft)
+                }
+            } else if let data = try? await item.loadTransferable(type: Data.self),
+                      let draft = MediaImport.image(from: data,
+                                                    name: "Фото \(MediaImport.stamp()) \(index + 1).jpg") {
+                drafts.append(draft)
+            }
+        }
+        photoItems = []
+        sendDrafts(drafts)
     }
 
     private func send() {
@@ -336,9 +553,11 @@ struct MessageRow: View {
     let isFirst: Bool
     let isLast: Bool
     let onRetry: () -> Void
+    let onCancelUpload: () -> Void
 
     @State private var showReportDialog = false
     @State private var outcome: ReportOutcome?
+    @State private var viewer: MediaViewerItem?
 
     private enum ReportOutcome: Identifiable {
         case sent
@@ -356,20 +575,29 @@ struct MessageRow: View {
         HStack(alignment: .bottom, spacing: 0) {
             if isOutgoing { Spacer(minLength: 52) }
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .bottom, spacing: 7) {
-                    Text(message.text)
-                        .font(NXFont.message)
-                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutText : NXColor.text)
-                        .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                if let media = message.media {
+                    MediaContent(message: message,
+                                 media: media,
+                                 isOutgoing: isOutgoing,
+                                 onOpen: { viewer = $0 },
+                                 onCancelUpload: onCancelUpload)
+                }
 
-                    HStack(spacing: 3) {
-                        Text(NXDate.timeString(message.createdAt))
-                        statusIcon
+                if !message.text.isEmpty {
+                    HStack(alignment: .bottom, spacing: 7) {
+                        Text(message.text)
+                            .font(NXFont.message)
+                            .foregroundStyle(isOutgoing ? NXColor.bubbleOutText : NXColor.text)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        meta
                     }
-                    .font(.system(size: 10.5, weight: .regular))
-                    .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.textTertiary)
-                    .padding(.bottom, 1)
+                } else if message.media != nil {
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        meta
+                    }
                 }
 
                 if message.status == .failed {
@@ -390,11 +618,20 @@ struct MessageRow: View {
                 BubbleBackground(isOutgoing: isOutgoing, isFirstInGroup: isFirst, isLastInGroup: isLast)
             }
             .contextMenu {
-                Button {
-                    UIPasteboard.general.string = message.text
-                    Haptics.tap()
-                } label: {
-                    Label("Копировать", systemImage: "doc.on.doc")
+                if !message.text.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = message.text
+                        Haptics.tap()
+                    } label: {
+                        Label("Копировать", systemImage: "doc.on.doc")
+                    }
+                }
+                if message.status == .sending, message.media != nil {
+                    Button(role: .destructive) {
+                        onCancelUpload()
+                    } label: {
+                        Label("Отменить загрузку", systemImage: "xmark.circle")
+                    }
                 }
                 if message.status == .failed {
                     Button {
@@ -439,6 +676,19 @@ struct MessageRow: View {
                              dismissButton: .default(Text("Закрыть")))
             }
         }
+        .fullScreenCover(item: $viewer) { item in
+            MediaViewer(item: item)
+        }
+    }
+
+    private var meta: some View {
+        HStack(spacing: 3) {
+            Text(NXDate.timeString(message.createdAt))
+            statusIcon
+        }
+        .font(.system(size: 10.5, weight: .regular))
+        .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.textTertiary)
+        .padding(.bottom, 1)
     }
 
     /// Сервер сам определяет автора и чат по message_id, поэтому клиенту
