@@ -87,6 +87,9 @@ final class AppSession: ObservableObject {
     private let cache: ChatCache
     private let readMarkerPrefix = "readSent."
     private var realtime: RealtimeClient?
+    /// Вход, начатый после подтверждения кода. Экран ключа ждёт его перед
+    /// закрытием, иначе при медленной сети человек возвращается на OTP.
+    private var entryTask: Task<Void, Error>?
 
     var userId: String? { me?.id }
     var myName: String { me?.displayName ?? "Вы" }
@@ -312,7 +315,11 @@ final class AppSession: ObservableObject {
                                                         username: result.username)
             clearPendingRegistration()
             let secret = RecoveryCrypto.authSecret(for: key, username: result.username)
-            try await login(username: result.username, credential: .secret(secret))
+            // Ключ уже на экране: вход идёт под ним, а «Продолжить» ждёт
+            // именно этот task. Иначе неудачный вход возвращал на OTP.
+            let entry = Task { try await login(username: result.username, credential: .secret(secret)) }
+            entryTask = entry
+            try await entry.value
             return .verified
         } catch let apiError as APIError {
             switch apiError.code {
@@ -339,6 +346,21 @@ final class AppSession: ObservableObject {
                     : .network
             }
             return .failed(error.localizedDescription)
+        }
+    }
+
+    /// Ждёт вход, начатый после подтверждения кода. Экран ключа вызывает это
+    /// перед закрытием: если сеть ещё отвечает, человек остаётся на экране
+    /// ключа, а не возвращается на ввод OTP. nil — вход прошёл.
+    func awaitEntry() async -> String? {
+        guard let entryTask else {
+            return phase == .signedIn ? nil : "Вход ещё не завершён. Попробуйте войти по ключу."
+        }
+        do {
+            try await entryTask.value
+            return nil
+        } catch {
+            return error.localizedDescription
         }
     }
 
@@ -530,6 +552,20 @@ final class AppSession: ObservableObject {
     }
 
     private func login(username: String, credential: APIClient.RecoveryCredential) async throws {
+        do {
+            try await loginOnce(username: username, credential: credential)
+        } catch let apiError as APIError where apiError.code == "device_error"
+            && (apiError.detail ?? "").contains("belongs to another account") {
+            // Эта установка уже была привязана к другому аккаунту. Device id
+            // на сервере принадлежит ровно одному аккаунту, поэтому берём
+            // новый и повторяем один раз. Ключ аккаунта не меняется.
+            let fresh = try DeviceIdentity.rotateDeviceId()
+            try adopt(fresh)
+            try await loginOnce(username: username, credential: credential)
+        }
+    }
+
+    private func loginOnce(username: String, credential: APIClient.RecoveryCredential) async throws {
         guard let identity else { throw NXError.mls("нет ключа устройства") }
         let user = try await api.lookup(username: username)
         let issued = ISO8601DateFormatter().string(from: Date())
@@ -552,6 +588,22 @@ final class AppSession: ObservableObject {
         await refreshEmailStatus()
         phase = .signedIn
         startRealtime()
+    }
+
+    /// Ставит новую личность устройства, не трогая ключ аккаунта. Старое
+    /// MLS-состояние остаётся на диске: оно относится к прошлому аккаунту и
+    /// новому не подходит.
+    private func adopt(_ fresh: DeviceIdentity) throws {
+        guard fresh.deviceId != identity?.deviceId else { return }
+        let bridge = try CryptoBridge(deviceId: fresh.deviceId)
+        crypto = nil
+        identity = fresh
+        crypto = bridge
+        cache.clear()
+        messages = [:]
+        chats = []
+        chatModels = [:]
+        me = nil
     }
 
     // MARK: - Перевыпуск ключа
@@ -1149,9 +1201,9 @@ struct RootView: View {
         .fullScreenCover(item: $session.recoveryPresentation) { item in
             RecoveryKeyView(key: item.key,
                             username: item.username,
-                            readOnly: item.readOnly) {
-                session.recoveryPresentation = nil
-            }
+                            readOnly: item.readOnly,
+                            onFinish: { session.recoveryPresentation = nil },
+                            onContinue: { await session.awaitEntry() })
         }
         .alert("Ошибка", isPresented: Binding(
             get: { session.error != nil },

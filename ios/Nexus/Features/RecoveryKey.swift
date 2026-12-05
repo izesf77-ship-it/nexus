@@ -137,6 +137,9 @@ struct RecoveryKeyView: View {
     let username: String
     var readOnly: Bool = false
     var onFinish: () -> Void
+    /// Ждёт вход, начатый после подтверждения кода. Возвращает текст ошибки
+    /// или nil. Если не задан, экран закрывается сразу.
+    var onContinue: (() async -> String?)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -147,6 +150,8 @@ struct RecoveryKeyView: View {
     @State private var copied = false
     @State private var shareURL: URL?
     @State private var appeared = false
+    @State private var finishing = false
+    @State private var continueError: String?
 
     private var groupedKey: String {
         stride(from: 0, to: key.count, by: 4).map { offset in
@@ -384,13 +389,28 @@ struct RecoveryKeyView: View {
             }
             .buttonStyle(.plain)
 
-            Button("Продолжить") {
+            Button {
                 NXSettings.recoveryConfirmed = true
                 Haptics.success()
                 finish()
+            } label: {
+                HStack(spacing: 8) {
+                    if finishing {
+                        ProgressView().controlSize(.small).tint(.white)
+                    }
+                    Text(finishing ? "Входим…" : "Продолжить")
+                }
             }
-            .buttonStyle(NXPrimaryButtonStyle(enabled: confirmed))
-            .disabled(!confirmed)
+            .buttonStyle(NXPrimaryButtonStyle(enabled: confirmed && !finishing))
+            .disabled(!confirmed || finishing)
+
+            if let continueError {
+                Text(continueError)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(NXColor.danger)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             Button("Напомнить позже") {
                 showRiskDialog = true
@@ -417,11 +437,27 @@ struct RecoveryKeyView: View {
     }
 
     private func finish() {
-        if !readOnly {
+        guard !finishing else { return }
+        if readOnly {
             prepareShareFile()
+            onFinish()
+            dismiss()
+            return
         }
-        onFinish()
-        if readOnly { dismiss() }
+        finishing = true
+        continueError = nil
+        Task {
+            // Сначала доводим вход до конца: закрывать экран раньше — значит
+            // показать за ним OTP, хотя аккаунт уже создан.
+            if let onContinue, let message = await onContinue() {
+                continueError = message
+                finishing = false
+                Haptics.error()
+                return
+            }
+            prepareShareFile()
+            onFinish()
+        }
     }
 
     /// Готовим файл для ShareLink заранее: share sheet должен открыться сразу,

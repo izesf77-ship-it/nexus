@@ -219,6 +219,15 @@ struct DeviceIdentity {
         return try loadOrCreate()
     }
 
+    /// Новый device id при смене аккаунта на той же установке. Ключ аккаунта
+    /// остаётся: он принадлежит установке, а device id сервер привязывает к
+    /// одному аккаунту. Без этого вход в другой аккаунт получает
+    /// «device belongs to another account» и не может продолжиться.
+    static func rotateDeviceId() throws -> DeviceIdentity {
+        try KeychainStore.saveVerified(Data(ULID.generate().utf8), for: deviceIdTag)
+        return try loadOrCreate()
+    }
+
     /// Server-side certificate message, mirrored from internal/mvp/model.go.
     static func certificateMessage(userId: String, deviceId: String, publicKey: String, issuedAt: String) -> String {
         ["nexus-device-v1", userId, deviceId, publicKey, issuedAt].joined(separator: "|")
