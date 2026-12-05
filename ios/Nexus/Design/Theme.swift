@@ -11,6 +11,7 @@
 
 import SwiftUI
 import UIKit
+import Foundation
 import UniformTypeIdentifiers
 
 // MARK: - Цветовая математика
@@ -39,14 +40,20 @@ enum NXColorMath {
                    ab + (bb - ab) * k)
     }
 
+    /// Относительная яркость по sRGB. Линеаризация обязательна: без неё
+    /// светло-индиговый акцент выглядит «тёмным» и получает белый текст,
+    /// который на нём не читается.
     static func luminance(_ hex: UInt32) -> Double {
         let (r, g, b) = components(hex)
-        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+        func linear(_ channel: Double) -> Double {
+            channel <= 0.03928 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
     }
 
     /// Тёмный или светлый текст поверх заливки: контраст важнее красоты.
     static func readableText(on hex: UInt32) -> UInt32 {
-        luminance(hex) > 0.62 ? 0x0C0E13 : 0xFFFFFF
+        luminance(hex) > 0.42 ? 0x0C0E13 : 0xFFFFFF
     }
 }
 

@@ -90,8 +90,10 @@ struct ThemesView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
-                        editorSeed = NXThemeEditorSeed(theme: store.draftCopy(of: store.active),
-                                                       mode: .new)
+                        var theme = store.draftCopy(of: store.active)
+                        theme.name = "Моя тема"
+                        theme.summary = ""
+                        editorSeed = NXThemeEditorSeed(theme: theme, mode: .new)
                     } label: {
                         Label("Создать тему", systemImage: "plus")
                     }
@@ -441,6 +443,16 @@ struct NXThemeDetailView: View {
     @State private var confirmDelete = false
 
     private var isCustom: Bool { !NXThemeCatalog.isBuiltIn(theme.id) }
+
+    /// Встроенную тему нельзя перезаписать: редактор открывает её копию
+    /// с собственным именем, чтобы в «Моих темах» не появился второй «Закат».
+    private var editorTheme: NXTheme {
+        var copy = store.draftCopy(of: theme)
+        if NXThemeCatalog.isBuiltIn(theme.id) {
+            copy.name = theme.name + " — моя"
+        }
+        return copy
+    }
     private var isActive: Bool { store.active.id == theme.id }
     private var tone: NXThemeTone { theme.prefersDark ? theme.dark : theme.light }
 
@@ -519,8 +531,7 @@ struct NXThemeDetailView: View {
                 }
             }
             .sheet(isPresented: $showEditor) {
-                NXThemeEditorView(seed: NXThemeEditorSeed(theme: store.draftCopy(of: theme),
-                                                          mode: .edit))
+                NXThemeEditorView(seed: NXThemeEditorSeed(theme: editorTheme, mode: .edit))
             }
             .sheet(isPresented: $showShare) {
                 NXThemeShareView(theme: theme)

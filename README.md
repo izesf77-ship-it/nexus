@@ -31,6 +31,7 @@
 | [docs/stage5/DEPLOY_VPS.md](docs/stage5/DEPLOY_VPS.md) | Живой сервер: что где лежит, обновление, бэкап, сборка IPA под него |
 | [docs/stage5/REGISTRATION.md](docs/stage5/REGISTRATION.md) | Email-регистрация, коды, лимиты, уровни доверия, жалобы и апелляции |
 | [docs/stage5/OFFICIAL_CHANNEL.md](docs/stage5/OFFICIAL_CHANNEL.md) | Официальный канал NEXUS: гарантии аккаунта, события, доставка, рассылки |
+| [docs/stage5/THEMES.md](docs/stage5/THEMES.md) | Темы: формат пакета, каталог, редактор, обмен ссылкой и синхронизация |
 | [docs/stage5/MESSAGE_AUTHENTICITY.md](docs/stage5/MESSAGE_AUTHENTICITY.md) | Чем системное сообщение отличается от пользовательского и что не подписано |
 
 ---
