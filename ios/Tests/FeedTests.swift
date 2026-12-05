@@ -147,6 +147,26 @@ final class FeedTests: XCTestCase {
         XCTAssertEqual(broken.aspectRatio, CGFloat(16.0 / 9.0), accuracy: 0.001)
     }
 
+    /// Бейдж длительности на постере видео. Без длительности бейджа нет,
+    /// а не «0:00».
+    func testVideoDurationLabel() throws {
+        let short = try decode(FeedMedia.self,
+                               #"{"id":"v1","kind":"video","url":"/v","duration_ms":12000}"#)
+        XCTAssertEqual(short.durationLabel, "0:12")
+
+        let long = try decode(FeedMedia.self,
+                              #"{"id":"v2","kind":"video","url":"/v","duration_ms":125000}"#)
+        XCTAssertEqual(long.durationLabel, "2:05")
+
+        let unknown = try decode(FeedMedia.self,
+                                 #"{"id":"v3","kind":"video","url":"/v","duration_ms":0}"#)
+        XCTAssertNil(unknown.durationLabel)
+
+        let image = try decode(FeedMedia.self, #"{"id":"i","kind":"image","url":"/i"}"#)
+        XCTAssertNil(image.durationLabel)
+        XCTAssertFalse(image.isVideo)
+    }
+
     // MARK: - Time and counters
 
     /// Go отдаёт время как RFC3339Nano. Именно на шести знаках дроби

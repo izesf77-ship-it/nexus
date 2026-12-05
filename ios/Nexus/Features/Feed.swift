@@ -7,6 +7,7 @@
 //  looks like the rest of the app rather than a different product.
 //
 
+import AVKit
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -521,23 +522,120 @@ enum FeedMediaURL {
 struct FeedMediaImage: View {
     let media: FeedMedia
 
+    @State private var playing = false
+
     var body: some View {
-        AsyncImage(url: FeedMediaURL.url(media.url),
-                   transaction: Transaction(animation: .easeInOut(duration: 0.18))) { phase in
-            switch phase {
-            case .success(let image):
-                image.resizable().scaledToFill()
-            case .failure:
-                Rectangle()
-                    .fill(NXColor.field)
-                    .overlay(Image(systemName: "photo").foregroundStyle(NXColor.textTertiary))
-            default:
-                Rectangle()
-                    .fill(NXColor.field)
-                    .overlay(ProgressView().tint(NXColor.textTertiary))
+        Group {
+            if media.isVideo {
+                // A video has no still frame on the server: the poster is drawn
+                // locally and the file is only fetched when someone taps it.
+                // Four AVPlayers inside a scrolling list is how a feed starts
+                // dropping frames.
+                FeedVideoPoster(media: media)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        Haptics.tap()
+                        playing = true
+                    }
+                    .fullScreenCover(isPresented: $playing) {
+                        FeedVideoSheet(media: media)
+                    }
+            } else {
+                AsyncImage(url: FeedMediaURL.url(media.url),
+                           transaction: Transaction(animation: .easeInOut(duration: 0.18))) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image.resizable().scaledToFill()
+                    case .failure:
+                        Rectangle()
+                            .fill(NXColor.field)
+                            .overlay(Image(systemName: "photo").foregroundStyle(NXColor.textTertiary))
+                    default:
+                        Rectangle()
+                            .fill(NXColor.field)
+                            .overlay(ProgressView().tint(NXColor.textTertiary))
+                    }
+                }
+                .clipped()
+            }
+        }
+    }
+}
+
+/// Placeholder for a video: dark card, play glyph, duration. No frame grab —
+/// that would mean downloading the file to show a thumbnail of it.
+struct FeedVideoPoster: View {
+    let media: FeedMedia
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(hex: 0x232B3D), Color(hex: 0x0E1421)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            Image(systemName: "play.circle.fill")
+                .font(.system(size: 40, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.94))
+                .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
+            if let duration = media.durationLabel {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Text(duration)
+                            .font(.system(size: 11, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(.black.opacity(0.5), in: Capsule())
+                            .padding(8)
+                    }
+                }
             }
         }
         .clipped()
+    }
+}
+
+struct FeedVideoSheet: View {
+    let media: FeedMedia
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+
+            if let player {
+                VideoPlayer(player: player)
+                    .ignoresSafeArea()
+            } else {
+                ProgressView().tint(.white)
+            }
+
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(.black.opacity(0.45), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(16)
+            .accessibilityLabel("Закрыть")
+        }
+        .onAppear {
+            guard let url = FeedMediaURL.url(media.url) else { return }
+            let created = AVPlayer(url: url)
+            player = created
+            created.play()
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+        }
     }
 }
 

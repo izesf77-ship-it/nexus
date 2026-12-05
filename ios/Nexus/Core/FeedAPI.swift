@@ -60,6 +60,13 @@ struct FeedMedia: Codable, Hashable, Identifiable {
     }
 
     var isVideo: Bool { kind == "video" }
+
+    /// `m:ss` для бейджа на постере. nil, если длительность неизвестна.
+    var durationLabel: String? {
+        guard let durationMS, durationMS > 0 else { return nil }
+        let total = durationMS / 1000
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
     var aspectRatio: CGFloat {
         guard let width, let height, width > 0, height > 0 else { return 16.0 / 9.0 }
         return CGFloat(width) / CGFloat(height)
