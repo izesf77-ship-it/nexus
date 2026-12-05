@@ -54,6 +54,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /v1/users/search", s.auth(s.SearchUsers))
 	mux.HandleFunc("GET /v1/lookup/username/{username}", s.LookupUsername)
 	mux.HandleFunc("GET /v1/users/{id}", s.auth(s.GetUser))
+	mux.HandleFunc("GET /v1/me/appearance", s.auth(s.GetAppearance))
+	mux.HandleFunc("PUT /v1/me/appearance", s.auth(s.PutAppearance))
 
 	// devices
 	mux.HandleFunc("GET /v1/devices", s.auth(s.ListDevices))
