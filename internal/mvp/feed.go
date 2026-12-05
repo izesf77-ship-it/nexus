@@ -470,7 +470,10 @@ func rankPosts(posts []feedPost, v *feedViewer, now time.Time) []rankedPost {
 	for _, p := range posts {
 		created, err := time.Parse(time.RFC3339, p.CreatedAt)
 		if err != nil {
-			created = now
+			// An unreadable timestamp is not a reason to promote a post: the
+			// old fallback set it to `now`, which made recency 1.0 and pushed
+			// a malformed row to the top of the feed. Treat it as old instead.
+			created = now.Add(-30 * 24 * time.Hour)
 		}
 		ageHours := now.Sub(created).Hours()
 		if ageHours < 0 {
@@ -484,7 +487,7 @@ func rankPosts(posts []feedPost, v *feedViewer, now time.Time) []rankedPost {
 		}
 
 		affinity := 0.0
-		reason := "Популярно в NEXUS"
+		reason := ""
 		if v.FollowedUsers[p.Author.ID] {
 			affinity = 1
 			reason = "Вы подписаны на @" + p.Author.Username
@@ -495,20 +498,37 @@ func rankPosts(posts []feedPost, v *feedViewer, now time.Time) []rankedPost {
 		}
 
 		topicMatch := 0.0
+		matchedTopic := ""
 		for _, topic := range p.Topics {
 			for _, interest := range v.Interests {
 				if strings.EqualFold(topic, interest) {
 					topicMatch = 1
-					if affinity == 0 {
-						reason = "Ваша тема: " + topic
-					}
+					matchedTopic = topic
 				}
 			}
+		}
+		if topicMatch == 1 && affinity == 0 {
+			reason = "Ваша тема: " + matchedTopic
 		}
 
 		verified := 0.0
 		if p.Author.Verified || (p.Channel != nil && p.Channel.Verified) {
 			verified = 1
+		}
+
+		// The reason has to be true. A post with no reactions is not
+		// "popular", and a verified author's post is not here because of the
+		// badge — it is here because it is new. Say the thing that actually
+		// put it in the list.
+		if reason == "" {
+			switch {
+			case engagement >= 0.35:
+				reason = "Популярно в NEXUS"
+			case verified == 1:
+				reason = "Проверенный автор"
+			default:
+				reason = "Свежий пост"
+			}
 		}
 
 		score := 0.45*recency + 0.25*engagement + 0.20*affinity + 0.10*topicMatch + 0.05*verified

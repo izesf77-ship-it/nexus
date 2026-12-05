@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nexusgram/nexus/internal/poc/delivery"
 )
@@ -590,5 +591,64 @@ func TestFeedPrivateChannelStaysOutOfSearchAndTrends(t *testing.T) {
 	e.do(http.MethodGet, "/v1/feed/hashtags/hidden_tag", alice.Token, alice.ID, nil, http.StatusOK, &tagged)
 	if len(tagged.Posts) != 2 {
 		t.Fatalf("admin should see both tagged posts, got %d", len(tagged.Posts))
+	}
+}
+
+// The reason line is the whole promise of the ranking: a person can see why a
+// post is in front of them. "Популярно в NEXUS" on a post with zero reactions
+// is not an explanation, it is a decoration. Each branch is checked here
+// without a database, because this is arithmetic, not SQL.
+func TestRankPostsReasonTellsTheTruth(t *testing.T) {
+	now := time.Date(2026, 12, 5, 18, 0, 0, 0, time.UTC)
+	created := now.Add(-10 * time.Minute).Format(time.RFC3339)
+	author := feedAuthor{ID: "u1", Username: "alice", DisplayName: "Alice"}
+	empty := func() *feedViewer {
+		return &feedViewer{FollowedUsers: map[string]bool{}, FollowedChans: map[string]bool{}}
+	}
+
+	base := feedPost{ID: "p1", Author: author, CreatedAt: created}
+
+	cases := []struct {
+		name   string
+		post   feedPost
+		viewer *feedViewer
+		want   string
+	}{
+		{"no signals at all", base, empty(), "Свежий пост"},
+		{"followed author", base, &feedViewer{FollowedUsers: map[string]bool{"u1": true}}, "Вы подписаны на @alice"},
+		{"interest match", feedPost{ID: "p2", Author: author, CreatedAt: created, Topics: []string{"tech"}},
+			&feedViewer{Interests: []string{"Tech"}}, "Ваша тема: tech"},
+		{"real engagement", feedPost{ID: "p3", Author: author, CreatedAt: created, LikeCount: 20},
+			empty(), "Популярно в NEXUS"},
+		{"verified, no engagement", feedPost{ID: "p4", Author: feedAuthor{ID: "u2", Username: "bob", Verified: true}, CreatedAt: created},
+			empty(), "Проверенный автор"},
+		{"followed channel", feedPost{ID: "p5", Author: author, CreatedAt: created, Channel: &feedChannel{ID: "c1", Title: "Новости"}},
+			&feedViewer{FollowedChans: map[string]bool{"c1": true}}, "Вы подписаны на «Новости»"},
+	}
+
+	for _, tc := range cases {
+		got := rankPosts([]feedPost{tc.post}, tc.viewer, now)
+		if len(got) != 1 {
+			t.Fatalf("%s: expected one ranked post, got %d", tc.name, len(got))
+		}
+		if got[0].reason != tc.want {
+			t.Errorf("%s: reason = %q, want %q", tc.name, got[0].reason, tc.want)
+		}
+	}
+}
+
+// A timestamp the parser cannot read must not become "just posted". The old
+// fallback set created = now, which gave the row recency 1.0 and the top slot.
+func TestRankPostsMalformedTimestampSinks(t *testing.T) {
+	now := time.Date(2026, 12, 5, 18, 0, 0, 0, time.UTC)
+	fresh := feedPost{ID: "fresh", Author: feedAuthor{ID: "u1"}, CreatedAt: now.Add(-time.Minute).Format(time.RFC3339)}
+	broken := feedPost{ID: "broken", Author: feedAuthor{ID: "u2"}, CreatedAt: "not a timestamp"}
+
+	got := rankPosts([]feedPost{broken, fresh}, &feedViewer{}, now)
+	if got[0].post.ID != "fresh" {
+		t.Fatalf("malformed timestamp outranked a fresh post: %s first", got[0].post.ID)
+	}
+	if got[0].reason != "Свежий пост" {
+		t.Fatalf("unexpected reason for fresh post: %q", got[0].reason)
 	}
 }
