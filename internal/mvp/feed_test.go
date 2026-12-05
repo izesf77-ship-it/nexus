@@ -1,0 +1,527 @@
+package mvp
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/nexusgram/nexus/internal/poc/delivery"
+)
+
+type testAuthor struct {
+	ID          string `json:"id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	Verified    bool   `json:"verified"`
+}
+
+type testMedia struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	URL    string `json:"url"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+}
+
+type testPost struct {
+	ID            string       `json:"id"`
+	Kind          string       `json:"kind"`
+	Body          string       `json:"body"`
+	Author        testAuthor   `json:"author"`
+	Channel       *testChannel `json:"channel"`
+	Media         []testMedia  `json:"media"`
+	Topics        []string     `json:"topics"`
+	CreatedAt     string       `json:"created_at"`
+	EditedAt      string       `json:"edited_at"`
+	LikeCount     int          `json:"like_count"`
+	ReplyCount    int          `json:"reply_count"`
+	RepostCount   int          `json:"repost_count"`
+	BookmarkCount int          `json:"bookmark_count"`
+	Liked         bool         `json:"liked"`
+	Bookmarked    bool         `json:"bookmarked"`
+	Reposted      bool         `json:"reposted"`
+	Pinned        bool         `json:"pinned"`
+	ReplyTo       string       `json:"reply_to"`
+	Depth         int          `json:"depth"`
+	RepostOf      *testPost    `json:"repost_of"`
+	Reason        string       `json:"reason"`
+}
+
+type testChannel struct {
+	ID       string `json:"id"`
+	Handle   string `json:"handle"`
+	Title    string `json:"title"`
+	Verified bool   `json:"verified"`
+	Private  bool   `json:"private"`
+}
+
+type testPage struct {
+	Posts      []testPost `json:"posts"`
+	NextCursor string     `json:"next_cursor"`
+	HasMore    bool       `json:"has_more"`
+	Mode       string     `json:"mode"`
+	Sort       string     `json:"sort"`
+}
+
+func (e *env) feedPost(token, deviceID string, body map[string]any) testPost {
+	e.t.Helper()
+	var post testPost
+	e.do(http.MethodPost, "/v1/feed/posts", token, deviceID, body, http.StatusCreated, &post)
+	return post
+}
+
+func (e *env) feedPage(path, token, deviceID string) testPage {
+	e.t.Helper()
+	var page testPage
+	e.do(http.MethodGet, path, token, deviceID, nil, http.StatusOK, &page)
+	return page
+}
+
+func (e *env) uploadMedia(token, deviceID, filename string, data []byte) (int, []byte) {
+	e.t.Helper()
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	part, err := writer.CreateFormFile("file", filename)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := part.Write(data); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		e.t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, e.http.URL+"/v1/feed/media", &buf)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Device-Id", deviceID)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, out
+}
+
+func (e *env) feedDevice(acc account, name string) device {
+	e.t.Helper()
+	return e.login(acc, delivery.NewULID(), name)
+}
+
+func TestFeedPostLifecycle(t *testing.T) {
+	e := newEnv(t)
+	alice := e.feedDevice(e.register("alicefeed"), "Alice iPhone")
+	bob := e.feedDevice(e.register("bobfeed"), "Bob iPhone")
+
+	post := e.feedPost(alice.Token, alice.ID, map[string]any{
+		"client_post_id": "alice-post-1",
+		"body":           "Первый пост в NEXUS FEED #nexus",
+		"topics":         []string{"tech"},
+	})
+	if post.ID == "" || post.Author.Username != "alicefeed" {
+		t.Fatalf("unexpected post: %+v", post)
+	}
+	if post.Body == "" || post.Kind != "post" {
+		t.Fatalf("unexpected body/kind: %+v", post)
+	}
+
+	// The same client_post_id must return the same post, not a duplicate.
+	var retry testPost
+	e.do(http.MethodPost, "/v1/feed/posts", alice.Token, alice.ID, map[string]any{
+		"client_post_id": "alice-post-1",
+		"body":           "Первый пост в NEXUS FEED #nexus",
+	}, http.StatusOK, &retry)
+	if retry.ID != post.ID {
+		t.Fatalf("idempotency broken: %s != %s", retry.ID, post.ID)
+	}
+
+	var like map[string]any
+	e.do(http.MethodPost, "/v1/feed/posts/"+post.ID+"/like", bob.Token, bob.ID, nil, http.StatusOK, &like)
+	if like["liked"] != true || int(like["like_count"].(float64)) != 1 {
+		t.Fatalf("like: %+v", like)
+	}
+	// Double tap is not a second like.
+	e.do(http.MethodPost, "/v1/feed/posts/"+post.ID+"/like", bob.Token, bob.ID, nil, http.StatusOK, &like)
+	if int(like["like_count"].(float64)) != 1 || like["changed"] != false {
+		t.Fatalf("double like changed the counter: %+v", like)
+	}
+
+	var bookmark map[string]any
+	e.do(http.MethodPost, "/v1/feed/posts/"+post.ID+"/bookmark", bob.Token, bob.ID, nil, http.StatusOK, &bookmark)
+	if bookmark["bookmarked"] != true || int(bookmark["bookmark_count"].(float64)) != 1 {
+		t.Fatalf("bookmark: %+v", bookmark)
+	}
+
+	var repost map[string]any
+	e.do(http.MethodPost, "/v1/feed/posts/"+post.ID+"/repost", bob.Token, bob.ID, nil, http.StatusOK, &repost)
+	if int(repost["repost_count"].(float64)) != 1 {
+		t.Fatalf("repost: %+v", repost)
+	}
+	e.do(http.MethodPost, "/v1/feed/posts/"+post.ID+"/repost", bob.Token, bob.ID, nil, http.StatusOK, &repost)
+	if int(repost["repost_count"].(float64)) != 1 || repost["changed"] != false {
+		t.Fatalf("double repost changed the counter: %+v", repost)
+	}
+
+	comment := e.feedPost(bob.Token, bob.ID, map[string]any{
+		"client_post_id": "bob-comment-1",
+		"body":           "Согласен",
+		"reply_to":       post.ID,
+	})
+	if comment.Kind != "reply" || comment.Depth != 1 || comment.ReplyTo != post.ID {
+		t.Fatalf("comment shape: %+v", comment)
+	}
+
+	var comments struct {
+		Comments []testPost `json:"comments"`
+	}
+	e.do(http.MethodGet, "/v1/feed/posts/"+post.ID+"/comments", bob.Token, bob.ID, nil, http.StatusOK, &comments)
+	if len(comments.Comments) != 1 || comments.Comments[0].ID != comment.ID {
+		t.Fatalf("comments: %+v", comments)
+	}
+
+	// A different person cannot edit somebody else's post.
+	e.do(http.MethodPatch, "/v1/feed/posts/"+post.ID, bob.Token, bob.ID,
+		map[string]any{"body": "подмена"}, http.StatusForbidden, nil)
+
+	var edited testPost
+	e.do(http.MethodPatch, "/v1/feed/posts/"+post.ID, alice.Token, alice.ID,
+		map[string]any{"body": "Первый пост, исправленный"}, http.StatusOK, &edited)
+	if edited.EditedAt == "" || !strings.Contains(edited.Body, "исправленный") {
+		t.Fatalf("edit: %+v", edited)
+	}
+
+	e.do(http.MethodDelete, "/v1/feed/posts/"+post.ID, alice.Token, alice.ID, nil, http.StatusNoContent, nil)
+	e.do(http.MethodGet, "/v1/feed/posts/"+post.ID, bob.Token, bob.ID, nil, http.StatusNotFound, nil)
+}
+
+func TestFeedFollowingPaginationAndOrder(t *testing.T) {
+	e := newEnv(t)
+	alice := e.feedDevice(e.register("alicepage"), "Alice")
+	bob := e.feedDevice(e.register("bobpage"), "Bob")
+	carol := e.feedDevice(e.register("carolpage"), "Carol")
+
+	e.do(http.MethodPost, "/v1/feed/users/"+alice.Acc.UserID+"/follow", bob.Token, bob.ID, nil, http.StatusOK, nil)
+
+	var created []string
+	for i := 0; i < 25; i++ {
+		post := e.feedPost(alice.Token, alice.ID, map[string]any{
+			"client_post_id": "page-" + string(rune('a'+i)),
+			"body":           "Пост номер " + string(rune('a'+i)),
+		})
+		created = append(created, post.ID)
+	}
+
+	first := e.feedPage("/v1/feed/following?limit=10", bob.Token, bob.ID)
+	if len(first.Posts) != 10 || !first.HasMore || first.NextCursor == "" {
+		t.Fatalf("first page: %d posts, more=%v cursor=%q", len(first.Posts), first.HasMore, first.NextCursor)
+	}
+	second := e.feedPage("/v1/feed/following?limit=10&cursor="+first.NextCursor, bob.Token, bob.ID)
+	if len(second.Posts) != 10 || !second.HasMore {
+		t.Fatalf("second page: %d posts, more=%v", len(second.Posts), second.HasMore)
+	}
+	seen := map[string]bool{}
+	for _, post := range append(first.Posts, second.Posts...) {
+		if seen[post.ID] {
+			t.Fatalf("duplicate post across pages: %s", post.ID)
+		}
+		seen[post.ID] = true
+	}
+
+	// Carol follows nobody: her "following" feed is empty even though the
+	// posts exist.
+	empty := e.feedPage("/v1/feed/following", carol.Token, carol.ID)
+	if len(empty.Posts) != 0 {
+		t.Fatalf("carol sees %d posts without following anyone", len(empty.Posts))
+	}
+
+	// For You still finds public posts without a follow.
+	forYou := e.feedPage("/v1/feed/for-you", carol.Token, carol.ID)
+	if len(forYou.Posts) == 0 {
+		t.Fatal("for-you is empty for a new account with public posts available")
+	}
+	if forYou.Posts[0].Reason == "" {
+		t.Fatalf("recommendation has no explanation: %+v", forYou.Posts[0])
+	}
+}
+
+func TestFeedThreadDepthLimit(t *testing.T) {
+	e := newEnv(t)
+	alice := e.feedDevice(e.register("alicethread"), "Alice")
+	root := e.feedPost(alice.Token, alice.ID, map[string]any{
+		"client_post_id": "root", "body": "root",
+	})
+
+	parent := root.ID
+	for depth := 1; depth <= 3; depth++ {
+		reply := e.feedPost(alice.Token, alice.ID, map[string]any{
+			"client_post_id": "reply-" + string(rune('0'+depth)),
+			"body":           "reply",
+			"reply_to":       parent,
+		})
+		if reply.Depth != depth {
+			t.Fatalf("depth %d, got %d", depth, reply.Depth)
+		}
+		parent = reply.ID
+	}
+
+	var errBody map[string]any
+	e.do(http.MethodPost, "/v1/feed/posts", alice.Token, alice.ID, map[string]any{
+		"client_post_id": "too-deep", "body": "fourth", "reply_to": parent,
+	}, http.StatusBadRequest, &errBody)
+	if errBody["code"] != "thread_too_deep" {
+		t.Fatalf("expected thread_too_deep, got %+v", errBody)
+	}
+}
+
+func TestFeedMediaUploadAndOwnership(t *testing.T) {
+	e := newEnv(t)
+	alice := e.feedDevice(e.register("alicemedia"), "Alice")
+	bob := e.feedDevice(e.register("bobmedia"), "Bob")
+
+	png, err := base64.StdEncoding.DecodeString(
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, raw := e.uploadMedia(alice.Token, alice.ID, "pixel.png", png)
+	if status != http.StatusCreated {
+		t.Fatalf("upload status %d: %s", status, raw)
+	}
+	var media testMedia
+	if err := json.Unmarshal(raw, &media); err != nil {
+		t.Fatal(err)
+	}
+	if media.Kind != "image" || media.Width != 1 || media.Height != 1 {
+		t.Fatalf("media: %+v", media)
+	}
+
+	// Public bytes are served without a token, with the sniffed type.
+	resp, err := http.Get(e.http.URL + media.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, png) {
+		t.Fatalf("media bytes: status %d, %d bytes", resp.StatusCode, len(body))
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("content type %q", ct)
+	}
+	if resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatal("missing nosniff on public media")
+	}
+
+	// Somebody else's upload cannot be attached to your post.
+	var invalid map[string]any
+	e.do(http.MethodPost, "/v1/feed/posts", bob.Token, bob.ID, map[string]any{
+		"client_post_id": "steal", "body": "look", "media_ids": []string{media.ID},
+	}, http.StatusBadRequest, &invalid)
+	if invalid["code"] != "invalid_media" {
+		t.Fatalf("foreign media: %+v", invalid)
+	}
+
+	post := e.feedPost(alice.Token, alice.ID, map[string]any{
+		"client_post_id": "with-media", "body": "photo", "media_ids": []string{media.ID},
+	})
+	if len(post.Media) != 1 || post.Media[0].ID != media.ID {
+		t.Fatalf("post media: %+v", post.Media)
+	}
+
+	// SVG is a script container, not an image.
+	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)
+	if status, _ := e.uploadMedia(alice.Token, alice.ID, "x.svg", svg); status != http.StatusUnsupportedMediaType {
+		t.Fatalf("svg upload status %d", status)
+	}
+}
+
+func TestFeedChannelsPermissionsAndPrivacy(t *testing.T) {
+	e := newEnv(t)
+	alice := e.feedDevice(e.register("alicechan"), "Alice")
+	bob := e.feedDevice(e.register("bobchan"), "Bob")
+
+	var channel struct {
+		ID     string `json:"id"`
+		Handle string `json:"handle"`
+		Title  string `json:"title"`
+	}
+	e.do(http.MethodPost, "/v1/feed/channels", alice.Token, alice.ID, map[string]any{
+		"handle": "nexus_news", "title": "NEXUS News", "description": "official-ish",
+	}, http.StatusCreated, &channel)
+	if channel.ID == "" || channel.Handle != "nexus_news" {
+		t.Fatalf("channel: %+v", channel)
+	}
+
+	// A non-admin cannot post as the channel.
+	e.do(http.MethodPost, "/v1/feed/posts", bob.Token, bob.ID, map[string]any{
+		"client_post_id": "bob-channel", "body": "hijack", "channel_id": channel.ID,
+	}, http.StatusForbidden, nil)
+
+	post := e.feedPost(alice.Token, alice.ID, map[string]any{
+		"client_post_id": "channel-post", "body": "Новость канала", "channel_id": channel.ID,
+	})
+	if post.Channel == nil || post.Channel.ID != channel.ID {
+		t.Fatalf("channel post: %+v", post)
+	}
+
+	// Following the channel puts its posts into "Добавлены".
+	e.do(http.MethodPost, "/v1/feed/channels/"+channel.ID+"/follow", bob.Token, bob.ID, nil, http.StatusOK, nil)
+	page := e.feedPage("/v1/feed/following", bob.Token, bob.ID)
+	found := false
+	for _, item := range page.Posts {
+		if item.ID == post.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("channel post is missing from the following feed")
+	}
+
+	// A private channel cannot be followed without an invite, and its posts
+	// must not leak into For You.
+	var private struct {
+		ID string `json:"id"`
+	}
+	e.do(http.MethodPost, "/v1/feed/channels", alice.Token, alice.ID, map[string]any{
+		"handle": "closed_room", "title": "Closed", "private": true,
+	}, http.StatusCreated, &private)
+	e.do(http.MethodPost, "/v1/feed/channels/"+private.ID+"/follow", bob.Token, bob.ID, nil, http.StatusForbidden, nil)
+	e.feedPost(alice.Token, alice.ID, map[string]any{
+		"client_post_id": "private-post", "body": "secret channel post", "channel_id": private.ID,
+	})
+	forYou := e.feedPage("/v1/feed/for-you", bob.Token, bob.ID)
+	for _, item := range forYou.Posts {
+		if item.Channel != nil && item.Channel.ID == private.ID {
+			t.Fatal("private channel post leaked into For You")
+		}
+	}
+}
+
+func TestFeedSearchTrendsAndPreferences(t *testing.T) {
+	e := newEnv(t)
+	alice := e.feedDevice(e.register("alicesearch"), "Alice")
+	bob := e.feedDevice(e.register("bobsearch"), "Bob")
+
+	post := e.feedPost(alice.Token, alice.ID, map[string]any{
+		"client_post_id": "search-1",
+		"body":           "Разбираем MLS и #privacy в мессенджере",
+		"topics":         []string{"ai"},
+	})
+	if len(post.Topics) != 1 || post.Topics[0] != "ai" {
+		t.Fatalf("topics: %+v", post.Topics)
+	}
+
+	var search struct {
+		Posts    []testPost   `json:"posts"`
+		Users    []testAuthor `json:"users"`
+		Hashtags []struct {
+			Tag string `json:"tag"`
+		} `json:"hashtags"`
+	}
+	e.do(http.MethodGet, "/v1/feed/search?q=MLS", bob.Token, bob.ID, nil, http.StatusOK, &search)
+	if len(search.Posts) == 0 || search.Posts[0].ID != post.ID {
+		t.Fatalf("search posts: %+v", search.Posts)
+	}
+	e.do(http.MethodGet, "/v1/feed/search?q=alicesearch", bob.Token, bob.ID, nil, http.StatusOK, &search)
+	if len(search.Users) == 0 {
+		t.Fatal("user search returned nothing")
+	}
+
+	var trends struct {
+		Topics []struct {
+			Tag string `json:"tag"`
+		} `json:"topics"`
+	}
+	e.do(http.MethodGet, "/v1/feed/trends", bob.Token, bob.ID, nil, http.StatusOK, &trends)
+	// One post is below the "at least two posts" threshold, so trends is empty;
+	// this asserts the threshold instead of pretending a single post trends.
+	if len(trends.Topics) != 0 {
+		t.Fatalf("a single post should not trend: %+v", trends.Topics)
+	}
+
+	var prefs feedPreferences
+	e.do(http.MethodPut, "/v1/feed/preferences", bob.Token, bob.ID, map[string]any{
+		"interests": []string{"ai", "design"}, "languages": []string{"ru", "en"},
+		"recommendations": false, "autoplay": "wifi",
+	}, http.StatusOK, &prefs)
+	if len(prefs.Interests) != 2 || prefs.Recommendations {
+		t.Fatalf("preferences: %+v", prefs)
+	}
+	// With recommendations off, For You must fall back to the chronological
+	// following feed, not keep ranking.
+	page := e.feedPage("/v1/feed/for-you", bob.Token, bob.ID)
+	if page.Mode != "following" {
+		t.Fatalf("recommendations off, mode=%q", page.Mode)
+	}
+}
+
+func TestFeedFeedbackHidesAuthor(t *testing.T) {
+	e := newEnv(t)
+	alice := e.feedDevice(e.register("alicehide"), "Alice")
+	bob := e.feedDevice(e.register("bobhide"), "Bob")
+
+	post := e.feedPost(alice.Token, alice.ID, map[string]any{
+		"client_post_id": "hidden-1", "body": "не показывать это",
+	})
+	e.do(http.MethodPost, "/v1/feed/feedback", bob.Token, bob.ID, map[string]any{
+		"target_type": "author", "target_id": alice.Acc.UserID, "kind": "mute",
+	}, http.StatusNoContent, nil)
+
+	page := e.feedPage("/v1/feed/for-you", bob.Token, bob.ID)
+	for _, item := range page.Posts {
+		if item.ID == post.ID {
+			t.Fatal("muted author still appears in For You")
+		}
+	}
+}
+
+func TestFeedCursorAndPayloadValidation(t *testing.T) {
+	e := newEnv(t)
+	alice := e.feedDevice(e.register("alicevalid"), "Alice")
+
+	e.do(http.MethodGet, "/v1/feed/for-you?cursor=not-a-cursor", alice.Token, alice.ID,
+		nil, http.StatusBadRequest, nil)
+	e.do(http.MethodPost, "/v1/feed/posts", alice.Token, alice.ID, map[string]any{
+		"client_post_id": "empty", "body": "   ",
+	}, http.StatusBadRequest, nil)
+	e.do(http.MethodPost, "/v1/feed/posts", alice.Token, alice.ID, map[string]any{
+		"client_post_id": "no-id",
+	}, http.StatusBadRequest, nil)
+}
+
+// A quote chain used to be hydrated recursively without a floor: the response
+// for C carried B's quote of A, and each extra hop cost another query. One
+// level is what the client renders, so one level is what the server sends.
+func TestFeedQuoteChainStopsAtOneLevel(t *testing.T) {
+	e := newEnv(t)
+	alice := e.feedDevice(e.register("alicequote"), "Alice")
+	bob := e.feedDevice(e.register("bobquote"), "Bob")
+
+	a := e.feedPost(alice.Token, alice.ID, map[string]any{
+		"client_post_id": "quote-a", "body": "первый",
+	})
+	b := e.feedPost(bob.Token, bob.ID, map[string]any{
+		"client_post_id": "quote-b", "body": "цитирую первый", "quote_of": a.ID,
+	})
+	c := e.feedPost(alice.Token, alice.ID, map[string]any{
+		"client_post_id": "quote-c", "body": "цитирую второй", "quote_of": b.ID,
+	})
+	if c.RepostOf == nil || c.RepostOf.ID != b.ID {
+		t.Fatalf("quote is not attached: %+v", c.RepostOf)
+	}
+	if c.RepostOf.RepostOf != nil {
+		t.Fatalf("quote of a quote leaked into the payload: %+v", c.RepostOf.RepostOf)
+	}
+	if c.RepostOf.Body != b.Body {
+		t.Fatalf("quoted body lost: %q", c.RepostOf.Body)
+	}
+}
