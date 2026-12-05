@@ -313,8 +313,11 @@ struct ThemesView: View {
 struct NXThemeMock: View {
     let theme: NXTheme
     var height: CGFloat = 150
+    /// Редактор показывает тот вариант, который сейчас правится, а каталог —
+    /// родной для темы.
+    var forceDark: Bool? = nil
 
-    private var dark: Bool { theme.prefersDark }
+    private var dark: Bool { forceDark ?? theme.prefersDark }
 
     private var preset: NXChatBackgroundPreset {
         NXChatBackgroundPreset.preset(id: theme.wallpaper) ?? NXChatBackgroundPreset.all[0]
@@ -642,7 +645,7 @@ struct NXThemeEditorView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
-                    NXThemeMock(theme: draft, height: 250)
+                    NXThemeMock(theme: draft, height: 250, forceDark: editingDark)
                         .padding(.horizontal, 2)
 
                     Picker("Вариант", selection: $editingDark) {
