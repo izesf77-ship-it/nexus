@@ -333,9 +333,13 @@ jobs:
           # startup fails here even if the device build would have succeeded.
           # Every step before this one is bounded; this one was not, and a
           # simulator that boots but never finishes a run can hold the runner
-          # until the job timeout. Twenty minutes is twice the slowest passing
-          # run measured on this image.
-          perl -e 'alarm shift; exec @ARGV' 1200 \
+          # until the job timeout. The bound has to cover the worst passing
+          # case, not the average: build 4401 spent 1171s here — 6 minutes
+          # falling through a simulator whose runtime never finished booting,
+          # then package resolution and a cold build — which left twenty
+          # minutes one bad minute short of killing a run that passed. Forty
+          # minutes is still bounded and twice that measured worst case.
+          perl -e 'alarm shift; exec @ARGV' 2400 \
             xcodebuild test -project Nexus.xcodeproj -scheme Nexus \
               -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
               -destination-timeout 60 -parallel-testing-enabled NO \
