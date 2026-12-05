@@ -28,7 +28,6 @@ struct ThemesView: View {
     @State private var exportName = "NEXUS"
     @State private var message: String?
     @State private var importFailure: String?
-    @FocusState private var searchFocused: Bool
 
     private let columns = [
         GridItem(.flexible(), spacing: 12),
@@ -50,42 +49,47 @@ struct ThemesView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                modePicker
+        VStack(spacing: 12) {
+            modePicker
 
-                NXSearchField(text: $query, placeholder: "Название, автор или стиль")
-                    .focused($searchFocused)
+            // Поле поиска живёт над прокруткой: оно не уезжает вместе с
+            // результатами и не закрывается тапом по самому себе.
+            NXSearchField(text: $query, placeholder: "Название, автор или стиль")
 
-                categoryChips
+            categoryChips
 
-                if !customThemes.isEmpty {
-                    gridSection("Мои темы", themes: customThemes)
+            ScrollView {
+                VStack(spacing: 16) {
+                    if !customThemes.isEmpty {
+                        gridSection("Мои темы", themes: customThemes)
+                    }
+
+                    if !builtInThemes.isEmpty {
+                        gridSection("Каталог", themes: builtInThemes)
+                    }
+
+                    if filtered.isEmpty {
+                        NXEmptyState(icon: "paintpalette",
+                                     title: "Ничего не найдено",
+                                     message: "Попробуйте другой запрос или снимите фильтр категории.")
+                            .padding(.top, 24)
+                    }
+
+                    footer
                 }
-
-                if !builtInThemes.isEmpty {
-                    gridSection("Каталог", themes: builtInThemes)
-                }
-
-                if filtered.isEmpty {
-                    NXEmptyState(icon: "paintpalette",
-                                 title: "Ничего не найдено",
-                                 message: "Попробуйте другой запрос или снимите фильтр категории.")
-                        .padding(.top, 24)
-                }
-
-                footer
+                .padding(.top, 4)
+                .padding(.bottom, 44)
             }
-            .padding(.horizontal, NXMetric.screenPadding)
-            .padding(.top, 10)
-            .padding(.bottom, 44)
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
         }
-        .scrollIndicators(.hidden)
-        .scrollDismissesKeyboard(.interactively)
-        .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
+        .padding(.horizontal, NXMetric.screenPadding)
+        .padding(.top, 10)
         .background(NXScreenBackground())
         .navigationTitle("Темы")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
