@@ -1361,8 +1361,17 @@ final class AppSession: ObservableObject {
 
     private func applyRealtime(_ event: RealtimeEvent) async {
         guard let chatId = event.chatId else { return }
-        let incoming = event.payload
 
+        // Служебные события подтверждений: у них другая форма payload, и в
+        // ленту они не попадают. Раньше такое событие не декодировалось и
+        // терялось целиком, поэтому вторая галочка не появлялась никогда.
+        if event.type == "chat.read" || event.type == "chat.delivered",
+           let receipt = event.receipt {
+            applyReceipt(receipt, type: event.type)
+            return
+        }
+
+        guard let incoming = event.payload else { return }
         if incoming.type == "system_event" {
             let known = messages[chatId]?.contains(where: { $0.id == incoming.id }) ?? false
             if !known, let card = incoming.systemCard {
@@ -1409,6 +1418,28 @@ final class AppSession: ObservableObject {
         // Превью и счётчик в списке чатов обновляем из сервера: он знает
         // прочитанность всех устройств, а не только этого.
         await refreshChats()
+    }
+
+    /// Двигает галочки только по чужому подтверждению. Своё событие
+    /// (user_id == me) означает «прочитано на другом моём устройстве»:
+    /// оно снимает счётчик, но не может означать «собеседник прочитал».
+    private func applyReceipt(_ receipt: RealtimeReceipt, type: String) {
+        if receipt.userId == userId {
+            if type == "chat.read", let index = chats.firstIndex(where: { $0.id == receipt.chatId }) {
+                chats[index].unread = 0
+            }
+            return
+        }
+        guard var chat = chatModels[receipt.chatId] else { return }
+        if type == "chat.read" {
+            chat.peerReadSeq = max(chat.peerReadSeq ?? 0, receipt.seq)
+            // Прочитано всегда означает и доставлено: не оставляем состояние,
+            // где вторая галочка есть, а «прочитано» меньше неё.
+            chat.peerDeliveredSeq = max(chat.peerDeliveredSeq ?? 0, receipt.seq)
+        } else {
+            chat.peerDeliveredSeq = max(chat.peerDeliveredSeq ?? 0, receipt.seq)
+        }
+        chatModels[receipt.chatId] = chat
     }
 
     // MARK: - Устройства

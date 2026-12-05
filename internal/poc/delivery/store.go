@@ -145,11 +145,11 @@ func (s *Store) BumpDeviceSeq(ctx context.Context, tx pgx.Tx, deviceID string) (
 }
 
 func (s *Store) InsertOutbox(ctx context.Context, tx pgx.Tx, deviceID string, seq int64,
-	eventID, typ, chatID string, payload []byte) error {
+	eventID, typ, chatID string, chatSeq int64, payload []byte) error {
 	_, err := tx.Exec(ctx, `
-		INSERT INTO device_outbox (device_id, seq, event_id, type, chat_id, payload)
-		VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
-		deviceID, seq, eventID, typ, chatID, payload)
+		INSERT INTO device_outbox (device_id, seq, event_id, type, chat_id, chat_seq, payload)
+		VALUES ($1, $2, $3, $4, $5, NULLIF($6, 0), $7::jsonb)`,
+		deviceID, seq, eventID, typ, chatID, chatSeq, payload)
 	return err
 }
 
@@ -183,6 +183,67 @@ func (s *Store) Sync(ctx context.Context, deviceID string, sinceSeq int64, limit
 		out = append(out, e)
 	}
 	return out, head, rows.Err()
+}
+
+// AckWithReceipts confirms everything up to seq and, in the same transaction,
+// advances the per-user delivery marker. It returns the highest chat_seq that
+// this call actually acknowledged per chat — a repeated ACK returns an empty
+// map, so the sender is not told the same delivery twice.
+func (s *Store) AckWithReceipts(ctx context.Context, deviceID, userID string, seq int64) (map[string]int64, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(ctx, `
+		WITH acked AS (
+			UPDATE device_outbox
+			SET acked_at = now(), delivered_at = coalesce(delivered_at, now()), claimed_at = NULL
+			WHERE device_id = $1 AND seq <= $2 AND acked_at IS NULL
+			RETURNING chat_id, chat_seq
+		)
+		SELECT chat_id, max(chat_seq)
+		FROM acked
+		WHERE chat_id IS NOT NULL AND chat_seq IS NOT NULL
+		GROUP BY chat_id`, deviceID, seq)
+	if err != nil {
+		return nil, err
+	}
+	receipts := map[string]int64{}
+	for rows.Next() {
+		var chatID string
+		var chatSeq int64
+		if err := rows.Scan(&chatID, &chatSeq); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		receipts[chatID] = chatSeq
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for chatID, chatSeq := range receipts {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO delivery_state (chat_id, user_id, delivered_seq, updated_at)
+			VALUES ($1, $2, $3, now())
+			ON CONFLICT (chat_id, user_id) DO UPDATE
+			SET delivered_seq = GREATEST(delivery_state.delivered_seq, EXCLUDED.delivered_seq),
+			    updated_at = now()`, chatID, userID, chatSeq); err != nil {
+			return nil, err
+		}
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE devices SET last_acked_seq = GREATEST(last_acked_seq, $2) WHERE id = $1`, deviceID, seq); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return receipts, nil
 }
 
 // Ack confirms that the client persisted everything up to seq.

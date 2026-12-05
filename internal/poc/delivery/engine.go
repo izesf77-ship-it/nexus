@@ -109,7 +109,7 @@ func (e *Engine) Send(ctx context.Context, claims Claims, chatID string, req Sen
 		if err != nil {
 			return SendResult{}, err
 		}
-		if err := e.store.InsertOutbox(ctx, tx, deviceID, seq, NewULID(), "message.new", chatID, body); err != nil {
+		if err := e.store.InsertOutbox(ctx, tx, deviceID, seq, NewULID(), "message.new", chatID, chatSeq, body); err != nil {
 			return SendResult{}, err
 		}
 	}
@@ -144,6 +144,16 @@ func (e *Engine) Ack(ctx context.Context, claims Claims, seq int64) error {
 		return fmt.Errorf("%w: seq must be >= 0", ErrValidation)
 	}
 	return e.store.Ack(ctx, claims.DeviceID, seq)
+}
+
+// AckWithReceipts is Ack plus the per-chat delivery marker the sender reads.
+// The update and the marker move together, so a crash cannot acknowledge a
+// message without also recording that it reached the device.
+func (e *Engine) AckWithReceipts(ctx context.Context, claims Claims, seq int64) (map[string]int64, error) {
+	if seq < 0 {
+		return nil, fmt.Errorf("%w: seq must be >= 0", ErrValidation)
+	}
+	return e.store.AckWithReceipts(ctx, claims.DeviceID, claims.UserID, seq)
 }
 
 // DetectGap reports the contiguous range problem between a client cursor and

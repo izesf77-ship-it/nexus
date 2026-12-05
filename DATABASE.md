@@ -266,6 +266,24 @@ CREATE TABLE read_state (
 );
 ```
 
+### 4.5.1. `delivery_state`
+
+```sql
+CREATE TABLE delivery_state (
+    chat_id       text NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    user_id       text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    delivered_seq bigint NOT NULL DEFAULT 0,
+    updated_at    timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (chat_id, user_id)
+);
+```
+
+Высшая точка `chat_seq`, подтверждённая хотя бы одним устройством
+пользователя. Хранится отдельно от `device_outbox`, чтобы список чатов не
+сканировал весь outbox переписки ради двух галочек. Обновляется в той же
+транзакции, что и ACK устройства; прочтение тоже поднимает маркер, потому
+что прочитать недоставленное сообщение нельзя.
+
 ### 4.6. `reactions`
 
 ```sql
@@ -407,6 +425,9 @@ CREATE TABLE device_outbox (
     event_id   text NOT NULL,
     type       text NOT NULL,
     chat_id    text,
+    -- добавлено в 0015: общий для всех устройств номер сообщения в чате,
+    -- по нему считаются подтверждения доставки и прочтения.
+    chat_seq   bigint,
     payload    jsonb NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     -- добавлено в POC A (миграция 0002): учёт доставки и retry

@@ -29,11 +29,36 @@ struct RealtimeEvent: Decodable {
     let type: String
     let chatId: String?
     /// Совпадает по форме с APIMessage: сервер кладёт в outbox тот же объект.
-    let payload: APIMessage
+    /// nil у служебных событий (chat.read, chat.delivered), у которых payload
+    /// другой формы. Раньше такие события молча терялись на декодировании.
+    let payload: APIMessage?
+    /// Подтверждение прочтения или доставки.
+    let receipt: RealtimeReceipt?
 
     enum CodingKeys: String, CodingKey {
         case seq, type, payload
         case chatId = "chat_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seq = try c.decode(Int64.self, forKey: .seq)
+        type = try c.decode(String.self, forKey: .type)
+        chatId = try c.decodeIfPresent(String.self, forKey: .chatId)
+        payload = try? c.decodeIfPresent(APIMessage.self, forKey: .payload)
+        receipt = try? c.decodeIfPresent(RealtimeReceipt.self, forKey: .payload)
+    }
+}
+
+struct RealtimeReceipt: Decodable {
+    let chatId: String
+    let userId: String
+    let seq: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case seq
+        case chatId = "chat_id"
+        case userId = "user_id"
     }
 }
 

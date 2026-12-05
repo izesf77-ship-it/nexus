@@ -278,6 +278,8 @@ GET /v1/chats/{chat_id}/messages?limit=50&before_seq=4211
       "peer": { "id": "01J8Z9...", "display_name": "Maria", "avatar_media_id": null },
       "last_message": { "id": "01J8ZB...", "created_at": "...", "type": "text" },
       "unread_count": 2,
+      "peer_read_seq": 4210,
+      "peer_delivered_seq": 4212,
       "pinned": false,
       "muted_until": null
     }
@@ -736,6 +738,25 @@ reports `sync_gap`, and the client falls back to `GET /v1/chats/{id}/messages`.
 LOCKED`), pushes them to the live connection and reschedules with exponential
 backoff when the device is offline. `cmd/nexus-mvp` runs it; without it the
 outbox only drains on reconnect.
+
+### Read receipts
+
+`POST /chats/{id}/read` takes `{"seq": <chat_seq>}` and advances
+`read_state` for the user. Both directions are visible to clients:
+
+| Marker | Meaning |
+|---|---|
+| `peer_delivered_seq` | highest `chat_seq` acknowledged by another member's device |
+| `peer_read_seq` | highest `chat_seq` the other member actually opened |
+
+A direct chat uses the peer's marker; a group uses the **slowest** member's, so
+a second tick always means "everyone has it". The values are `0` when no
+confirmation exists — the client must draw one tick, never two, in that case.
+`chat.read` and `chat.delivered` events carry
+`{"chat_id", "user_id", "seq", "read_at"|"delivered_at"}` and are fanned out to
+every other live device in the chat, including the reader's own devices (so a
+badge clears on the tablet when the phone reads). Acknowledgements are
+idempotent: a repeated ACK produces no second event.
 
 ---
 

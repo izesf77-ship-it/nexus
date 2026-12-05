@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/nexusgram/nexus/internal/abuse"
 	"github.com/nexusgram/nexus/internal/poc/delivery"
 	"github.com/nexusgram/nexus/internal/session"
@@ -26,6 +28,12 @@ type Chat struct {
 	UnreadCount int      `json:"unread_count"`
 	LastSeq     int64    `json:"last_seq"`
 	CreatedAt   string   `json:"created_at"`
+
+	// Delivery state of the other side, for direct chats. Zero means "no
+	// confirmation", never "read everything": a client must not draw a second
+	// tick it did not receive.
+	PeerReadSeq      int64 `json:"peer_read_seq"`
+	PeerDeliveredSeq int64 `json:"peer_delivered_seq"`
 }
 
 type Message struct {
@@ -147,10 +155,32 @@ func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Cla
 		       lm.type, lm.payload, lm.reply_to, lm.created_at,
 		       (SELECT count(*) FROM messages m2
 		        WHERE m2.chat_id = c.id AND m2.chat_seq > coalesce(rs.last_read_seq, 0)
-		          AND m2.deleted_at IS NULL AND m2.sender_id <> $1) AS unread
+		          AND m2.deleted_at IS NULL AND m2.sender_id <> $1) AS unread,
+		       coalesce(pr.read_seq, 0),
+		       coalesce(pd.delivered_seq, 0)
 		FROM chats c
 		JOIN chat_members cm ON cm.chat_id = c.id AND cm.user_id = $1 AND cm.left_at IS NULL
 		LEFT JOIN read_state rs ON rs.chat_id = c.id AND rs.user_id = $1
+		-- Direct: the other member's marker. Group: the slowest member's, so a
+		-- second tick means "everybody has it" and not "somebody has it".
+		LEFT JOIN LATERAL (
+			SELECT CASE WHEN c.type = 'direct'
+			            THEN max(coalesce(rs2.last_read_seq, 0))
+			            ELSE min(coalesce(rs2.last_read_seq, 0)) END AS read_seq
+			FROM chat_members cm2
+			LEFT JOIN read_state rs2
+			       ON rs2.chat_id = c.id AND rs2.user_id = cm2.user_id
+			WHERE cm2.chat_id = c.id AND cm2.user_id <> $1 AND cm2.left_at IS NULL
+		) pr ON c.type IN ('direct', 'group')
+		LEFT JOIN LATERAL (
+			SELECT CASE WHEN c.type = 'direct'
+			            THEN max(coalesce(ds.delivered_seq, 0))
+			            ELSE min(coalesce(ds.delivered_seq, 0)) END AS delivered_seq
+			FROM chat_members cm2
+			LEFT JOIN delivery_state ds
+			       ON ds.chat_id = c.id AND ds.user_id = cm2.user_id
+			WHERE cm2.chat_id = c.id AND cm2.user_id <> $1 AND cm2.left_at IS NULL
+		) pd ON c.type IN ('direct', 'group')
 		LEFT JOIN LATERAL (
 			SELECT * FROM messages m
 			WHERE m.chat_id = c.id AND m.deleted_at IS NULL
@@ -176,7 +206,7 @@ func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Cla
 		var lmCreated *time.Time
 		if err := rows.Scan(&chat.ID, &chat.Type, &chat.Title, &chat.LastSeq, &created, &lastRead,
 			&lmID, &lmSeq, &lmSender, &lmDevice, &lmClient, &lmType, &lmPayload, &lmReply, &lmCreated,
-			&chat.UnreadCount); err != nil {
+			&chat.UnreadCount, &chat.PeerReadSeq, &chat.PeerDeliveredSeq); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "scan")
 			return
 		}
@@ -410,11 +440,65 @@ func (s *Server) Ack(w http.ResponseWriter, r *http.Request, c session.Claims) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if err := s.delivery.Ack(r.Context(), delivery.Claims{UserID: c.UserID, DeviceID: c.DeviceID}, req.Seq); err != nil {
+	ctx := r.Context()
+
+	// The ACK and the delivery marker move in one transaction inside the
+	// engine, so the sender cannot be told "delivered" for a message whose ACK
+	// was rolled back. A repeated ACK yields no receipts, hence no duplicates.
+	receipts, err := s.delivery.AckWithReceipts(ctx,
+		delivery.Claims{UserID: c.UserID, DeviceID: c.DeviceID}, req.Seq)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "ack failed")
 		return
 	}
+
+	// A device confirming receipt is what "two ticks" means. Without this the
+	// sender only learns on the next chat list load, which is not a messenger.
+	if len(receipts) > 0 {
+		tx, err := s.pool.Begin(ctx)
+		if err == nil {
+			now := time.Now().UTC().Format(time.RFC3339)
+			for chatID, seq := range receipts {
+				payload, _ := json.Marshal(map[string]any{
+					"chat_id": chatID, "user_id": c.UserID, "seq": seq, "delivered_at": now,
+				})
+				_ = s.fanOutChatEvent(ctx, tx, chatID, c.DeviceID, "chat.delivered", payload)
+			}
+			_ = tx.Commit(ctx)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// fanOutChatEvent queues one event for every live device in the chat except
+// the one that caused it.
+func (s *Server) fanOutChatEvent(ctx context.Context, tx pgx.Tx, chatID, exceptDevice, typ string, payload []byte) error {
+	rows, err := tx.Query(ctx, `
+		SELECT d.id FROM devices d
+		JOIN chat_members cm ON cm.user_id = d.user_id AND cm.chat_id = $1 AND cm.left_at IS NULL
+		WHERE d.revoked_at IS NULL AND d.id <> $2`, chatID, exceptDevice)
+	if err != nil {
+		return err
+	}
+	var devices []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			devices = append(devices, id)
+		}
+	}
+	rows.Close()
+	for _, deviceID := range devices {
+		seq, err := s.delivery.Store().BumpDeviceSeq(ctx, tx, deviceID)
+		if err != nil {
+			return err
+		}
+		if err := s.delivery.Store().InsertOutbox(ctx, tx, deviceID, seq, delivery.NewULID(),
+			typ, chatID, 0, payload); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) ReadReceipt(w http.ResponseWriter, r *http.Request, c session.Claims) {
@@ -430,16 +514,58 @@ func (s *Server) ReadReceipt(w http.ResponseWriter, r *http.Request, c session.C
 		writeError(w, http.StatusBadRequest, "invalid_request", "seq is required")
 		return
 	}
-	if _, err := s.pool.Exec(r.Context(), `
-		INSERT INTO read_state (user_id, chat_id, last_read_seq)
-		VALUES ($1, $2, $3)
-		ON CONFLICT (user_id, chat_id) DO UPDATE
-		SET last_read_seq = GREATEST(read_state.last_read_seq, EXCLUDED.last_read_seq), updated_at = now()`,
-		c.UserID, chatID, req.Seq); err != nil {
+	ctx := r.Context()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "storage")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// GREATEST keeps a late receipt for an older message from moving the
+	// marker backwards: receipts arrive out of order when two devices race.
+	var last int64
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO read_state (user_id, chat_id, last_read_seq)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (user_id, chat_id) DO UPDATE
+		SET last_read_seq = GREATEST(read_state.last_read_seq, EXCLUDED.last_read_seq), updated_at = now()
+		RETURNING last_read_seq`, c.UserID, chatID, req.Seq).Scan(&last); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
+
+	// Reading implies delivery: a device cannot open a message it never got.
+	// Advancing both markers in the same transaction keeps the two ticks from
+	// disagreeing when a client sends a read receipt without a separate ACK.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO delivery_state (chat_id, user_id, delivered_seq, updated_at)
+		VALUES ($1, $2, $3, now())
+		ON CONFLICT (chat_id, user_id) DO UPDATE
+		SET delivered_seq = GREATEST(delivery_state.delivered_seq, EXCLUDED.delivered_seq),
+		    updated_at = now()`, chatID, c.UserID, last); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
+
+	// Tell the other devices in the chat. The reader's own devices are
+	// included on purpose: reading on the phone has to clear the badge on the
+	// tablet, and that is the same event.
+	payload, _ := json.Marshal(map[string]any{
+		"chat_id": chatID,
+		"user_id": c.UserID,
+		"seq":     last,
+		"read_at": time.Now().UTC().Format(time.RFC3339),
+	})
+	if err := s.fanOutChatEvent(ctx, tx, chatID, c.DeviceID, "chat.read", payload); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "last_read_seq": last})
 }
 
 // --- contacts / blocks -----------------------------------------------------

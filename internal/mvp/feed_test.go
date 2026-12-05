@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/nexusgram/nexus/internal/poc/delivery"
 )
 
@@ -650,5 +652,115 @@ func TestRankPostsMalformedTimestampSinks(t *testing.T) {
 	}
 	if got[0].reason != "Свежий пост" {
 		t.Fatalf("unexpected reason for fresh post: %q", got[0].reason)
+	}
+}
+
+// A single tick means "the server has it". A second tick has to mean "the
+// other device has it", and it may only appear when that is true. This walks
+// the whole path: send, sync, ack, read, and then what the sender sees.
+func TestReadReceiptsReachTheSender(t *testing.T) {
+	e := newEnv(t)
+	alice := e.feedDevice(e.register("alicereceipts"), "Alice")
+	bob := e.feedDevice(e.register("bobreceipts"), "Bob")
+
+	var chat struct {
+		ID string `json:"id"`
+	}
+	e.do(http.MethodPost, "/v1/chats/direct", alice.Token, alice.ID,
+		map[string]any{"peer_id": bob.Acc.UserID}, http.StatusOK, &chat)
+
+	var sent struct {
+		MessageID string `json:"message_id"`
+		ChatSeq   int64  `json:"chat_seq"`
+	}
+	e.do(http.MethodPost, "/v1/chats/"+chat.ID+"/messages", alice.Token, alice.ID, map[string]any{
+		"client_msg_id": uuid.NewString(), "type": "mls_application",
+		"payload": map[string]any{"ciphertext": "AAAA"},
+	}, http.StatusCreated, &sent)
+
+	// Before anyone confirms anything, the sender must see zero, not "read".
+	var chats []struct {
+		ID               string `json:"id"`
+		PeerReadSeq      int64  `json:"peer_read_seq"`
+		PeerDeliveredSeq int64  `json:"peer_delivered_seq"`
+	}
+	e.do(http.MethodGet, "/v1/chats", alice.Token, alice.ID, nil, http.StatusOK, &chats)
+	for _, c := range chats {
+		if c.ID == chat.ID && (c.PeerReadSeq != 0 || c.PeerDeliveredSeq != 0) {
+			t.Fatalf("invented a receipt before the peer did anything: %+v", c)
+		}
+	}
+
+	// Bob's device picks the message up and acknowledges it: that is delivery.
+	var sync struct {
+		Events []struct {
+			Seq     int64  `json:"seq"`
+			Type    string `json:"type"`
+			ChatID  string `json:"chat_id"`
+			Payload struct {
+				ChatSeq int64 `json:"chat_seq"`
+			} `json:"payload"`
+		} `json:"events"`
+		HeadSeq int64 `json:"head_seq"`
+	}
+	e.do(http.MethodGet, "/v1/sync", bob.Token, bob.ID, nil, http.StatusOK, &sync)
+	if len(sync.Events) == 0 {
+		t.Fatal("bob received no events")
+	}
+	e.do(http.MethodPost, "/v1/sync/ack", bob.Token, bob.ID,
+		map[string]any{"seq": sync.HeadSeq}, http.StatusOK, nil)
+
+	// Delivery is its own event: the sender's second tick must appear when the
+	// receiving device acknowledges, not only when the chat is opened.
+	var aliceSync struct {
+		Events []struct {
+			Type   string `json:"type"`
+			ChatID string `json:"chat_id"`
+		} `json:"events"`
+	}
+	e.do(http.MethodGet, "/v1/sync", alice.Token, alice.ID, nil, http.StatusOK, &aliceSync)
+	var deliveredEvent bool
+	for _, ev := range aliceSync.Events {
+		if ev.Type == "chat.delivered" && ev.ChatID == chat.ID {
+			deliveredEvent = true
+		}
+	}
+	if !deliveredEvent {
+		t.Fatalf("no chat.delivered event after bob's ack: %+v", aliceSync.Events)
+	}
+
+	// Bob opens the chat: read.
+	e.do(http.MethodPost, "/v1/chats/"+chat.ID+"/read", bob.Token, bob.ID,
+		map[string]any{"seq": sent.ChatSeq}, http.StatusOK, nil)
+
+	e.do(http.MethodGet, "/v1/chats", alice.Token, alice.ID, nil, http.StatusOK, &chats)
+	var found bool
+	for _, c := range chats {
+		if c.ID != chat.ID {
+			continue
+		}
+		found = true
+		if c.PeerDeliveredSeq < sent.ChatSeq {
+			t.Errorf("delivered_seq = %d, want >= %d", c.PeerDeliveredSeq, sent.ChatSeq)
+		}
+		if c.PeerReadSeq < sent.ChatSeq {
+			t.Errorf("read_seq = %d, want >= %d", c.PeerReadSeq, sent.ChatSeq)
+		}
+	}
+	if !found {
+		t.Fatal("chat missing from alice's list")
+	}
+
+	// And the event itself reaches Alice's device, so the ticks move without
+	// a reload.
+	e.do(http.MethodGet, "/v1/sync", alice.Token, alice.ID, nil, http.StatusOK, &sync)
+	var readEvent bool
+	for _, ev := range sync.Events {
+		if ev.Type == "chat.read" && ev.ChatID == chat.ID {
+			readEvent = true
+		}
+	}
+	if !readEvent {
+		t.Fatalf("no chat.read event for alice: %+v", sync.Events)
 	}
 }

@@ -307,12 +307,19 @@ struct APIChat: Codable, Identifiable {
     /// отображает и никогда не выводит из имени собеседника.
     let official: Bool?
 
+    /// Подтверждения второй стороны. nil означает «подтверждения не было»,
+    /// а не «прочитано всё»: рисовать вторую галочку без события нельзя.
+    var peerReadSeq: Int64?
+    var peerDeliveredSeq: Int64?
+
     enum CodingKeys: String, CodingKey {
         case id, type, title, peer, official
         case unreadCount = "unread_count"
         case lastSeq = "last_seq"
         case lastMessage = "last_message"
         case createdAt = "created_at"
+        case peerReadSeq = "peer_read_seq"
+        case peerDeliveredSeq = "peer_delivered_seq"
     }
 }
 

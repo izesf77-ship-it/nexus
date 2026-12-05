@@ -55,6 +55,9 @@ struct DialogueView: View {
     @FocusState private var inputFocused: Bool
 
     private var items: [ChatMessage] { session.messages[chat.id] ?? [] }
+    /// Живая копия чата из сессии: подтверждения приходят событиями и
+    /// обновляют её, пока экран открыт. `chat` — снимок на момент перехода.
+    private var liveChat: APIChat { session.chatModels[chat.id] ?? chat }
     private var canSend: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var background: NXChatBackgroundConfig { backgrounds.config(for: chat.id) }
 
@@ -293,6 +296,8 @@ struct DialogueView: View {
                 isOutgoing: message.senderId == session.userId,
                 isFirst: first,
                 isLast: last,
+                peerReadSeq: liveChat.peerReadSeq ?? 0,
+                peerDeliveredSeq: liveChat.peerDeliveredSeq ?? 0,
                 onRetry: { Task { await session.retry(message, in: chat) } },
                 onCancelUpload: { Task { await session.cancel(message, in: chat) } }
             )
@@ -552,6 +557,10 @@ struct MessageRow: View {
     let isOutgoing: Bool
     let isFirst: Bool
     let isLast: Bool
+    /// Наибольший chat_seq, который собеседник (в группе — все участники)
+    /// действительно прочитал / получил. 0 — подтверждения не было.
+    let peerReadSeq: Int64
+    let peerDeliveredSeq: Int64
     let onRetry: () -> Void
     let onCancelUpload: () -> Void
 
@@ -711,13 +720,34 @@ struct MessageRow: View {
                 Image(systemName: "clock")
                     .font(.system(size: 9, weight: .semibold))
             case .sent:
-                Image(systemName: "checkmark")
-                    .font(.system(size: 9, weight: .bold))
+                if message.seq > 0, message.seq <= peerReadSeq {
+                    doubleCheck(color: NXColor.accentSolid)
+                } else if message.seq > 0, message.seq <= peerDeliveredSeq {
+                    doubleCheck(color: NXColor.bubbleOutMeta)
+                } else {
+                    // Одна галочка: сервер принял. Вторая появится только по
+                    // подтверждению устройства собеседника.
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 9, weight: .bold))
+                }
             case .failed:
                 Image(systemName: "exclamationmark.circle.fill")
                     .font(.system(size: 10, weight: .bold))
             }
         }
+    }
+
+    /// Две галочки рисуются вручную: в SF Symbols нет отдельного глифа, а
+    /// подменять его кружком значит менять привычный язык мессенджера.
+    private func doubleCheck(color: Color) -> some View {
+        ZStack {
+            Image(systemName: "checkmark")
+                .offset(x: -2.1)
+            Image(systemName: "checkmark")
+                .offset(x: 2.1)
+        }
+        .font(.system(size: 9, weight: .bold))
+        .foregroundStyle(color)
     }
 }
 
