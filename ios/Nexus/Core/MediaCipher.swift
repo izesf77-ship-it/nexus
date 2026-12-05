@@ -134,7 +134,7 @@ enum NXMediaCipher {
             }
             let combined = try readExactly(input, length)
             let box = try AES.GCM.SealedBox(combined: combined)
-            let expected = try makeNonce(prefix: noncePrefix, counter: UInt64(index))
+            let expected = nonceBytes(prefix: noncePrefix, counter: UInt64(index))
             let actual = box.nonce.withUnsafeBytes { Data($0) }
             guard actual == expected else {
                 throw NXMediaError.corrupt("блок \(index + 1) стоит не на своём месте")
@@ -163,10 +163,14 @@ enum NXMediaCipher {
         Data("nexus-media-v1|\(mediaId)".utf8)
     }
 
-    private static func makeNonce(prefix: Data, counter: UInt64) throws -> AES.GCM.Nonce {
+    private static func nonceBytes(prefix: Data, counter: UInt64) -> Data {
         var bytes = prefix
         bytes.append(contentsOf: beBytes(counter))
-        return try AES.GCM.Nonce(data: bytes)
+        return bytes
+    }
+
+    private static func makeNonce(prefix: Data, counter: UInt64) throws -> AES.GCM.Nonce {
+        try AES.GCM.Nonce(data: nonceBytes(prefix: prefix, counter: counter))
     }
 
     private static func beBytes<T: FixedWidthInteger>(_ value: T) -> Data {
