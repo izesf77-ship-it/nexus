@@ -443,6 +443,9 @@ type User struct {
 	// Official is the verified badge. Only the single NEXUS account can have
 	// it; the database refuses any other row with verified = true.
 	Official bool `json:"official,omitempty"`
+	// Blocked is relative to the caller: true when the caller has blocked
+	// this user. It is never exposed on public lookups.
+	Blocked bool `json:"blocked,omitempty"`
 }
 
 type Device struct {
@@ -497,11 +500,16 @@ func (s *Server) LookupUsername(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, u)
 }
 
-func (s *Server) GetUser(w http.ResponseWriter, r *http.Request, _ session.Claims) {
+func (s *Server) GetUser(w http.ResponseWriter, r *http.Request, c session.Claims) {
 	u, err := s.loadUser(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not_found", "user not found")
 		return
+	}
+	if u.ID != c.UserID {
+		_ = s.pool.QueryRow(r.Context(), `
+			SELECT EXISTS(SELECT 1 FROM blocks WHERE owner_id = $1 AND user_id = $2)`,
+			c.UserID, u.ID).Scan(&u.Blocked)
 	}
 	writeJSON(w, http.StatusOK, u)
 }
