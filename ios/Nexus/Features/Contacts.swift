@@ -12,6 +12,10 @@ import SwiftUI
 import UIKit
 
 struct ContactsTab: View {
+    /// Контакты больше не вкладка: их открывают из списка чатов шитом.
+    /// В шите нужна кнопка закрытия, во вкладке она была бы лишней.
+    var onClose: (() -> Void)? = nil
+
     @EnvironmentObject private var session: AppSession
 
     @State private var query = ""
@@ -91,6 +95,13 @@ struct ContactsTab: View {
                         .foregroundStyle(NXColor.textSecondary)
                 }
                 Spacer()
+
+                if let onClose {
+                    NXGlassButton(systemName: "xmark", tint: NXColor.textSecondary) {
+                        onClose()
+                    }
+                    .accessibilityLabel("Закрыть")
+                }
             }
 
             NXSearchField(text: $query, placeholder: "Имя или @username")

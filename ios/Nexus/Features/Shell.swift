@@ -2,39 +2,45 @@
 //  Shell.swift
 //  NEXUS
 //
-//  Нижняя навигация: три вкладки в стеклянной панели. Панель исчезает, когда
-//  открыт диалог — в переписке она только мешает.
+//  Нижняя навигация: четыре вкладки в стеклянной панели. Новости стоят
+//  первой — публичная лента это вход в приложение, а не приложение внутри
+//  приложения. Контакты больше не отдельная вкладка: они открываются из
+//  списка чатов, где им и место (там же поиск по username).
+//  Панель исчезает, когда открыт диалог — в переписке она только мешает.
 //
 
 import SwiftUI
 import UIKit
 
 enum NXTab: String, CaseIterable, Identifiable {
-    case chats, contacts, settings
+    case news, chats, settings, profile
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .news: return "Новости"
         case .chats: return "Чаты"
-        case .contacts: return "Контакты"
         case .settings: return "Настройки"
+        case .profile: return "Профиль"
         }
     }
 
     var icon: String {
         switch self {
+        case .news: return "newspaper"
         case .chats: return "bubble.left.and.bubble.right"
-        case .contacts: return "person.2"
         case .settings: return "gearshape"
+        case .profile: return "person.crop.circle"
         }
     }
 
     var activeIcon: String {
         switch self {
+        case .news: return "newspaper.fill"
         case .chats: return "bubble.left.and.bubble.right.fill"
-        case .contacts: return "person.2.fill"
         case .settings: return "gearshape.fill"
+        case .profile: return "person.crop.circle.fill"
         }
     }
 }
@@ -51,7 +57,7 @@ struct MainShell: View {
     @EnvironmentObject private var session: AppSession
     @ObservedObject private var appearance = NXAppearance.shared
 
-    @State private var tab: NXTab = .chats
+    @State private var tab: NXTab = .news
     @State private var chatOpen = false
 
     private var unread: Int {
@@ -63,21 +69,25 @@ struct MainShell: View {
             NXColor.bg.ignoresSafeArea()
 
             ZStack {
+                FeedTab()
+                    .opacity(tab == .news ? 1 : 0)
+                    .allowsHitTesting(tab == .news)
+
                 ChatsTab()
                     .opacity(tab == .chats ? 1 : 0)
                     .allowsHitTesting(tab == .chats)
 
-                ContactsTab()
-                    .opacity(tab == .contacts ? 1 : 0)
-                    .allowsHitTesting(tab == .contacts)
-
                 SettingsTab()
                     .opacity(tab == .settings ? 1 : 0)
                     .allowsHitTesting(tab == .settings)
+
+                ProfileTab()
+                    .opacity(tab == .profile ? 1 : 0)
+                    .allowsHitTesting(tab == .profile)
             }
 
             NXTabBar(selection: $tab, unread: unread)
-                .padding(.horizontal, 30)
+                .padding(.horizontal, 18)
                 .padding(.bottom, 4)
                 .opacity(chatOpen ? 0 : 1)
                 .offset(y: chatOpen ? 90 : 0)
@@ -86,6 +96,31 @@ struct MainShell: View {
         }
         .onPreferenceChange(NXChatOpenKey.self) { value in
             chatOpen = value
+        }
+    }
+}
+
+/// Профиль как вкладка. ProfileView писался как экран внутри стека
+/// настроек, поэтому здесь ему даётся собственный NavigationStack и
+/// заголовок в стиле остальных вкладок.
+struct ProfileTab: View {
+    var body: some View {
+        NavigationStack {
+            ProfileView()
+                .toolbar(.hidden, for: .navigationBar)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    HStack(alignment: .center, spacing: 12) {
+                        Text("Профиль")
+                            .font(NXFont.largeTitle)
+                            .tracking(-0.4)
+                            .foregroundStyle(NXColor.text)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, NXMetric.screenPadding)
+                    .padding(.top, 8)
+                    .padding(.bottom, 6)
+                    .background(NXColor.bg)
+                }
         }
     }
 }
@@ -132,7 +167,7 @@ struct NXTabBar: View {
             VStack(spacing: 2) {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: selected ? item.activeIcon : item.icon)
-                        .font(.system(size: 18, weight: selected ? .semibold : .regular))
+                        .font(.system(size: 17.5, weight: selected ? .semibold : .regular))
                         .frame(width: 26, height: 21)
 
                     if item == .chats && unread > 0 {
@@ -147,7 +182,9 @@ struct NXTabBar: View {
                 }
 
                 Text(item.title)
-                    .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                    .font(.system(size: 9.5, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .foregroundStyle(selected ? NXColor.accent : NXColor.textSecondary)
             .frame(maxWidth: .infinity)
@@ -166,5 +203,7 @@ struct NXTabBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(item.title)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }

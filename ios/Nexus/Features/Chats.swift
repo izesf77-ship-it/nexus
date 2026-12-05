@@ -15,6 +15,7 @@ struct ChatsTab: View {
 
     @State private var query = ""
     @State private var showNewChat = false
+    @State private var showContacts = false
     @State private var pendingChat: APIChat?
     @State private var openChat = false
     @State private var profileItem: ChatItem?
@@ -62,6 +63,10 @@ struct ChatsTab: View {
                     }
                 }
             }
+            .sheet(isPresented: $showContacts) {
+                ContactsTab { showContacts = false }
+                    .environmentObject(session)
+            }
             .sheet(isPresented: $showNewChat) {
                 NewChatView { chat in
                     pendingChat = chat
@@ -98,9 +103,18 @@ struct ChatsTab: View {
 
                 Spacer(minLength: 4)
 
-                NXGlassButton(systemName: "square.and.pencil") {
-                    Haptics.tap()
-                    showNewChat = true
+                HStack(spacing: 8) {
+                    NXGlassButton(systemName: "person.2", tint: NXColor.textSecondary) {
+                        Haptics.tap()
+                        showContacts = true
+                    }
+                    .accessibilityLabel("Контакты")
+
+                    NXGlassButton(systemName: "square.and.pencil") {
+                        Haptics.tap()
+                        showNewChat = true
+                    }
+                    .accessibilityLabel("Новый чат")
                 }
             }
 

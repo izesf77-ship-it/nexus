@@ -1144,7 +1144,7 @@ actor APIClient {
         URL(string: path, relativeTo: baseURL)?.absoluteURL ?? baseURL
     }
 
-    private func request<T: Decodable, B: Encodable>(_ method: String,
+    func request<T: Decodable, B: Encodable>(_ method: String,
                                                      _ path: String,
                                                      body: B?,
                                                      authenticated: Bool = true,
@@ -1152,6 +1152,13 @@ actor APIClient {
         let data = try await perform(method, path, body: body, authenticated: authenticated, allowRetry: allowRetry)
         if let empty = Empty() as? T { return empty }
         return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    /// Same transport as `request`, for endpoints that answer 204 or whose
+    /// body the caller does not need. Decoding an empty body as JSON would
+    /// fail, so this path returns nothing at all.
+    func requestNoContent<B: Encodable>(_ method: String, _ path: String, body: B?) async throws {
+        _ = try await perform(method, path, body: body, authenticated: true, allowRetry: true)
     }
 
     private func perform<B: Encodable>(_ method: String,
@@ -1235,6 +1242,46 @@ actor APIClient {
             return apiError
         }
         return APIError(code: "http_\(status)", detail: nil)
+    }
+
+    // MARK: - feed media
+
+    /// Public post attachments are multipart, not JSON: an 8 MiB photo would
+    /// become 11 MiB of base64 and hit the JSON body limit for no reason.
+    func uploadFeedMedia(data: Data, filename: String) async throws -> FeedMediaUpload {
+        let boundary = "nexus-\(UUID().uuidString)"
+        var body = Data()
+        func append(_ text: String) {
+            body.append(Data(text.utf8))
+        }
+        append("--\(boundary)\r\n")
+        append("Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n")
+        append("Content-Type: application/octet-stream\r\n\r\n")
+        body.append(data)
+        append("\r\n--\(boundary)--\r\n")
+
+        func makeRequest() -> URLRequest {
+            var req = URLRequest(url: url("/v1/feed/media"))
+            req.httpMethod = "POST"
+            req.timeoutInterval = 60
+            req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            req.setValue(UUID().uuidString, forHTTPHeaderField: "X-Request-Id")
+            if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+            if let deviceId { req.setValue(deviceId, forHTTPHeaderField: "X-Device-Id") }
+            req.httpBody = body
+            return req
+        }
+
+        var (payload, response) = try await urlSession.data(for: makeRequest())
+        if let http = response as? HTTPURLResponse, http.statusCode == 401 {
+            _ = try await coordinatedRefresh()
+            (payload, response) = try await urlSession.data(for: makeRequest())
+        }
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else {
+            throw decodeError(payload, status: http.statusCode)
+        }
+        return try JSONDecoder().decode(FeedMediaUpload.self, from: payload)
     }
 }
 
