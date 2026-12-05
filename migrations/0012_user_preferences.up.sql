@@ -4,7 +4,7 @@
 -- не должен знать, что такое радиус пузыря. Ограничения — размер и форма,
 -- а не схема, чтобы новые версии клиента не требовали миграции.
 CREATE TABLE IF NOT EXISTS user_preferences (
-    user_id    uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    user_id    text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     appearance jsonb NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT now()
 );
