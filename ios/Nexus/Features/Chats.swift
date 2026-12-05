@@ -17,6 +17,7 @@ struct ChatsTab: View {
     @State private var showNewChat = false
     @State private var pendingChat: APIChat?
     @State private var openChat = false
+    @State private var profileItem: ChatItem?
 
     private var filtered: [ChatItem] {
         let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -48,6 +49,16 @@ struct ChatsTab: View {
                         SystemChatView(chat: chat)
                     } else {
                         ChatView(chat: chat)
+                    }
+                }
+            }
+            .sheet(item: $profileItem) { item in
+                UserProfileView(userID: item.peerId,
+                                fallbackName: item.title,
+                                fallbackUsername: item.peerUsername ?? "",
+                                official: item.official) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        open(item)
                     }
                 }
             }
@@ -156,12 +167,9 @@ struct ChatsTab: View {
         List {
             Section {
                 ForEach(filtered) { item in
-                    Button {
-                        open(item)
-                    } label: {
-                        ChatRow(item: item)
-                    }
-                    .buttonStyle(ChatRowButtonStyle())
+                    ChatRow(item: item,
+                            onOpen: { open(item) },
+                            onProfile: { profileItem = item })
                     .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
                     .listRowBackground(NXColor.card)
                     .listRowSeparatorTint(NXColor.hairline)
@@ -214,10 +222,19 @@ struct ChatsTab: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
         .contentMargins(.bottom, 96, for: .scrollContent)
+        .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
         .refreshable {
             await session.refreshChats()
         }
+    }
+
+    /// Тап по свободному месту списка убирает клавиатуру, но не мешает
+    /// кнопке строки открыть чат: жест идёт одновременно с ней.
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                        to: nil, from: nil, for: nil)
     }
 
     private func open(_ item: ChatItem) {
@@ -238,58 +255,71 @@ struct ChatsTab: View {
 
 struct ChatRow: View {
     let item: ChatItem
+    let onOpen: () -> Void
+    let onProfile: () -> Void
 
     private var hasUnread: Bool { item.unread > 0 }
 
     var body: some View {
         HStack(spacing: 12) {
-            if item.official {
-                NXOfficialAvatar(size: 50)
-            } else {
-                AvatarView(name: item.title, size: 50)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(item.title)
-                        .font(NXFont.chatName)
-                        .foregroundStyle(NXColor.text)
-                        .lineLimit(1)
-
+            Button(action: onProfile) {
+                Group {
                     if item.official {
-                        NXVerifiedBadge(size: 12)
-                            // У картинки нет базовой линии текста: без этого
-                            // галочка повиснет выше имени.
-                            .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if let date = item.date {
-                        Text(NXDate.listStamp(date))
-                            .font(.system(size: 11.5, weight: hasUnread ? .semibold : .regular))
-                            .foregroundStyle(hasUnread ? NXColor.accent : NXColor.textTertiary)
+                        NXOfficialAvatar(size: 50)
+                    } else {
+                        AvatarView(name: item.title, size: 50)
                     }
                 }
-
-                HStack(spacing: 8) {
-                    Text(item.preview)
-                        .font(NXFont.preview)
-                        .foregroundStyle(hasUnread ? NXColor.textSecondary : NXColor.textTertiary)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 6)
-
-                    if hasUnread {
-                        NXBadge(count: item.unread)
-                    }
-                }
+                .contentShape(Circle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(item.official ? "Профиль NEXUS" : "Профиль \(item.title)")
+
+            Button(action: onOpen) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(item.title)
+                            .font(NXFont.chatName)
+                            .foregroundStyle(NXColor.text)
+                            .lineLimit(1)
+
+                        if item.official {
+                            NXVerifiedBadge(size: 12)
+                                // У картинки нет базовой линии текста: без этого
+                                // галочка повиснет выше имени.
+                                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if let date = item.date {
+                            Text(NXDate.listStamp(date))
+                                .font(.system(size: 11.5, weight: hasUnread ? .semibold : .regular))
+                                .foregroundStyle(hasUnread ? NXColor.accent : NXColor.textTertiary)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Text(item.preview)
+                            .font(NXFont.preview)
+                            .foregroundStyle(hasUnread ? NXColor.textSecondary : NXColor.textTertiary)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 6)
+
+                        if hasUnread {
+                            NXBadge(count: item.unread)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(item.official ? "\(item.title), официальный аккаунт. \(item.preview)" : "\(item.title). \(item.preview)")
         }
         .padding(.vertical, 11)
         .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(item.official ? "\(item.title), официальный аккаунт. \(item.preview)" : "\(item.title). \(item.preview)")
     }
 }
 
@@ -392,6 +422,11 @@ struct NewChatView: View {
                 .padding(.bottom, 30)
             }
             .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .simultaneousGesture(TapGesture().onEnded {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                                to: nil, from: nil, for: nil)
+            })
         }
     }
 

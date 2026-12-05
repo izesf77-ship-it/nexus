@@ -38,6 +38,7 @@ struct DialogueView: View {
     @State private var draft = ""
     @State private var isLoading = true
     @State private var showBackgrounds = false
+    @State private var showProfile = false
     @FocusState private var inputFocused: Bool
 
     private var items: [ChatMessage] { session.messages[chat.id] ?? [] }
@@ -58,6 +59,12 @@ struct DialogueView: View {
         .preference(key: NXChatOpenKey.self, value: true)
         .sheet(isPresented: $showBackgrounds) {
             ChatBackgroundSheet(chatID: chat.id)
+        }
+        .sheet(isPresented: $showProfile) {
+            UserProfileView(userID: chat.peer?.id,
+                            fallbackName: chat.displayTitle,
+                            fallbackUsername: chat.peer?.username ?? "",
+                            official: false)
         }
         .task {
             draft = Drafts.text(for: chat.id)
@@ -86,20 +93,16 @@ struct DialogueView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Назад")
 
-            AvatarView(name: chat.displayTitle, size: 36)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(chat.displayTitle)
-                    .font(.system(size: 15.5, weight: .semibold))
-                    .foregroundStyle(NXColor.text)
-                    .lineLimit(1)
-                HStack(spacing: 4) {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 8, weight: .bold))
-                    Text("сквозное шифрование")
-                        .font(.system(size: 10.5))
+            if chat.peer != nil {
+                Button {
+                    showProfile = true
+                } label: {
+                    headerIdentity
                 }
-                .foregroundStyle(NXColor.textSecondary)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Профиль \(chat.displayTitle)")
+            } else {
+                headerIdentity
             }
 
             Spacer(minLength: 4)
@@ -134,6 +137,26 @@ struct DialogueView: View {
         .background(.ultraThinMaterial)
         .overlay(alignment: .bottom) {
             Rectangle().fill(NXColor.hairline).frame(height: 0.6)
+        }
+    }
+
+    private var headerIdentity: some View {
+        HStack(spacing: 10) {
+            AvatarView(name: chat.displayTitle, size: 36)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(chat.displayTitle)
+                    .font(.system(size: 15.5, weight: .semibold))
+                    .foregroundStyle(NXColor.text)
+                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 8, weight: .bold))
+                    Text("сквозное шифрование")
+                        .font(.system(size: 10.5))
+                }
+                .foregroundStyle(NXColor.textSecondary)
+            }
         }
     }
 
@@ -460,6 +483,7 @@ struct ChatBackgroundSheet: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var loaded = false
     @State private var isSaving = false
+    @State private var library: [String] = []
 
     private var photo: UIImage? { store.image(for: config) }
 
@@ -475,6 +499,20 @@ struct ChatBackgroundSheet: View {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 10)], spacing: 10) {
                             ForEach(NXChatBackgroundPreset.all) { preset in
                                 presetTile(preset)
+                            }
+                        }
+                    }
+
+                    if !library.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            NXSectionHeader(title: "Мои фоны")
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 10) {
+                                    ForEach(library, id: \.self) { name in
+                                        libraryTile(name)
+                                    }
+                                }
                             }
                         }
                     }
@@ -552,12 +590,63 @@ struct ChatBackgroundSheet: View {
             .onAppear {
                 guard !loaded else { return }
                 config = store.config(for: chatID)
+                library = store.listPhotos()
                 loaded = true
+            }
+            .onChange(of: store.revision) { _, _ in
+                library = store.listPhotos()
             }
             .onChange(of: photoItem) { _, item in
                 guard let item else { return }
                 Task { await loadPhoto(item) }
             }
+        }
+    }
+
+    private func libraryTile(_ name: String) -> some View {
+        let selected = config.customFile == name
+        return ZStack(alignment: .topTrailing) {
+            Button {
+                config.customFile = name
+                config.scale = 1
+                config.dim = 0.15
+                Haptics.tap()
+            } label: {
+                Group {
+                    if let image = store.image(named: name) {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        NXColor.field
+                    }
+                }
+                .frame(width: 92, height: 62)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(selected ? NXColor.accent : NXColor.separator,
+                                lineWidth: selected ? 2 : 1)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                store.deletePhoto(named: name)
+                if config.customFile == name {
+                    config.customFile = nil
+                }
+                Haptics.tap()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 20, height: 20)
+                    .background(.black.opacity(0.55), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(5)
+            .accessibilityLabel("Удалить фон")
         }
     }
 
@@ -614,11 +703,8 @@ struct ChatBackgroundSheet: View {
         isSaving = true
         defer { isSaving = false }
         guard let data = try? await item.loadTransferable(type: Data.self),
-              let name = store.savePhoto(data, for: chatID) else {
+              let name = store.savePhoto(data) else {
             return
-        }
-        if let old = config.customFile, old != name {
-            store.deletePhoto(named: old)
         }
         config.customFile = name
         config.scale = 1

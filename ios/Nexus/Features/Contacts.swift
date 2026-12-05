@@ -148,7 +148,9 @@ struct ContactsTab: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
             .contentMargins(.bottom, 96, for: .scrollContent)
+            .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
             .refreshable { await session.refreshChats() }
         }
     }
@@ -193,8 +195,15 @@ struct ContactsTab: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
             .contentMargins(.bottom, 96, for: .scrollContent)
+            .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
         }
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                        to: nil, from: nil, for: nil)
     }
 
     private func contactRow(_ contact: Contact) -> some View {

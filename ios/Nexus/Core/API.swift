@@ -31,10 +31,16 @@ struct APIUser: Codable, Identifiable, Hashable {
     let username: String
     let displayName: String
     let bio: String?
+    /// Ставит сервер: true только у единственного официального аккаунта.
+    let official: Bool?
+    /// Относительно текущего пользователя: он заблокировал этого человека.
+    let blocked: Bool?
+    let createdAt: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, username, bio
+        case id, username, bio, official, blocked
         case displayName = "display_name"
+        case createdAt = "created_at"
     }
 }
 
@@ -170,16 +176,12 @@ struct APIEmailStatus: Decodable {
 struct APIRestrictions: Decodable {
     struct Limits: Decodable {
         let messagesPerMinute: Int
-        let messagesPerHour: Int
-        let messagesPerDay: Int
         let newChatsPerDay: Int
         let contactsPerDay: Int
         let reportsPerDay: Int
 
         enum CodingKeys: String, CodingKey {
             case messagesPerMinute = "messages_per_minute"
-            case messagesPerHour = "messages_per_hour"
-            case messagesPerDay = "messages_per_day"
             case newChatsPerDay = "new_chats_per_day"
             case contactsPerDay = "contacts_per_day"
             case reportsPerDay = "reports_per_day"
@@ -634,6 +636,32 @@ actor APIClient {
         return try await request("POST", "/v1/appeals", body: Body(text: text))
     }
 
+    func block(userID: String) async throws {
+        let _: Empty = try await request("POST", "/v1/blocks/\(userID)",
+                                         body: Optional<Empty>.none)
+    }
+
+    func unblock(userID: String) async throws {
+        let _: Empty = try await request("DELETE", "/v1/blocks/\(userID)",
+                                         body: Optional<Empty>.none)
+    }
+
+    func reportUser(userID: String, category: String, note: String?) async throws {
+        struct Body: Encodable {
+            let targetUserID: String
+            let category: String
+            let note: String?
+            enum CodingKeys: String, CodingKey {
+                case category, note
+                case targetUserID = "target_user_id"
+            }
+        }
+        let _: Empty = try await request("POST", "/v1/reports",
+                                         body: Body(targetUserID: userID,
+                                                    category: category,
+                                                    note: note))
+    }
+
     /// Жалоба указывает на сообщение: сервер сам определяет автора и чат, так
     /// что клиент не может пожаловаться на человека, которого не видел.
     func report(messageId: String, category: String) async throws {
@@ -785,6 +813,10 @@ actor APIClient {
     func searchUsers(_ query: String) async throws -> [APIUser] {
         let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
         return try await request("GET", "/v1/users/search?q=\(encoded)", body: Optional<Empty>.none)
+    }
+
+    func user(id: String) async throws -> APIUser {
+        try await request("GET", "/v1/users/\(id)", body: Optional<Empty>.none)
     }
 
     func lookup(username: String) async throws -> APIUser {

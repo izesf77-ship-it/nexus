@@ -186,33 +186,41 @@ struct DevicesView: View {
     private var currentDeviceID: String? { session.identity?.deviceId }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                if isLoading {
-                    ProgressView().tint(NXColor.accent).padding(.top, 50)
-                } else if devices.isEmpty {
-                    NXEmptyState(icon: "iphone.slash",
-                                 title: "Нет устройств",
-                                 message: "Список появится, когда вы войдёте с другого устройства.")
-                        .padding(.top, 40)
-                } else {
-                    ForEach(devices) { device in
-                        deviceCard(device)
-                    }
+        ZStack {
+            NXScreenBackground()
 
-                    Text("Отзыв устройства не удаляет его ключи, но сервер перестаёт принимать его запросы. Вернуть доступ можно только новым входом по recovery key.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(NXColor.textTertiary)
-                        .lineSpacing(2)
-                        .padding(.top, 4)
-                        .padding(.horizontal, 4)
+            ScrollView {
+                VStack(spacing: 12) {
+                    if isLoading {
+                        ProgressView()
+                            .tint(NXColor.accent)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 180)
+                    } else if devices.isEmpty {
+                        NXEmptyState(icon: "iphone.slash",
+                                     title: "Нет устройств",
+                                     message: "Список появится, когда вы войдёте с другого устройства.")
+                            .padding(.top, 40)
+                    } else {
+                        ForEach(devices) { device in
+                            deviceCard(device)
+                        }
+
+                        Text("Отзыв устройства не удаляет его ключи, но сервер перестаёт принимать его запросы. Вернуть доступ можно только новым входом по recovery key.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(NXColor.textTertiary)
+                            .lineSpacing(2)
+                            .padding(.top, 4)
+                            .padding(.horizontal, 4)
+                    }
                 }
+                .frame(maxWidth: .infinity)
+                .padding(NXMetric.screenPadding)
+                .padding(.bottom, 24)
             }
-            .padding(NXMetric.screenPadding)
-            .padding(.bottom, 24)
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .scrollIndicators(.hidden)
-        .background(NXScreenBackground())
         .navigationTitle("Устройства")
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -285,6 +293,7 @@ struct DevicesView: View {
             }
         }
         .padding(13)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(NXColor.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)

@@ -135,10 +135,12 @@ final class ChatBackgroundStore: ObservableObject {
         return image
     }
 
-    /// Сохраняет выбранное фото, уменьшая его до разумного размера: фон не
-    /// должен занимать десятки мегабайт в Application Support.
+    /// Сохраняет выбранное фото в библиотеку, уменьшая его до разумного
+    /// размера: фон не должен занимать десятки мегабайт в Application
+    /// Support. Имя уникально, поэтому одно фото может использоваться
+    /// несколькими чатами и не перезаписывается при замене.
     @discardableResult
-    func savePhoto(_ data: Data, for chatID: String) -> String? {
+    func savePhoto(_ data: Data) -> String? {
         guard let image = UIImage(data: data) else { return nil }
         let maxSide: CGFloat = 1800
         let ratio = min(1, maxSide / max(image.size.width, image.size.height))
@@ -147,7 +149,7 @@ final class ChatBackgroundStore: ObservableObject {
         let scaled = renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: target)) }
         guard let jpeg = scaled.jpegData(compressionQuality: 0.86) else { return nil }
 
-        let name = "bg-\(chatID).jpg"
+        let name = "bg-\(UUID().uuidString).jpg"
         let url = directory.appendingPathComponent(name)
         do {
             try jpeg.write(to: url, options: .atomic)
@@ -156,12 +158,51 @@ final class ChatBackgroundStore: ObservableObject {
             return nil
         }
         cache.setObject(scaled, forKey: name as NSString)
+        revision += 1
         return name
     }
 
+    /// Имена всех сохранённых пользовательских фонов, новые сверху.
+    func listPhotos() -> [String] {
+        let urls = (try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles])) ?? []
+        return urls
+            .filter { $0.pathExtension.lowercased() == "jpg" }
+            .sorted {
+                let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return a > b
+            }
+            .map(\.lastPathComponent)
+    }
+
+    func image(named name: String) -> UIImage? {
+        if let cached = cache.object(forKey: name as NSString) { return cached }
+        guard let image = UIImage(contentsOfFile: directory.appendingPathComponent(name).path) else {
+            return nil
+        }
+        cache.setObject(image, forKey: name as NSString)
+        return image
+    }
+
+    /// Удаляет файл и снимает его со всех чатов, где он был выбран: иначе
+    /// после удаления из библиотеки чат остался бы с пустым фоном.
     func deletePhoto(named name: String) {
         try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         cache.removeObject(forKey: name as NSString)
+
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("chatbg.") {
+            guard let data = defaults.data(forKey: key),
+                  var config = try? JSONDecoder().decode(NXChatBackgroundConfig.self, from: data),
+                  config.customFile == name else { continue }
+            config.customFile = nil
+            if let encoded = try? JSONEncoder().encode(config) {
+                defaults.set(encoded, forKey: key)
+            }
+        }
+        revision += 1
     }
 
     func storageBytes() -> Int {

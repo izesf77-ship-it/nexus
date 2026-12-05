@@ -76,6 +76,7 @@ struct SystemChatView: View {
 
     @State private var isLoading = true
     @State private var destination: Destination?
+    @State private var showProfile = false
 
     private enum Destination: String, Identifiable {
         case sessions, security, email
@@ -101,6 +102,12 @@ struct SystemChatView: View {
         .task {
             await session.loadMessages(for: chat)
             isLoading = false
+        }
+        .sheet(isPresented: $showProfile) {
+            UserProfileView(userID: chat.peer?.id,
+                            fallbackName: "NEXUS",
+                            fallbackUsername: chat.peer?.username ?? "nexus",
+                            official: true)
         }
         .sheet(item: $destination) { target in
             NavigationStack {
@@ -150,14 +157,22 @@ struct SystemChatView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Назад")
 
-            NXOfficialAvatar(size: 38)
+            Button {
+                showProfile = true
+            } label: {
+                HStack(spacing: 10) {
+                    NXOfficialAvatar(size: 38)
 
-            VStack(alignment: .leading, spacing: 1) {
-                NXOfficialName()
-                Text("официальный аккаунт")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(NXColor.textSecondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        NXOfficialName()
+                        Text("официальный аккаунт")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(NXColor.textSecondary)
+                    }
+                }
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Профиль NEXUS")
 
             Spacer(minLength: 4)
 
