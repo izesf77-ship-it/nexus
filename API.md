@@ -736,3 +736,110 @@ reports `sync_gap`, and the client falls back to `GET /v1/chats/{id}/messages`.
 LOCKED`), pushes them to the live connection and reschedules with exponential
 backoff when the device is offline. `cmd/nexus-mvp` runs it; without it the
 outbox only drains on reconnect.
+
+---
+
+## 17. NEXUS FEED (публичная лента)
+
+> **Граница.** Всё, что ниже, — **не** E2EE. Текст поста, медиа и связи лежат
+> на сервере открытым текстом, потому что публичный пост читает человек без
+> ключа. Ни один эндпоинт этого раздела не трогает MLS и не возвращает
+> сообщения чатов. Подробности — [`docs/stage5/FEED.md`](docs/stage5/FEED.md).
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/v1/feed/for-you?limit=20&cursor=` | рекомендательная лента |
+| GET | `/v1/feed/following?sort=latest\|top&limit=20&cursor=` | только подписки |
+| GET | `/v1/feed/bookmarks` | закладки |
+| POST | `/v1/feed/posts` | создать пост, цитату или ответ |
+| GET | `/v1/feed/posts/{id}` | один пост |
+| PATCH | `/v1/feed/posts/{id}` | правка (только автор) |
+| DELETE | `/v1/feed/posts/{id}` | удаление (soft) |
+| POST/DELETE | `/v1/feed/posts/{id}/like` | лайк |
+| POST/DELETE | `/v1/feed/posts/{id}/bookmark` | закладка |
+| POST/DELETE | `/v1/feed/posts/{id}/repost` | репост |
+| POST/DELETE | `/v1/feed/posts/{id}/pin` | закрепление |
+| GET | `/v1/feed/posts/{id}/comments?before=&limit=` | ветка ответов |
+| POST | `/v1/feed/posts/{id}/comments` | ответ |
+| GET | `/v1/feed/users/{id}` | профиль автора |
+| GET | `/v1/feed/users/{id}/posts` | посты автора |
+| GET | `/v1/feed/users/{id}/followers` | подписчики |
+| GET | `/v1/feed/users/{id}/following` | подписки |
+| POST/DELETE | `/v1/feed/users/{id}/follow` | подписка на человека |
+| GET | `/v1/feed/search?q=&type=` | поиск: `posts`, `users`, `channels`, `hashtags` |
+| GET | `/v1/feed/trends` | тренды за 24 часа |
+| GET | `/v1/feed/hashtags/{tag}` | лента по тегу |
+| GET/PUT | `/v1/feed/preferences` | интересы, языки, рекомендации, автоплей |
+| POST | `/v1/feed/feedback` | `not_interested`, `mute`, `report` |
+| GET | `/v1/feed/notifications` | уведомления ленты |
+| POST | `/v1/feed/notifications/read` | отметить прочитанными |
+| POST | `/v1/feed/media` | загрузка файла (multipart) |
+| GET | `/v1/feed/media/{id}` | отдача файла, **без авторизации** |
+| POST | `/v1/feed/channels` | создать канал |
+| GET/PATCH | `/v1/feed/channels/{id}` | канал: чтение и правка |
+| GET | `/v1/feed/channels/{id}/posts` | посты канала |
+| POST/DELETE | `/v1/feed/channels/{id}/follow` | подписка на канал |
+
+### Создание поста
+
+```json
+// POST /v1/feed/posts → 201
+{ "client_post_id": "9f1c...", "body": "Текст до 4000 символов #nexus",
+  "media_ids": ["01J8Z..."], "topics": ["tech"], "quote_of": "", "reply_to": "",
+  "channel_id": "" }
+```
+
+`client_post_id` обязателен: повтор с тем же id возвращает тот же пост (200), а
+не второй. Ответ — объект поста:
+
+```json
+{ "id": "01J8ZA...", "kind": "post", "body": "Текст...",
+  "author": { "id": "01J8Z9...", "username": "alice", "display_name": "Alice", "verified": true },
+  "channel": null,
+  "media": [{ "id": "01J8Z...", "kind": "image", "url": "/v1/feed/media/01J8Z...",
+              "width": 1600, "height": 900 }],
+  "topics": ["tech"],
+  "created_at": "2026-12-05T13:55:40.102299Z",
+  "like_count": 0, "reply_count": 0, "repost_count": 0, "bookmark_count": 0,
+  "liked": false, "bookmarked": false, "reposted": false, "pinned": false,
+  "depth": 0,
+  "reason": "Ваша тема: tech" }
+```
+
+`reason` заполняется только в лентах: это объяснение, почему пост здесь.
+`repost_of` содержит цитату **одного** уровня — глубже сервер не разворачивает.
+
+### Страницы
+
+```json
+{ "posts": [ ... ], "next_cursor": "djE6MjA6MTc2NDY2NjQwMzEwMjI5OTAwMA==",
+  "has_more": true, "mode": "for-you", "sort": "latest" }
+```
+
+`next_cursor` — `base64url("v1:<offset>:<unixnano>")`. Снимок времени внутри
+курсора держит страницы неподвижными. На последней странице поля нет.
+Битый курсор — `400 invalid_cursor`.
+
+### Коды ошибок FEED
+
+| `code` | HTTP | Когда |
+|---|---|---|
+| `invalid_cursor` | 400 | курсор не разбирается |
+| `invalid_query` | 400 | `q` короче 2 или длиннее 64 символов |
+| `empty_post` | 400 | нет ни текста, ни медиа |
+| `body_too_long` | 400 | текст длиннее 4000 |
+| `too_many_media` | 400 | больше 4 вложений |
+| `invalid_media` | 400 | чужой `media_id` или видео вместе с фото |
+| `unsupported_media` | 415 | не JPEG/PNG/MP4 (SVG отклоняется) |
+| `image_too_large` | 413 | больше 8 МиБ (видео — 64 МиБ) |
+| `invalid_quote`, `invalid_repost` | 400 | цитата/репост самого себя или удалённого поста |
+| `thread_too_deep` | 409 | ответ глубже третьего уровня |
+| `channel_forbidden` | 403 | публикация в канал без админства |
+| `private_channel` | 403 | подписка на приватный канал без приглашения |
+| `handle_taken`, `handle_reserved` | 409 | `handle` канала занят или служебный |
+| `invalid_handle`, `invalid_title`, `invalid_description` | 400 | поля канала |
+| `invalid_tag` | 400 | хэштег не по формату `[a-z0-9_]{1,32}` |
+| `invalid_target` | 400 | неизвестный объект обратной связи |
+| `blocked` | 403 | действие между заблокировавшими друг друга |
+| `account_blocked` | 403 | аккаунт не имеет права публиковать |
+| `too_many_attempts` | 429 | лимит; в ответе `Retry-After` |
