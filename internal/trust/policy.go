@@ -36,8 +36,6 @@ func (l Level) Valid() bool {
 // the point.
 type Limits struct {
 	MessagesPerMinute      int `json:"messages_per_minute"`
-	MessagesPerHour        int `json:"messages_per_hour"`
-	MessagesPerDay         int `json:"messages_per_day"`
 	NewChatsPerDay         int `json:"new_chats_per_day"`
 	ContactsPerDay         int `json:"contacts_per_day"`
 	ReportsPerDay          int `json:"reports_per_day"`
@@ -66,18 +64,18 @@ func DefaultPolicy() Policy {
 		ReportWindowHours:  24 * 90,
 		Levels: map[Level]Limits{
 			LevelNew: {
-				MessagesPerMinute: 10, MessagesPerHour: 100, MessagesPerDay: 300,
-				NewChatsPerDay: 20, ContactsPerDay: 30, ReportsPerDay: 5,
+				MessagesPerMinute: 30,
+				NewChatsPerDay:    20, ContactsPerDay: 30, ReportsPerDay: 5,
 				GroupMessagesPerMinute: 3,
 			},
 			LevelNormal: {
-				MessagesPerMinute: 60, MessagesPerHour: 1000, MessagesPerDay: 5000,
-				NewChatsPerDay: 100, ContactsPerDay: 200, ReportsPerDay: 20,
+				MessagesPerMinute: 60,
+				NewChatsPerDay:    100, ContactsPerDay: 200, ReportsPerDay: 20,
 				GroupMessagesPerMinute: 10,
 			},
 			LevelRestricted: {
-				MessagesPerMinute: 3, MessagesPerHour: 20, MessagesPerDay: 60,
-				NewChatsPerDay: 2, ContactsPerDay: 5, ReportsPerDay: 2,
+				MessagesPerMinute: 3,
+				NewChatsPerDay:    2, ContactsPerDay: 5, ReportsPerDay: 2,
 				GroupMessagesPerMinute: 1,
 			},
 			LevelBlocked: {},
@@ -141,8 +139,6 @@ func LoadPolicy(path string) (Policy, error) {
 
 type limitsOverlay struct {
 	MessagesPerMinute      *int `json:"messages_per_minute"`
-	MessagesPerHour        *int `json:"messages_per_hour"`
-	MessagesPerDay         *int `json:"messages_per_day"`
 	NewChatsPerDay         *int `json:"new_chats_per_day"`
 	ContactsPerDay         *int `json:"contacts_per_day"`
 	ReportsPerDay          *int `json:"reports_per_day"`
@@ -152,12 +148,6 @@ type limitsOverlay struct {
 func (o limitsOverlay) apply(l *Limits) {
 	if o.MessagesPerMinute != nil {
 		l.MessagesPerMinute = *o.MessagesPerMinute
-	}
-	if o.MessagesPerHour != nil {
-		l.MessagesPerHour = *o.MessagesPerHour
-	}
-	if o.MessagesPerDay != nil {
-		l.MessagesPerDay = *o.MessagesPerDay
 	}
 	if o.NewChatsPerDay != nil {
 		l.NewChatsPerDay = *o.NewChatsPerDay

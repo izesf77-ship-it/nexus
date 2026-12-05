@@ -339,7 +339,7 @@ final class NexusTests: XCTestCase {
     func testRestrictionsDecodeServerShape() throws {
         let raw = """
         {"level":"restricted","reason":"Есть подтверждённые жалобы.","reason_code":"reports_upheld",
-         "limits":{"messages_per_minute":3,"messages_per_hour":20,"messages_per_day":60,
+         "limits":{"messages_per_minute":3,
                    "new_chats_per_day":2,"contacts_per_day":5,"reports_per_day":2,
                    "group_messages_per_minute":1},
          "appealable":true,"restricted_until":"2026-12-10T09:00:00Z",
@@ -356,8 +356,8 @@ final class NexusTests: XCTestCase {
 
     func testRestrictionsWithoutOptionalFieldsStillDecode() throws {
         let raw = """
-        {"level":"normal","limits":{"messages_per_minute":60,"messages_per_hour":1000,
-         "messages_per_day":5000,"new_chats_per_day":100,"contacts_per_day":200,
+        {"level":"normal","limits":{"messages_per_minute":60,
+         "new_chats_per_day":100,"contacts_per_day":200,
          "reports_per_day":20},"appealable":false}
         """
         let value = try JSONDecoder().decode(APIRestrictions.self, from: Data(raw.utf8))

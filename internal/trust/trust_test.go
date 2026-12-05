@@ -48,7 +48,7 @@ func TestLoadPolicyOverlay(t *testing.T) {
 		t.Fatalf("override missing: %+v", p.Levels[LevelNormal])
 	}
 	// Fields not mentioned keep their defaults.
-	if p.Levels[LevelNormal].MessagesPerHour != DefaultPolicy().Levels[LevelNormal].MessagesPerHour {
+	if p.Levels[LevelNormal].NewChatsPerDay != DefaultPolicy().Levels[LevelNormal].NewChatsPerDay {
 		t.Fatal("unspecified field was zeroed")
 	}
 	if p.Levels[LevelNew].MessagesPerMinute != DefaultPolicy().Levels[LevelNew].MessagesPerMinute {

@@ -121,10 +121,6 @@ struct RestrictionsView: View {
                 VStack(spacing: 0) {
                     limitRow("Сообщений в минуту", restrictions.limits.messagesPerMinute)
                     NXDivider(leading: 16)
-                    limitRow("Сообщений в час", restrictions.limits.messagesPerHour)
-                    NXDivider(leading: 16)
-                    limitRow("Сообщений в сутки", restrictions.limits.messagesPerDay)
-                    NXDivider(leading: 16)
                     limitRow("Новых диалогов в сутки", restrictions.limits.newChatsPerDay)
                     NXDivider(leading: 16)
                     limitRow("Жалоб в сутки", restrictions.limits.reportsPerDay)

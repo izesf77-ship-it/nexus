@@ -334,9 +334,7 @@ func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request, c session.C
 		return
 	}
 	dec, err := s.abuse.Consume(ctx, abuse.User(c.UserID),
-		abuse.Rule{Name: "msg:min", Window: time.Minute, Limit: st.Limits.MessagesPerMinute},
-		abuse.Rule{Name: "msg:hour", Window: time.Hour, Limit: st.Limits.MessagesPerHour},
-		abuse.Rule{Name: "msg:day", Window: 24 * time.Hour, Limit: st.Limits.MessagesPerDay})
+		abuse.Rule{Name: "msg:min", Window: time.Minute, Limit: st.Limits.MessagesPerMinute})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "storage")
 		return
