@@ -13,6 +13,7 @@ import UIKit
 struct SettingsTab: View {
     @EnvironmentObject private var session: AppSession
     @ObservedObject private var appearance = NXAppearance.shared
+    @ObservedObject private var themes = NXThemeStore.shared
     @ObservedObject private var backgrounds = ChatBackgroundStore.shared
 
     @AppStorage("animations") private var animations = true
@@ -182,52 +183,19 @@ struct SettingsTab: View {
     private var appearanceSection: some View {
         NXSection("Внешний вид") {
             NXGroup {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Тема")
-                        .font(NXFont.captionMedium)
-                        .foregroundStyle(NXColor.textSecondary)
+                NavigationLink {
+                    ThemesView()
+                } label: {
+                    NXRow(icon: "paintpalette",
+                          title: "Темы и оформление",
+                          subtitle: themes.active.name,
+                          showsChevron: true)
+                }
+                .buttonStyle(.plain)
 
-                    HStack(spacing: 6) {
-                        themeButton("Светлая", value: "light", icon: "sun.max")
-                        themeButton("Тёмная", value: "dark", icon: "moon")
-                        themeButton("Система", value: "system", icon: "circle.lefthalf.filled")
-                    }
+                NXDivider(leading: 60)
 
-                    Text("Акцент")
-                        .font(NXFont.captionMedium)
-                        .foregroundStyle(NXColor.textSecondary)
-                        .padding(.top, 2)
-
-                    HStack(spacing: 12) {
-                        ForEach(NXAccent.allCases) { accent in
-                            Button {
-                                NXSettings.accent = accent
-                                NXAppearance.shared.bump()
-                                Haptics.tap()
-                            } label: {
-                                Circle()
-                                    .fill(Color(hex: accent.solid))
-                                    .frame(width: 28, height: 28)
-                                    .overlay {
-                                        if NXSettings.accent == accent {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 11, weight: .bold))
-                                                .foregroundStyle(.white)
-                                        }
-                                    }
-                                    .overlay {
-                                        Circle()
-                                            .stroke(NXColor.text.opacity(NXSettings.accent == accent ? 0.22 : 0),
-                                                    lineWidth: 2)
-                                            .padding(-3)
-                                    }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(accent.title)
-                        }
-                        Spacer(minLength: 0)
-                    }
-
+                VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Text("Размер текста")
                             .font(NXFont.captionMedium)
@@ -237,7 +205,6 @@ struct SettingsTab: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(NXColor.textTertiary)
                     }
-                    .padding(.top, 2)
 
                     HStack(spacing: 6) {
                         scaleButton("Меньше", value: 0.9)
@@ -285,36 +252,6 @@ struct SettingsTab: View {
 
     private var defaultBackgroundTitle: String {
         NXChatBackgroundPreset.preset(id: NXSettings.defaultChatBackground)?.title ?? "NEXUS"
-    }
-
-    private func themeButton(_ title: String, value: String, icon: String) -> some View {
-        let selected = NXSettings.appearance == value
-        return Button {
-            NXSettings.appearance = value
-            NXAppearance.shared.bump()
-            Haptics.tap()
-        } label: {
-            VStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .medium))
-                Text(title)
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 50)
-            .foregroundStyle(selected ? NXColor.text : NXColor.textSecondary)
-            .background(
-                selected ? NXColor.bg : NXColor.field,
-                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .stroke(selected ? NXColor.separator : .clear, lineWidth: 1)
-            }
-        }
-        .buttonStyle(.plain)
     }
 
     private func scaleButton(_ title: String, value: Double) -> some View {
@@ -587,6 +524,7 @@ struct DefaultBackgroundSheet: View {
                     Button("Готово") {
                         NXSettings.defaultChatBackground = selected
                         NXAppearance.shared.bump()
+                        AppearanceSync.shared.schedulePush()
                         Haptics.success()
                         dismiss()
                     }

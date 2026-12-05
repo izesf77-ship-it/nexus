@@ -43,6 +43,22 @@ targets:
           UIImageName: LaunchMark
           UIImageRespectsSafeAreaInsets: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        # nexus://theme/... opens the app with a theme package to review.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.nexus.messenger
+            CFBundleURLSchemes:
+              - nexus
+        # Theme packages are JSON documents with their own extension, so
+        # Files shows them as NEXUS themes instead of anonymous JSON.
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.nexus.theme
+            UTTypeDescription: Тема NEXUS
+            UTTypeConformsTo:
+              - public.json
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - nexustheme
+              public.mime-type: application/vnd.nexus.theme+json
         # Build identity, expanded by Xcode from Generated/BuildConfig.xcconfig.
         # The About screen reads these at runtime; verify-ipa.sh compares them
         # with the compiled-in BuildStamp before the artifact is published.

@@ -26,6 +26,24 @@ struct TokenPair: Codable {
     }
 }
 
+/// Оформление, которое следует за аккаунтом. Сервер хранит его как
+/// непрозрачный JSON: клиент сам решает, что такое тема.
+struct AppearancePayload: Codable, Equatable {
+    var themeID: String
+    var customTheme: NXTheme?
+    var defaultBackground: String
+
+    enum CodingKeys: String, CodingKey {
+        case themeID = "theme_id"
+        case customTheme = "custom_theme"
+        case defaultBackground = "default_background"
+    }
+}
+
+struct APIAppearance: Codable {
+    let appearance: AppearancePayload?
+}
+
 struct APIUser: Codable, Identifiable, Hashable {
     let id: String
     let username: String
@@ -813,6 +831,18 @@ actor APIClient {
     func searchUsers(_ query: String) async throws -> [APIUser] {
         let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
         return try await request("GET", "/v1/users/search?q=\(encoded)", body: Optional<Empty>.none)
+    }
+
+    func appearance() async throws -> APIAppearance {
+        try await request("GET", "/v1/me/appearance", body: Optional<Empty>.none)
+    }
+
+    func putAppearance(_ payload: AppearancePayload) async throws {
+        struct Body: Encodable {
+            let appearance: AppearancePayload
+        }
+        let _: Empty = try await request("PUT", "/v1/me/appearance",
+                                         body: Body(appearance: payload))
     }
 
     func user(id: String) async throws -> APIUser {

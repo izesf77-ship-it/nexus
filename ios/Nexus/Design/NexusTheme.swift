@@ -148,47 +148,53 @@ final class NXAppearance: ObservableObject {
 }
 
 enum NXColor {
+    // Все токены читаются из активной темы. Значения вычисляются, а не
+    // замораживаются при первом обращении: смена темы должна менять уже
+    // нарисованные экраны, а не только новые.
+    private static var p: NXPalette { NXThemeStore.shared.palette }
+
     // Поверхности
-    static let bg           = Color.nx(light: 0xF6F6F9, dark: 0x090B0F)
-    static let bgDeep       = Color.nx(light: 0xEDEEF3, dark: 0x06080B)
-    static let card         = Color.nx(light: 0xFFFFFF, dark: 0x14171E)
-    static let cardAlt      = Color.nx(light: 0xFAFAFC, dark: 0x191D25)
-    static let chatBg       = Color.nx(light: 0xEFF1F6, dark: 0x0A0C11)
-    static let field        = Color.nx(light: 0xEFF0F4, dark: 0x1C2029)
-    static let bubbleIn     = Color.nx(light: 0xFFFFFF, dark: 0x1B1F28)
-    static let bubbleOut    = Color.nx(light: 0x4E5AF2, dark: 0x5A66FF)
-    static let bubbleOutEnd = Color.nx(light: 0x6C4FF0, dark: 0x7B6BFF)
+    static var bg: Color { p.bg }
+    static var bgDeep: Color { p.bgDeep }
+    static var card: Color { p.card }
+    static var cardAlt: Color { p.cardAlt }
+    static var chatBg: Color { p.chatBg }
+    static var field: Color { p.field }
+    static var bubbleIn: Color { p.bubbleIn }
+    static var bubbleOut: Color { p.bubbleOut }
+    static var bubbleOutEnd: Color { p.bubbleOutEnd }
 
     // Текст
-    static let text          = Color.nx(light: 0x0C0E13, dark: 0xF5F6F9)
-    static let textSecondary = Color.nx(light: 0x6B7280, dark: 0x9BA3B0)
-    static let textTertiary  = Color.nx(light: 0xA1A7B3, dark: 0x5F6672)
+    static var text: Color { p.text }
+    static var textSecondary: Color { p.textSecondary }
+    static var textTertiary: Color { p.textTertiary }
+
+    /// Цвет текста внутри исходящего пузыря. Считается по яркости заливки:
+    /// светлые акценты получают тёмный текст вместо нечитаемого белого.
+    static var bubbleOutText: Color { p.bubbleOutText }
+    static var bubbleOutMeta: Color { p.bubbleOutText.opacity(0.72) }
 
     // Служебное
-    static let separator = Color.nx(light: 0x0C0E13, dark: 0xFFFFFF).opacity(0.08)
-    static let hairline  = Color.nx(light: 0x0C0E13, dark: 0xFFFFFF).opacity(0.06)
+    static var separator: Color { p.text.opacity(0.08) }
+    static var hairline: Color { p.text.opacity(0.06) }
 
-    // Computed, not stored: the accent is a user setting, and a `static let`
-    // would freeze the value chosen at first launch.
-    static var accent: Color {
-        let accent = NXSettings.accent
-        return Color.nx(light: accent.light, dark: accent.dark)
-    }
+    static var accent: Color { p.accent }
+    static var accentSolid: Color { p.accentSolid }
+    static var accentText: Color { p.accentText }
+    static var accentSoft: Color { p.accent.opacity(0.11) }
 
-    static var accentSolid: Color {
-        Color(hex: NXSettings.accent.solid)
-    }
-
-    static var accentSoft: Color {
-        accent.opacity(0.11)
-    }
+    static var bubbleRadius: CGFloat { p.bubbleRadius }
+    static var bubbleGradient: Bool { p.bubbleGradient }
+    static var bubbleGlass: Bool { p.bubbleGlass }
+    static var bubbleOpacity: Double { p.bubbleOpacity }
+    static var fontDesign: Font.Design { p.typeface }
 
     static let online = Color.nx(light: 0x14A06A, dark: 0x35D07F)
     static let danger = Color.nx(light: 0xDC3A40, dark: 0xFF6369)
     static let warning = Color.nx(light: 0xB7791F, dark: 0xF5B84B)
 
     static let bubbleShadow = Color(hex: 0x0B1020).opacity(0.05)
-    static let glassTint = Color.nx(light: 0xFFFFFF, dark: 0x161B24)
+    static var glassTint: Color { p.card }
 
     /// Градиент бренда: индиго → фиолетовый → циан.
     static var brandGradient: LinearGradient {
@@ -216,10 +222,12 @@ enum NXFont {
         _ size: CGFloat,
         weight: Font.Weight = .regular,
         textStyle: UIFont.TextStyle = .body,
-        design: Font.Design = .default
+        design: Font.Design? = nil
     ) -> Font {
         let base = UIFontMetrics(forTextStyle: textStyle).scaledValue(for: size)
-        return .system(size: base * CGFloat(NXSettings.textScale), weight: weight, design: design)
+        return .system(size: base * CGFloat(NXSettings.textScale),
+                       weight: weight,
+                       design: design ?? NXColor.fontDesign)
     }
 
     static var largeTitle: Font { scaled(32, weight: .bold, textStyle: .largeTitle) }
@@ -250,7 +258,9 @@ enum NXMetric {
     static let rowHeight: CGFloat = 64
     static let avatar: CGFloat = 52
     static let avatarSmall: CGFloat = 36
-    static let bubbleRadius: CGFloat = 20
+    /// Радиус приходит из темы: у «Карбона» и «Льна» пузыри строже,
+    /// у «Стекла» — заметно круглее.
+    static var bubbleRadius: CGFloat { NXColor.bubbleRadius }
     static let bubbleJoin: CGFloat = 8
     static let bubbleMaxWidth: CGFloat = 320
     static let fieldHeight: CGFloat = 52
@@ -301,29 +311,38 @@ struct BubbleBackground: View {
     var isFirstInGroup: Bool
     var isLastInGroup: Bool
 
-    private var fill: AnyShapeStyle {
-        isOutgoing
-            ? AnyShapeStyle(LinearGradient(colors: [NXColor.bubbleOut, NXColor.bubbleOutEnd],
-                                           startPoint: .topLeading,
-                                           endPoint: .bottomTrailing))
-            : AnyShapeStyle(NXColor.bubbleIn)
-    }
-
     var body: some View {
         let r = NXMetric.bubbleRadius
+        let shape = RoundedRectangle(cornerRadius: r, style: .continuous)
 
-        RoundedRectangle(cornerRadius: r, style: .continuous)
-            .fill(fill)
-            .overlay {
-                if !isOutgoing {
-                    RoundedRectangle(cornerRadius: r, style: .continuous)
-                        .stroke(NXColor.hairline, lineWidth: 1)
+        ZStack {
+            if isOutgoing {
+                if NXColor.bubbleGradient {
+                    shape.fill(LinearGradient(colors: [NXColor.bubbleOut, NXColor.bubbleOutEnd],
+                                              startPoint: .topLeading,
+                                              endPoint: .bottomTrailing))
+                } else {
+                    shape.fill(NXColor.bubbleOut)
                 }
+            } else if NXColor.bubbleGlass {
+                // Стеклянная тема: материал просвечивает фоном чата, а
+                // тонкая подложка не даёт тексту потеряться на светлом фото.
+                shape.fill(.ultraThinMaterial)
+                shape.fill(NXColor.bubbleIn.opacity(NXColor.bubbleOpacity * 0.42))
+            } else {
+                shape.fill(NXColor.bubbleIn.opacity(NXColor.bubbleOpacity))
             }
-            .shadow(color: isOutgoing ? Color(hex: 0x3B3FD8).opacity(0.14) : NXColor.bubbleShadow,
-                    radius: isOutgoing ? 7 : 2,
-                    x: 0,
-                    y: isOutgoing ? 3 : 1)
+        }
+        .overlay {
+            if !isOutgoing {
+                shape.stroke(NXColor.bubbleGlass ? Color.white.opacity(0.22) : NXColor.hairline,
+                             lineWidth: 1)
+            }
+        }
+        .shadow(color: isOutgoing ? NXColor.bubbleOut.opacity(0.18) : NXColor.bubbleShadow,
+                radius: isOutgoing ? 7 : 2,
+                x: 0,
+                y: isOutgoing ? 3 : 1)
     }
 }
 
@@ -609,7 +628,7 @@ struct NXPrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(NXFont.button)
-            .foregroundStyle(.white)
+            .foregroundStyle(NXColor.accentText)
             .frame(maxWidth: .infinity)
             .frame(height: 52)
             .background(
@@ -671,7 +690,7 @@ struct NXBadge: View {
     var body: some View {
         Text(count > 99 ? "99+" : "\(count)")
             .font(NXFont.badge)
-            .foregroundStyle(.white)
+            .foregroundStyle(NXColor.accentText)
             .padding(.horizontal, 6.5)
             .frame(minWidth: 21, minHeight: 21)
             .background(NXColor.accentSolid, in: Capsule())

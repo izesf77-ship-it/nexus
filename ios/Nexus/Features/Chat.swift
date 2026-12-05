@@ -291,7 +291,7 @@ struct DialogueView: View {
                 Button(action: send) {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(NXColor.accentText)
                         .frame(width: 34, height: 34)
                         .background {
                             Circle().fill(canSend ? NXColor.accentSolid : NXColor.textTertiary.opacity(0.3))
@@ -360,7 +360,7 @@ struct MessageRow: View {
                 HStack(alignment: .bottom, spacing: 7) {
                     Text(message.text)
                         .font(NXFont.message)
-                        .foregroundStyle(isOutgoing ? Color.white : NXColor.text)
+                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutText : NXColor.text)
                         .fixedSize(horizontal: false, vertical: true)
 
                     HStack(spacing: 3) {
@@ -368,7 +368,7 @@ struct MessageRow: View {
                         statusIcon
                     }
                     .font(.system(size: 10.5, weight: .regular))
-                    .foregroundStyle(isOutgoing ? Color.white.opacity(0.72) : NXColor.textTertiary)
+                    .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.textTertiary)
                     .padding(.bottom, 1)
                 }
 

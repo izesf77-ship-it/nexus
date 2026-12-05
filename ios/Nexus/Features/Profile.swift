@@ -105,7 +105,7 @@ struct ProfileView: View {
             } label: {
                 Label("Изменить профиль", systemImage: "pencil")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(NXColor.accentText)
                     .frame(maxWidth: .infinity)
                     .frame(height: 48)
                     .background(NXColor.accentSolid, in: RoundedRectangle(cornerRadius: 14, style: .continuous))

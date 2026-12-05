@@ -99,6 +99,7 @@ final class AppSession: ObservableObject {
         self.api = APIClient(baseURL: config.baseURL)
         self.cache = ChatCache.shared
         self.pendingRegistration = PendingRegistrationStore.load()
+        AppearanceSync.shared.attach(self.api)
 
         do {
             let identity = try DeviceIdentity.loadOrCreate()
@@ -139,7 +140,9 @@ final class AppSession: ObservableObject {
             await loadProfile()
             await refreshChats()
             phase = .signedIn
+            AppearanceSync.shared.isSignedIn = true
             startRealtime()
+            Task { await AppearanceSync.shared.pull() }
         } catch is SessionExpiredError {
             // Сервер отказал: токен отозван или истёк. Это единственный случай,
             // когда его нужно удалить.
@@ -587,7 +590,9 @@ final class AppSession: ObservableObject {
         await refreshRecoveryStatus()
         await refreshEmailStatus()
         phase = .signedIn
+        AppearanceSync.shared.isSignedIn = true
         startRealtime()
+        Task { await AppearanceSync.shared.pull() }
     }
 
     /// Ставит новую личность устройства, не трогая ключ аккаунта. Старое
@@ -670,6 +675,7 @@ final class AppSession: ObservableObject {
     }
 
     private func clearLocalSession() async {
+        AppearanceSync.shared.isSignedIn = false
         realtime?.stop()
         realtime = nil
         await api.clearCredentials()
@@ -1177,6 +1183,7 @@ enum CachedProfile {
 
 struct RootView: View {
     @EnvironmentObject private var session: AppSession
+    @ObservedObject private var themes = NXThemeStore.shared
 
     var body: some View {
         ZStack {
@@ -1212,6 +1219,16 @@ struct RootView: View {
             Button("OK", role: .cancel) { session.error = nil }
         } message: {
             Text(session.error ?? "")
+        }
+        .onOpenURL { url in
+            // Ссылка на тему: nexus://theme/<base64url>. Разбирается и
+            // проверяется до показа — устанавливает человек, не ссылка.
+            if let theme = NXThemeStore.shared.theme(fromLink: url) {
+                NXThemeStore.shared.pendingImport = theme
+            }
+        }
+        .sheet(item: $themes.pendingImport) { theme in
+            NXThemeImportView(theme: theme)
         }
     }
 }

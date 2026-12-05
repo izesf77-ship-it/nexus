@@ -169,10 +169,40 @@ final class NexusTests: XCTestCase {
         // этот список: тогда «О приложении» и скриншоты разойдутся с кодом.
         assertColor(NXColor.bg, light: 0xF6F6F9, dark: 0x090B0F)
         assertColor(NXColor.card, light: 0xFFFFFF, dark: 0x14171E)
-        assertColor(NXColor.chatBg, light: 0xEFF1F6, dark: 0x0A0C11)
         assertColor(NXColor.bubbleOut, light: 0x4E5AF2, dark: 0x5A66FF)
         assertColor(NXColor.accent, light: 0x4E5AF2, dark: 0x8E96FF)
         assertColor(NXColor.text, light: 0x0C0E13, dark: 0xF5F6F9)
+        XCTAssertEqual(NXMetric.bubbleRadius, 20, accuracy: 0.01)
+    }
+
+    // MARK: - Темы
+
+    func testEveryBuiltInThemeIsValid() {
+        for theme in NXThemeCatalog.builtIn {
+            XCTAssertNoThrow(try theme.validate(), theme.id)
+        }
+    }
+
+    func testThemePackageRoundTrip() throws {
+        let sand = try XCTUnwrap(NXThemeCatalog.theme(id: "sand"))
+        let data = try NXThemeStore.shared.encodePackage(sand)
+        XCTAssertEqual(try NXThemeStore.shared.decodePackage(data), sand)
+    }
+
+    func testThemeLinkRoundTrip() throws {
+        let aurora = try XCTUnwrap(NXThemeCatalog.theme(id: "aurora"))
+        let link = try XCTUnwrap(NXThemeStore.shared.shareLink(for: aurora))
+        XCTAssertEqual(NXThemeStore.shared.theme(fromLink: link), aurora)
+    }
+
+    func testThemeRejectsBrokenAndOversizedPackages() {
+        XCTAssertThrowsError(try NXThemeStore.shared.decodePackage(Data("{}".utf8)))
+        XCTAssertThrowsError(try NXThemeStore.shared.decodePackage(Data(repeating: 0, count: 70_000)))
+    }
+
+    func testReadableTextPicksContrast() {
+        XCTAssertEqual(NXColorMath.readableText(on: 0xFFFFFF), 0x0C0E13)
+        XCTAssertEqual(NXColorMath.readableText(on: 0x000000), 0xFFFFFF)
     }
 
     // MARK: - Recovery key

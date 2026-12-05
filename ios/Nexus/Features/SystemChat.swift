@@ -23,7 +23,7 @@ struct NXVerifiedBadge: View {
     var body: some View {
         Image(systemName: "checkmark.seal.fill")
             .font(.system(size: size, weight: .bold))
-            .foregroundStyle(.white, NXColor.accentSolid)
+            .foregroundStyle(NXColor.accentText, NXColor.accentSolid)
             .accessibilityLabel("Подтверждённый аккаунт")
     }
 }
