@@ -331,21 +331,77 @@ jobs:
           mkdir -p ../build
           # xcodebuild test launches the app in the simulator, so a crash on
           # startup fails here even if the device build would have succeeded.
-          # Every step before this one is bounded; this one was not, and a
-          # simulator that boots but never finishes a run can hold the runner
-          # until the job timeout. The bound has to cover the worst passing
-          # case, not the average: build 4401 spent 1171s here — 6 minutes
-          # falling through a simulator whose runtime never finished booting,
-          # then package resolution and a cold build — which left twenty
-          # minutes one bad minute short of killing a run that passed. Forty
-          # minutes is still bounded and twice that measured worst case.
-          perl -e 'alarm shift; exec @ARGV' 2400 \
-            xcodebuild test -project Nexus.xcodeproj -scheme Nexus \
-              -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
-              -destination-timeout 60 -parallel-testing-enabled NO \
+          #
+          # The work is split in two because the halves fail differently.
+          # Building the test bundle needs no simulator and is merely slow;
+          # running it needs one and can wedge one. A single `xcodebuild test`
+          # fused them, so one wedged simulator cost the entire bound — and
+          # the `| tee` made it worse: the alarm killed xcodebuild, but a
+          # child kept the pipe open, so the step sat there instead of
+          # failing, and "Complete job" then hung on the leftovers. Build
+          # first, redirect to a file, then give every simulator attempt its
+          # own short bound.
+          set +e
+          perl -e 'alarm shift; exec @ARGV' 1500 \
+            xcodebuild build-for-testing -project Nexus.xcodeproj -scheme Nexus \
+              -destination "generic/platform=iOS Simulator" \
               -derivedDataPath ../build/DerivedDataTests \
-              -resultBundlePath ../build/NexusTests.xcresult \
-              CODE_SIGNING_ALLOWED=NO | tee ../test.log
+              CODE_SIGNING_ALLOWED=NO > ../build-test.log 2>&1
+          BUILD_STATUS=$?
+          set -e
+          if [ $BUILD_STATUS -ne 0 ]; then
+            tail -n 300 ../build-test.log || true
+            echo "::error::building the simulator test bundle failed (exit $BUILD_STATUS)"
+            exit $BUILD_STATUS
+          fi
+
+          # A passing run needs about a minute here; ten means the device is
+          # wedged rather than slow, and the next runtime is worth a try.
+          run_tests() {
+            local device="$1" attempt="$2" status=0
+            set +e
+            perl -e 'alarm shift; exec @ARGV' 600 \
+              xcodebuild test-without-building -project Nexus.xcodeproj -scheme Nexus \
+                -destination "platform=iOS Simulator,id=$device" \
+                -destination-timeout 60 -parallel-testing-enabled NO \
+                -derivedDataPath ../build/DerivedDataTests \
+                -resultBundlePath "../build/NexusTests-$attempt.xcresult" \
+                CODE_SIGNING_ALLOWED=NO > "../test-$attempt.log" 2>&1
+            status=$?
+            set -e
+            tail -n 200 "../test-$attempt.log" || true
+            return $status
+          }
+
+          TEST_STATUS=1
+          ATTEMPT=1
+          if run_tests "$SIMULATOR_ID" 1; then
+            TEST_STATUS=0
+          else
+            echo "::warning::tests did not finish on $SIMULATOR_NAME; trying another runtime"
+            xcrun simctl shutdown "$SIMULATOR_ID" >/dev/null 2>&1 || true
+            while IFS=$'\t' read -r CANDIDATE_ID CANDIDATE_NAME CANDIDATE_VERSION; do
+              [ -n "$CANDIDATE_ID" ] || continue
+              [ "$CANDIDATE_ID" = "$SIMULATOR_ID" ] && continue
+              ATTEMPT=$((ATTEMPT + 1))
+              [ $ATTEMPT -le 3 ] || break
+              echo "Trying the tests again on $CANDIDATE_NAME (iOS $CANDIDATE_VERSION)"
+              if run_tests "$CANDIDATE_ID" "$ATTEMPT"; then
+                TEST_STATUS=0
+                break
+              fi
+              xcrun simctl shutdown "$CANDIDATE_ID" >/dev/null 2>&1 || true
+            done <<< "$CANDIDATES"
+          fi
+
+          # A killed xcodebuild leaves its test runner behind, and a runner
+          # that is still busy is what makes "Complete job" hang for an hour.
+          pkill -x xcodebuild >/dev/null 2>&1 || true
+
+          if [ $TEST_STATUS -ne 0 ]; then
+            echo "::error::no simulator finished the test run; the tail of each attempt is above"
+            exit 1
+          fi
 
       - name: Say out loud that this build was not tested
         if: ${{ inputs.skip_simulator_tests == true }}
@@ -458,7 +514,8 @@ jobs:
             ${{ env.IPA_NAME }}
             ${{ env.MANIFEST_NAME }}
             ${{ env.SHA256_FILE }}
-            test.log
+            test-*.log
+            build-test.log
             build.log
           if-no-files-found: error
           retention-days: 30
