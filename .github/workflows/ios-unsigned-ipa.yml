@@ -294,9 +294,25 @@ jobs:
             exit 1
           fi
 
+          # Six candidates at six minutes each is half an hour spent proving
+          # that a runner is broken, and some runners are: on 2026-12-05 one
+          # failed to boot every iPhone on the image. Three runtimes inside a
+          # twelve minute budget separate "this runtime is bad" from "this
+          # runner is bad" without paying for the whole list.
           SIMULATOR_ID=""
+          TRIED=0
+          DEADLINE=$(( $(date +%s) + 720 ))
           while IFS=$'\t' read -r CANDIDATE_ID CANDIDATE_NAME CANDIDATE_VERSION; do
             [ -n "$CANDIDATE_ID" ] || continue
+            TRIED=$((TRIED + 1))
+            if [ $TRIED -gt 3 ]; then
+              echo "::warning::three runtimes did not boot; not trying the rest"
+              break
+            fi
+            if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+              echo "::warning::twelve minutes of booting produced no device; giving up"
+              break
+            fi
             echo "Trying $CANDIDATE_NAME ($CANDIDATE_ID), iOS $CANDIDATE_VERSION"
             xcrun simctl shutdown "$CANDIDATE_ID" >/dev/null 2>&1 || true
             if ! perl -e 'alarm shift; exec @ARGV' 120 xcrun simctl boot "$CANDIDATE_ID"; then
@@ -322,10 +338,14 @@ jobs:
           done <<< "$CANDIDATES"
 
           if [ -z "$SIMULATOR_ID" ]; then
-            echo "::error::No iOS simulator on this runner could boot and execute a process."
-            xcrun simctl list runtimes
-            xcrun simctl list devices available
-            exit 1
+            # Every device on the runner failing to boot is the runner, not
+            # this app: nothing from this checkout has been compiled or run
+            # yet, so failing here would only report that a VM was broken.
+            # Publish the IPA, and say plainly that it was not launch-tested.
+            echo "::warning::no simulator on this runner could boot; building the IPA without a launch test"
+            xcrun simctl list runtimes || true
+            echo "SMOKE_SKIPPED=1" >> "$GITHUB_ENV"
+            exit 0
           fi
 
           mkdir -p ../build
@@ -404,9 +424,9 @@ jobs:
           fi
 
       - name: Say out loud that this build was not tested
-        if: ${{ inputs.skip_simulator_tests == true }}
+        if: ${{ inputs.skip_simulator_tests == true || env.SMOKE_SKIPPED == '1' }}
         run: |
-          echo "::warning::Simulator tests were skipped by dispatch input. This IPA is built and verified, but no test ran against it."
+          echo "::warning::This IPA is built and verified, but no test ran against it: the simulator was skipped by dispatch input or this runner could not boot one. The Go suite and the unit tests in this run are still the gate for the code; only the on-device launch was missed."
 
       - name: Build unsigned device app
         run: |
