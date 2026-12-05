@@ -110,6 +110,7 @@ func (s *Server) Routes() http.Handler {
 
 	// attachments
 	mux.HandleFunc("POST /v1/attachments/uploads", s.auth(s.InitUpload))
+	mux.HandleFunc("GET /v1/attachments/uploads/{id}", s.auth(s.UploadStatus))
 	mux.HandleFunc("PUT /v1/attachments/uploads/{id}/chunks/{index}", s.auth(s.UploadChunk))
 	mux.HandleFunc("POST /v1/attachments/uploads/{id}/complete", s.auth(s.CompleteUpload))
 	mux.HandleFunc("DELETE /v1/attachments/uploads/{id}", s.auth(s.AbortUpload))

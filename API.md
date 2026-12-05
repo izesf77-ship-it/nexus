@@ -396,37 +396,110 @@ POST /messages/{id}/reactions
 
 ---
 
-## 9. Медиа
+## 9. Медиа и вложения
+
+Сервер хранит только шифротекст. Ключ, nonce, имя файла, длительность и
+миниатюра лежат внутри MLS-конверта (§12), поэтому метаданные не видны ни
+хранилищу, ни администратору.
 
 | Метод | Путь | Назначение |
 |---|---|---|
-| POST | `/media/uploads` | начать загрузку |
-| POST | `/media/uploads/{id}/parts` | получить presigned URL частей |
-| POST | `/media/uploads/{id}/complete` | завершить |
-| DELETE | `/media/uploads/{id}` | отменить |
-| GET | `/media/{id}` | метаданные |
-| GET | `/media/{id}/download` | presigned URL |
-| POST | `/media/{id}/report` | жалоба на контент |
+| POST | `/v1/attachments/uploads` | начать загрузку |
+| GET | `/v1/attachments/uploads/{id}` | какие чанки уже приняты (resume) |
+| PUT | `/v1/attachments/uploads/{id}/chunks/{index}` | отправить чанк, `index` с 1 |
+| POST | `/v1/attachments/uploads/{id}/complete` | собрать и проверить sha256 |
+| DELETE | `/v1/attachments/uploads/{id}` | отменить и удалить чанки |
+| GET | `/v1/attachments/{id}` | скачать шифротекст |
 
-### 9.1. `POST /media/uploads`
-
-```json
-{ "kind": "image", "mime": "image/jpeg", "size": 1234567, "sha256": "base64...", "encrypted": true }
-```
+### 9.1. `POST /v1/attachments/uploads`
 
 ```json
-{ "upload_id": "01J8ZE...", "part_size": 5242880, "parts": 1, "expires_at": "..." }
+{
+  "chat_id": "01J8ZA...",
+  "size": 5242880,
+  "chunk_size": 4194304,
+  "total_chunks": 2,
+  "sha256": "base64 sha256 от шифротекста",
+  "mime": "video/quicktime",
+  "kind": "video"
+}
 ```
 
-### 9.2. `GET /media/{id}/download`
+`kind` — `image`, `video`, `voice`, `audio` или `document`. Лимиты по типу:
+изображение 32 МиБ, видео 512 МиБ, голосовое 16 МиБ, аудио 64 МиБ,
+документ 2 ГиБ. `chunk_size` — 64 КиБ…8 МиБ, `total_chunks` должен точно
+соответствовать размеру. Чат только обычный: системный канал read-only.
 
 ```json
-{ "url": "https://cdn...", "expires_at": "...", "sha256": "base64...", "size": 1234567 }
+{ "upload_id": "01J8ZE...", "chunk_size": 4194304, "total_chunks": 2 }
 ```
 
-URL живёт 5 минут; для E2EE — только шифротекст.
+### 9.2. `GET /v1/attachments/uploads/{id}`
 
----
+```json
+{
+  "upload_id": "01J8ZE...", "status": "open", "size": 5242880,
+  "chunk_size": 4194304, "total_chunks": 2, "received_chunks": [1],
+  "mime": "video/quicktime", "kind": "video"
+}
+```
+
+Клиент после обрыва спрашивает этот список и досылает только недостающие
+чанки. `status` — `open`, `assembling`, `complete` или `aborted`.
+
+### 9.3. `POST /v1/attachments/uploads/{id}/complete`
+
+Сервер склеивает чанки, сверяет размер и sha256, удаляет копии чанков и
+создаёт вложение. Повторный вызов идемпотентен: он возвращает тот же
+`attachment_id`, поэтому потерянный ответ не приводит к повторной загрузке.
+
+```json
+{
+  "attachment_id": "01J8ZF...", "size": 5242880,
+  "sha256": "base64...", "mime": "video/quicktime", "kind": "video"
+}
+```
+
+### 9.4. `GET /v1/attachments/{id}`
+
+Отдаёт `application/octet-stream`, `Content-Length`, `ETag` и
+`X-Content-SHA256`. Доступен только участнику чата, к которому привязана
+загрузка; остальным — `403`. `If-None-Match` поддерживается. Идентификаторы
+неизменяемы, поэтому ответ кэшируется как `private, max-age=31536000,
+immutable`.
+
+### 9.5. Формат шифротекста
+
+Файл шифруется клиентом до загрузки: `NXMF` v1, заголовок 13 байт
+(`magic`, версия, размер блока, число блоков), затем блоки
+`uint32 длина + AES-256-GCM(nonce + ciphertext + tag)`. Nonce — 4-байтовый
+префикс из MLS-конверта плюс номер блока. AAD — `nexus-media-v1|<media_id>`:
+блоки нельзя переставить или подменить файлом из другого сообщения.
+`sha256` в дескрипторе считается от шифротекста и проверяется получателем
+после скачивания.
+
+### 9.6. Дескриптор внутри MLS
+
+Версия 2 полезной нагрузки — JSON:
+
+```json
+{
+  "v": 2,
+  "text": "подпись",
+  "media": {
+    "id": "uuid", "attachment": "01J8ZF...", "kind": "video_note",
+    "name": "Видеосообщение.mov", "mime": "video/quicktime", "size": 5242880,
+    "key": "base64 32 байта", "nonce": "base64 4 байта",
+    "sha256": "base64 32 байта", "width": 480, "height": 480,
+    "duration": 12.5, "waveform": [10, 50, 100], "thumb": "base64 JPEG"
+  }
+}
+```
+
+`thumb` ограничена 24 КиБ: вместе с остальным дескриптором она должна
+поместиться в один MLS-конверт (лимит `payload` — 256 КиБ, шестнадцатеричное
+кодирование удваивает размер). Версия 1 — обычная UTF-8 строка; клиент
+читает оба формата.
 
 ## 10. Поддержка
 
@@ -584,7 +657,7 @@ URL живёт 5 минут; для E2EE — только шифротекст.
   "protocol_version": 1,
   "min_supported_version": "1.0.0",
   "features": { "mls": true, "reactions": true, "channels": false },
-  "limits": { "message_bytes": 65536, "attachment_bytes": 2147483648, "rate_per_min": 600 }
+  "limits": { "message_bytes": 262144, "attachment_bytes": 2147483648, "rate_per_min": 600 }
 }
 ```
 

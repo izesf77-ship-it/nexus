@@ -47,10 +47,14 @@ q "insert into system_chats (chat_id, user_id)
    on conflict (chat_id) do nothing" >/dev/null
 echo "seeded a system chat: $SYSTEM_CHAT_ID"
 
-"$GOOSE" -dir "$MIGRATIONS" postgres "$NEXUS_DATABASE_URL" down >/dev/null
+# 0011 is the migration this script is about. Newer migrations (0012
+# preferences, 0013 upload assembling) have to come down first, so roll back
+# to 0010 explicitly instead of assuming 0011 is the newest one.
+DOWN_TO="${DOWN_TO:-10}"
+"$GOOSE" -dir "$MIGRATIONS" postgres "$NEXUS_DATABASE_URL" down-to "$DOWN_TO" >/dev/null
 AFTER="$(q 'select max(version_id) from goose_db_version')"
-[ "$AFTER" -eq "$((BEFORE - 1))" ] || {
-    echo "down left the schema at $AFTER, expected $((BEFORE - 1))" >&2
+[ "$AFTER" -eq "$DOWN_TO" ] || {
+    echo "down left the schema at $AFTER, expected $DOWN_TO" >&2
     exit 1
 }
 

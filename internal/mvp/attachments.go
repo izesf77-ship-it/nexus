@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	"github.com/nexusgram/nexus/internal/session"
 )
@@ -81,7 +83,18 @@ type uploadInitRequest struct {
 
 const maxAttachmentBytes = 2 * 1024 * 1024 * 1024
 
-var allowedKinds = map[string]bool{"image": true, "video": true, "audio": true, "voice": true, "document": true}
+// allowedKinds maps a client-declared kind to the largest plaintext a user may
+// upload under that label. The server never sees the plaintext, so the label is
+// metadata rather than proof; the caps still stop one account from filling the
+// volume with a 2 GiB "photo". Documents keep the full 2 GiB because that is the
+// one kind where large files are the point.
+var allowedKinds = map[string]int64{
+	"image":    32 << 20,
+	"video":    512 << 20,
+	"voice":    16 << 20,
+	"audio":    64 << 20,
+	"document": maxAttachmentBytes,
+}
 
 func (s *Server) InitUpload(w http.ResponseWriter, r *http.Request, c session.Claims) {
 	if s.blobs == nil {
@@ -93,8 +106,14 @@ func (s *Server) InitUpload(w http.ResponseWriter, r *http.Request, c session.Cl
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if req.Size <= 0 || req.Size > maxAttachmentBytes {
-		writeError(w, http.StatusBadRequest, "invalid_size", "size must be 1..2GiB")
+	limit, ok := allowedKinds[req.Kind]
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid_kind", "unsupported attachment kind")
+		return
+	}
+	if req.Size <= 0 || req.Size > limit {
+		writeError(w, http.StatusBadRequest, "invalid_size",
+			fmt.Sprintf("size must be 1..%d bytes for %s", limit, req.Kind))
 		return
 	}
 	if req.ChunkSize < 64*1024 || req.ChunkSize > 8*1024*1024 {
@@ -106,8 +125,8 @@ func (s *Server) InitUpload(w http.ResponseWriter, r *http.Request, c session.Cl
 		writeError(w, http.StatusBadRequest, "invalid_chunks", "total_chunks does not match size")
 		return
 	}
-	if !allowedKinds[req.Kind] {
-		writeError(w, http.StatusBadRequest, "invalid_kind", "unsupported attachment kind")
+	if len(req.MIME) == 0 || len(req.MIME) > 255 || !strings.Contains(req.MIME, "/") {
+		writeError(w, http.StatusBadRequest, "invalid_mime", "mime must look like type/subtype")
 		return
 	}
 	digest, err := base64.StdEncoding.DecodeString(req.SHA256)
@@ -118,8 +137,19 @@ func (s *Server) InitUpload(w http.ResponseWriter, r *http.Request, c session.Cl
 			return
 		}
 	}
-	if _, err := s.membership(r, req.ChatID, c.UserID); err != nil {
+	role, err := s.membership(r, req.ChatID, c.UserID)
+	if err != nil || role == "banned" {
 		writeError(w, http.StatusForbidden, "forbidden", "not a member of this chat")
+		return
+	}
+	var chatType string
+	if err := s.pool.QueryRow(r.Context(), `SELECT type FROM chats WHERE id = $1`, req.ChatID).
+		Scan(&chatType); err != nil {
+		writeError(w, http.StatusNotFound, "not_found", "chat not found")
+		return
+	}
+	if chatType == "system" {
+		writeError(w, http.StatusForbidden, "system_chat_readonly", "the NEXUS chat is read-only")
 		return
 	}
 	id := newULID()
@@ -143,10 +173,11 @@ func (s *Server) UploadChunk(w http.ResponseWriter, r *http.Request, c session.C
 	}
 	var owner, chatID string
 	var chunkSize, total int
+	var size int64
 	var status string
 	err = s.pool.QueryRow(r.Context(), `
-		SELECT owner_id, coalesce(chat_id, ''), chunk_size, total_chunks, status
-		FROM uploads WHERE id = $1`, uploadID).Scan(&owner, &chatID, &chunkSize, &total, &status)
+		SELECT owner_id, coalesce(chat_id, ''), size, chunk_size, total_chunks, status
+		FROM uploads WHERE id = $1`, uploadID).Scan(&owner, &chatID, &size, &chunkSize, &total, &status)
 	if isNoRows(err) || owner != c.UserID {
 		writeError(w, http.StatusNotFound, "not_found", "upload not found")
 		return
@@ -163,9 +194,21 @@ func (s *Server) UploadChunk(w http.ResponseWriter, r *http.Request, c session.C
 		writeError(w, http.StatusBadRequest, "invalid_request", "chunk index out of range")
 		return
 	}
-	body := http.MaxBytesReader(w, r.Body, int64(chunkSize))
-	if err := s.blobs.Put(r.Context(), fmt.Sprintf("uploads/%s/%d", uploadID, index), body, int64(chunkSize)); err != nil {
+	// Every chunk except the last has exactly chunk_size bytes. Checking the
+	// length here turns a truncated request into a 400 at the source instead of
+	// a hash mismatch after a multi-gigabyte assembly.
+	expected := int64(chunkSize)
+	if index == int64(total) {
+		expected = size - int64(chunkSize)*int64(total-1)
+	}
+	cr := &countingReader{r: io.LimitReader(r.Body, expected+1)}
+	if err := s.blobs.Put(r.Context(), fmt.Sprintf("uploads/%s/%d", uploadID, index), cr, expected); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "chunk store: "+err.Error())
+		return
+	}
+	if cr.n != expected {
+		_ = s.blobs.Delete(r.Context(), fmt.Sprintf("uploads/%s/%d", uploadID, index))
+		writeError(w, http.StatusBadRequest, "invalid_chunk", fmt.Sprintf("chunk %d must be %d bytes", index, expected))
 		return
 	}
 	_, err = s.pool.Exec(r.Context(), `
@@ -177,6 +220,17 @@ func (s *Server) UploadChunk(w http.ResponseWriter, r *http.Request, c session.C
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "index": index})
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }
 
 func (s *Server) CompleteUpload(w http.ResponseWriter, r *http.Request, c session.Claims) {
@@ -194,8 +248,32 @@ func (s *Server) CompleteUpload(w http.ResponseWriter, r *http.Request, c sessio
 		writeError(w, http.StatusNotFound, "not_found", "upload not found")
 		return
 	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
 	if status == "complete" {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "complete", "upload_id": uploadID})
+		// A client that lost the first response must be able to recover the
+		// attachment id instead of uploading the same file again.
+		var attachmentID, storedMIME, storedKind string
+		var storedSize int64
+		var storedDigest []byte
+		if err := s.pool.QueryRow(r.Context(), `
+			SELECT id, size, sha256, mime, kind FROM attachments WHERE upload_id = $1`,
+			uploadID).Scan(&attachmentID, &storedSize, &storedDigest, &storedMIME, &storedKind); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "storage")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status": "complete", "upload_id": uploadID,
+			"attachment_id": attachmentID, "size": storedSize,
+			"sha256": base64.StdEncoding.EncodeToString(storedDigest),
+			"mime":   storedMIME, "kind": storedKind,
+		})
+		return
+	}
+	if status != "open" {
+		writeError(w, http.StatusConflict, "closed", "upload is not open")
 		return
 	}
 	var received int
@@ -207,6 +285,22 @@ func (s *Server) CompleteUpload(w http.ResponseWriter, r *http.Request, c sessio
 	if received != total {
 		writeError(w, http.StatusConflict, "incomplete", fmt.Sprintf("%d of %d chunks received", received, total))
 		return
+	}
+	// One assembler at a time. Without this, two simultaneous complete calls
+	// both copy every chunk and both insert an attachment row.
+	tag, err := s.pool.Exec(r.Context(), `
+		UPDATE uploads SET status = 'assembling' WHERE id = $1 AND status = 'open'`, uploadID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusConflict, "busy", "upload is already being assembled")
+		return
+	}
+	reopen := func() {
+		_, _ = s.pool.Exec(context.Background(),
+			`UPDATE uploads SET status = 'open' WHERE id = $1 AND status = 'assembling'`, uploadID)
 	}
 
 	attachmentID := newULID()
@@ -230,12 +324,14 @@ func (s *Server) CompleteUpload(w http.ResponseWriter, r *http.Request, c sessio
 		_ = pw.CloseWithError(werr)
 	}()
 	if err := s.blobs.Put(r.Context(), key, pr, size); err != nil {
+		reopen()
 		writeError(w, http.StatusInternalServerError, "internal", "could not assemble attachment")
 		return
 	}
-	// Verify plaintext-agnostic integrity of the ciphertext.
+	// Verify integrity of the ciphertext before it becomes downloadable.
 	f, err := s.blobs.Get(r.Context(), key)
 	if err != nil {
+		reopen()
 		writeError(w, http.StatusInternalServerError, "internal", "storage")
 		return
 	}
@@ -244,12 +340,15 @@ func (s *Server) CompleteUpload(w http.ResponseWriter, r *http.Request, c sessio
 	_ = f.Close()
 	if n != size || !constantTimeEqual(h.Sum(nil), digest) {
 		_ = s.blobs.Delete(r.Context(), key)
+		reopen()
 		writeError(w, http.StatusBadRequest, "hash_mismatch", "assembled ciphertext does not match sha256/size")
 		return
 	}
 
 	tx, err := s.pool.Begin(r.Context())
 	if err != nil {
+		_ = s.blobs.Delete(r.Context(), key)
+		reopen()
 		writeError(w, http.StatusInternalServerError, "internal", "storage")
 		return
 	}
@@ -258,21 +357,70 @@ func (s *Server) CompleteUpload(w http.ResponseWriter, r *http.Request, c sessio
 		INSERT INTO attachments (id, upload_id, owner_id, size, sha256, mime, kind, storage_key)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
 		attachmentID, uploadID, c.UserID, size, digest, mime, kind, key); err != nil {
+		_ = s.blobs.Delete(r.Context(), key)
+		reopen()
 		writeError(w, http.StatusInternalServerError, "internal", "storage")
 		return
 	}
-	if _, err := tx.Exec(r.Context(), `
-		UPDATE uploads SET status = 'complete', completed_at = now() WHERE id = $1`, uploadID); err != nil {
+	tag, err = tx.Exec(r.Context(), `
+		UPDATE uploads SET status = 'complete', completed_at = now()
+		WHERE id = $1 AND status = 'assembling'`, uploadID)
+	if err != nil {
+		_ = s.blobs.Delete(r.Context(), key)
+		reopen()
 		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		_ = s.blobs.Delete(r.Context(), key)
+		writeError(w, http.StatusConflict, "closed", "upload was cancelled")
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
+		_ = s.blobs.Delete(r.Context(), key)
+		reopen()
 		writeError(w, http.StatusInternalServerError, "internal", "commit")
 		return
+	}
+	// The chunk copies have done their job; keeping them would double the
+	// storage cost of every attachment forever.
+	for i := 1; i <= total; i++ {
+		_ = s.blobs.Delete(r.Context(), fmt.Sprintf("uploads/%s/%d", uploadID, i))
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"attachment_id": attachmentID, "size": size, "sha256": base64.StdEncoding.EncodeToString(digest),
 		"mime": mime, "kind": kind,
+	})
+}
+
+// UploadStatus lets a client resume an interrupted upload instead of starting
+// from zero: it returns which chunks the server already has.
+func (s *Server) UploadStatus(w http.ResponseWriter, r *http.Request, c session.Claims) {
+	uploadID := r.PathValue("id")
+	var owner, status, mime, kind string
+	var chunkSize, total int
+	var size int64
+	var received []int32
+	err := s.pool.QueryRow(r.Context(), `
+		SELECT owner_id, status, size, chunk_size, total_chunks, received_chunks, mime, kind
+		FROM uploads WHERE id = $1`, uploadID).
+		Scan(&owner, &status, &size, &chunkSize, &total, &received, &mime, &kind)
+	if isNoRows(err) || owner != c.UserID {
+		writeError(w, http.StatusNotFound, "not_found", "upload not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
+	chunks := make([]int, 0, len(received))
+	for _, v := range received {
+		chunks = append(chunks, int(v))
+	}
+	sort.Ints(chunks)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"upload_id": uploadID, "status": status, "size": size, "chunk_size": chunkSize,
+		"total_chunks": total, "received_chunks": chunks, "mime": mime, "kind": kind,
 	})
 }
 
@@ -294,7 +442,7 @@ func (s *Server) DownloadAttachment(w http.ResponseWriter, r *http.Request, c se
 		return
 	}
 	if chatID != "" {
-		if _, err := s.membership(r, chatID, c.UserID); err != nil {
+		if role, err := s.membership(r, chatID, c.UserID); err != nil || role == "banned" {
 			writeError(w, http.StatusForbidden, "forbidden", "not a member of this chat")
 			return
 		}
@@ -305,25 +453,49 @@ func (s *Server) DownloadAttachment(w http.ResponseWriter, r *http.Request, c se
 		return
 	}
 	defer rc.Close()
+	etag := `"` + base64.StdEncoding.EncodeToString(digest) + `"`
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", fmt.Sprint(size))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.bin"`, id))
 	w.Header().Set("X-Content-SHA256", base64.StdEncoding.EncodeToString(digest))
+	w.Header().Set("ETag", etag)
+	// Attachment ids are immutable: the bytes behind an id never change.
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if match := r.Header.Get("If-None-Match"); match != "" && match == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, rc)
 }
 
 func (s *Server) AbortUpload(w http.ResponseWriter, r *http.Request, c session.Claims) {
 	uploadID := r.PathValue("id")
+	var total int
+	err := s.pool.QueryRow(r.Context(), `
+		SELECT total_chunks FROM uploads WHERE id = $1 AND owner_id = $2 AND status = 'open'`,
+		uploadID, c.UserID).Scan(&total)
+	if isNoRows(err) {
+		writeError(w, http.StatusNotFound, "not_found", "upload not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
 	tag, err := s.pool.Exec(r.Context(), `
-		UPDATE uploads SET status = 'aborted' WHERE id = $1 AND owner_id = $2 AND status = 'open'`,
-		uploadID, c.UserID)
+		UPDATE uploads SET status = 'aborted' WHERE id = $1 AND owner_id = $2 AND status = 'open'`, uploadID, c.UserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "storage")
 		return
 	}
 	if tag.RowsAffected() == 0 {
-		writeError(w, http.StatusNotFound, "not_found", "upload not found")
+		writeError(w, http.StatusConflict, "busy", "upload is being assembled")
 		return
+	}
+	for i := 1; i <= total; i++ {
+		_ = s.blobs.Delete(r.Context(), fmt.Sprintf("uploads/%s/%d", uploadID, i))
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "aborted"})
 }

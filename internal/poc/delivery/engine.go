@@ -11,7 +11,10 @@ import (
 )
 
 const (
-	maxPayloadBytes = 64 * 1024
+	// An MLS envelope can carry a media descriptor: thumbnail, key and file
+	// metadata. 256 KiB covers a 24 KiB JPEG thumbnail after base64 and hex
+	// encoding, while still bounding one row and one fan-out event.
+	maxPayloadBytes = 256 * 1024
 	maxSyncBatch    = 500
 )
 

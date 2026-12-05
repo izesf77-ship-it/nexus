@@ -2,6 +2,7 @@ package mvp
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 )
@@ -48,5 +49,64 @@ func (s *Server) cleanup(ctx context.Context) {
 		if _, err := s.pool.Exec(ctx, stmt.sql); err != nil {
 			slog.Warn("maintenance failed", "task", stmt.name, "err", err.Error())
 		}
+	}
+	s.cleanupUploads(ctx)
+}
+
+// cleanupUploads removes the bytes of uploads that will never be completed:
+// abandoned chunk sets and uploads a client explicitly aborted. Rows stay (the
+// attachment table references them) but the storage is freed.
+func (s *Server) cleanupUploads(ctx context.Context) {
+	if s.blobs == nil {
+		return
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, total_chunks, status FROM uploads
+		WHERE (status IN ('open', 'assembling') AND created_at < now() - interval '24 hours')
+		   OR (status = 'aborted' AND created_at < now() - interval '1 hour')
+		ORDER BY created_at
+		LIMIT 200`)
+	if err != nil {
+		slog.Warn("maintenance failed", "task", "stale uploads", "err", err.Error())
+		return
+	}
+	type stale struct {
+		id     string
+		total  int
+		status string
+	}
+	var items []stale
+	for rows.Next() {
+		var item stale
+		if err := rows.Scan(&item.id, &item.total, &item.status); err != nil {
+			rows.Close()
+			slog.Warn("maintenance failed", "task", "stale uploads", "err", err.Error())
+			return
+		}
+		items = append(items, item)
+	}
+	rows.Close()
+	for _, item := range items {
+		for i := 1; i <= item.total; i++ {
+			_ = s.blobs.Delete(ctx, fmt.Sprintf("uploads/%s/%d", item.id, i))
+		}
+		if item.status == "aborted" {
+			// Nothing references an aborted upload, so the row can go too;
+			// otherwise every hourly pass would find it again forever.
+			if _, err := s.pool.Exec(ctx, `
+				DELETE FROM uploads WHERE id = $1 AND status = 'aborted'
+				AND NOT EXISTS (SELECT 1 FROM attachments WHERE upload_id = $1)`, item.id); err != nil {
+				slog.Warn("maintenance failed", "task", "stale upload row", "err", err.Error())
+			}
+			continue
+		}
+		if _, err := s.pool.Exec(ctx, `
+			UPDATE uploads SET status = 'aborted'
+			WHERE id = $1 AND status IN ('open', 'assembling')`, item.id); err != nil {
+			slog.Warn("maintenance failed", "task", "stale upload row", "err", err.Error())
+		}
+	}
+	if len(items) > 0 {
+		slog.Info("maintenance removed stale uploads", "count", len(items))
 	}
 }

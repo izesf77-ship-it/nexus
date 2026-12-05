@@ -319,8 +319,11 @@ func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request, c session.C
 		writeError(w, http.StatusBadRequest, "invalid_type", "only MLS envelope types are accepted")
 		return
 	}
-	if len(req.Payload) == 0 || len(req.Payload) > 64*1024 {
-		writeError(w, http.StatusBadRequest, "invalid_payload", "payload must be 1..65536 bytes")
+	// 256 KiB fits an MLS envelope whose plaintext carries a media descriptor:
+	// a 24 KiB thumbnail, its key and the file metadata. The ciphertext is
+	// hex-encoded on the wire, so every plaintext byte costs two here.
+	if len(req.Payload) == 0 || len(req.Payload) > 256*1024 {
+		writeError(w, http.StatusBadRequest, "invalid_payload", "payload must be 1..262144 bytes")
 		return
 	}
 	ctx := r.Context()
