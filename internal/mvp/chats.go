@@ -245,6 +245,22 @@ func (s *Server) loadChat(ctx context.Context, chatID, userID string) (Chat, err
 		chat.Peer = s.peerOfID(chatID, userID)
 	}
 	chat.Official = chat.Type == "system"
+
+	// A chat opened by id (deep link, notification) must show the same ticks as
+	// the same chat opened from the list. Direct uses the peer's marker, group
+	// the slowest member's; other types have no meaningful receipt.
+	if chat.Type == "direct" || chat.Type == "group" {
+		_ = s.pool.QueryRow(ctx, `
+			SELECT CASE WHEN $3 = 'direct' THEN max(coalesce(rs.last_read_seq, 0))
+			            ELSE min(coalesce(rs.last_read_seq, 0)) END,
+			       CASE WHEN $3 = 'direct' THEN max(coalesce(ds.delivered_seq, 0))
+			            ELSE min(coalesce(ds.delivered_seq, 0)) END
+			FROM chat_members cm2
+			LEFT JOIN read_state rs ON rs.chat_id = cm2.chat_id AND rs.user_id = cm2.user_id
+			LEFT JOIN delivery_state ds ON ds.chat_id = cm2.chat_id AND ds.user_id = cm2.user_id
+			WHERE cm2.chat_id = $1 AND cm2.user_id <> $2 AND cm2.left_at IS NULL`,
+			chatID, userID, chat.Type).Scan(&chat.PeerReadSeq, &chat.PeerDeliveredSeq)
+	}
 	return chat, nil
 }
 
@@ -442,30 +458,13 @@ func (s *Server) Ack(w http.ResponseWriter, r *http.Request, c session.Claims) {
 	}
 	ctx := r.Context()
 
-	// The ACK and the delivery marker move in one transaction inside the
-	// engine, so the sender cannot be told "delivered" for a message whose ACK
-	// was rolled back. A repeated ACK yields no receipts, hence no duplicates.
-	receipts, err := s.delivery.AckWithReceipts(ctx,
+	// The engine records delivery_state and queues chat.delivered for the
+	// other devices in the same transaction. Nothing to fan out here.
+	_, err := s.delivery.AckWithReceipts(ctx,
 		delivery.Claims{UserID: c.UserID, DeviceID: c.DeviceID}, req.Seq)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "ack failed")
 		return
-	}
-
-	// A device confirming receipt is what "two ticks" means. Without this the
-	// sender only learns on the next chat list load, which is not a messenger.
-	if len(receipts) > 0 {
-		tx, err := s.pool.Begin(ctx)
-		if err == nil {
-			now := time.Now().UTC().Format(time.RFC3339)
-			for chatID, seq := range receipts {
-				payload, _ := json.Marshal(map[string]any{
-					"chat_id": chatID, "user_id": c.UserID, "seq": seq, "delivered_at": now,
-				})
-				_ = s.fanOutChatEvent(ctx, tx, chatID, c.DeviceID, "chat.delivered", payload)
-			}
-			_ = tx.Commit(ctx)
-		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }

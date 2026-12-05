@@ -565,3 +565,44 @@ func TestAcknowledgementIsIdempotent(t *testing.T) {
 		t.Fatalf("acked = %d, want 2", n)
 	}
 }
+
+// A real client acknowledges over the WebSocket, not over REST. Both paths
+// must move the delivery marker and tell the sender exactly once.
+func TestAckWithReceiptsTellsTheSenderOnce(t *testing.T) {
+	h := newHarness(t)
+	alice, bob, chatID := h.seedChat()
+	_, res := h.send(alice.Token, alice.DeviceID, chatID, "receipt-1", "secret text")
+
+	ctx := context.Background()
+	claims := Claims{UserID: bob.UserID, DeviceID: bob.DeviceID}
+	receipts, err := h.engine.AckWithReceipts(ctx, claims, 1)
+	if err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	if receipts[chatID] != res.ChatSeq {
+		t.Fatalf("receipt for %s = %d, want %d", chatID, receipts[chatID], res.ChatSeq)
+	}
+	if n := h.count(`SELECT count(*) FROM delivery_state WHERE chat_id=$1 AND user_id=$2 AND delivered_seq >= $3`,
+		chatID, bob.UserID, res.ChatSeq); n != 1 {
+		t.Fatalf("delivery_state row = %d, want 1", n)
+	}
+	if n := h.count(`SELECT count(*) FROM device_outbox WHERE device_id=$1 AND type='chat.delivered'`, alice.DeviceID); n != 1 {
+		t.Fatalf("sender got %d delivered events, want 1", n)
+	}
+	// The notification must never carry the message body.
+	if n := h.count(`SELECT count(*) FROM device_outbox
+		WHERE device_id=$1 AND type='chat.delivered' AND payload::text LIKE '%secret text%'`, alice.DeviceID); n != 0 {
+		t.Fatalf("delivered event leaked the message text")
+	}
+
+	again, err := h.engine.AckWithReceipts(ctx, claims, 1)
+	if err != nil {
+		t.Fatalf("second ack: %v", err)
+	}
+	if len(again) != 0 {
+		t.Fatalf("repeated ack produced receipts: %+v", again)
+	}
+	if n := h.count(`SELECT count(*) FROM device_outbox WHERE device_id=$1 AND type='chat.delivered'`, alice.DeviceID); n != 1 {
+		t.Fatalf("sender got %d delivered events after repeated ack, want 1", n)
+	}
+}

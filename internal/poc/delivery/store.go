@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -234,6 +235,13 @@ func (s *Store) AckWithReceipts(ctx context.Context, deviceID, userID string, se
 			    updated_at = now()`, chatID, userID, chatSeq); err != nil {
 			return nil, err
 		}
+		// The sender learns about delivery from the same transaction that
+		// acknowledged the event. Both the REST ACK and the WebSocket ACK go
+		// through here; doing it only in the HTTP handler left every real
+		// client — which acks over the socket — without a second tick.
+		if err := s.fanOutDelivered(ctx, tx, chatID, deviceID, userID, chatSeq); err != nil {
+			return nil, err
+		}
 	}
 
 	if _, err := tx.Exec(ctx, `
@@ -244,6 +252,53 @@ func (s *Store) AckWithReceipts(ctx context.Context, deviceID, userID string, se
 		return nil, err
 	}
 	return receipts, nil
+}
+
+// fanOutDelivered queues a chat.delivered event for every live-capable device
+// in the chat except the one that just acknowledged. It runs inside the ACK
+// transaction, so "the message is marked delivered" and "the sender was told"
+// cannot disagree.
+func (s *Store) fanOutDelivered(ctx context.Context, tx pgx.Tx, chatID, exceptDevice, userID string, chatSeq int64) error {
+	rows, err := tx.Query(ctx, `
+		SELECT d.id FROM devices d
+		JOIN chat_members cm ON cm.user_id = d.user_id AND cm.chat_id = $1 AND cm.left_at IS NULL
+		WHERE d.revoked_at IS NULL AND d.id <> $2`, chatID, exceptDevice)
+	if err != nil {
+		return err
+	}
+	var devices []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		devices = append(devices, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	payload, err := json.Marshal(map[string]any{
+		"chat_id":      chatID,
+		"user_id":      userID,
+		"seq":          chatSeq,
+		"delivered_at": time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return err
+	}
+	for _, id := range devices {
+		seq, err := s.BumpDeviceSeq(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.InsertOutbox(ctx, tx, id, seq, NewULID(), "chat.delivered", chatID, 0, payload); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Ack confirms that the client persisted everything up to seq.

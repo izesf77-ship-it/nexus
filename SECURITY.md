@@ -213,6 +213,26 @@ NEXUS не обещает «абсолютную анонимность» и «�
 - SBOM + `govulncheck`, `cargo-audit`, `npm audit` в CI; обновление зависимостей — еженедельно.
 - Секреты CI — masked, OIDC к провайдеру, без долгоживущих ключей.
 
+### 9.1. RustSec: текущие advisories и почему они не блокируют релиз
+
+`cargo audit` на коммите `05c1b06` находит 4 advisory и 2 предупреждения
+(unmaintained `proc-macro-error2`, yanked `pin-project-lite`/`sha2`). Ни одно
+из четырёх не достижимо в конфигурации, которую мы собираем; обновление
+«вслепую» сломало бы MLS-стек. Разбор:
+
+| Advisory | Крейт | Путь | Достижимость | Решение |
+|---|---|---|---|---|
+| RUSTSEC-2026-0620 | `curve25519-dalek` 4.1.3 | `ed25519-dalek` → подпись/проверка MLS-credential | Только backend AVX-512, который включается флагом сборки `curve25519_dalek_backend="avx512"` или `target_feature=avx512*`. Ни iOS arm64, ни наш x86_64-образ его не включают. | Не обновлять: 5.1.0 уже в дереве для X-Wing, а замена 4.1.3 требует нового `ed25519-dalek`/OpenMLS. Пересмотреть при апгрейде OpenMLS. |
+| RUSTSEC-2026-0387 | `crypto-bigint` 0.5.5 | `p256` → `hpke-rs-rust-crypto` | P-256 HPKE не используется: MLS-сьют NEXUS — X25519/AES-128-GCM/SHA-256. Код собран, но не вызывается на секретах. | Ждать `elliptic-curve`/`hpke-rs` с `crypto-bigint` ≥ 0.7.6; отдельный апгрейд p256 несовместим с текущим OpenMLS. |
+| RUSTSEC-2026-0330 | `libcrux-kem` 0.0.9 | нет пути в `cargo tree` | Крейт присутствует только в `Cargo.lock` как необязательная зависимость; в собираемый граф не входит. | Удалить при следующем `cargo update`; сейчас не достижим. |
+| RUSTSEC-2026-0331 | `libcrux-kem` 0.0.9 | нет пути в `cargo tree` | То же. | То же. |
+
+`rustsec/audit-check` публикует отдельный check run «Security audit», поэтому
+красный крест на коммите — это ожидаемый результат перечисленных advisories,
+а не падение сборки: шаг помечен `continue-on-error`, а job `rust` (fmt,
+clippy, tests, release build) зелёный. При появлении патча, совместимого с
+OpenMLS 0.9.2, таблица обновляется вместе с `Cargo.lock`.
+
 ---
 
 ## 10. Процессы

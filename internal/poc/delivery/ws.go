@@ -72,7 +72,9 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, eng *Engine, claim
 		}
 		if frame.Type == "ack" {
 			ackCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			err := eng.Ack(ackCtx, claims, frame.Seq)
+			// The real client acknowledges on the socket, not over REST, so
+			// this path has to move the delivery marker and tell the sender.
+			_, err := eng.AckWithReceipts(ackCtx, claims, frame.Seq)
 			cancel()
 			if err != nil {
 				h.log.Warn("ack", "device", claims.DeviceID, "seq", frame.Seq, "err", err)
