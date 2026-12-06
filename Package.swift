@@ -45,12 +45,12 @@ let package = Package(
             "NexusCryptoBridge",
             .product(name: "SkipFuseUI", package: "skip-fuse-ui")
         ], resources: [.process("Resources")],
+           swiftSettings: [.swiftLanguageMode(.v5)],
            linkerSettings: [
             // Gradle packages jniLibs into the APK; the linker needs the same
             // directory to record DT_NEEDED against libnexus_crypto.so.
             .unsafeFlags(["-L", "\(Context.packageDirectory)/Android/app/src/main/jniLibs/arm64-v8a"])
            ],
-           swiftSettings: [.swiftLanguageMode(.v5)],
            plugins: [.plugin(name: "skipstone", package: "skip")]),
     ]
 )
