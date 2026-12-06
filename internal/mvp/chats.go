@@ -39,6 +39,12 @@ type Chat struct {
 	// counting but must not interrupt. Both are private to the caller.
 	Pinned     bool   `json:"pinned,omitempty"`
 	MutedUntil string `json:"muted_until,omitempty"`
+
+	// Roster facts. A group header says "12 участников", and the owner-only
+	// actions (rename, add, remove) need the caller's role without a second
+	// request.
+	MemberCount int    `json:"member_count,omitempty"`
+	MyRole      string `json:"my_role,omitempty"`
 }
 
 // Reaction is one emoji on one message, aggregated for the viewer. Me tells the
@@ -169,10 +175,16 @@ func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Cla
 		       lm.type, lm.payload, lm.reply_to, lm.created_at,
 		       (SELECT count(*) FROM messages m2
 		        WHERE m2.chat_id = c.id AND m2.chat_seq > coalesce(rs.last_read_seq, 0)
-		          AND m2.deleted_at IS NULL AND m2.sender_id <> $1) AS unread,
+		          AND m2.deleted_at IS NULL AND m2.sender_id <> $1
+		          -- A commit is bookkeeping, not a message: counting it would
+		          -- show "3" for a group where nobody said a word.
+		          AND m2.type <> 'mls_commit') AS unread,
 		       coalesce(pr.read_seq, 0),
 		       coalesce(pd.delivered_seq, 0),
-		       cm.pinned_at, cm.muted_until
+		       cm.pinned_at, cm.muted_until,
+		       (SELECT count(*) FROM chat_members cmc
+		        WHERE cmc.chat_id = c.id AND cmc.left_at IS NULL),
+		       cm.role
 		FROM chats c
 		JOIN chat_members cm ON cm.chat_id = c.id AND cm.user_id = $1 AND cm.left_at IS NULL
 		LEFT JOIN read_state rs ON rs.chat_id = c.id AND rs.user_id = $1
@@ -199,6 +211,9 @@ func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Cla
 		LEFT JOIN LATERAL (
 			SELECT * FROM messages m
 			WHERE m.chat_id = c.id AND m.deleted_at IS NULL
+			  -- Коммит — не сообщение: превью «последнее» должно быть тем,
+			  -- что человек сказал, а не служебным конвертом.
+			  AND m.type <> 'mls_commit'
 			ORDER BY m.chat_seq DESC LIMIT 1
 		) lm ON true
 		WHERE c.deleted_at IS NULL
@@ -224,7 +239,7 @@ func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Cla
 		if err := rows.Scan(&chat.ID, &chat.Type, &chat.Title, &chat.LastSeq, &created, &lastRead,
 			&lmID, &lmSeq, &lmSender, &lmDevice, &lmClient, &lmType, &lmPayload, &lmReply, &lmCreated,
 			&chat.UnreadCount, &chat.PeerReadSeq, &chat.PeerDeliveredSeq,
-			&pinnedAt, &mutedUntil); err != nil {
+			&pinnedAt, &mutedUntil, &chat.MemberCount, &chat.MyRole); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "scan")
 			return
 		}
@@ -257,10 +272,14 @@ func (s *Server) loadChat(ctx context.Context, chatID, userID string) (Chat, err
 	var pinnedAt, mutedUntil *time.Time
 	err := s.pool.QueryRow(ctx, `
 		SELECT c.id, c.type, coalesce(c.title, ''), c.last_seq, c.created_at,
-		       cm.pinned_at, cm.muted_until
+		       cm.pinned_at, cm.muted_until,
+		       (SELECT count(*) FROM chat_members cmc
+		        WHERE cmc.chat_id = c.id AND cmc.left_at IS NULL),
+		       cm.role
 		FROM chats c JOIN chat_members cm ON cm.chat_id = c.id
 		WHERE c.id = $1 AND cm.user_id = $2 AND cm.left_at IS NULL`, chatID, userID).
-		Scan(&chat.ID, &chat.Type, &chat.Title, &chat.LastSeq, &created, &pinnedAt, &mutedUntil)
+		Scan(&chat.ID, &chat.Type, &chat.Title, &chat.LastSeq, &created, &pinnedAt, &mutedUntil,
+			&chat.MemberCount, &chat.MyRole)
 	if err != nil {
 		return chat, err
 	}

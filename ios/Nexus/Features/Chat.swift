@@ -56,6 +56,9 @@ struct DialogueView: View {
     @State private var editingMessage: ChatMessage?
     @State private var forwardTarget: ChatMessage?
     @State private var deleteTarget: ChatMessage?
+    @State private var showStickers = false
+    @State private var showGroupInfo = false
+    @State private var members: [String: APIChatMember] = [:]
     @FocusState private var inputFocused: Bool
 
     private var items: [ChatMessage] { session.messages[chat.id] ?? [] }
@@ -89,8 +92,17 @@ struct DialogueView: View {
         .sheet(isPresented: $showGallery) {
             MediaGalleryView(chat: chat)
         }
+        .sheet(isPresented: $showGroupInfo) {
+            GroupInfoView(chat: liveChat, members: $members)
+        }
         .sheet(item: $forwardTarget) { message in
             ForwardPicker(message: message, sourceTitle: chat.displayTitle)
+        }
+        .sheet(isPresented: $showStickers) {
+            StickerPicker { sticker in
+                let url = StickerStore.shared.url(for: sticker)
+                Task { await session.sendSticker(url, to: chat) }
+            }
         }
         .confirmationDialog("Удалить сообщение?",
                             isPresented: Binding(get: { deleteTarget != nil },
@@ -146,12 +158,17 @@ struct DialogueView: View {
             Button("Камера") { showCamera = true }
             Button("Документ") { showFiles = true }
             Button("Видеосообщение") { showVideoNote = true }
+            Button("Стикеры") { showStickers = true }
             Button("Отмена", role: .cancel) {}
         }
         .task {
             draft = Drafts.text(for: chat.id)
             await session.loadMessages(for: chat)
             isLoading = false
+            if chat.type == "group" {
+                await session.prepareGroup(chat)
+                await reloadMembers()
+            }
         }
         .onChange(of: draft) { _, value in
             Drafts.save(value, for: chat.id)
@@ -178,7 +195,15 @@ struct DialogueView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Назад")
 
-            if chat.peer != nil {
+            if chat.type == "group" {
+                Button {
+                    showGroupInfo = true
+                } label: {
+                    headerIdentity
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Участники \(chat.displayTitle)")
+            } else if chat.peer != nil {
                 Button {
                     showProfile = true
                 } label: {
@@ -257,7 +282,9 @@ struct DialogueView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "lock.fill")
                         .font(.system(size: 8, weight: .bold))
-                    Text("сквозное шифрование")
+                    Text(chat.type == "group"
+                         ? "\(chat.memberCount ?? 1) участников"
+                         : "сквозное шифрование")
                         .font(.system(size: 10.5))
                 }
                 .foregroundStyle(NXColor.textSecondary)
@@ -330,6 +357,7 @@ struct DialogueView: View {
                 message: message,
                 quoted: message.replyTo.flatMap { id in items.first(where: { $0.id == id }) },
                 peerName: chat.displayTitle,
+                senderName: chat.type == "group" ? members[message.senderId]?.title : nil,
                 isOutgoing: message.senderId == session.userId,
                 isFirst: first,
                 isLast: last,
@@ -397,6 +425,13 @@ struct DialogueView: View {
         }
         .padding(.top, 70)
         .padding(.bottom, 20)
+    }
+
+    private func reloadMembers() async {
+        let list = await session.chatMembers(chat)
+        var map: [String: APIChatMember] = [:]
+        for member in list { map[member.userId] = member }
+        members = map
     }
 
     // MARK: Композер
@@ -503,6 +538,19 @@ struct DialogueView: View {
                     .focused($inputFocused)
                     .padding(.leading, 12)
                     .padding(.vertical, 9)
+
+                Button {
+                    inputFocused = false
+                    showStickers = true
+                } label: {
+                    Image(systemName: "face.smiling")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(NXColor.textSecondary)
+                        .frame(width: 30, height: 34)
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 3)
+                .accessibilityLabel("Стикеры")
 
                 if canSend {
                     Button(action: send) {
@@ -695,6 +743,8 @@ struct MessageRow: View {
     let quoted: ChatMessage?
     /// Имя собеседника в этом чате: по нему подписывается цитата.
     let peerName: String
+    /// Автор входящего сообщения в группе. nil — диалог один на один.
+    var senderName: String? = nil
     let isOutgoing: Bool
     let isFirst: Bool
     let isLast: Bool
@@ -732,6 +782,13 @@ struct MessageRow: View {
             if isOutgoing { Spacer(minLength: 52) }
 
             VStack(alignment: .leading, spacing: 4) {
+                if let senderName, !isOutgoing, !message.isSticker {
+                    Text(senderName)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(NXColor.accent)
+                        .lineLimit(1)
+                }
+
                 if let from = message.forwardedFrom, !from.isEmpty {
                     Label("Переслано · \(from)", systemImage: "arrowshape.turn.up.right")
                         .font(.system(size: 10.5, weight: .semibold))
@@ -749,6 +806,22 @@ struct MessageRow: View {
                                  isOutgoing: isOutgoing,
                                  onOpen: { viewer = $0 },
                                  onCancelUpload: onCancelUpload)
+                        .overlay(alignment: .bottomTrailing) {
+                            // У стикера нет строки с временем под картинкой:
+                            // она висит в углу полупрозрачной плашкой.
+                            if message.isSticker {
+                                HStack(spacing: 3) {
+                                    Text(NXDate.timeString(message.createdAt))
+                                    if isOutgoing { statusIcon }
+                                }
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(.black.opacity(0.35), in: Capsule())
+                                .padding(6)
+                            }
+                        }
                 }
 
                 if !message.text.isEmpty {
@@ -760,7 +833,7 @@ struct MessageRow: View {
 
                         meta
                     }
-                } else if message.media != nil {
+                } else if message.media != nil && !message.isSticker {
                     HStack(spacing: 0) {
                         Spacer(minLength: 0)
                         meta
@@ -783,10 +856,16 @@ struct MessageRow: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.init(top: 7, leading: 12, bottom: 7, trailing: 11))
+            .padding(message.isSticker
+                     ? EdgeInsets(top: 2, leading: 2, bottom: 2, trailing: 2)
+                     : EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 11))
             .frame(maxWidth: NXMetric.bubbleMaxWidth, alignment: .leading)
             .background {
-                BubbleBackground(isOutgoing: isOutgoing, isFirstInGroup: isFirst, isLastInGroup: isLast)
+                // Стикер — не сообщение в рамке: пузырь вокруг него превращает
+                // картинку в фото с подписью.
+                if !message.isSticker {
+                    BubbleBackground(isOutgoing: isOutgoing, isFirstInGroup: isFirst, isLastInGroup: isLast)
+                }
             }
             .contextMenu {
                 Button {

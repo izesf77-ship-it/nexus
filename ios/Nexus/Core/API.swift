@@ -314,6 +314,10 @@ struct APIChat: Codable, Identifiable {
     var pinned: Bool?
     var mutedUntil: String?
 
+    /// Размер ростера и роль вызывающего. У диалога оба поля пустые.
+    var memberCount: Int?
+    var myRole: String?
+
     /// Подтверждения второй стороны. nil означает «подтверждения не было»,
     /// а не «прочитано всё»: рисовать вторую галочку без события нельзя.
     var peerReadSeq: Int64?
@@ -328,6 +332,8 @@ struct APIChat: Codable, Identifiable {
         case mutedUntil = "muted_until"
         case peerReadSeq = "peer_read_seq"
         case peerDeliveredSeq = "peer_delivered_seq"
+        case memberCount = "member_count"
+        case myRole = "my_role"
     }
 
     var isMuted: Bool {
@@ -373,6 +379,38 @@ struct APIReaction: Codable, Hashable {
     let emoji: String
     let count: Int
     let me: Bool
+}
+
+/// Участник группы. `deviceIds` — MLS-листья этого человека: без них нельзя
+/// собрать commit на удаление, потому что лист адресуется устройством, а не
+/// пользователем.
+struct APIChatMember: Codable, Identifiable, Hashable {
+    let userId: String
+    let username: String
+    let displayName: String
+    let avatarURL: String?
+    let role: String
+    let joinedAt: String?
+    let deviceIds: [String]?
+
+    var id: String { userId }
+    var isOwner: Bool { role == "owner" }
+    var canManage: Bool { role == "owner" || role == "admin" }
+    var title: String { displayName.isEmpty ? "@\(username)" : displayName }
+
+    enum CodingKeys: String, CodingKey {
+        case userId = "user_id"
+        case username
+        case displayName = "display_name"
+        case avatarURL = "avatar_url"
+        case role
+        case joinedAt = "joined_at"
+        case deviceIds = "device_ids"
+    }
+}
+
+struct ChatMemberPage: Codable {
+    let data: [APIChatMember]
 }
 
 /// Ответ `GET /v1/system/chat`: идентификатор канала и подтверждённая
@@ -1003,6 +1041,58 @@ actor APIClient {
         return try await request("POST", "/v1/chats/direct", body: Body(peerId: peerId))
     }
 
+    // MARK: группы
+
+    func createGroup(title: String, memberIds: [String]) async throws -> APIChat {
+        struct Body: Encodable {
+            let title: String
+            let memberIds: [String]
+            enum CodingKeys: String, CodingKey {
+                case title
+                case memberIds = "member_ids"
+            }
+        }
+        return try await request("POST", "/v1/chats/group",
+                                 body: Body(title: title, memberIds: memberIds))
+    }
+
+    func chatMembers(chatId: String) async throws -> [APIChatMember] {
+        let page: ChatMemberPage = try await request("GET", "/v1/chats/\(chatId)/members",
+                                                     body: Optional<Empty>.none)
+        return page.data
+    }
+
+    func addChatMember(chatId: String, userId: String,
+                       commit: String?, welcome: String?) async throws -> APIChat {
+        struct Body: Encodable {
+            let userId: String
+            let commit: String?
+            let welcome: String?
+            enum CodingKeys: String, CodingKey {
+                case userId = "user_id"
+                case commit, welcome
+            }
+        }
+        return try await request("POST", "/v1/chats/\(chatId)/members",
+                                 body: Body(userId: userId, commit: commit, welcome: welcome))
+    }
+
+    func removeChatMember(chatId: String, userId: String, commit: String?) async throws {
+        struct Body: Encodable { let commit: String? }
+        try await requestNoContent("POST", "/v1/chats/\(chatId)/members/\(userId)/remove",
+                                   body: Body(commit: commit))
+    }
+
+    func deleteChat(chatId: String, commit: String?) async throws {
+        struct Body: Encodable { let commit: String? }
+        try await requestNoContent("DELETE", "/v1/chats/\(chatId)", body: Body(commit: commit))
+    }
+
+    func renameChat(chatId: String, title: String) async throws -> APIChat {
+        struct Body: Encodable { let title: String }
+        return try await request("PATCH", "/v1/chats/\(chatId)", body: Body(title: title))
+    }
+
     func messages(chatId: String, before: Int64? = nil, limit: Int = 50) async throws -> MessagesPage {
         var path = "/v1/chats/\(chatId)/messages?limit=\(limit)"
         if let before { path += "&before_seq=\(before)" }
@@ -1233,12 +1323,18 @@ actor APIClient {
     }
 
     func keyPackage(userId: String) async throws -> Data {
+        try await keyPackageWithDevice(userId: userId).package
+    }
+
+    /// То же, но с идентификатором устройства: клиенту нужно знать, чей это
+    /// лист, чтобы не добавить одно устройство дважды.
+    func keyPackageWithDevice(userId: String) async throws -> (deviceId: String, package: Data) {
         let response: KeyPackageResponse = try await request("GET", "/v1/users/\(userId)/keypackage",
                                                             body: Optional<Empty>.none)
         guard let data = Data(base64Encoded: response.keyPackage) else {
             throw APIError(code: "invalid_keypackage", detail: "Сервер вернул некорректный ключ")
         }
-        return data
+        return (response.deviceId, data)
     }
 
     // MARK: транспорт

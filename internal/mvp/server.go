@@ -79,8 +79,13 @@ func (s *Server) Routes() http.Handler {
 
 	// chats / messages
 	mux.HandleFunc("POST /v1/chats/direct", s.auth(s.CreateDirectChat))
+	mux.HandleFunc("POST /v1/chats/group", s.auth(s.CreateGroup))
 	mux.HandleFunc("GET /v1/chats", s.auth(s.ListChats))
 	mux.HandleFunc("PATCH /v1/chats/{id}", s.auth(s.UpdateChat))
+	mux.HandleFunc("DELETE /v1/chats/{id}", s.auth(s.DeleteChat))
+	mux.HandleFunc("GET /v1/chats/{id}/members", s.auth(s.ChatMembers))
+	mux.HandleFunc("POST /v1/chats/{id}/members", s.auth(s.AddChatMember))
+	mux.HandleFunc("POST /v1/chats/{id}/members/{user_id}/remove", s.auth(s.RemoveChatMember))
 	mux.HandleFunc("GET /v1/chats/{id}/messages", s.auth(s.GetMessages))
 	mux.HandleFunc("POST /v1/chats/{id}/messages", s.auth(s.SendMessage))
 	mux.HandleFunc("PATCH /v1/chats/{id}/messages/{message_id}", s.auth(s.EditMessage))

@@ -70,6 +70,12 @@ final class ChatCache {
         persist()
     }
 
+    /// Удалённый чат не должен воскресать из кэша при следующем запуске.
+    func removeMessages(for chatId: String) {
+        store.messages[chatId] = nil
+        persist()
+    }
+
     func clear() {
         store = Store()
         try? FileManager.default.removeItem(at: fileURL)

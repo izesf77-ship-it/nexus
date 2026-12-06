@@ -43,6 +43,7 @@ struct ChatMessage: Identifiable, Codable, Equatable {
 
     var isPending: Bool { status == .sending }
     var isDeleted: Bool { deletedAt != nil }
+    var isSticker: Bool { media?.kind == .sticker }
     var chips: [APIReaction] { reactions ?? [] }
 
     /// Строка для списка чатов: подпись, если она есть, иначе тип вложения.
@@ -143,6 +144,13 @@ struct ChatItem: Identifiable, Equatable {
     var muted: Bool = false
     /// Чат с официальным NEXUS: рисуется с галочкой и без композера.
     var official: Bool = false
+}
+
+/// One MLS leaf. `identity` is the device id the leaf was created from, which
+/// is what lets a client turn "remove this person" into "remove these leaves".
+struct MLSMember: Equatable {
+    let leafIndex: UInt32
+    let identity: String
 }
 
 /// Result of `nexus_add_member`: the commit goes to existing members, the

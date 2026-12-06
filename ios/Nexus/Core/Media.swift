@@ -17,6 +17,9 @@ enum NXMediaKind: String, Codable, CaseIterable, Sendable {
     case videoNote = "video_note"
     case document
     case audio
+    /// Стикер — это картинка с отдельной подачей: без пузыря, крупнее и без
+    /// подписи. На сервере он едет как обычное изображение.
+    case sticker
 
     /// Тип, который понимает сервер (`allowedKinds` в internal/mvp).
     var uploadKind: String {
@@ -25,6 +28,7 @@ enum NXMediaKind: String, Codable, CaseIterable, Sendable {
         case .video, .videoNote: return "video"
         case .voice: return "voice"
         case .audio: return "audio"
+        case .sticker: return "image"
         case .document: return "document"
         }
     }
@@ -38,6 +42,7 @@ enum NXMediaKind: String, Codable, CaseIterable, Sendable {
         case .videoNote: return "Видеосообщение"
         case .document: return "Документ"
         case .audio: return "Аудио"
+        case .sticker: return "Стикер"
         }
     }
 
@@ -49,6 +54,7 @@ enum NXMediaKind: String, Codable, CaseIterable, Sendable {
         case .videoNote: return "video.circle"
         case .document: return "doc"
         case .audio: return "music.note"
+        case .sticker: return "face.smiling"
         }
     }
 
@@ -118,6 +124,7 @@ struct NXMedia: Codable, Equatable, Identifiable, Sendable {
         case .video, .videoNote: return "mov"
         case .voice: return "m4a"
         case .audio: return "mp3"
+        case .sticker: return "jpg"
         case .document: return "bin"
         }
     }

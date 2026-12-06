@@ -305,6 +305,71 @@ pub unsafe extern "C" fn nexus_add_member(
     }
 }
 
+/// Same roster as `nexus_members_json`, but with the leaf index that removal
+/// needs. Kept separate so the existing ABI (a plain array of identities) does
+/// not change shape under older clients.
+#[no_mangle]
+/// # Safety
+/// `client` must be a live handle and `group_id` must be readable for its
+/// given length; `out_json` must be writable.
+pub unsafe extern "C" fn nexus_member_leaves_json(
+    client: *mut NexusClient,
+    group_id: *const u8,
+    group_id_len: usize,
+    out_json: *mut NexusBuf,
+) -> i32 {
+    let Some(c) = client.as_ref() else {
+        return set_error("null client");
+    };
+    let mut guard = c.inner.lock().unwrap();
+    match guard.members(slice(group_id, group_id_len)) {
+        Ok(members) => {
+            let rows: Vec<serde_json::Value> = members
+                .into_iter()
+                .map(|m| {
+                    serde_json::json!({
+                        "leaf_index": m.leaf_index,
+                        "identity": String::from_utf8_lossy(&m.identity),
+                    })
+                })
+                .collect();
+            match serde_json::to_vec(&rows) {
+                Ok(json) => {
+                    *out_json = to_buf(json);
+                    0
+                }
+                Err(e) => set_error(e.to_string()),
+            }
+        }
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// `client` must be a live handle, `group_id` must be readable for its given
+/// length and `out_commit` must be writable. `leaf_index` comes from
+/// `nexus_members_json`, which is the only place leaves are enumerated.
+pub unsafe extern "C" fn nexus_remove_member(
+    client: *mut NexusClient,
+    group_id: *const u8,
+    group_id_len: usize,
+    leaf_index: u32,
+    out_commit: *mut NexusBuf,
+) -> i32 {
+    let Some(c) = client.as_ref() else {
+        return set_error("null client");
+    };
+    let mut guard = c.inner.lock().unwrap();
+    match guard.remove_member(slice(group_id, group_id_len), leaf_index) {
+        Ok(commit) => {
+            *out_commit = to_buf(commit);
+            0
+        }
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
 #[no_mangle]
 /// # Safety
 /// `client` must be a live handle. `group_id` and `welcome` must be readable

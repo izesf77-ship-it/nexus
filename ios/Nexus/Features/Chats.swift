@@ -15,6 +15,9 @@ struct ChatsTab: View {
 
     @State private var query = ""
     @State private var showNewChat = false
+    @State private var showNewGroup = false
+    @State private var showCreateMenu = false
+    @State private var deleteTarget: ChatItem?
     @State private var showContacts = false
     @State private var pendingChat: APIChat?
     @State private var openChat = false
@@ -76,6 +79,36 @@ struct ChatsTab: View {
                     }
                 }
             }
+            .sheet(isPresented: $showNewGroup) {
+                NewGroupView { chat in
+                    pendingChat = chat
+                    showNewGroup = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        openChat = true
+                    }
+                }
+            }
+            .confirmationDialog("Создать", isPresented: $showCreateMenu, titleVisibility: .visible) {
+                Button("Новый чат") { showNewChat = true }
+                Button("Новая группа") { showNewGroup = true }
+                Button("Отмена", role: .cancel) {}
+            }
+            .confirmationDialog("Удалить чат?",
+                                isPresented: Binding(get: { deleteTarget != nil },
+                                                     set: { if !$0 { deleteTarget = nil } }),
+                                titleVisibility: .visible) {
+                Button("Удалить", role: .destructive) {
+                    if let item = deleteTarget, let model = session.chatModels[item.id] {
+                        Task { _ = await session.leave(model) }
+                    }
+                    deleteTarget = nil
+                }
+                Button("Отмена", role: .cancel) { deleteTarget = nil }
+            } message: {
+                Text(deleteTarget?.official == true
+                     ? "Официальный канал удалить нельзя."
+                     : "Чат исчезнет из списка, история на этом устройстве удалится. У собеседника переписка останется.")
+            }
             .task {
                 if session.chats.isEmpty {
                     await session.refreshChats()
@@ -112,9 +145,9 @@ struct ChatsTab: View {
 
                     NXGlassButton(systemName: "square.and.pencil") {
                         Haptics.tap()
-                        showNewChat = true
+                        showCreateMenu = true
                     }
-                    .accessibilityLabel("Новый чат")
+                    .accessibilityLabel("Создать чат или группу")
                 }
             }
 
@@ -241,6 +274,13 @@ struct ChatsTab: View {
                                 Haptics.tap()
                             } label: {
                                 Label("Скопировать @\(username)", systemImage: "at")
+                            }
+                        }
+                        if !item.official {
+                            Button(role: .destructive) {
+                                deleteTarget = item
+                            } label: {
+                                Label("Удалить чат", systemImage: "trash")
                             }
                         }
                     }

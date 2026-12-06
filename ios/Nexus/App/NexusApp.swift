@@ -1219,6 +1219,164 @@ final class AppSession: ObservableObject {
         return ISO8601DateFormatter().string(from: date)
     }
 
+    // MARK: - Группы
+
+    /// Коммиты, которые уже собраны, но ещё не доехали до сервера. Повторный
+    /// add_member добавил бы второму листу того же человека ещё один, поэтому
+    /// недоехавший коммит запоминается и переотправляется, а не пересобирается.
+    private var pendingAdds: [String: (commit: String, welcome: String)] = [:]
+
+    func createGroup(title: String, memberIds: [String]) async -> APIChat? {
+        do {
+            let chat = try await api.createGroup(title: title, memberIds: memberIds)
+            chatModels[chat.id] = chat
+            await refreshChats()
+            Haptics.success()
+            return chat
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
+    func chatMembers(_ chat: APIChat) async -> [APIChatMember] {
+        ((try? await api.chatMembers(chatId: chat.id)) ?? [])
+            .sorted { lhs, rhs in
+                if lhs.isOwner != rhs.isOwner { return lhs.isOwner }
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            }
+    }
+
+    /// Создаёт MLS-группу, если её ещё нет, и догоняет ростер: у каждого
+    /// участника должен быть лист, иначе он получит шифротекст, который не
+    /// сможет прочитать.
+    func prepareGroup(_ chat: APIChat) async {
+        guard chat.type == "group" else { return }
+        do {
+            try await ensureGroup(for: chat)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func addMember(userId: String, to chat: APIChat) async -> Bool {
+        guard let crypto else { return false }
+        do {
+            try await ensureGroup(for: chat)
+            let key = chat.id + ":" + userId
+            if let pending = pendingAdds[key] {
+                _ = try await api.addChatMember(chatId: chat.id, userId: userId,
+                                                commit: pending.commit, welcome: pending.welcome)
+                pendingAdds[key] = nil
+                await refreshChats()
+                return true
+            }
+
+            let known = Set(crypto.memberLeaves(groupId: chat.id).map(\.identity))
+            var addition: (commit: String, welcome: String)?
+            // Один лист на устройство. Сервер выдаёт keypackage по одному и
+            // помечает его использованным, поэтому цикл конечен.
+            for _ in 0..<6 {
+                guard let kp = try? await api.keyPackageWithDevice(userId: userId) else { break }
+                if known.contains(kp.deviceId) { continue }
+                guard let added = crypto.addMember(groupId: chat.id, keyPackage: kp.package) else { break }
+                addition = (added.commit.base64EncodedString(), added.welcome.base64EncodedString())
+                break
+            }
+            guard let addition else {
+                self.error = "У собеседника нет свободного ключа устройства"
+                return false
+            }
+            pendingAdds[key] = addition
+            _ = try await api.addChatMember(chatId: chat.id, userId: userId,
+                                            commit: addition.commit, welcome: addition.welcome)
+            pendingAdds[key] = nil
+            await refreshChats()
+            Haptics.success()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Удаление участника: сначала коммиты на каждый его лист, потом ростер.
+    /// Пока ростер открыт, отправитель ещё имеет право писать в чат.
+    func removeMember(_ member: APIChatMember, from chat: APIChat) async -> Bool {
+        guard let crypto else { return false }
+        do {
+            let ids = Set(member.deviceIds ?? [])
+            for leaf in crypto.memberLeaves(groupId: chat.id) where ids.contains(leaf.identity) {
+                guard let commit = crypto.removeMember(groupId: chat.id, leafIndex: leaf.leafIndex) else { continue }
+                _ = try await api.sendEnvelope(chatId: chat.id,
+                                               clientMsgId: UUID().uuidString.lowercased(),
+                                               type: "mls_commit",
+                                               payload: CommitPayload(commit: commit.base64EncodedString(),
+                                                                      welcome: ""))
+            }
+            try await api.removeChatMember(chatId: chat.id, userId: member.userId, commit: nil)
+            await refreshChats()
+            Haptics.tap()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Выход из группы и удаление диалога — одна операция для пользователя:
+    /// чат исчезает из списка, история на этом устройстве стирается.
+    func leave(_ chat: APIChat) async -> Bool {
+        do {
+            if chat.type == "group", let crypto, let myId = userId {
+                let roster = (try? await api.chatMembers(chatId: chat.id)) ?? []
+                let ids = Set(roster.first(where: { $0.userId == myId })?.deviceIds ?? [])
+                if !ids.isEmpty {
+                    for leaf in crypto.memberLeaves(groupId: chat.id) where ids.contains(leaf.identity) {
+                        guard let commit = crypto.removeMember(groupId: chat.id, leafIndex: leaf.leafIndex) else { continue }
+                        _ = try await api.sendEnvelope(chatId: chat.id,
+                                                       clientMsgId: UUID().uuidString.lowercased(),
+                                                       type: "mls_commit",
+                                                       payload: CommitPayload(commit: commit.base64EncodedString(),
+                                                                              welcome: ""))
+                    }
+                }
+            }
+            try await api.deleteChat(chatId: chat.id, commit: nil)
+            chatModels[chat.id] = nil
+            messages[chat.id] = nil
+            cache.removeMessages(for: chat.id)
+            await refreshChats()
+            Haptics.tap()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    func rename(_ chat: APIChat, to title: String) async -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        do {
+            let updated = try await api.renameChat(chatId: chat.id, title: trimmed)
+            chatModels[chat.id] = updated
+            await refreshChats()
+            Haptics.success()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    func sendSticker(_ url: URL, to chat: APIChat) async {
+        guard let data = try? Data(contentsOf: url),
+              let image = UIImage(data: data),
+              let draft = MediaImport.sticker(image) else { return }
+        await sendMedia([draft], caption: "", to: chat)
+    }
+
     /// Общий расчёт чипов: его используют и оптимистичный тап, и событие с
     /// сервера, поэтому счётчики не расходятся между устройствами.
     private func applyReactionChips(_ chips: inout [APIReaction], userId: String,
@@ -1528,6 +1686,10 @@ final class AppSession: ObservableObject {
 
     private func ensureGroup(for chat: APIChat) async throws {
         guard let crypto else { throw NXError.mls("криптоядро недоступно") }
+        if chat.type == "group" {
+            try await ensureGroupRoster(chat)
+            return
+        }
         if groupIsUsable(chat.id) { return }
 
         // Группа могла остаться с прошлой попытки, когда у собеседника ещё не
@@ -1559,6 +1721,35 @@ final class AppSession: ObservableObject {
 
         guard groupIsUsable(chat.id) else {
             throw NXError.mls("после add_member в группе всё ещё нет собеседника")
+        }
+    }
+
+    /// Группа собирается по ростеру: создатель добавляет каждого участника
+    /// отдельным коммитом, потому что add_member двигает epoch и коммиты
+    /// должны доехать по порядку. Догоняем только тех, кого в группе нет.
+    private func ensureGroupRoster(_ chat: APIChat) async throws {
+        guard let crypto else { throw NXError.mls("криптоядро недоступно") }
+        if crypto.epoch(groupId: chat.id) == nil {
+            guard crypto.createGroup(chat.id) else {
+                throw NXError.mls("create_group: \(CryptoBridge.lastError())")
+            }
+        }
+        let expected = max(chat.memberCount ?? 0, 1)
+        if crypto.members(groupId: chat.id).count >= expected { return }
+
+        let roster = try await api.chatMembers(chatId: chat.id)
+        let known = Set(crypto.memberLeaves(groupId: chat.id).map(\.identity))
+        for member in roster where member.userId != userId {
+            let devices = Set(member.deviceIds ?? [])
+            if !devices.isDisjoint(with: known) { continue }
+            guard let kp = try? await api.keyPackageWithDevice(userId: member.userId),
+                  !known.contains(kp.deviceId),
+                  let addition = crypto.addMember(groupId: chat.id, keyPackage: kp.package) else { continue }
+            _ = try await api.sendEnvelope(chatId: chat.id,
+                                           clientMsgId: UUID().uuidString.lowercased(),
+                                           type: "mls_commit",
+                                           payload: CommitPayload(commit: addition.commit.base64EncodedString(),
+                                                                  welcome: addition.welcome.base64EncodedString()))
         }
     }
 
@@ -1605,6 +1796,13 @@ final class AppSession: ObservableObject {
         if event.type == "chat.read" || event.type == "chat.delivered",
            let receipt = event.receipt {
             applyReceipt(receipt, type: event.type)
+            return
+        }
+
+        // Состав группы изменился: список чатов перерисует счётчик, а открытый
+        // экран участников обновится сам, когда его откроют снова.
+        if event.type == "chat.members" {
+            await refreshChats()
             return
         }
 

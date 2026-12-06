@@ -62,6 +62,16 @@ int32_t nexus_add_member(NexusClient *client, const uint8_t *group_id,
                          size_t group_id_len, const uint8_t *key_package,
                          size_t key_package_len, NexusBuf *out_json);
 
+/* Roster with leaf indices: [{"leaf_index":3,"identity":"device-id"}]. */
+int32_t nexus_member_leaves_json(NexusClient *client, const uint8_t *group_id,
+                                 size_t group_id_len, NexusBuf *out_json);
+
+/* Removes one leaf and merges the commit locally. The commit must be sent to
+ * the remaining members; the removed device is out of the group immediately. */
+int32_t nexus_remove_member(NexusClient *client, const uint8_t *group_id,
+                            size_t group_id_len, uint32_t leaf_index,
+                            NexusBuf *out_commit);
+
 int32_t nexus_join_group(NexusClient *client, const uint8_t *group_id,
                          size_t group_id_len, const uint8_t *welcome,
                          size_t welcome_len, uint64_t *out_epoch);

@@ -204,6 +204,8 @@ struct MediaContent: View {
                 DocumentBubble(media: media, isOutgoing: isOutgoing) {
                     onOpen(.document(media))
                 }
+            case .sticker:
+                StickerBubble(media: media)
             }
 
             if message.status == .sending {

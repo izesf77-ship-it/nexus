@@ -32,6 +32,38 @@ enum MediaImport {
         return self.image(from: data, name: "Фото \(Self.stamp()).jpg")
     }
 
+    /// Квадрат по центру. Общий для стикеров и для аватара в профиле:
+    /// вписывание с полями здесь не годится, нужен именно кроп.
+    static func square(_ image: UIImage, side target: CGFloat = 512) -> UIImage? {
+        guard image.size.width > 0, image.size.height > 0 else { return nil }
+        let side = min(image.size.width, image.size.height)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: target, height: target), format: format)
+        return renderer.image { context in
+            context.cgContext.setFillColor(UIColor.black.cgColor)
+            context.cgContext.fill(CGRect(x: 0, y: 0, width: target, height: target))
+            let scale = target / side
+            image.draw(in: CGRect(x: -(image.size.width - side) / 2 * scale,
+                                  y: -(image.size.height - side) / 2 * scale,
+                                  width: image.size.width * scale,
+                                  height: image.size.height * scale))
+        }
+    }
+
+    /// Стикер: квадрат 512×512, отправляется как обычное изображение.
+    static func sticker(_ image: UIImage) -> NXMediaDraft? {
+        guard let square = square(image), let data = square.jpegData(compressionQuality: 0.9) else {
+            return nil
+        }
+        let name = "Стикер \(Self.stamp()).jpg"
+        guard let url = try? MediaOutbox.write(data, name: name) else { return nil }
+        return NXMediaDraft(kind: .sticker, name: name, mime: "image/jpeg", localURL: url,
+                            width: 512, height: 512,
+                            thumbnail: NXThumbnail.jpeg(from: square))
+    }
+
     static func video(from source: URL,
                       name: String,
                       kind: NXMediaKind = .video,

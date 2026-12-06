@@ -284,16 +284,49 @@ func (s *Server) UpdateChat(w http.ResponseWriter, r *http.Request, c session.Cl
 	var req struct {
 		Pinned     *bool           `json:"pinned"`
 		MutedUntil json.RawMessage `json:"muted_until"`
+		Title      *string         `json:"title"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if req.Pinned == nil && len(req.MutedUntil) == 0 {
+	if req.Pinned == nil && len(req.MutedUntil) == 0 && req.Title == nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "nothing to update")
 		return
 	}
 	ctx := r.Context()
+
+	// A title is shared, unlike pin and mute: only the owner or an admin may
+	// change it, and only in a group.
+	if req.Title != nil {
+		title := strings.TrimSpace(*req.Title)
+		if !validGroupTitle(title) {
+			writeError(w, http.StatusBadRequest, "invalid_title", "title must be 1..64 characters")
+			return
+		}
+		var chatType, role string
+		err := s.pool.QueryRow(ctx, `
+			SELECT c.type, cm.role FROM chats c
+			JOIN chat_members cm ON cm.chat_id = c.id AND cm.user_id = $2
+			WHERE c.id = $1 AND cm.left_at IS NULL`, chatID, c.UserID).Scan(&chatType, &role)
+		if err != nil {
+			writeError(w, http.StatusForbidden, "forbidden", "not a member of this chat")
+			return
+		}
+		if chatType != "group" {
+			writeError(w, http.StatusBadRequest, "not_a_group", "only a group has a title")
+			return
+		}
+		if role != "owner" && role != "admin" {
+			writeError(w, http.StatusForbidden, "forbidden", "only the owner can rename the group")
+			return
+		}
+		if _, err := s.pool.Exec(ctx, `UPDATE chats SET title = $2, updated_at = now() WHERE id = $1`,
+			chatID, title); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "storage")
+			return
+		}
+	}
 	if req.Pinned != nil {
 		if *req.Pinned {
 			if _, err := s.pool.Exec(ctx, `

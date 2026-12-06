@@ -229,6 +229,42 @@ final class CryptoBridge {
         return array
     }
 
+    /// Roster with leaf indices. A removal commit addresses a leaf, not a
+    /// person, so the client has to map a user's devices to leaves first.
+    func memberLeaves(groupId: String) -> [MLSMember] {
+        guard let handle else { return [] }
+        let gid = Array(groupId.utf8)
+        var buf = NexusBuf(ptr: nil, len: 0)
+        guard nexus_member_leaves_json(handle, gid, gid.count, &buf) == 0, let ptr = buf.ptr else {
+            return []
+        }
+        defer { nexus_buf_free(buf) }
+        let json = Data(bytes: ptr, count: buf.len)
+        guard let rows = try? JSONSerialization.jsonObject(with: json) as? [[String: Any]] else {
+            return []
+        }
+        return rows.compactMap { row in
+            guard let leaf = row["leaf_index"] as? Int,
+                  let identity = row["identity"] as? String else { return nil }
+            return MLSMember(leafIndex: UInt32(leaf), identity: identity)
+        }
+    }
+
+    /// Produces the commit that drops a leaf and merges it locally. Returns nil
+    /// when this device is not in the group or the leaf is unknown.
+    func removeMember(groupId: String, leafIndex: UInt32) -> Data? {
+        guard let handle else { return nil }
+        let gid = Array(groupId.utf8)
+        var buf = NexusBuf(ptr: nil, len: 0)
+        guard nexus_remove_member(handle, gid, gid.count, leafIndex, &buf) == 0,
+              let ptr = buf.ptr else {
+            NexusLog.error("remove_member: \(CryptoBridge.lastError())")
+            return nil
+        }
+        defer { nexus_buf_free(buf) }
+        return Data(bytes: ptr, count: buf.len)
+    }
+
     func encrypt(groupId: String, plaintext: Data) -> Data? {
         guard let handle else { return nil }
         let gid = Array(groupId.utf8)
