@@ -63,7 +63,16 @@ let package = Package(
             "NexusCryptoBridge",
             .product(name: "SkipFuseUI", package: "skip-fuse-ui")
         ], resources: [.process("Resources")],
-           swiftSettings: [.swiftLanguageMode(.v5)],
+           swiftSettings: [
+            .swiftLanguageMode(.v5),
+            // The shared layer is the same source the iOS app compiles in one
+            // module, where everything is internal. Splitting it into a SwiftPM
+            // target would otherwise force `public` onto hundreds of
+            // declarations — and every public type is one more thing Skip has
+            // to bridge to Kotlin. Relaxing access control here keeps the
+            // shared files byte-identical to what iOS compiles.
+            .unsafeFlags(["-Xfrontend", "-disable-access-control"])
+           ],
            linkerSettings: [
             // Gradle packages jniLibs into the APK; the linker needs the same
             // directory to record DT_NEEDED against libnexus_crypto.so.
