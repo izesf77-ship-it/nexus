@@ -8,7 +8,10 @@
 //
 
 import Foundation
-#if !SKIP
+// `canImport`, not `#if !SKIP`: the shared target is compiled for Android
+// without the SKIP flag, and asking the platform directly is what actually
+// decides whether UIKit exists.
+#if canImport(UIKit)
 import UIKit
 #endif
 
@@ -108,7 +111,7 @@ struct NXMedia: Codable, Equatable, Identifiable, Sendable {
 
     var id: String { mediaId }
     var isUploaded: Bool { attachmentId != nil }
-    #if !SKIP
+    #if canImport(UIKit)
     var thumbnailImage: UIImage? { thumbnail.flatMap(UIImage.init(data:)) }
     #endif
 

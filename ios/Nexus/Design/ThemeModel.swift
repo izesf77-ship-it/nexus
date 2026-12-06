@@ -8,7 +8,7 @@
 //
 
 import Foundation
-#if !SKIP
+#if canImport(SwiftUI)
 import SwiftUI
 #endif
 
@@ -62,7 +62,7 @@ enum NXThemeTypeface: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    #if !SKIP
+    #if canImport(SwiftUI)
     var design: Font.Design {
         switch self {
         case .system: return .default

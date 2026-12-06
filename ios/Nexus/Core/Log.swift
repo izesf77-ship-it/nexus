@@ -11,11 +11,11 @@ import Foundation
 
 enum NexusLog {
     static func error(_ message: String) {
-        #if SKIP
+        #if canImport(Darwin)
+        NSLog("[NEXUS] %@", message)
+        #else
         // На Android NSLog нет, а stdout виден в `adb logcat`.
         print("[NEXUS] \(message)")
-        #else
-        NSLog("[NEXUS] %@", message)
         #endif
     }
 }
