@@ -710,6 +710,35 @@ h1 {
   background: rgba(53, 208, 127, 0.08);
 }
 
+/* Feature present in the iPhone build but not yet ported to Android. */
+.tag.tag-ios {
+  color: #A5B4FC;
+  border-color: rgba(129, 140, 248, 0.32);
+  background: rgba(99, 102, 241, 0.1);
+}
+
+.tag-legend {
+  margin-top: 16px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--dim);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+}
+
+.tag-legend b {
+  font-weight: 600;
+}
+
+.tag-legend .k-live {
+  color: var(--online);
+}
+
+.tag-legend .k-ios {
+  color: #A5B4FC;
+}
+
 /* ---------- security ---------- */
 
 .sec-grid {
@@ -967,17 +996,12 @@ pre {
   gap: 18px;
 }
 
-.install > div {
+.install div {
   display: flex;
   gap: 12px;
   font-size: 13.5px;
   color: var(--muted);
   line-height: 1.55;
-}
-
-.install > div > div {
-  flex: 1;
-  min-width: 0;
 }
 
 .install b {

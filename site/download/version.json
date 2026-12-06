@@ -6,5 +6,6 @@
   "size_human": "236 МБ",
   "sha256": "8173ec1e949418a98a35271156dfeea0f63176ad9e78110658d7871e8fe9735a",
   "abi": "arm64-v8a",
-  "min_sdk": 26
+  "min_sdk": 26,
+  "released": "2026-12-06"
 }
