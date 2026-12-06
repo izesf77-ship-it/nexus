@@ -75,6 +75,14 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
           echo "PATH=$ANDROID_HOME/platform-tools:$PATH" >> "$GITHUB_ENV"
 
+      # Swift does not cross-compile to Android with Xcode alone: Skip installs
+      # the official Swift SDK for Android into ~/Library/org.swift.swiftpm.
+      # Without it the Gradle build stops with "No SDKs were installed".
+      - name: Install Swift SDK for Android
+        run: |
+          skip android sdk install
+          skip android sdk list || true
+
       - name: Build Rust core for Android
         run: |
           rustup target add aarch64-linux-android
