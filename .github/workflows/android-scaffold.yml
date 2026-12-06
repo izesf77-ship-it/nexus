@@ -42,7 +42,9 @@ jobs:
             exit 1
           fi
           brew install skip || brew install skiptools/skip/skip
-          skip --version
+          skip version || skip --help
+          echo "=== skip init help ==="
+          skip init --help || true
 
       - name: Generate project
         run: |
