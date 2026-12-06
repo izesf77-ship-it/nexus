@@ -83,7 +83,11 @@ jobs:
           # Skip installs the host toolchain with swiftly, then the SDK bundle
           # that matches it. swiftly is not preinstalled on the runner.
           brew install swiftly || brew upgrade swiftly
-          swiftly --version
+          # swiftly needs its config before it can install anything; the
+          # toolchain itself is installed by Skip, so skip that here.
+          if [ ! -f "$HOME/.swiftly/config.json" ]; then
+            swiftly init --quiet --assume-yes --skip-install
+          fi
           skip android sdk install || { cat /tmp/skip-install-*.txt 2>/dev/null || true; exit 1; }
           skip android sdk list || true
 
