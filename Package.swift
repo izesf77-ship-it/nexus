@@ -20,7 +20,10 @@ let package = Package(
     platforms: [.iOS(.v17), .macOS(.v14)],
     products: [
         .library(name: "NexusAndroid", type: .dynamic, targets: ["NexusAndroid"]),
-        .library(name: "NexusCore", type: .dynamic, targets: ["NexusCore"]),
+        // Static on purpose: NexusCore only holds Swift code that the app
+        // links in. A dynamic library here would get its own link step during
+        // the iOS prebuild, where the Android .so does not exist yet.
+        .library(name: "NexusCore", targets: ["NexusCore"]),
     ],
     dependencies: [
         .package(url: "https://github.com/skiptools/skip.git", from: "1.9.21"),
