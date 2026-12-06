@@ -72,7 +72,10 @@ jobs:
             "build-tools;${ANDROID_COMPILE_SDK}.0.0" \
             "ndk;${ANDROID_NDK_VERSION}"
 
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+          # ANDROID_NDK_HOME is exported only for the Rust build below. The
+          # Swift Android toolchain brings its own NDK (r30) and looks it up
+          # itself; a global value pointing at a different NDK makes it report
+          # "No Android NDK is installed".
           echo "PATH=$ANDROID_HOME/platform-tools:$PATH" >> "$GITHUB_ENV"
 
       # Swift does not cross-compile to Android with Xcode alone: Skip installs
@@ -92,6 +95,8 @@ jobs:
           skip android sdk list || true
 
       - name: Build Rust core for Android
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.ANDROID_NDK_VERSION }}
         run: |
           rustup target add aarch64-linux-android
           # Skip's metadata pass builds the package for the iOS triple too, and

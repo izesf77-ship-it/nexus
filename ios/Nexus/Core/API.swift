@@ -7,6 +7,11 @@
 //
 
 import Foundation
+// On Linux and Android, URLSession lives in a separate module. Apple platforms
+// do not have it, so the import is conditional rather than unconditional.
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 // MARK: - DTO
 
