@@ -94,6 +94,7 @@ jobs:
 
       - name: Assemble APK
         run: |
+          set -o pipefail
           cd Android
           gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log | tail -80
 
