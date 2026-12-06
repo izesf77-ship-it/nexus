@@ -8,6 +8,9 @@ name: android-scaffold
 # upgrade.
 
 on:
+  push:
+    branches: [android/skip-fuse]
+    paths: [".github/workflows/android-scaffold.yml"]
   workflow_dispatch:
     inputs:
       skip_version:
