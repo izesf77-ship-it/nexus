@@ -588,3 +588,95 @@ pub unsafe extern "C" fn nexus_sha256(data: *const u8, len: usize, out: *mut Nex
     *out = to_buf(Sha256::digest(input).to_vec());
     0
 }
+
+// MARK: - Recovery escrow
+
+/// ChaCha20-Poly1305 seal, the exact construction CryptoKit calls
+/// `ChaChaPoly.seal`. Writes `ciphertext ‖ tag` (16-byte tag at the end), which
+/// is the layout the iOS client has always sent to the server.
+#[no_mangle]
+/// # Safety
+/// `key` must point to 32 bytes, `nonce` to 12, `aad`/`plaintext` to their
+/// stated lengths, and `out` to a valid pointer.
+pub unsafe extern "C" fn nexus_chacha20poly1305_seal(
+    key: *const u8,
+    key_len: usize,
+    nonce: *const u8,
+    nonce_len: usize,
+    aad: *const u8,
+    aad_len: usize,
+    plaintext: *const u8,
+    plaintext_len: usize,
+    out: *mut NexusBuf,
+) -> i32 {
+    use chacha20poly1305::aead::{Aead, Payload};
+    use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce};
+
+    let key = slice(key, key_len);
+    let nonce_bytes = slice(nonce, nonce_len);
+    let Ok(key) = <[u8; 32]>::try_from(key) else {
+        return set_error("chacha20poly1305: key must be 32 bytes");
+    };
+    let Ok(nonce_bytes) = <[u8; 12]>::try_from(nonce_bytes) else {
+        return set_error("chacha20poly1305: nonce must be 12 bytes");
+    };
+    let cipher = ChaCha20Poly1305::new((&key).into());
+    let payload = Payload {
+        msg: slice(plaintext, plaintext_len),
+        aad: slice(aad, aad_len),
+    };
+    match cipher.encrypt(Nonce::from_slice(&nonce_bytes), payload) {
+        Ok(sealed) => {
+            *out = to_buf(sealed);
+            0
+        }
+        Err(_) => set_error("chacha20poly1305: seal failed"),
+    }
+}
+
+/// ChaCha20-Poly1305 open of `ciphertext ‖ tag`. A wrong key, a tampered byte or
+/// a mismatched AAD all fail here, which is why the caller must treat any
+/// non-zero return as "this escrow is not ours".
+#[no_mangle]
+/// # Safety
+/// `key` must point to 32 bytes, `nonce` to 12, `sealed` to `sealed_len` bytes
+/// (at least 16 of them the tag), and `out` to a valid pointer.
+pub unsafe extern "C" fn nexus_chacha20poly1305_open(
+    key: *const u8,
+    key_len: usize,
+    nonce: *const u8,
+    nonce_len: usize,
+    aad: *const u8,
+    aad_len: usize,
+    sealed: *const u8,
+    sealed_len: usize,
+    out: *mut NexusBuf,
+) -> i32 {
+    use chacha20poly1305::aead::{Aead, Payload};
+    use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce};
+
+    let key = slice(key, key_len);
+    let nonce_bytes = slice(nonce, nonce_len);
+    let Ok(key) = <[u8; 32]>::try_from(key) else {
+        return set_error("chacha20poly1305: key must be 32 bytes");
+    };
+    let Ok(nonce_bytes) = <[u8; 12]>::try_from(nonce_bytes) else {
+        return set_error("chacha20poly1305: nonce must be 12 bytes");
+    };
+    let sealed = slice(sealed, sealed_len);
+    if sealed.len() < 16 {
+        return set_error("chacha20poly1305: sealed box shorter than the tag");
+    }
+    let cipher = ChaCha20Poly1305::new((&key).into());
+    let payload = Payload {
+        msg: sealed,
+        aad: slice(aad, aad_len),
+    };
+    match cipher.decrypt(Nonce::from_slice(&nonce_bytes), payload) {
+        Ok(plaintext) => {
+            *out = to_buf(plaintext);
+            0
+        }
+        Err(_) => set_error("chacha20poly1305: authentication failed"),
+    }
+}

@@ -28,6 +28,9 @@ thiserror = "2"
 aes-gcm = "0.10"
 # Device certificate signing and the recovery KDF, shared with Android.
 ed25519-dalek = "2"
+# Recovery escrow: ChaCha20-Poly1305 must match CryptoKit's ChaChaPoly byte for
+# byte, otherwise an Android device cannot open an escrow sealed on iOS.
+chacha20poly1305 = "0.10"
 hkdf = "0.12"
 sha2 = "0.10"
 zeroize = "1"

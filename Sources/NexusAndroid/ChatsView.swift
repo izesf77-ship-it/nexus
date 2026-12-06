@@ -43,8 +43,13 @@ struct ChatsView: View {
     var list: some View {
         List {
             ForEach(session.chats) { chat in
-                row(chat)
-                    .listRowBackground(p.bg)
+                Button {
+                    Task { await session.open(chat) }
+                } label: {
+                    row(chat)
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(p.bg)
             }
         }
         .listStyle(.plain)

@@ -108,7 +108,7 @@ final class AppSession: ObservableObject {
         do {
             let identity = try DeviceIdentity.loadOrCreate()
             self.identity = identity
-            self.crypto = try CryptoBridge(deviceId: identity.deviceId)
+            self.crypto = try CryptoBridge(deviceId: identity.deviceId, keys: KeychainSecretStore())
         } catch {
             // Идентичность не восстановилась. Показываем причину и не даём
             // приложению работать вполсилы: молчаливая замена ключей означала
@@ -265,7 +265,7 @@ final class AppSession: ObservableObject {
                 error = "Отправка писем на сервере не настроена. Регистрация временно недоступна."
                 return
             }
-            let key = RecoveryKey.generate()
+            let key = try RecoveryKey.generate(using: KeychainSecretStore())
             let secret = RecoveryCrypto.authSecret(for: key, username: username)
             let escrow = try RecoveryCrypto.seal(seed: identity.accountKey.rawRepresentation,
                                                  username: username, key: key)
@@ -559,8 +559,8 @@ final class AppSession: ObservableObject {
             // прежнему аккаунту. Открыть его новым ключом нельзя — стираем,
             // иначе приложение будет падать на каждом запуске.
             crypto = nil
-            CryptoBridge.discardState(deviceId: current.deviceId)
-            crypto = try CryptoBridge(deviceId: recovered.deviceId)
+            CryptoBridge.discardState(deviceId: current.deviceId, keys: KeychainSecretStore())
+            crypto = try CryptoBridge(deviceId: recovered.deviceId, keys: KeychainSecretStore())
             cache.clear()
             messages = [:]
             chats = []
@@ -618,7 +618,7 @@ final class AppSession: ObservableObject {
     /// новому не подходит.
     private func adopt(_ fresh: DeviceIdentity) throws {
         guard fresh.deviceId != identity?.deviceId else { return }
-        let bridge = try CryptoBridge(deviceId: fresh.deviceId)
+        let bridge = try CryptoBridge(deviceId: fresh.deviceId, keys: KeychainSecretStore())
         crypto = nil
         identity = fresh
         crypto = bridge
@@ -640,7 +640,7 @@ final class AppSession: ObservableObject {
             return false
         }
         do {
-            let fresh = RecoveryKey.generate()
+            let fresh = try RecoveryKey.generate(using: KeychainSecretStore())
             let escrow = try RecoveryCrypto.seal(seed: identity.accountKey.rawRepresentation,
                                                  username: username, key: fresh)
             try await api.rotateRecovery(

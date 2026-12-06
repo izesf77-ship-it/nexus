@@ -121,6 +121,23 @@ int32_t nexus_hkdf_sha256(const uint8_t *ikm, size_t ikm_len,
 int32_t nexus_sha256(const uint8_t *data, size_t data_len,
                      NexusBuf *out_digest);
 
+/* ChaCha20-Poly1305 seal. Writes ciphertext || tag (16-byte tag), the exact
+ * layout CryptoKit's ChaChaPoly produces, so an escrow sealed on either
+ * platform opens on the other. */
+int32_t nexus_chacha20poly1305_seal(const uint8_t *key, size_t key_len,
+                                    const uint8_t *nonce, size_t nonce_len,
+                                    const uint8_t *aad, size_t aad_len,
+                                    const uint8_t *plaintext, size_t plaintext_len,
+                                    NexusBuf *out_sealed);
+
+/* ChaCha20-Poly1305 open of ciphertext || tag. Non-zero means the box is not
+ * authentic under this key, nonce and AAD. */
+int32_t nexus_chacha20poly1305_open(const uint8_t *key, size_t key_len,
+                                    const uint8_t *nonce, size_t nonce_len,
+                                    const uint8_t *aad, size_t aad_len,
+                                    const uint8_t *sealed, size_t sealed_len,
+                                    NexusBuf *out_plaintext);
+
 void nexus_buf_free(NexusBuf buf);
 
 /* Last error for the current thread; do not free. */

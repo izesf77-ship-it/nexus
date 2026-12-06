@@ -1,5 +1,4 @@
 import Foundation
-import Security
 
 /// Failures that must never be resolved by silently minting a new MLS identity.
 /// The Rust core only distinguishes success/failure through `nexus_last_error()`,
@@ -51,18 +50,22 @@ enum CryptoError: LocalizedError, Equatable {
 final class CryptoBridge {
     private var handle: OpaquePointer?
     let deviceId: String
+    /// Платформенный сейф для ключа хранилища. Инжектируется, чтобы один и тот
+    /// же код MLS работал и на iOS (Keychain), и на Android (Keystore).
+    private let keys: SecretStore
 
     /// Opens the persistent MLS client, creating it only when no state exists.
     /// Any other failure is thrown: a new client would silently discard the
     /// device's cryptographic identity and every group it belongs to.
-    init(deviceId: String) throws {
+    init(deviceId: String, keys: SecretStore) throws {
         self.deviceId = deviceId
+        self.keys = keys
 
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("nexus", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let path = dir.appendingPathComponent("\(deviceId).state").path
-        let key = try CryptoBridge.loadOrCreateStorageKey()
+        let key = try loadOrCreateStorageKey()
 
         var client: OpaquePointer?
         let rc = CryptoBridge.open(deviceId: deviceId, path: path, key: key, out: &client)
@@ -302,32 +305,21 @@ final class CryptoBridge {
 
     // MARK: - Storage key
 
-    private static func loadOrCreateStorageKey() throws -> Data {
-        if let data = KeychainStore.load("mlsStorageKey") {
+    private func loadOrCreateStorageKey() throws -> Data {
+        if let data = keys.load("mlsStorageKey") {
             guard data.count == 32 else {
                 throw CryptoError.keychain("длина ключа \(data.count) вместо 32")
             }
             return data
         }
-        var key = Data(count: 32)
-        let status = key.withUnsafeMutableBytes { buffer -> OSStatus in
-            guard let base = buffer.baseAddress else { return errSecParam }
-            return SecRandomCopyBytes(kSecRandomDefault, 32, base)
-        }
-        guard status == errSecSuccess else {
-            throw CryptoError.keychain("SecRandomCopyBytes OSStatus \(status)")
-        }
-        do {
-            try KeychainStore.saveVerified(key, for: "mlsStorageKey")
-        } catch {
-            throw CryptoError.keychain(error.localizedDescription)
-        }
+        let key = try keys.random(32)
+        try keys.saveVerified(key, for: "mlsStorageKey")
         return key
     }
 
     /// Explicit, user-initiated reset. Never called automatically: it destroys
     /// the device's MLS identity and all local group state.
-    static func destroyState(deviceId: String) throws {
+    static func destroyState(deviceId: String, keys: SecretStore) throws {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("nexus", isDirectory: true)
         for name in ["\(deviceId).state", "\(deviceId).lock"] {
@@ -336,7 +328,7 @@ final class CryptoBridge {
                 try FileManager.default.removeItem(at: url)
             }
         }
-        KeychainStore.delete("mlsStorageKey")
+        keys.delete("mlsStorageKey")
     }
 
     static func lastError() -> String {
@@ -348,11 +340,11 @@ final class CryptoBridge {
     /// меняется ключ аккаунта: состояние принадлежит прежней личности, и
     /// открывать его новым ключом нельзя. Обычный вход и выход этого не
     /// касаются.
-    static func discardState(deviceId: String) {
+    static func discardState(deviceId: String, keys: SecretStore) {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("nexus", isDirectory: true)
         try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(deviceId).state"))
-        KeychainStore.delete("mlsStorageKey")
+        keys.delete("mlsStorageKey")
     }
 }
 

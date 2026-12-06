@@ -2,10 +2,10 @@
 //  Session.swift
 //  NexusAndroid
 //
-//  Состояние входа и данные чатов. Криптография здесь не своя: сертификат
-//  устройства подписывает то же Rust-ядро, что и на iOS, а HKDF считает ту же
-//  производную от ключа восстановления. Это принципиально: один и тот же ключ
-//  должен открывать один и тот же аккаунт с любого устройства.
+//  Состояние входа и переписки. Криптографии здесь нет: ключ аккаунта
+//  распечатывается общим кодом (Core/Escrow.swift) теми же примитивами, что и
+//  на iOS, а MLS целиком живёт в Rust-ядре. Android отличается только тем, как
+//  он получает эти примитивы и где держит секреты.
 //
 
 import Foundation
@@ -24,31 +24,38 @@ public final class Session {
     public var phase: Phase = .launching
     public var error: String?
     public var isWorking = false
-    public var chats: [APIChat] = []
-    public var me: APIUser?
-    /// Заголовок последнего успешного запроса — по нему видно, что связь есть.
     public var serverNote: String?
+
+    public var me: APIUser?
+    public var chats: [APIChat] = []
+
+    /// Открытый чат и его сообщения. Пустой `openChat` означает список чатов.
+    public var openChat: APIChat?
+    public var messages: [ChatMessage] = []
+    public var isLoadingMessages = false
+    public var isSending = false
+    public var composer = ""
 
     public let api: APIClient
     private let baseURL: URL
+    private let primitives: CryptoPrimitives = RustPrimitives()
 
-    /// Идентичность устройства. Пока живёт только в памяти: Keystore-адаптер
-    /// ещё не подключён, а класть приватный ключ в открытый файл нельзя.
-    private var seed: Data
-    private let deviceId: String
+    /// Seed аккаунта. Живёт только в памяти: он появляется из escrow в момент
+    /// входа и исчезает при выходе. На диск не попадает.
+    private var accountSeed: Data?
+    private var deviceId: String
+    private var crypto: CryptoBridge?
+    private var chat: MLSChat?
 
     public init(baseURL: URL) {
         self.baseURL = baseURL
         self.api = APIClient(baseURL: baseURL)
-        self.seed = Session.randomSeed()
-        self.deviceId = Session.newDeviceId()
+        self.deviceId = Session.loadOrCreateDeviceId()
     }
 
     // MARK: - Запуск
 
     public func start() async {
-        // Проверяем, что сервер вообще отвечает: без этого экран входа
-        // выглядит рабочим, но любая попытка входа падает сетевым таймаутом.
         do {
             let url = URL(string: "/healthz", relativeTo: baseURL)!.absoluteURL
             var request = URLRequest(url: url)
@@ -70,6 +77,9 @@ public final class Session {
 
     // MARK: - Вход
 
+    /// Вход по имени и ключу восстановления. Ключ не отправляется на сервер:
+    /// из него выводится `auth_secret`, сервер отдаёт запечатанный ключ
+    /// аккаунта, и только этот ключ подписывает сертификат устройства.
     public func signIn(username rawUsername: String, recoveryKey input: String) async {
         error = nil
         isWorking = true
@@ -78,44 +88,82 @@ public final class Session {
         let username = rawUsername
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        guard username.count >= 3 else {
-            error = "Имя пользователя слишком короткое"
+        guard username.count >= 4 else {
+            error = "Имя пользователя короче 4 символов"
             return
         }
-        guard let key = RecoveryKeyInput.parse(input) else {
-            error = "Ключ состоит из 32 символов: латинские буквы и цифры 2–7"
+        guard let key = RecoveryKey.parse(input) else {
+            error = RecoveryKeyError.malformedKey.errorDescription
             return
         }
 
         do {
-            let secret = Self.authSecret(key: key, username: username)
-            let user = try await api.lookup(username: username)
+            let secret = Escrow.authSecret(key: key.raw, username: username, crypto: primitives)
+            guard let secret, secret.count == 32 else {
+                throw ChatCryptoError.cryptoUnavailable
+            }
 
-            let issued = ISO8601DateFormatter().string(from: Date())
-            let publicKey = try Self.ed25519PublicKey(seed: seed).base64EncodedString()
-            let message = ["nexus-device-v1", user.id, deviceId, publicKey, issued]
-                .joined(separator: "|")
-            let certificate = try Self.ed25519Sign(seed: seed, message: message)
-                .base64EncodedString()
-
-            let payload = DevicePayload(deviceId: deviceId,
-                                        publicKey: publicKey,
-                                        certificate: certificate,
-                                        issuedAt: issued,
-                                        platform: "android",
-                                        name: "NEXUS Android")
-            let result = try await api.login(username: username,
-                                             credential: .secret(secret),
-                                             device: payload)
-            await api.setCredentials(accessToken: result.tokens.accessToken, deviceId: deviceId)
-            await api.setRefreshToken(result.tokens.refreshToken)
-            me = result.user
-            chats = try await api.chats()
-            serverNote = nil
-            phase = .signedIn
+            let fetched = try await api.fetchEscrow(username: username, authSecret: secret)
+            let seed = try Escrow.open(fetched.escrow, username: username,
+                                       key: key.raw, crypto: primitives)
+            try await establish(seed: seed, username: username, ticket: fetched.ticket)
+        } catch let apiError as APIError {
+            self.error = Session.describe(apiError)
         } catch {
             self.error = Session.describe(error)
         }
+    }
+
+    /// Общая часть входа: сертификат устройства, токены, криптоядро, чаты.
+    private func establish(seed: Data, username: String, ticket: String) async throws {
+        guard let publicKey = primitives.ed25519PublicKey(seed: seed) else {
+            throw ChatCryptoError.cryptoUnavailable
+        }
+        let user = try await api.lookup(username: username)
+
+        let issued = ISO8601DateFormatter().string(from: Date())
+        let publicKeyB64 = publicKey.base64EncodedString()
+        let message = ["nexus-device-v1", user.id, deviceId, publicKeyB64, issued]
+            .joined(separator: "|")
+        guard let signature = primitives.ed25519Sign(seed: seed, message: Data(message.utf8)) else {
+            throw ChatCryptoError.cryptoUnavailable
+        }
+
+        let payload = DevicePayload(deviceId: deviceId,
+                                    publicKey: publicKeyB64,
+                                    certificate: signature.base64EncodedString(),
+                                    issuedAt: issued,
+                                    platform: "android",
+                                    name: "NEXUS Android")
+        let result = try await api.login(username: username,
+                                         credential: .ticket(ticket),
+                                         device: payload)
+        await api.setCredentials(accessToken: result.tokens.accessToken, deviceId: deviceId)
+        await api.setRefreshToken(result.tokens.refreshToken)
+
+        let store = DerivedSecretStore(seed: seed, deviceId: deviceId)
+        guard store.isUsable else { throw ChatCryptoError.cryptoUnavailable }
+        let bridge = try CryptoBridge(deviceId: deviceId, keys: store)
+
+        accountSeed = seed
+        crypto = bridge
+        chat = MLSChat(api: api, crypto: bridge, userId: result.user.id)
+        me = result.user
+        chats = try await api.chats()
+        serverNote = nil
+        phase = .signedIn
+    }
+
+    public func signOut() {
+        accountSeed = nil
+        crypto = nil
+        chat = nil
+        me = nil
+        chats = []
+        messages = []
+        openChat = nil
+        composer = ""
+        phase = .signedOut
     }
 
     public func reloadChats() async {
@@ -127,66 +175,99 @@ public final class Session {
         }
     }
 
-    // MARK: - Криптография через Rust
+    // MARK: - Переписка
 
-    /// `auth_secret` из ключа восстановления: HKDF-SHA256 с солью, в которую
-    /// входит имя пользователя. Ровно та же формула, что в RecoveryCrypto.swift.
-    static func authSecret(key: Data, username: String) -> Data {
-        let salt = Data(("nexus-recovery-auth-v1|" + username.lowercased()).utf8)
-        let info = Data("nexus.auth.v1".utf8)
-        var out = NexusBuf(ptr: nil, len: 0)
-        let status = key.withUnsafeBytes { raw in
-            salt.withUnsafeBytes { saltRaw in
-                info.withUnsafeBytes { infoRaw in
-                    nexus_hkdf_sha256(raw.bindMemory(to: UInt8.self).baseAddress, key.count,
-                                      saltRaw.bindMemory(to: UInt8.self).baseAddress, salt.count,
-                                      infoRaw.bindMemory(to: UInt8.self).baseAddress, info.count,
-                                      32, &out)
-                }
+    public func open(_ chat: APIChat) async {
+        openChat = chat
+        messages = []
+        composer = ""
+        await loadMessages(for: chat)
+    }
+
+    public func closeChat() {
+        openChat = nil
+        messages = []
+        composer = ""
+    }
+
+    public func loadMessages(for chat: APIChat) async {
+        guard let chatCore = self.chat else { return }
+        isLoadingMessages = true
+        defer { isLoadingMessages = false }
+        do {
+            let page = try await api.messages(chatId: chat.id, limit: 50)
+            messages = chatCore.decode(page.messages, chat: chat)
+        } catch {
+            self.error = Session.describe(error)
+        }
+    }
+
+    public func send() async {
+        guard let chat = openChat, let chatCore = self.chat else { return }
+        let text = composer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+
+        composer = ""
+        let pendingId = "local-\(UUID().uuidString)"
+        messages.append(ChatMessage(id: pendingId,
+                                    chatId: chat.id,
+                                    seq: Int64.max,
+                                    senderId: me?.id ?? "",
+                                    text: text,
+                                    createdAt: Date(),
+                                    status: .sending))
+
+        do {
+            let result = try await chatCore.send(text: text, to: chat)
+            if let index = messages.firstIndex(where: { $0.id == pendingId }) {
+                messages[index] = ChatMessage(id: result.messageId,
+                                              chatId: chat.id,
+                                              seq: result.chatSeq,
+                                              senderId: me?.id ?? "",
+                                              text: text,
+                                              createdAt: Date(),
+                                              status: .sent)
             }
-        }
-        guard status == 0, let ptr = out.ptr else { return Data() }
-        defer { nexus_buf_free(out) }
-        return Data(bytes: ptr, count: out.len)
-    }
-
-    static func ed25519PublicKey(seed: Data) throws -> Data {
-        var out = NexusBuf(ptr: nil, len: 0)
-        let status = seed.withUnsafeBytes { raw in
-            nexus_ed25519_public(raw.bindMemory(to: UInt8.self).baseAddress, seed.count, &out)
-        }
-        guard status == 0, let ptr = out.ptr else { throw SessionError.crypto }
-        defer { nexus_buf_free(out) }
-        return Data(bytes: ptr, count: out.len)
-    }
-
-    static func ed25519Sign(seed: Data, message: String) throws -> Data {
-        let bytes = Data(message.utf8)
-        var out = NexusBuf(ptr: nil, len: 0)
-        let status = seed.withUnsafeBytes { seedRaw in
-            bytes.withUnsafeBytes { msgRaw in
-                nexus_ed25519_sign(seedRaw.bindMemory(to: UInt8.self).baseAddress, seed.count,
-                                   msgRaw.bindMemory(to: UInt8.self).baseAddress, bytes.count,
-                                   &out)
+            messages.sort { $0.seq < $1.seq }
+            if let index = chats.firstIndex(where: { $0.id == chat.id }) {
+                chats[index] = chat
             }
+        } catch {
+            if let index = messages.firstIndex(where: { $0.id == pendingId }) {
+                messages[index] = ChatMessage(id: pendingId,
+                                              chatId: chat.id,
+                                              seq: Int64.max,
+                                              senderId: me?.id ?? "",
+                                              text: text,
+                                              createdAt: Date(),
+                                              status: .failed)
+            }
+            self.error = Session.describe(error)
         }
-        guard status == 0, let ptr = out.ptr else { throw SessionError.crypto }
-        defer { nexus_buf_free(out) }
-        return Data(bytes: ptr, count: out.len)
     }
 
-    // MARK: - Служебное
-
-    private static func randomSeed() -> Data {
-        var bytes = [UInt8](repeating: 0, count: 32)
-        for index in bytes.indices {
-            bytes[index] = UInt8.random(in: 0...255)
-        }
-        return Data(bytes)
-    }
+    // MARK: - Идентификатор устройства
 
     /// ULID-подобный идентификатор: 26 символов Crockford base32. Сервер
-    /// проверяет именно формат ULID, поэтому время в первых символах важно.
+    /// проверяет формат, поэтому время в первых символах важно. Хранится в
+    /// файле, потому что это не секрет, а имя устройства: без него каждая
+    /// установка выглядела бы новым устройством на каждом запуске.
+    private static func loadOrCreateDeviceId() -> String {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("nexus", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("device_id")
+        if let data = try? Data(contentsOf: file),
+           let existing = String(data: data, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           existing.count == 26 {
+            return existing
+        }
+        let fresh = newDeviceId()
+        try? Data(fresh.utf8).write(to: file, options: [.atomic])
+        return fresh
+    }
+
     private static func newDeviceId() -> String {
         let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
         let now = UInt64(Date().timeIntervalSince1970 * 1000)
@@ -206,51 +287,10 @@ public final class Session {
             case "invalid_credentials": return "Неверное имя или ключ восстановления"
             case "account_blocked": return "Аккаунт заблокирован"
             case "invalid_certificate": return "Сервер отклонил сертификат устройства"
+            case "device_error": return "Это устройство уже привязано к другому аккаунту"
             default: return apiError.detail.isEmpty ? apiError.code : apiError.detail
             }
         }
         return error.localizedDescription
-    }
-}
-
-enum SessionError: LocalizedError {
-    case crypto
-
-    var errorDescription: String? {
-        switch self {
-        case .crypto: return "Криптоядро вернуло ошибку"
-        }
-    }
-}
-
-/// Разбор ключа восстановления: 32 символа base32 без padding, 20 байт.
-enum RecoveryKeyInput {
-    private static let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
-
-    static func parse(_ input: String) -> Data? {
-        var cleaned = ""
-        for character in input.uppercased() {
-            switch character {
-            case " ", "-", "\n", "\t", "\u{00A0}": continue
-            case "0": cleaned.append("O")
-            case "1": cleaned.append("I")
-            default: cleaned.append(character)
-            }
-        }
-        guard cleaned.count == 32 else { return nil }
-
-        var output = Data()
-        var buffer: UInt32 = 0
-        var bits = 0
-        for character in cleaned {
-            guard let index = alphabet.firstIndex(of: character) else { return nil }
-            buffer = (buffer << 5) | UInt32(index)
-            bits += 5
-            if bits >= 8 {
-                output.append(UInt8((buffer >> UInt32(bits - 8)) & 0xFF))
-                bits -= 8
-            }
-        }
-        return output.count == 20 ? output : nil
     }
 }

@@ -2,9 +2,9 @@
 //  RootView.swift
 //  NexusAndroid
 //
-//  Три состояния приложения: заставка, вход, чаты. Никаких заглушек между
-//  ними — переход в чаты возможен только после того, как сервер выдал токен
-//  на подписанный этим устройством сертификат.
+//  Состояния приложения: заставка, вход, список чатов, переписка. Никаких
+//  заглушек между ними — переход в чаты возможен только после того, как сервер
+//  выдал токен на подписанный этим устройством сертификат.
 //
 
 import SwiftUI
@@ -20,7 +20,11 @@ struct RootView: View {
             case .signedOut:
                 LoginView(session: session)
             case .signedIn:
-                ChatsView(session: session)
+                if let chat = session.openChat {
+                    ChatView(session: session, chat: chat)
+                } else {
+                    ChatsView(session: session)
+                }
             }
         }
         .nxThemed()

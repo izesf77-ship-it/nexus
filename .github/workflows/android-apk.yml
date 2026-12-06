@@ -82,6 +82,12 @@ jobs:
           ABIS=arm64-v8a bash scripts/build-android-rust.sh
           ls -la Android/app/src/main/jniLibs/arm64-v8a/
 
+      # The five primitives Android borrows from the crate are checked against
+      # published vectors (RFC 8032, RFC 5869, RFC 8439) before anything is
+      # packaged: if these drift, an escrow sealed on iOS stops opening here.
+      - name: Test platform crypto vectors
+        run: cargo test -p nexus-crypto --test platform_crypto -- --nocapture
+
       - name: Verify header matches the crate
         run: |
           # The SwiftPM module map ships a copy of the header; a silent drift

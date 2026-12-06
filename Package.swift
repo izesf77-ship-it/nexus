@@ -6,6 +6,10 @@
 // Foundation. Everything Apple-specific — Keychain, CryptoKit, UIImage
 // helpers — stays out of this target and reaches Android through a platform
 // adapter instead of being duplicated.
+//
+// Design/ThemeModel.swift is deliberately absent: the Android shell draws the
+// NEXUS palette with its own NXPalette and never parses a theme blob, and that
+// file still leans on iOS-only colour helpers.
 import PackageDescription
 
 let package = Package(
@@ -34,7 +38,12 @@ let package = Package(
             "Core/Media.swift",
             "Core/Log.swift",
             "Core/RecoveryTypes.swift",
-            "Design/ThemeModel.swift",
+            "Core/RecoveryKey.swift",
+            "Core/CryptoPrimitives.swift",
+            "Core/Escrow.swift",
+            "Core/SecretStore.swift",
+            "Core/MLSChat.swift",
+            "Crypto/CryptoBridge.swift",
         ], swiftSettings: [.swiftLanguageMode(.v5)]),
         // The Rust MLS core. Same header the iOS target uses through its
         // bridging header; on Android the .so comes from jniLibs.
