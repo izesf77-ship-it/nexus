@@ -40,7 +40,7 @@ struct ChatsView: View {
         }
     }
 
-    private var list: some View {
+    var list: some View {
         List {
             ForEach(session.chats) { chat in
                 row(chat)
@@ -51,7 +51,7 @@ struct ChatsView: View {
         .scrollContentBackground(.hidden)
     }
 
-    private func row(_ chat: APIChat) -> some View {
+    func row(_ chat: APIChat) -> some View {
         HStack(spacing: 12) {
             avatar(chat)
             VStack(alignment: .leading, spacing: 3) {
@@ -93,7 +93,7 @@ struct ChatsView: View {
         .contentShape(Rectangle())
     }
 
-    private func avatar(_ chat: APIChat) -> some View {
+    func avatar(_ chat: APIChat) -> some View {
         ZStack {
             if chat.isOfficial {
                 Circle().fill(NXPalette.brandGradient)
@@ -107,7 +107,7 @@ struct ChatsView: View {
         .frame(width: 48, height: 48)
     }
 
-    private var emptyState: some View {
+    var emptyState: some View {
         VStack(spacing: 10) {
             Image(systemName: "bubble.left.and.bubble.right")
                 .font(.system(size: 34, weight: .light))

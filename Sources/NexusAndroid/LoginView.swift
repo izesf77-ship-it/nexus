@@ -47,7 +47,7 @@ struct LoginView: View {
         }
     }
 
-    private var header: some View {
+    var header: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("N")
                 .font(.system(size: 26, weight: .bold))
@@ -67,7 +67,7 @@ struct LoginView: View {
         }
     }
 
-    private var fields: some View {
+    var fields: some View {
         VStack(spacing: 12) {
             fieldBox {
                 TextField("Имя пользователя", text: $username)
@@ -89,7 +89,7 @@ struct LoginView: View {
         }
     }
 
-    private func fieldBox<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    func fieldBox<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         content()
             .font(.system(size: 16))
             .foregroundStyle(p.text)
@@ -102,7 +102,7 @@ struct LoginView: View {
             }
     }
 
-    private func errorBox(_ text: String) -> some View {
+    func errorBox(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 13))
             .foregroundStyle(p.danger)
@@ -112,7 +112,7 @@ struct LoginView: View {
             .background(p.danger.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    private var submitButton: some View {
+    var submitButton: some View {
         Button {
             submit()
         } label: {
@@ -133,7 +133,7 @@ struct LoginView: View {
         .disabled(!canSubmit)
     }
 
-    private var footer: some View {
+    var footer: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let note = session.serverNote {
                 Text(note)
