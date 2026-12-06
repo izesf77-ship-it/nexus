@@ -1165,9 +1165,12 @@ final class AppSession: ObservableObject {
                 let file = try await MediaStore.shared.file(for: media)
                 var draft: NXMediaDraft?
                 switch media.kind {
-                case .photo:
+                // Стикер пересылается стикером: та же квадратная обрезка,
+                // иначе он приедет в чужой чат обычной фотографией.
+                case .photo, .sticker:
                     if let image = UIImage(contentsOfFile: file.path) {
-                        draft = MediaImport.image(image)
+                        draft = media.kind == .sticker ? MediaImport.sticker(image)
+                                                       : MediaImport.image(image)
                     }
                 case .video, .videoNote:
                     draft = await MediaImport.video(from: file, name: media.name,
