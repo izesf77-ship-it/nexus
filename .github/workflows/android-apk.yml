@@ -80,7 +80,11 @@ jobs:
       # Without it the Gradle build stops with "No SDKs were installed".
       - name: Install Swift SDK for Android
         run: |
-          skip android sdk install
+          # Skip installs the host toolchain with swiftly, then the SDK bundle
+          # that matches it. swiftly is not preinstalled on the runner.
+          brew install swiftly || brew upgrade swiftly
+          swiftly --version
+          skip android sdk install || { cat /tmp/skip-install-*.txt 2>/dev/null || true; exit 1; }
           skip android sdk list || true
 
       - name: Build Rust core for Android
