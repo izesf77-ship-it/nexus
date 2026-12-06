@@ -967,12 +967,17 @@ pre {
   gap: 18px;
 }
 
-.install div {
+.install > div {
   display: flex;
   gap: 12px;
   font-size: 13.5px;
   color: var(--muted);
   line-height: 1.55;
+}
+
+.install > div > div {
+  flex: 1;
+  min-width: 0;
 }
 
 .install b {
