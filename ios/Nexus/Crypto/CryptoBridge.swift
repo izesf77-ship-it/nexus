@@ -67,9 +67,7 @@ final class CryptoBridge {
         self.deviceId = deviceId
         self.keys = keys
 
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("nexus", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try NexusPaths.appDirectory()
         let path = dir.appendingPathComponent("\(deviceId).state").path
         let key = try loadOrCreateStorageKey()
 
@@ -326,8 +324,7 @@ final class CryptoBridge {
     /// Explicit, user-initiated reset. Never called automatically: it destroys
     /// the device's MLS identity and all local group state.
     static func destroyState(deviceId: String, keys: SecretStore) throws {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("nexus", isDirectory: true)
+        let dir = try NexusPaths.appDirectory()
         for name in ["\(deviceId).state", "\(deviceId).lock"] {
             let url = dir.appendingPathComponent(name)
             if FileManager.default.fileExists(atPath: url.path) {
@@ -347,8 +344,7 @@ final class CryptoBridge {
     /// открывать его новым ключом нельзя. Обычный вход и выход этого не
     /// касаются.
     static func discardState(deviceId: String, keys: SecretStore) {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("nexus", isDirectory: true)
+        guard let dir = NexusPaths.appDirectoryIfExists() else { return }
         try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(deviceId).state"))
         keys.delete("mlsStorageKey")
     }

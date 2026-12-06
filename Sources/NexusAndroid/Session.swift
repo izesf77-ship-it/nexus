@@ -253,9 +253,7 @@ public final class Session {
     /// файле, потому что это не секрет, а имя устройства: без него каждая
     /// установка выглядела бы новым устройством на каждом запуске.
     private static func loadOrCreateDeviceId() -> String {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("nexus", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard let dir = try? NexusPaths.appDirectory() else { return newDeviceId() }
         let file = dir.appendingPathComponent("device_id")
         if let data = try? Data(contentsOf: file),
            let existing = String(data: data, encoding: .utf8)?
