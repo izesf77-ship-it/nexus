@@ -90,7 +90,7 @@ jobs:
 
       - name: Resolve Swift packages
         run: |
-          swift package resolve 2>&1 | tail -20 || true
+          swift package resolve
 
       - name: Assemble APK
         run: |
