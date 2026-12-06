@@ -48,9 +48,13 @@ APK_FILE="$(find "$SITE/download" -name '*.apk' | head -1)"
 [[ -n "$APK_FILE" ]] || { echo "error: site/download has no APK" >&2; exit 1; }
 
 python3 - "$SITE" "$APK_FILE" <<'PY'
-import hashlib, json, os, sys
+import hashlib, json, os, re, sys
 
 site, apk = sys.argv[1], sys.argv[2]
+name = os.path.basename(apk)
+# nexus-android-0.1.1-build-2.apk -> version 0.1.1, build 2
+m = re.search(r"-(\d+\.\d+\.\d+)-build-(\d+)\.apk$", name)
+version, build = (m.group(1), m.group(2)) if m else ("0.0.0", "0")
 size = os.path.getsize(apk)
 digest = hashlib.sha256()
 with open(apk, "rb") as fh:
@@ -58,13 +62,13 @@ with open(apk, "rb") as fh:
         digest.update(chunk)
 
 meta = {
-    "version": "0.1.0",
-    "build": "1",
-    "file": os.path.basename(apk),
+    "version": version,
+    "build": build,
+    "file": name,
     "size_bytes": size,
     "size_human": f"{size / 1024 / 1024:.0f} МБ",
     "sha256": digest.hexdigest(),
-    "abi": "arm64-v8a",
+    "abi": "arm64-v8a, armeabi-v7a, x86, x86_64",
     "min_sdk": 26,
 }
 with open(os.path.join(site, "download", "version.json"), "w", encoding="utf-8") as fh:

@@ -104,8 +104,12 @@ jobs:
           rustup target add aarch64-apple-ios
           cargo build --release -p nexus-crypto --target aarch64-apple-ios
           chmod +x scripts/build-android-rust.sh
-          ABIS=arm64-v8a bash scripts/build-android-rust.sh
-          ls -la Android/app/src/main/jniLibs/arm64-v8a/
+          # A release build links the Swift package for every ABI, and each one
+          # needs libnexus_crypto.so: with arm64 alone, ld.lld stops on
+          # "libnexus_crypto.so is incompatible" for x86_64. Debug only builds
+          # arm64, which is why this surfaced at release time.
+          ABIS=arm64-v8a,armeabi-v7a,x86,x86_64 bash scripts/build-android-rust.sh
+          ls -la Android/app/src/main/jniLibs/*/
 
       # The five primitives Android borrows from the crate are checked against
       # published vectors (RFC 8032, RFC 5869, RFC 8439) before anything is
