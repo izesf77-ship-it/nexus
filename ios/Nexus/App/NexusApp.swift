@@ -1255,6 +1255,11 @@ final class AppSession: ObservableObject {
     /// сможет прочитать.
     func prepareGroup(_ chat: APIChat) async {
         guard chat.type == "group" else { return }
+        // Рядовой участник входит по welcome от того, кто его добавил. Пока
+        // welcome не доехал, группы на устройстве нет — но это не ошибка,
+        // и пугать человека алертом при открытии чата не за что.
+        let manager = chat.myRole == "owner" || chat.myRole == "admin"
+        if !manager, crypto?.epoch(groupId: chat.id) == nil { return }
         do {
             try await ensureGroup(for: chat)
         } catch {
@@ -1732,13 +1737,22 @@ final class AppSession: ObservableObject {
     /// должны доехать по порядку. Догоняем только тех, кого в группе нет.
     private func ensureGroupRoster(_ chat: APIChat) async throws {
         guard let crypto else { throw NXError.mls("криптоядро недоступно") }
+        let manager = chat.myRole == "owner" || chat.myRole == "admin"
         if crypto.epoch(groupId: chat.id) == nil {
+            // Своя группа вместо той, в которую звали, — это вторая,
+            // параллельная: ключи у неё другие, и переписка перестанет
+            // читаться у обеих сторон. Поэтому создаёт группу только тот,
+            // кто вправе звать, остальные входят по welcome.
+            guard manager else { throw NXError.mls("ждём приглашения в группу") }
             guard crypto.createGroup(chat.id) else {
                 throw NXError.mls("create_group: \(CryptoBridge.lastError())")
             }
         }
         let expected = max(chat.memberCount ?? 0, 1)
         if crypto.members(groupId: chat.id).count >= expected { return }
+        // Догоняет ростер только владелец или админ: у остальных нет права
+        // звать людей, а лишний коммит развёл бы epoch.
+        guard manager else { return }
 
         let roster = try await api.chatMembers(chatId: chat.id)
         let known = Set(crypto.memberLeaves(groupId: chat.id).map(\.identity))
