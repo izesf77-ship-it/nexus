@@ -32,7 +32,10 @@ let package = Package(
         // the same files the iOS target compiles, listed one by one so that
         // adding an Apple-only file to the folder cannot silently break
         // Android.
-        .target(name: "NexusCore", path: "ios/Nexus", sources: [
+        // CryptoBridge lives here and speaks the C ABI, so the shared target
+        // itself needs the module — not only the Android target.
+        .target(name: "NexusCore", dependencies: ["NexusCryptoBridge"],
+                path: "ios/Nexus", sources: [
             "Core/API.swift",
             "Core/Models.swift",
             "Core/Realtime.swift",
