@@ -64,7 +64,7 @@ extension NXPalette {
     }
 }
 
-/// Палитра, доступная в окружении: `@Environment(\.nx) private var p`.
+/// Палитра, доступная в окружении: `@Environment(\.nx) var p`.
 private struct NXPaletteKey: EnvironmentKey {
     static let defaultValue = NXPalette(dark: false)
 }
@@ -84,7 +84,7 @@ extension View {
 }
 
 private struct NXThemed: ViewModifier {
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorScheme) var scheme
 
     func body(content: Content) -> some View {
         content.environment(\.nx, NXPalette(dark: scheme == .dark))

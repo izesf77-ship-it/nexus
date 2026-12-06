@@ -10,7 +10,7 @@
 import SwiftUI
 
 struct SplashView: View {
-    @State private var appeared = false
+    @State var appeared = false
 
     var body: some View {
         ZStack {

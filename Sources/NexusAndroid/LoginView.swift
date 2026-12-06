@@ -11,13 +11,13 @@ import SwiftUI
 
 struct LoginView: View {
     let session: Session
-    @Environment(\.nx) private var p
+    @Environment(\.nx) var p
 
-    @State private var username = ""
-    @State private var key = ""
-    @FocusState private var focus: Field?
+    @State var username = ""
+    @State var key = ""
+    @FocusState var focus: Field?
 
-    private enum Field { case username, key }
+    enum Field { case username, key }
 
     private var canSubmit: Bool {
         !username.trimmingCharacters(in: .whitespaces).isEmpty

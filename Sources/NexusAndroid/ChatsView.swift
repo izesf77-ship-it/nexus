@@ -12,7 +12,7 @@ import NexusCore
 
 struct ChatsView: View {
     let session: Session
-    @Environment(\.nx) private var p
+    @Environment(\.nx) var p
 
     var body: some View {
         NavigationStack {

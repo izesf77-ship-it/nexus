@@ -10,7 +10,7 @@
 import SwiftUI
 
 struct RootView: View {
-    @State private var session = Session(baseURL: NexusConfig.apiURL)
+    @State var session = Session(baseURL: NexusConfig.apiURL)
 
     var body: some View {
         Group {
