@@ -95,7 +95,6 @@ struct ChatsView: View {
             }
         }
         .padding(.vertical, 6)
-        .contentShape(Rectangle())
     }
 
     func avatar(_ chat: APIChat) -> some View {

@@ -145,7 +145,8 @@ struct ChatView: View {
                 .padding(.vertical, 9)
                 .background(p.field)
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .lineLimit(1...5)
+                // SkipUI принимает только целое число строк.
+                .lineLimit(5)
                 .focused($composerFocused)
 
             Button {
