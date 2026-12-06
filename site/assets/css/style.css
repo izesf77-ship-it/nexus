@@ -936,9 +936,21 @@ pre {
 
 /* A 64-character hash has no spaces: without this it sets the min-content
    width of the whole card and pushes the specs column out of the padding. */
+.dl-warn {
+  display: inline-block;
+  margin-top: 6px;
+  color: #E8C27A;
+}
+
 .dl-note code {
   overflow-wrap: anywhere;
   word-break: break-all;
+}
+
+.dl-warn {
+  display: inline-block;
+  margin-top: 6px;
+  color: #E8C27A;
 }
 
 .dl-note code {
