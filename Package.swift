@@ -31,7 +31,6 @@ let package = Package(
             "Core/Models.swift",
             "Core/Realtime.swift",
             "Core/FeedAPI.swift",
-            "Core/AppearanceSync.swift",
             "Core/Media.swift",
             "Core/Log.swift",
             "Core/RecoveryTypes.swift",
