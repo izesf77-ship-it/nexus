@@ -116,9 +116,9 @@ gh workflow run ios-unsigned-ipa.yml --ref stage4-5 \
 
 | Параметр | Значение |
 |---|---|
-| Коммит | `514a5a3` — группы, стикеры из фото, удаление чата (`5043d3b` — правка Swift-компиляции, сервер не меняет) |
+| Коммит | `514a5a3` — группы, стикеры из фото, удаление чата; `4388cf8` — только Swift (группу собирает владелец) |
 | Схема | 16 (`0016_profile_and_message_actions`), применена сервисом `migrate` |
-| Сборка iOS | build 6901, коммит `5043d3b`, sha256 `eec03c69…3d696a76` |
+| Сборка iOS | build 7101, коммит `4388cf8`, sha256 `c1b65b43…c59e512d` |
 | Новые таблицы | `message_reactions` |
 | Новые колонки | `users.avatar_media_id` (FK), `users.username_changed_at`, `chat_members.pinned_at`, `chat_members.muted_until` |
 | Дамп перед миграцией | `/var/backups/nexus/nexus-20261206T052954Z.dump` |
