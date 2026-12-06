@@ -30,6 +30,7 @@ struct UserProfileView: View {
     @State private var showBlockConfirm = false
     @State private var showReport = false
     @State private var notice: String?
+    @State private var photoViewer: PhotoViewerSource?
 
     private var name: String {
         if let user, !user.displayName.isEmpty { return user.displayName }
@@ -110,6 +111,9 @@ struct UserProfileView: View {
             } message: {
                 Text(notice ?? "")
             }
+            .fullScreenCover(item: $photoViewer) { source in
+                PhotoViewer(source: source)
+            }
         }
     }
 
@@ -121,8 +125,12 @@ struct UserProfileView: View {
                 NXOfficialAvatar(size: 96)
                     .padding(.top, 6)
             } else {
-                AvatarView(name: name, size: 96)
+                AvatarView(name: name, size: 96, url: user?.avatarURL)
                     .padding(.top, 6)
+                    .contentShape(Circle())
+                    .onTapGesture {
+                        photoViewer = PhotoViewerSource.single(user?.avatarURL, id: user?.id ?? name)
+                    }
             }
 
             VStack(spacing: 6) {

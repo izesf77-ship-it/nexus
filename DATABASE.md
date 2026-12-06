@@ -53,7 +53,8 @@ CREATE TABLE users (
     username        text UNIQUE,                    -- lower(username), NULL допустим
     display_name    text NOT NULL CHECK (char_length(display_name) BETWEEN 1 AND 64),
     bio             text CHECK (char_length(bio) <= 512),
-    avatar_media_id text,                          -- FK на media добавляется после её создания (циклическая зависимость)
+    avatar_media_id text REFERENCES feed_media(id) ON DELETE SET NULL,  -- FK добавлен в 0016
+    username_changed_at timestamptz,                -- добавлено в 0016: когда менялся @handle
     phone_hash      bytea,                          -- HMAC(phone, server_pepper), для поиска
     email_hash      bytea,
     status          text NOT NULL DEFAULT 'active' CHECK (status IN ('active','suspended','deleted')),
@@ -181,10 +182,14 @@ CREATE TABLE chat_members (
     joined_at   timestamptz NOT NULL DEFAULT now(),
     left_at     timestamptz,
     invited_by  text REFERENCES users(id),
+    pinned_at   timestamptz,                     -- 0016: личное закрепление чата
+    muted_until timestamptz,                     -- 0016: личный мьют до момента
     PRIMARY KEY (chat_id, user_id)
 );
 CREATE INDEX chat_members_user_idx ON chat_members (user_id) WHERE left_at IS NULL;
 ```
+
+`pinned_at` и `muted_until` живут на членстве, а не на чате, потому что это **взгляд участника** на свой список. Собеседник не должен узнать, что его замьютили, и не должен увидеть чужое закрепление. Отсюда же следует, что эти поля нельзя выносить в `chats`: при группе на 500 человек это была бы одна строка на всех с гонками.
 
 **Битовая маска прав** (совместима с JSON-конфигом):
 
@@ -284,17 +289,22 @@ CREATE TABLE delivery_state (
 транзакции, что и ACK устройства; прочтение тоже поднимает маркер, потому
 что прочитать недоставленное сообщение нельзя.
 
-### 4.6. `reactions`
+### 4.6. `message_reactions`
 
 ```sql
-CREATE TABLE reactions (
-    message_id text NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-    user_id    text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    emoji      text NOT NULL CHECK (char_length(emoji) <= 32),
+CREATE TABLE message_reactions (
+    message_id text NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+    user_id    text NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    emoji      text NOT NULL CHECK (char_length(emoji) BETWEEN 1 AND 16),
     created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (message_id, user_id, emoji)
+    PRIMARY KEY (message_id, user_id)
 );
+CREATE INDEX message_reactions_message_idx ON message_reactions (message_id);
 ```
+
+Первичный ключ `(message_id, user_id)` — это и есть правило «одна реакция на человека на сообщение». Перенос с ❤️ на 👍 — это `UPDATE` той же строки, а не вторая запись, поэтому чипы не могут разъехаться с реальностью. Проектная таблица `reactions` из §4.6 старой редакции (PK по трём колонкам, до 32 символов) не создавалась: она допускала несколько эмодзи от одного человека, а UI Telegram так не работает.
+
+Счётчик и признак «моя» не хранятся: они считаются `GROUP BY emoji` при чтении, иначе пришлось бы держать денормализацию в согласии с каждой вставкой.
 
 ### 4.7. `pins`, `drafts`
 
@@ -665,6 +675,16 @@ CREATE INDEX messages_search_idx ON messages USING GIN (search_tsv);
 - Проверка в CI: применение на пустой БД + на снапшоте прод-схемы.
 - `schema_migrations` — goose.
 - Запрещено: `DROP TABLE` без ADR, изменение типа с перезаписью на большой таблице без окна.
+
+### 11.1. Журнал схемы
+
+| Версия | Что добавила |
+|---|---|
+| 0016 | `users.avatar_media_id` → FK на `feed_media`, `users.username_changed_at`; `chat_members.pinned_at`, `chat_members.muted_until`; таблица `message_reactions`; SQL-функция `nexus_reserved_username(text)` |
+
+Функция `nexus_reserved_username()` живёт в БД, а не только в Go, потому что правило про служебные имена — инвариант данных, а не удобство одного хендлера: прямой `INSERT` из консоли не должен уметь занять `@admin`. Она `IMMUTABLE` и сравнивает нормализованное имя (нижний регистр, вырезаны все не-буквы и не-цифры), поэтому `Nexus`, `n_exus` и `ne-xus` одинаково считаются занятыми.
+
+Тело функции обёрнуто в `-- +goose StatementBegin/End`: goose режет файл по точкам с запятой и без этого разваливает `CREATE FUNCTION` на куски.
 
 ---
 

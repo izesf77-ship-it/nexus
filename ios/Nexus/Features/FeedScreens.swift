@@ -21,6 +21,7 @@ struct FeedPostDetail: View {
     @State private var reply = ""
     @State private var loading = true
     @State private var sending = false
+    @State private var photoViewer: PhotoViewerSource?
 
     init(store: FeedStore, post: FeedPost) {
         self.store = store
@@ -43,7 +44,10 @@ struct FeedPostDetail: View {
                         onNotInterested: {},
                         onReport: {},
                         onDelete: {},
-                        onPin: {}
+                        onPin: {},
+                        onOpenMedia: { index in
+                            photoViewer = PhotoViewerSource.photos(from: post.media, start: index)
+                        }
                     )
 
                     HStack {
@@ -86,12 +90,15 @@ struct FeedPostDetail: View {
                 }
             }
             .task { await load() }
+            .fullScreenCover(item: $photoViewer) { source in
+                PhotoViewer(source: source)
+            }
         }
     }
 
     private var replyBar: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            AvatarView(name: session.myName, size: 30)
+            AvatarView(name: session.myName, size: 30, url: session.me?.avatarURL)
             TextField("Ответить…", text: $reply, axis: .vertical)
                 .font(.system(size: 14))
                 .lineLimit(1...4)
@@ -183,7 +190,7 @@ struct FeedCommentRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            AvatarView(name: comment.author.displayName, size: 28)
+            AvatarView(name: comment.author.displayName, size: 28, url: comment.author.avatarURL)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {
                     Text(comment.author.displayName)
@@ -235,7 +242,8 @@ struct FeedAuthorView: View {
                 VStack(spacing: 0) {
                     banner
                     VStack(spacing: 10) {
-                        AvatarView(name: profile?.displayName ?? author.displayName, size: 82)
+                        AvatarView(name: profile?.displayName ?? author.displayName, size: 82,
+                                   url: profile?.avatarURL ?? author.avatarURL)
                             .overlay(Circle().stroke(NXColor.bg, lineWidth: 4))
                             .offset(y: -38)
                             .padding(.bottom, -38)
@@ -405,7 +413,8 @@ struct FeedAuthorView: View {
         let user = APIUser(id: author.id,
                            username: author.username ?? "",
                            displayName: author.displayName,
-                           bio: nil, official: nil, blocked: nil, createdAt: nil)
+                           bio: nil, avatarURL: author.avatarURL,
+                           official: nil, blocked: nil, createdAt: nil)
         Task {
             _ = await session.startChat(with: user)
             dismiss()
@@ -557,7 +566,7 @@ struct FeedSearchView: View {
                         selectedAuthor = user
                     } label: {
                         HStack(spacing: 10) {
-                            AvatarView(name: user.displayName, size: 36)
+                            AvatarView(name: user.displayName, size: 36, url: user.avatarURL)
                             VStack(alignment: .leading, spacing: 1) {
                                 HStack(spacing: 4) {
                                     Text(user.displayName)
@@ -588,7 +597,7 @@ struct FeedSearchView: View {
             section("Каналы") {
                 ForEach(channels) { channel in
                     HStack(spacing: 10) {
-                        AvatarView(name: channel.title, size: 36)
+                        AvatarView(name: channel.title, size: 36, url: channel.avatarURL)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(channel.title)
                                 .font(.system(size: 14, weight: .semibold))

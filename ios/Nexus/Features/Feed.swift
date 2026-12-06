@@ -24,6 +24,7 @@ struct FeedTab: View {
     @State private var showBookmarks = false
     @State private var selectedPost: FeedPost?
     @State private var selectedAuthor: FeedAuthor?
+    @State private var photoViewer: PhotoViewerSource?
     @Namespace private var modeNS
 
     var body: some View {
@@ -62,6 +63,9 @@ struct FeedTab: View {
         }
         .sheet(item: $selectedAuthor) { author in
             FeedAuthorView(store: store, author: author)
+        }
+        .fullScreenCover(item: $photoViewer) { source in
+            PhotoViewer(source: source)
         }
     }
 
@@ -221,7 +225,10 @@ struct FeedTab: View {
                             onNotInterested: { Task { await store.notInterested(post) } },
                             onReport: { Task { await store.report(post) } },
                             onDelete: { Task { await store.delete(post) } },
-                            onPin: { Task { await store.pin(post) } }
+                            onPin: { Task { await store.pin(post) } },
+                            onOpenMedia: { index in
+                                photoViewer = PhotoViewerSource.photos(from: post.media, start: index)
+                            }
                         )
                         .onAppear {
                             if post.id == store.posts.last?.id {
@@ -299,6 +306,8 @@ struct FeedPostCard: View {
     let onReport: () -> Void
     let onDelete: () -> Void
     let onPin: () -> Void
+    /// Открыть фото по индексу. nil — тап по медиа открывает сам пост.
+    var onOpenMedia: ((Int) -> Void)? = nil
 
     private var displayName: String { post.channel?.title ?? post.author.displayName }
     private var handle: String {
@@ -311,7 +320,7 @@ struct FeedPostCard: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .top, spacing: 10) {
                 Button(action: onAuthor) {
-                    AvatarView(name: displayName, size: 42)
+                    AvatarView(name: displayName, size: 42, url: post.author.avatarURL)
                 }
                 .buttonStyle(.plain)
 
@@ -360,8 +369,8 @@ struct FeedPostCard: View {
             }
 
             if !post.media.isEmpty {
-                FeedMediaGrid(media: post.media)
-                    .onTapGesture(perform: onOpen)
+                FeedMediaGrid(media: post.media,
+                              onOpenMedia: onOpenMedia ?? { _ in onOpen() })
             }
 
             if post.editedAt != nil {
@@ -641,6 +650,7 @@ struct FeedVideoSheet: View {
 
 struct FeedMediaGrid: View {
     let media: [FeedMedia]
+    var onOpenMedia: ((Int) -> Void)? = nil
 
     var body: some View {
         Group {
@@ -651,16 +661,24 @@ struct FeedMediaGrid: View {
                     if first.isVideo { videoBadge }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if !first.isVideo { onOpenMedia?(0) }
+                }
             } else {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 3),
                                     GridItem(.flexible(), spacing: 3)], spacing: 3) {
-                    ForEach(Array(media.prefix(4))) { item in
+                    ForEach(Array(media.prefix(4).enumerated()), id: \.element.id) { pair in
                         ZStack {
-                            FeedMediaImage(media: item)
+                            FeedMediaImage(media: pair.element)
                                 .aspectRatio(1, contentMode: .fill)
-                            if item.isVideo { videoBadge }
+                            if pair.element.isVideo { videoBadge }
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if !pair.element.isVideo { onOpenMedia?(pair.offset) }
+                        }
                     }
                 }
             }
@@ -744,7 +762,7 @@ struct FeedComposer: View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 9) {
-                    AvatarView(name: session.myName, size: 36)
+                    AvatarView(name: session.myName, size: 36, url: session.me?.avatarURL)
                     Text("Новая публикация")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(NXColor.text)

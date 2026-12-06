@@ -34,6 +34,19 @@ type Chat struct {
 	// tick it did not receive.
 	PeerReadSeq      int64 `json:"peer_read_seq"`
 	PeerDeliveredSeq int64 `json:"peer_delivered_seq"`
+
+	// Per-member list preferences. Pinned chats stay on top; muted chats keep
+	// counting but must not interrupt. Both are private to the caller.
+	Pinned     bool   `json:"pinned,omitempty"`
+	MutedUntil string `json:"muted_until,omitempty"`
+}
+
+// Reaction is one emoji on one message, aggregated for the viewer. Me tells the
+// client whether to draw the chip as pressed without a second request.
+type Reaction struct {
+	Emoji string `json:"emoji"`
+	Count int    `json:"count"`
+	Me    bool   `json:"me"`
 }
 
 type Message struct {
@@ -49,6 +62,7 @@ type Message struct {
 	CreatedAt      string          `json:"created_at"`
 	EditedAt       string          `json:"edited_at,omitempty"`
 	DeletedAt      string          `json:"deleted_at,omitempty"`
+	Reactions      []Reaction      `json:"reactions,omitempty"`
 }
 
 func (s *Server) CreateDirectChat(w http.ResponseWriter, r *http.Request, c session.Claims) {
@@ -157,7 +171,8 @@ func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Cla
 		        WHERE m2.chat_id = c.id AND m2.chat_seq > coalesce(rs.last_read_seq, 0)
 		          AND m2.deleted_at IS NULL AND m2.sender_id <> $1) AS unread,
 		       coalesce(pr.read_seq, 0),
-		       coalesce(pd.delivered_seq, 0)
+		       coalesce(pd.delivered_seq, 0),
+		       cm.pinned_at, cm.muted_until
 		FROM chats c
 		JOIN chat_members cm ON cm.chat_id = c.id AND cm.user_id = $1 AND cm.left_at IS NULL
 		LEFT JOIN read_state rs ON rs.chat_id = c.id AND rs.user_id = $1
@@ -187,7 +202,8 @@ func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Cla
 			ORDER BY m.chat_seq DESC LIMIT 1
 		) lm ON true
 		WHERE c.deleted_at IS NULL
-		ORDER BY coalesce(lm.created_at, c.created_at) DESC
+		ORDER BY (cm.pinned_at IS NOT NULL) DESC,
+		         coalesce(lm.created_at, c.created_at) DESC
 		LIMIT 100`, c.UserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "storage")
@@ -204,13 +220,19 @@ func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Cla
 		var lmPayload []byte
 		var lmReply *string
 		var lmCreated *time.Time
+		var pinnedAt, mutedUntil *time.Time
 		if err := rows.Scan(&chat.ID, &chat.Type, &chat.Title, &chat.LastSeq, &created, &lastRead,
 			&lmID, &lmSeq, &lmSender, &lmDevice, &lmClient, &lmType, &lmPayload, &lmReply, &lmCreated,
-			&chat.UnreadCount, &chat.PeerReadSeq, &chat.PeerDeliveredSeq); err != nil {
+			&chat.UnreadCount, &chat.PeerReadSeq, &chat.PeerDeliveredSeq,
+			&pinnedAt, &mutedUntil); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "scan")
 			return
 		}
 		chat.CreatedAt = created.UTC().Format(time.RFC3339)
+		chat.Pinned = pinnedAt != nil
+		if mutedUntil != nil {
+			chat.MutedUntil = mutedUntil.UTC().Format(time.RFC3339)
+		}
 		if lmID != nil && lmSeq != nil && lmCreated != nil {
 			chat.LastMessage = &Message{
 				ID: *lmID, ChatSeq: *lmSeq, ChatID: chat.ID,
@@ -232,15 +254,21 @@ func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Cla
 func (s *Server) loadChat(ctx context.Context, chatID, userID string) (Chat, error) {
 	var chat Chat
 	var created time.Time
+	var pinnedAt, mutedUntil *time.Time
 	err := s.pool.QueryRow(ctx, `
-		SELECT c.id, c.type, coalesce(c.title, ''), c.last_seq, c.created_at
+		SELECT c.id, c.type, coalesce(c.title, ''), c.last_seq, c.created_at,
+		       cm.pinned_at, cm.muted_until
 		FROM chats c JOIN chat_members cm ON cm.chat_id = c.id
 		WHERE c.id = $1 AND cm.user_id = $2 AND cm.left_at IS NULL`, chatID, userID).
-		Scan(&chat.ID, &chat.Type, &chat.Title, &chat.LastSeq, &created)
+		Scan(&chat.ID, &chat.Type, &chat.Title, &chat.LastSeq, &created, &pinnedAt, &mutedUntil)
 	if err != nil {
 		return chat, err
 	}
 	chat.CreatedAt = created.UTC().Format(time.RFC3339)
+	chat.Pinned = pinnedAt != nil
+	if mutedUntil != nil {
+		chat.MutedUntil = mutedUntil.UTC().Format(time.RFC3339)
+	}
 	if chat.Type == "direct" || chat.Type == "system" {
 		chat.Peer = s.peerOfID(chatID, userID)
 	}
@@ -270,14 +298,17 @@ func (s *Server) peerOf(r *http.Request, chatID, userID string) *User {
 
 func (s *Server) peerOfID(chatID, userID string) *User {
 	var u User
+	var avatar *string
 	err := s.pool.QueryRow(context.Background(), `
-		SELECT u.id, coalesce(u.username, ''), u.display_name, coalesce(u.bio, ''), u.verified
+		SELECT u.id, coalesce(u.username, ''), u.display_name, coalesce(u.bio, ''), u.verified,
+		       u.avatar_media_id
 		FROM chat_members cm JOIN users u ON u.id = cm.user_id
 		WHERE cm.chat_id = $1 AND cm.user_id <> $2 AND cm.left_at IS NULL LIMIT 1`, chatID, userID).
-		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio, &u.Official)
+		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio, &u.Official, &avatar)
 	if err != nil {
 		return nil
 	}
+	u.AvatarURL = avatarPath(avatar)
 	return &u
 }
 
@@ -331,7 +362,46 @@ func (s *Server) GetMessages(w http.ResponseWriter, r *http.Request, c session.C
 		}
 		out = append(out, m)
 	}
+	rows.Close()
+	// One grouped query for the page instead of one per bubble. A failure here
+	// must not hide the messages themselves: reactions are decoration.
+	if len(out) > 0 {
+		ids := make([]string, len(out))
+		for i := range out {
+			ids[i] = out[i].ID
+		}
+		if grouped, err := s.reactionsFor(r.Context(), ids, c.UserID); err == nil {
+			for i := range out {
+				out[i].Reactions = grouped[out[i].ID]
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"messages": out, "has_more": len(out) == limit})
+}
+
+// reactionsFor returns the emoji chips for a page of messages. Ordering is by
+// first appearance so the row does not jump around when a count changes.
+func (s *Server) reactionsFor(ctx context.Context, messageIDs []string, viewer string) (map[string][]Reaction, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT message_id, emoji, count(*), bool_or(user_id = $2)
+		FROM message_reactions
+		WHERE message_id = ANY($1)
+		GROUP BY message_id, emoji
+		ORDER BY min(created_at)`, messageIDs, viewer)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]Reaction{}
+	for rows.Next() {
+		var messageID string
+		var r Reaction
+		if err := rows.Scan(&messageID, &r.Emoji, &r.Count, &r.Me); err != nil {
+			return nil, err
+		}
+		out[messageID] = append(out[messageID], r)
+	}
+	return out, rows.Err()
 }
 
 func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request, c session.Claims) {
@@ -371,6 +441,19 @@ func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request, c session.C
 	if len(req.Payload) == 0 || len(req.Payload) > 256*1024 {
 		writeError(w, http.StatusBadRequest, "invalid_payload", "payload must be 1..262144 bytes")
 		return
+	}
+	// A reply may only point at a live message in the same chat. Without this
+	// check an id from another conversation would be accepted by the foreign
+	// key and the quote would dangle.
+	if req.ReplyTo != nil {
+		var ok bool
+		if err := s.pool.QueryRow(r.Context(), `
+			SELECT EXISTS(SELECT 1 FROM messages
+			WHERE id = $1 AND chat_id = $2 AND deleted_at IS NULL)`,
+			*req.ReplyTo, chatID).Scan(&ok); err != nil || !ok {
+			writeError(w, http.StatusBadRequest, "invalid_reply", "reply target is not in this chat")
+			return
+		}
 	}
 	ctx := r.Context()
 	st, err := s.trust.For(ctx, c.UserID)
@@ -609,7 +692,8 @@ func (s *Server) AddContact(w http.ResponseWriter, r *http.Request, c session.Cl
 
 func (s *Server) ListContacts(w http.ResponseWriter, r *http.Request, c session.Claims) {
 	rows, err := s.pool.Query(r.Context(), `
-		SELECT u.id, coalesce(u.username, ''), u.display_name, coalesce(u.bio, ''), coalesce(ct.alias, '')
+		SELECT u.id, coalesce(u.username, ''), u.display_name, coalesce(u.bio, ''), coalesce(ct.alias, ''),
+		       u.avatar_media_id
 		FROM contacts ct JOIN users u ON u.id = ct.user_id
 		WHERE ct.owner_id = $1 ORDER BY ct.created_at DESC`, c.UserID)
 	if err != nil {
@@ -624,10 +708,12 @@ func (s *Server) ListContacts(w http.ResponseWriter, r *http.Request, c session.
 	out := []contact{}
 	for rows.Next() {
 		var x contact
-		if err := rows.Scan(&x.ID, &x.Username, &x.DisplayName, &x.Bio, &x.Alias); err != nil {
+		var avatar *string
+		if err := rows.Scan(&x.ID, &x.Username, &x.DisplayName, &x.Bio, &x.Alias, &avatar); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "storage")
 			return
 		}
+		x.AvatarURL = avatarPath(avatar)
 		out = append(out, x)
 	}
 	writeJSON(w, http.StatusOK, out)

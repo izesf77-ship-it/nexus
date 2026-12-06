@@ -43,6 +43,8 @@ func (s *Server) Routes() http.Handler {
 	// profile / discovery
 	mux.HandleFunc("GET /v1/users/me", s.auth(s.GetMe))
 	mux.HandleFunc("PATCH /v1/users/me", s.auth(s.UpdateMe))
+	mux.HandleFunc("POST /v1/users/me/avatar", s.auth(s.UploadAvatar))
+	mux.HandleFunc("DELETE /v1/users/me/avatar", s.auth(s.DeleteAvatar))
 	mux.HandleFunc("GET /v1/me/email", s.auth(s.GetEmail))
 	mux.HandleFunc("GET /v1/me/restrictions", s.auth(s.MyRestrictions))
 	mux.HandleFunc("GET /v1/system/chat", s.auth(s.GetSystemChat))
@@ -78,8 +80,13 @@ func (s *Server) Routes() http.Handler {
 	// chats / messages
 	mux.HandleFunc("POST /v1/chats/direct", s.auth(s.CreateDirectChat))
 	mux.HandleFunc("GET /v1/chats", s.auth(s.ListChats))
+	mux.HandleFunc("PATCH /v1/chats/{id}", s.auth(s.UpdateChat))
 	mux.HandleFunc("GET /v1/chats/{id}/messages", s.auth(s.GetMessages))
 	mux.HandleFunc("POST /v1/chats/{id}/messages", s.auth(s.SendMessage))
+	mux.HandleFunc("PATCH /v1/chats/{id}/messages/{message_id}", s.auth(s.EditMessage))
+	mux.HandleFunc("DELETE /v1/chats/{id}/messages/{message_id}", s.auth(s.DeleteMessage))
+	mux.HandleFunc("PUT /v1/chats/{id}/messages/{message_id}/reaction", s.auth(s.SetReaction))
+	mux.HandleFunc("DELETE /v1/chats/{id}/messages/{message_id}/reaction", s.auth(s.DeleteReaction))
 	mux.HandleFunc("POST /v1/chats/{id}/read", s.auth(s.ReadReceipt))
 	mux.HandleFunc("GET /v1/sync", s.auth(s.Sync))
 	mux.HandleFunc("POST /v1/sync/ack", s.auth(s.Ack))

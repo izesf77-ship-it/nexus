@@ -29,11 +29,13 @@ struct RealtimeEvent: Decodable {
     let type: String
     let chatId: String?
     /// Совпадает по форме с APIMessage: сервер кладёт в outbox тот же объект.
-    /// nil у служебных событий (chat.read, chat.delivered), у которых payload
-    /// другой формы. Раньше такие события молча терялись на декодировании.
+    /// nil у служебных событий (chat.read, chat.delivered, message.deleted),
+    /// у которых payload другой формы.
     let payload: APIMessage?
     /// Подтверждение прочтения или доставки.
     let receipt: RealtimeReceipt?
+    let deleted: RealtimeDeleted?
+    let reaction: RealtimeReaction?
 
     enum CodingKeys: String, CodingKey {
         case seq, type, payload
@@ -47,6 +49,49 @@ struct RealtimeEvent: Decodable {
         chatId = try c.decodeIfPresent(String.self, forKey: .chatId)
         payload = try? c.decodeIfPresent(APIMessage.self, forKey: .payload)
         receipt = try? c.decodeIfPresent(RealtimeReceipt.self, forKey: .payload)
+        deleted = try? c.decodeIfPresent(RealtimeDeleted.self, forKey: .payload)
+        reaction = try? c.decodeIfPresent(RealtimeReaction.self, forKey: .payload)
+    }
+}
+
+struct RealtimeDeleted: Decodable {
+    let chatId: String
+    let messageId: String
+    /// Отличает событие удаления от обычного сообщения: у APIMessage тоже
+    /// есть chat_id и message_id, и без этого поля декодер принял бы каждое
+    /// сообщение за удалённое.
+    let deletedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case chatId = "chat_id"
+        case messageId = "message_id"
+        case deletedAt = "deleted_at"
+    }
+}
+
+struct RealtimeReaction: Decodable {
+    let chatId: String
+    let messageId: String
+    let userId: String
+    let emoji: String
+    let previous: String
+    let action: String
+
+    enum CodingKeys: String, CodingKey {
+        case emoji, previous, action
+        case chatId = "chat_id"
+        case messageId = "message_id"
+        case userId = "user_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        chatId = try c.decode(String.self, forKey: .chatId)
+        messageId = try c.decode(String.self, forKey: .messageId)
+        userId = try c.decode(String.self, forKey: .userId)
+        emoji = try c.decodeIfPresent(String.self, forKey: .emoji) ?? ""
+        previous = try c.decodeIfPresent(String.self, forKey: .previous) ?? ""
+        action = try c.decodeIfPresent(String.self, forKey: .action) ?? "set"
     }
 }
 

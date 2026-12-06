@@ -52,6 +52,10 @@ struct DialogueView: View {
     @State private var voiceCancelArmed = false
     @State private var voiceStarting = false
     @State private var voiceReleasePending = false
+    @State private var replyTarget: ChatMessage?
+    @State private var editingMessage: ChatMessage?
+    @State private var forwardTarget: ChatMessage?
+    @State private var deleteTarget: ChatMessage?
     @FocusState private var inputFocused: Bool
 
     private var items: [ChatMessage] { session.messages[chat.id] ?? [] }
@@ -84,6 +88,23 @@ struct DialogueView: View {
         }
         .sheet(isPresented: $showGallery) {
             MediaGalleryView(chat: chat)
+        }
+        .sheet(item: $forwardTarget) { message in
+            ForwardPicker(message: message, sourceTitle: chat.displayTitle)
+        }
+        .confirmationDialog("Удалить сообщение?",
+                            isPresented: Binding(get: { deleteTarget != nil },
+                                                 set: { if !$0 { deleteTarget = nil } }),
+                            titleVisibility: .visible) {
+            Button("Удалить у всех", role: .destructive) {
+                if let message = deleteTarget {
+                    Task { await session.delete(message, in: chat) }
+                }
+                deleteTarget = nil
+            }
+            Button("Отмена", role: .cancel) { deleteTarget = nil }
+        } message: {
+            Text("Сообщение исчезнет у вас и у собеседника.")
         }
         .sheet(isPresented: $showCamera) {
             CameraPicker { image, url in
@@ -184,6 +205,20 @@ struct DialogueView: View {
                     Label("Оформление", systemImage: "paintbrush.pointed")
                 }
 
+                Button {
+                    Task { await session.togglePin(liveChat) }
+                } label: {
+                    Label(liveChat.pinned == true ? "Открепить" : "Закрепить",
+                          systemImage: liveChat.pinned == true ? "pin.slash" : "pin")
+                }
+
+                Button {
+                    Task { await session.toggleMute(liveChat) }
+                } label: {
+                    Label(liveChat.isMuted ? "Включить звук" : "Без звука на 8 часов",
+                          systemImage: liveChat.isMuted ? "bell" : "bell.slash")
+                }
+
                 if let username = chat.peer?.username, !username.isEmpty {
                     Button {
                         UIPasteboard.general.string = "@" + username
@@ -212,7 +247,7 @@ struct DialogueView: View {
 
     private var headerIdentity: some View {
         HStack(spacing: 10) {
-            AvatarView(name: chat.displayTitle, size: 36)
+            AvatarView(name: chat.displayTitle, size: 36, url: chat.peer?.avatarURL)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(chat.displayTitle)
@@ -293,14 +328,29 @@ struct DialogueView: View {
 
             MessageRow(
                 message: message,
+                quoted: message.replyTo.flatMap { id in items.first(where: { $0.id == id }) },
+                peerName: chat.displayTitle,
                 isOutgoing: message.senderId == session.userId,
                 isFirst: first,
                 isLast: last,
                 peerReadSeq: liveChat.peerReadSeq ?? 0,
                 peerDeliveredSeq: liveChat.peerDeliveredSeq ?? 0,
                 onRetry: { Task { await session.retry(message, in: chat) } },
-                onCancelUpload: { Task { await session.cancel(message, in: chat) } }
+                onCancelUpload: { Task { await session.cancel(message, in: chat) } },
+                onReply: { beginReply(message) },
+                onEdit: { beginEdit(message) },
+                onDelete: { deleteTarget = message },
+                onReact: { emoji in
+                    Task { await session.react(message, emoji: emoji, in: chat) }
+                },
+                onForward: { forwardTarget = message },
+                onJumpTo: { id in
+                    withAnimation(NXMotion.smooth) {
+                        proxy.scrollTo(id, anchor: .center)
+                    }
+                }
             )
+            .id(message.id)
             .padding(.top, first ? 7 : 2)
             .onAppear {
                 if index == 0 {
@@ -352,19 +402,81 @@ struct DialogueView: View {
     // MARK: Композер
 
     private var composer: some View {
-        Group {
-            if voice.isRecording {
-                VoiceRecordingBar(recorder: voice,
-                                  locked: voiceLocked,
-                                  cancelArmed: voiceCancelArmed,
-                                  onCancel: cancelVoice,
-                                  onSend: sendVoice)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else {
-                normalComposer
+        VStack(spacing: 0) {
+            if let editingMessage {
+                contextBar(icon: "pencil",
+                           title: "Редактирование",
+                           text: editingMessage.text) {
+                    self.editingMessage = nil
+                    draft = ""
+                    Drafts.clear(chat.id)
+                }
+            } else if let replyTarget {
+                contextBar(icon: "arrowshape.turn.up.left",
+                           title: replyAuthor(replyTarget),
+                           text: replyTarget.previewText) {
+                    self.replyTarget = nil
+                }
             }
+
+            Group {
+                if voice.isRecording {
+                    VoiceRecordingBar(recorder: voice,
+                                      locked: voiceLocked,
+                                      cancelArmed: voiceCancelArmed,
+                                      onCancel: cancelVoice,
+                                      onSend: sendVoice)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else {
+                    normalComposer
+                }
+            }
+            .animation(NXMotion.enabled(NXMotion.smooth), value: voice.isRecording)
         }
-        .animation(NXMotion.enabled(NXMotion.smooth), value: voice.isRecording)
+    }
+
+    private func contextBar(icon: String, title: String, text: String,
+                            onClose: @escaping () -> Void) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(NXColor.accent)
+                .frame(width: 26)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(NXColor.accent)
+                    .lineLimit(1)
+                Text(text.isEmpty ? "Вложение" : text)
+                    .font(.system(size: 12))
+                    .foregroundStyle(NXColor.textSecondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 6)
+
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(NXColor.textSecondary)
+                    .frame(width: 26, height: 26)
+                    .background(NXColor.field, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Отменить")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) {
+            Rectangle().fill(NXColor.hairline).frame(height: 0.6)
+        }
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func replyAuthor(_ message: ChatMessage) -> String {
+        message.senderId == session.userId ? "Вы" : chat.displayTitle
     }
 
     private var normalComposer: some View {
@@ -544,9 +656,34 @@ struct DialogueView: View {
     private func send() {
         let text = draft
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+
+        if let editingMessage {
+            self.editingMessage = nil
+            draft = ""
+            Drafts.clear(chat.id)
+            Task { _ = await session.edit(editingMessage, text: text, in: chat) }
+            return
+        }
+
+        let reply = replyTarget?.id
+        replyTarget = nil
         draft = ""
         Drafts.clear(chat.id)
-        Task { await session.send(text, to: chat) }
+        Task { await session.send(text, to: chat, replyTo: reply) }
+    }
+
+    private func beginEdit(_ message: ChatMessage) {
+        guard message.media == nil, message.status == .sent else { return }
+        editingMessage = message
+        replyTarget = nil
+        draft = message.text
+        inputFocused = true
+    }
+
+    private func beginReply(_ message: ChatMessage) {
+        editingMessage = nil
+        replyTarget = message
+        inputFocused = true
     }
 }
 
@@ -554,6 +691,10 @@ struct MessageRow: View {
     @EnvironmentObject private var session: AppSession
 
     let message: ChatMessage
+    /// Сообщение, на которое это отвечает. nil — цель не загружена или ответа нет.
+    let quoted: ChatMessage?
+    /// Имя собеседника в этом чате: по нему подписывается цитата.
+    let peerName: String
     let isOutgoing: Bool
     let isFirst: Bool
     let isLast: Bool
@@ -563,6 +704,12 @@ struct MessageRow: View {
     let peerDeliveredSeq: Int64
     let onRetry: () -> Void
     let onCancelUpload: () -> Void
+    let onReply: () -> Void
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+    let onReact: (String) -> Void
+    let onForward: () -> Void
+    let onJumpTo: (String) -> Void
 
     @State private var showReportDialog = false
     @State private var outcome: ReportOutcome?
@@ -585,6 +732,17 @@ struct MessageRow: View {
             if isOutgoing { Spacer(minLength: 52) }
 
             VStack(alignment: .leading, spacing: 4) {
+                if let from = message.forwardedFrom, !from.isEmpty {
+                    Label("Переслано · \(from)", systemImage: "arrowshape.turn.up.right")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.accent)
+                        .lineLimit(1)
+                }
+
+                if message.replyTo != nil {
+                    quotedView
+                }
+
                 if let media = message.media {
                     MediaContent(message: message,
                                  media: media,
@@ -609,6 +767,10 @@ struct MessageRow: View {
                     }
                 }
 
+                if !message.chips.isEmpty {
+                    reactionRow
+                }
+
                 if message.status == .failed {
                     Button(action: onRetry) {
                         HStack(spacing: 4) {
@@ -627,6 +789,29 @@ struct MessageRow: View {
                 BubbleBackground(isOutgoing: isOutgoing, isFirstInGroup: isFirst, isLastInGroup: isLast)
             }
             .contextMenu {
+                Button {
+                    onReact("❤️")
+                    Haptics.tap()
+                } label: {
+                    Label("❤️ Нравится", systemImage: "heart")
+                }
+
+                Menu {
+                    ForEach(["👍", "😂", "🔥", "😮", "😢", "👏", "🙏", "💯"], id: \.self) { emoji in
+                        Button(emoji) { onReact(emoji) }
+                    }
+                } label: {
+                    Label("Другая реакция", systemImage: "face.smiling")
+                }
+
+                Divider()
+
+                Button {
+                    onReply()
+                } label: {
+                    Label("Ответить", systemImage: "arrowshape.turn.up.left")
+                }
+
                 if !message.text.isEmpty {
                     Button {
                         UIPasteboard.general.string = message.text
@@ -635,6 +820,21 @@ struct MessageRow: View {
                         Label("Копировать", systemImage: "doc.on.doc")
                     }
                 }
+
+                if isOutgoing, message.status == .sent, message.media == nil {
+                    Button {
+                        onEdit()
+                    } label: {
+                        Label("Изменить", systemImage: "pencil")
+                    }
+                }
+
+                Button {
+                    onForward()
+                } label: {
+                    Label("Переслать", systemImage: "arrowshape.turn.up.right")
+                }
+
                 if message.status == .sending, message.media != nil {
                     Button(role: .destructive) {
                         onCancelUpload()
@@ -647,6 +847,13 @@ struct MessageRow: View {
                         onRetry()
                     } label: {
                         Label("Отправить ещё раз", systemImage: "arrow.clockwise")
+                    }
+                }
+                if isOutgoing, message.status != .sending {
+                    Button(role: .destructive) {
+                        onDelete()
+                    } label: {
+                        Label("Удалить", systemImage: "trash")
                     }
                 }
                 if !isOutgoing, message.seq > 0 {
@@ -690,8 +897,88 @@ struct MessageRow: View {
         }
     }
 
+    // MARK: Цитата и реакции
+
+    private var quotedAuthor: String {
+        guard let quoted else { return "Сообщение" }
+        return quoted.senderId == session.userId ? "Вы" : peerName
+    }
+
+    private var quotedText: String {
+        guard let quoted else { return "Недоступно" }
+        return quoted.isDeleted ? "Удалено" : quoted.previewText
+    }
+
+    private var quotedView: some View {
+        Button {
+            if let id = message.replyTo { onJumpTo(id) }
+        } label: {
+            HStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(isOutgoing ? NXColor.bubbleOutMeta : NXColor.accent)
+                    .frame(width: 2.5)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(quotedAuthor)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.accent)
+                        .lineLimit(1)
+                    Text(quotedText)
+                        .font(.system(size: 11))
+                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.textSecondary)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 4)
+            .padding(.horizontal, 6)
+            .background(
+                (isOutgoing ? Color.white.opacity(0.10) : NXColor.field.opacity(0.8)),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var reactionRow: some View {
+        HStack(spacing: 4) {
+            ForEach(message.chips, id: \.emoji) { chip in
+                Button {
+                    onReact(chip.emoji)
+                    Haptics.tap()
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(chip.emoji)
+                            .font(.system(size: 12))
+                        if chip.count > 1 {
+                            Text("\(chip.count)")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .monospacedDigit()
+                        }
+                    }
+                    .foregroundStyle(chip.me ? NXColor.accent : NXColor.textSecondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(chip.me ? NXColor.accentSoft : NXColor.field, in: Capsule())
+                    .overlay {
+                        Capsule().stroke(chip.me ? NXColor.accent.opacity(0.35) : NXColor.hairline,
+                                         lineWidth: 1)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.top, 1)
+    }
+
     private var meta: some View {
         HStack(spacing: 3) {
+            if message.editedAt != nil {
+                Text("изменено")
+                    .font(.system(size: 9.5))
+                    .italic()
+            }
             Text(NXDate.timeString(message.createdAt))
             statusIcon
         }

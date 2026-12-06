@@ -2,14 +2,14 @@
 //  Profile.swift
 //  NEXUS
 //
-//  Профиль: большой заголовок, username с копированием, bio, безопасность.
-//  Редактируются только те поля, которые принимает backend (имя и bio);
-//  аватара в API пока нет, поэтому UI её и не обещает. Публичный
+//  Профиль: фото, имя, username, bio, безопасность. Аватар меняется здесь
+//  же: выбор из галереи, квадратный кроп и одна multipart-загрузка. Публичный
 //  предпросмотр показывает ровно то, что видят другие люди.
 //
 
 import SwiftUI
 import UIKit
+import PhotosUI
 
 struct ProfileView: View {
     @EnvironmentObject private var session: AppSession
@@ -17,6 +17,7 @@ struct ProfileView: View {
     @State private var showEdit = false
     @State private var showPublicPreview = false
     @State private var copied = false
+    @State private var photoViewer: PhotoViewerSource?
 
     private var user: APIUser? { session.me }
 
@@ -43,6 +44,9 @@ struct ProfileView: View {
         .sheet(isPresented: $showPublicPreview) {
             PublicProfileSheet()
         }
+        .fullScreenCover(item: $photoViewer) { source in
+            PhotoViewer(source: source)
+        }
         .task {
             await session.refreshEmailStatus()
         }
@@ -52,8 +56,12 @@ struct ProfileView: View {
 
     private var header: some View {
         VStack(spacing: 12) {
-            AvatarView(name: session.myName, size: 92)
+            AvatarView(name: session.myName, size: 92, url: user?.avatarURL)
                 .padding(.top, 8)
+                .contentShape(Circle())
+                .onTapGesture {
+                    photoViewer = PhotoViewerSource.single(user?.avatarURL, id: user?.id ?? "me")
+                }
 
             VStack(spacing: 5) {
                 Text(session.myName)
@@ -221,7 +229,7 @@ struct PublicProfileSheet: View {
                 ScrollView {
                     VStack(spacing: 18) {
                         VStack(spacing: 12) {
-                            AvatarView(name: session.myName, size: 88)
+                            AvatarView(name: session.myName, size: 88, url: session.me?.avatarURL)
                                 .padding(.top, 10)
 
                             Text(session.myName)
@@ -287,25 +295,60 @@ struct EditProfileView: View {
 
     @State private var displayName = ""
     @State private var bio = ""
+    @State private var username = ""
+    @State private var status: UsernameStatus = .unchanged
     @State private var isSaving = false
+    @State private var avatarSaving = false
     @State private var loaded = false
+    @State private var checkTask: Task<Void, Never>?
+
+    @State private var avatarItem: PhotosPickerItem?
+    @State private var cropImage: UIImage?
+    @State private var showCrop = false
+    @State private var showPhotoPicker = false
+
     @FocusState private var focus: Field?
 
-    private enum Field { case name, bio }
+    private enum Field { case name, bio, username }
+
+    private enum UsernameStatus: Equatable {
+        case unchanged
+        case idle
+        case checking
+        case available
+        case taken
+        case invalid(String)
+    }
+
+    private var currentUsername: String { (session.me?.username ?? "").lowercased() }
+    private var draftUsername: String {
+        username.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    private var usernameChanged: Bool { !draftUsername.isEmpty && draftUsername != currentUsername }
+    private var usernameSyntaxValid: Bool {
+        draftUsername.range(of: "^[a-z]{4,32}$", options: .regularExpression) != nil
+    }
 
     private var canSave: Bool {
-        !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSaving
+        guard !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !isSaving, !avatarSaving else { return false }
+        if usernameChanged {
+            return usernameSyntaxValid && status != .checking && status != .taken
+        }
+        return true
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 20) {
-                    preview
+                VStack(spacing: 22) {
+                    avatarBlock
 
                     VStack(spacing: 16) {
                         NXTextField(title: "Имя", placeholder: "Как вас называть", text: $displayName)
                             .focused($focus, equals: .name)
+
+                        usernameField
 
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
@@ -338,7 +381,7 @@ struct EditProfileView: View {
                         NXErrorBanner(message: error)
                     }
 
-                    Text("Username изменить нельзя: он часть идентичности аккаунта. Фотографии профиля появятся вместе с загрузкой медиа — backend пока принимает только имя и описание.")
+                    Text("Username — это адрес, по которому вас находят. 4–32 латинские буквы, без «_», «-», точек и пробелов. Имена admin, support, nexus и подобные заняты сервисом.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(NXColor.textTertiary)
                         .lineSpacing(2)
@@ -370,26 +413,184 @@ struct EditProfileView: View {
                         .foregroundStyle(NXColor.textSecondary)
                 }
             }
+            .photosPicker(isPresented: $showPhotoPicker, selection: $avatarItem, matching: .images)
+            .onChange(of: avatarItem) { _, item in
+                guard let item else { return }
+                Task {
+                    if let data = try? await item.loadTransferable(type: Data.self),
+                       let image = UIImage(data: data) {
+                        cropImage = image
+                        showCrop = true
+                    }
+                    avatarItem = nil
+                }
+            }
+            .sheet(isPresented: $showCrop) {
+                if let cropImage {
+                    AvatarCropView(image: cropImage) { data in
+                        avatarSaving = true
+                        Task {
+                            _ = await session.uploadAvatar(data)
+                            avatarSaving = false
+                        }
+                    }
+                }
+            }
             .onAppear {
                 guard !loaded else { return }
                 displayName = session.me?.displayName ?? ""
                 bio = session.me?.bio ?? ""
+                username = session.me?.username ?? ""
                 loaded = true
+            }
+            .onDisappear {
+                checkTask?.cancel()
             }
         }
     }
 
-    private var preview: some View {
+    private var avatarBlock: some View {
         VStack(spacing: 10) {
-            AvatarView(name: displayName.isEmpty ? session.myName : displayName, size: 78)
-            Text(displayName.isEmpty ? "Ваше имя" : displayName)
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(NXColor.text)
-            Text("@\(session.me?.username ?? "")")
-                .font(NXFont.caption)
-                .foregroundStyle(NXColor.textSecondary)
+            ZStack(alignment: .bottomTrailing) {
+                AvatarView(name: displayName.isEmpty ? session.myName : displayName,
+                           size: 96,
+                           url: session.me?.avatarURL)
+
+                Circle()
+                    .fill(NXColor.accentSolid)
+                    .frame(width: 30, height: 30)
+                    .overlay {
+                        Image(systemName: "camera.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(NXColor.accentText)
+                    }
+                    .overlay { Circle().stroke(NXColor.bg, lineWidth: 2) }
+
+                if avatarSaving {
+                    Circle()
+                        .fill(.black.opacity(0.35))
+                        .frame(width: 96, height: 96)
+                        .overlay { ProgressView().tint(.white) }
+                }
+            }
+            .contentShape(Circle())
+            .onTapGesture {
+                guard !avatarSaving else { return }
+                Haptics.tap()
+                showPhotoPicker = true
+            }
+
+            Text("Нажмите на фото, чтобы изменить")
+                .font(.system(size: 11.5))
+                .foregroundStyle(NXColor.textTertiary)
+
+            if session.me?.avatarURL != nil {
+                Button {
+                    avatarSaving = true
+                    Task {
+                        _ = await session.removeAvatar()
+                        avatarSaving = false
+                    }
+                } label: {
+                    Text("Удалить фото")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(NXColor.danger)
+                }
+                .buttonStyle(.plain)
+                .disabled(avatarSaving)
+            }
         }
         .padding(.top, 6)
+    }
+
+    private var usernameField: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Username")
+                .font(NXFont.captionMedium)
+                .foregroundStyle(NXColor.textSecondary)
+
+            HStack(spacing: 2) {
+                Text("@")
+                    .font(NXFont.body)
+                    .foregroundStyle(NXColor.textTertiary)
+                TextField("username", text: $username)
+                    .font(NXFont.body)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.asciiCapable)
+                    .focused($focus, equals: .username)
+                    .onChange(of: username) { _, value in
+                        scheduleCheck(value)
+                    }
+            }
+            .padding(.horizontal, 15)
+            .frame(height: NXMetric.fieldHeight)
+            .background(NXColor.field, in: RoundedRectangle(cornerRadius: NXMetric.controlRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: NXMetric.controlRadius, style: .continuous)
+                    .stroke(focus == .username ? NXColor.accent.opacity(0.55) : NXColor.hairline,
+                            lineWidth: focus == .username ? 1.5 : 1)
+            }
+
+            usernameHint
+        }
+    }
+
+    @ViewBuilder
+    private var usernameHint: some View {
+        switch status {
+        case .checking:
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini)
+                Text("Проверяем…")
+            }
+            .font(.system(size: 11.5))
+            .foregroundStyle(NXColor.textTertiary)
+        case .available:
+            Label("Свободен", systemImage: "checkmark.circle.fill")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(NXColor.online)
+        case .taken:
+            Label("Занят другим аккаунтом", systemImage: "xmark.circle.fill")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(NXColor.danger)
+        case .invalid(let reason):
+            Label(reason, systemImage: "exclamationmark.circle")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(NXColor.danger)
+        case .unchanged, .idle:
+            Text("Менять можно в любой момент, но не чаще пяти раз в сутки.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(NXColor.textTertiary)
+        }
+    }
+
+    private func scheduleCheck(_ value: String) {
+        checkTask?.cancel()
+        let draft = value.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !draft.isEmpty, draft != currentUsername else {
+            status = .unchanged
+            return
+        }
+        guard draft.range(of: "^[a-z]{4,32}$", options: .regularExpression) != nil else {
+            status = .invalid("Только латинские буквы, минимум 4 символа")
+            return
+        }
+        status = .checking
+        checkTask = Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            if Task.isCancelled { return }
+            do {
+                _ = try await session.api.lookup(username: draft)
+                if !Task.isCancelled { status = .taken }
+            } catch let error as APIError where error.code == "not_found" {
+                if !Task.isCancelled { status = .available }
+            } catch {
+                // Сеть недоступна: не врём «свободен», но и не блокируем
+                // сохранение — окончательное слово за сервером.
+                if !Task.isCancelled { status = .idle }
+            }
+        }
     }
 
     private func save() async {
@@ -397,7 +598,8 @@ struct EditProfileView: View {
         defer { isSaving = false }
         let ok = await session.updateProfile(
             displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines),
-            bio: bio.trimmingCharacters(in: .whitespacesAndNewlines)
+            bio: bio.trimmingCharacters(in: .whitespacesAndNewlines),
+            username: usernameChanged ? draftUsername : nil
         )
         if ok { dismiss() }
     }

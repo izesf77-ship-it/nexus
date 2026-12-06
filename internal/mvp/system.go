@@ -115,9 +115,10 @@ func isReservedUsername(name string) bool {
 		}
 	}
 	switch b.String() {
-	case "nexus", "nexusofficial", "nexussupport", "nexussecurity", "nexusteam",
+	case "nexus", "nexusgram", "nexusofficial", "nexussupport", "nexussecurity", "nexusteam",
 		"nexusadmin", "nexushelp", "support", "security", "admin",
-		"administrator", "moderator", "official", "system", "helpdesk", "staff":
+		"administrator", "moderator", "official", "system", "helpdesk", "staff",
+		"root", "help", "info", "news", "team", "mail", "api", "www":
 		return true
 	}
 	return false

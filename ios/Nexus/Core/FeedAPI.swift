@@ -13,11 +13,13 @@ struct FeedAuthor: Codable, Hashable, Identifiable {
     let username: String?
     let displayName: String
     let verified: Bool
+    let avatarURL: String?
     let bannerURL: String?
 
     enum CodingKeys: String, CodingKey {
         case id, username, verified
         case displayName = "display_name"
+        case avatarURL = "avatar_url"
         case bannerURL = "banner_url"
     }
 
@@ -214,6 +216,7 @@ struct FeedProfile: Codable {
     let posts: Int
     let isFollowing: Bool
     let isMe: Bool
+    let avatarURL: String?
     let bannerURL: String?
     let pinned: FeedPost?
 
@@ -222,6 +225,7 @@ struct FeedProfile: Codable {
         case displayName = "display_name"
         case isFollowing = "is_following"
         case isMe = "is_me"
+        case avatarURL = "avatar_url"
         case bannerURL = "banner_url"
     }
 }

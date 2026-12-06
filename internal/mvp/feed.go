@@ -49,6 +49,7 @@ type feedAuthor struct {
 	Username    string `json:"username"`
 	DisplayName string `json:"display_name"`
 	Verified    bool   `json:"verified"`
+	AvatarURL   string `json:"avatar_url,omitempty"`
 	BannerURL   string `json:"banner_url,omitempty"`
 }
 
@@ -269,7 +270,7 @@ func (s *Server) feedPostsDepth(ctx context.Context, viewer, where string, args 
 		       (u.verified OR EXISTS (
 		           SELECT 1 FROM feed_verifications v
 		           WHERE v.subject_type = 'user' AND v.subject_id = u.id AND v.revoked_at IS NULL)),
-		       u.banner_media_id,
+		       u.banner_media_id, u.avatar_media_id,
 		       c.id, c.handle, c.title, c.description, c.avatar_media_id, c.is_private,
 		       (c.id IS NOT NULL AND EXISTS (
 		           SELECT 1 FROM feed_verifications v
@@ -301,7 +302,7 @@ func (s *Server) feedPostsDepth(ctx context.Context, viewer, where string, args 
 			editedAt                                  *time.Time
 			replyTo, rootID, repostOf, linkURL        *string
 			username, banner, chID, chHandle, chTitle *string
-			chDescription, chAvatar                   *string
+			chDescription, chAvatar, authorAvatar     *string
 			chPrivate                                 *bool
 			authorVerified, channelVerified           bool
 			liked, bookmarked, reposted               bool
@@ -314,7 +315,7 @@ func (s *Server) feedPostsDepth(ctx context.Context, viewer, where string, args 
 			&p.ID, &kind, &body, &createdAt, &editedAt,
 			&p.LikeCount, &p.ReplyCount, &p.RepostCount, &p.BookmarkCount,
 			&p.Pinned, &replyTo, &rootID, &p.Depth, &repostOf, &topics, &linkURL,
-			&authorID, &username, &displayName, &authorVerified, &banner,
+			&authorID, &username, &displayName, &authorVerified, &banner, &authorAvatar,
 			&chID, &chHandle, &chTitle, &chDescription, &chAvatar, &chPrivate,
 			&channelVerified, &liked, &bookmarked, &reposted,
 		); err != nil {
@@ -346,6 +347,9 @@ func (s *Server) feedPostsDepth(ctx context.Context, viewer, where string, args 
 		}
 		if banner != nil {
 			p.Author.BannerURL = "/v1/feed/media/" + *banner
+		}
+		if authorAvatar != nil {
+			p.Author.AvatarURL = "/v1/feed/media/" + *authorAvatar
 		}
 		if chID != nil {
 			ch := &feedChannel{ID: *chID, Verified: channelVerified}
@@ -771,18 +775,18 @@ func (s *Server) FeedProfile(w http.ResponseWriter, r *http.Request, c session.C
 	ctx := r.Context()
 	id := r.PathValue("id")
 	var (
-		username, bio, banner *string
-		displayName           string
-		createdAt             time.Time
-		verified              bool
+		username, bio, banner, avatar *string
+		displayName                   string
+		createdAt                     time.Time
+		verified                      bool
 	)
 	err := s.pool.QueryRow(ctx, `
-		SELECT u.username, u.display_name, u.bio, u.banner_media_id, u.created_at,
+		SELECT u.username, u.display_name, u.bio, u.banner_media_id, u.avatar_media_id, u.created_at,
 		       (u.verified OR EXISTS (
 		           SELECT 1 FROM feed_verifications v
 		           WHERE v.subject_type = 'user' AND v.subject_id = u.id AND v.revoked_at IS NULL))
 		FROM users u WHERE u.id = $1 AND u.deleted_at IS NULL`, id).
-		Scan(&username, &displayName, &bio, &banner, &createdAt, &verified)
+		Scan(&username, &displayName, &bio, &banner, &avatar, &createdAt, &verified)
 	if err != nil {
 		if isNoRows(err) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
@@ -821,6 +825,9 @@ func (s *Server) FeedProfile(w http.ResponseWriter, r *http.Request, c session.C
 	}
 	if banner != nil {
 		profile["banner_url"] = "/v1/feed/media/" + *banner
+	}
+	if avatar != nil {
+		profile["avatar_url"] = "/v1/feed/media/" + *avatar
 	}
 	if pinned != nil {
 		profile["pinned"] = pinned

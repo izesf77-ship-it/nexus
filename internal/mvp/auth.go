@@ -1,10 +1,12 @@
 package mvp
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nexusgram/nexus/internal/abuse"
@@ -439,7 +442,10 @@ type User struct {
 	Username    string `json:"username"`
 	DisplayName string `json:"display_name"`
 	Bio         string `json:"bio,omitempty"`
-	CreatedAt   string `json:"created_at,omitempty"`
+	// AvatarURL is a relative path to the public media endpoint. Empty means
+	// the account has no photo and the client should draw initials instead.
+	AvatarURL string `json:"avatar_url,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
 	// Official is the verified badge. Only the single NEXUS account can have
 	// it; the database refuses any other row with verified = true.
 	Official bool `json:"official,omitempty"`
@@ -459,17 +465,30 @@ type Device struct {
 	Trusted    bool   `json:"trusted"`
 }
 
+// avatarPath turns the stored media id into the URL the client fetches. The
+// media endpoint is public, which is exactly what a profile photo is; keeping
+// the path relative means the same payload works from any host.
+func avatarPath(id *string) string {
+	if id == nil || *id == "" {
+		return ""
+	}
+	return "/v1/feed/media/" + *id
+}
+
 func (s *Server) loadUser(ctx context.Context, id string) (User, error) {
 	var u User
 	var created time.Time
+	var avatar *string
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, coalesce(username, ''), display_name, coalesce(bio, ''), created_at, verified
+		SELECT id, coalesce(username, ''), display_name, coalesce(bio, ''), created_at, verified,
+		       avatar_media_id
 		FROM users WHERE id = $1 AND deleted_at IS NULL AND status = 'active'`, id).
-		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio, &created, &u.Official)
+		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio, &created, &u.Official, &avatar)
 	if err != nil {
 		return u, err
 	}
 	u.CreatedAt = created.UTC().Format(time.RFC3339)
+	u.AvatarURL = avatarPath(avatar)
 	return u, nil
 }
 
@@ -485,10 +504,11 @@ func (s *Server) GetMe(w http.ResponseWriter, r *http.Request, c session.Claims)
 // LookupUsername resolves a public username to the account id before login.
 func (s *Server) LookupUsername(w http.ResponseWriter, r *http.Request) {
 	var u User
+	var avatar *string
 	err := s.pool.QueryRow(r.Context(), `
-		SELECT id, coalesce(username, ''), display_name, coalesce(bio, '')
+		SELECT id, coalesce(username, ''), display_name, coalesce(bio, ''), avatar_media_id
 		FROM users WHERE lower(username) = lower($1) AND deleted_at IS NULL AND status = 'active'`,
-		r.PathValue("username")).Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio)
+		r.PathValue("username")).Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio, &avatar)
 	if isNoRows(err) {
 		writeError(w, http.StatusNotFound, "not_found", "user not found")
 		return
@@ -497,6 +517,7 @@ func (s *Server) LookupUsername(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "storage")
 		return
 	}
+	u.AvatarURL = avatarPath(avatar)
 	writeJSON(w, http.StatusOK, u)
 }
 
@@ -523,7 +544,7 @@ func (s *Server) SearchUsers(w http.ResponseWriter, r *http.Request, _ session.C
 	// The official account is not a person to chat with; it is reachable only
 	// through the system chat the server creates.
 	rows, err := s.pool.Query(r.Context(), `
-		SELECT id, coalesce(username, ''), display_name, coalesce(bio, ''), verified
+		SELECT id, coalesce(username, ''), display_name, coalesce(bio, ''), verified, avatar_media_id
 		FROM users
 		WHERE deleted_at IS NULL AND status = 'active' AND NOT is_system
 		  AND lower(username) LIKE $1
@@ -536,35 +557,159 @@ func (s *Server) SearchUsers(w http.ResponseWriter, r *http.Request, _ session.C
 	out := []User{}
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio, &u.Official); err != nil {
+		var avatar *string
+		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio, &u.Official, &avatar); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "search failed")
 			return
 		}
+		u.AvatarURL = avatarPath(avatar)
 		out = append(out, u)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
+// usernameChangeRe is stricter than the registration rule on purpose: a handle
+// is a public address, and "a_b", "a-b" and "a.b" are three different people
+// pretending to be the same name. New handles are letters only, at least four
+// characters. Accounts created before this rule keep their legacy handle until
+// they choose to change it.
+var usernameChangeRe = regexp.MustCompile(`^[a-z]{4,32}$`)
+
+// UpdateMe changes the parts of the profile the person owns: name, bio, handle
+// and photo. Every field is optional, so a client that only knows about the
+// name cannot erase the bio by omission. avatar_media_id accepts a media id or
+// null; null removes the photo.
 func (s *Server) UpdateMe(w http.ResponseWriter, r *http.Request, c session.Claims) {
 	var req struct {
-		DisplayName string `json:"display_name"`
-		Bio         string `json:"bio"`
+		DisplayName *string         `json:"display_name"`
+		Bio         *string         `json:"bio"`
+		Username    *string         `json:"username"`
+		Avatar      json.RawMessage `json:"avatar_media_id"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if len(req.DisplayName) == 0 || len(req.DisplayName) > 64 || len(req.Bio) > 512 {
-		writeError(w, http.StatusBadRequest, "invalid_request", "display_name 1..64, bio <= 512")
+	if req.DisplayName == nil && req.Bio == nil && req.Username == nil && len(req.Avatar) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "nothing to update")
 		return
 	}
-	if _, err := s.pool.Exec(r.Context(), `
-		UPDATE users SET display_name = $1, bio = $2, updated_at = now() WHERE id = $3`,
-		req.DisplayName, req.Bio, c.UserID); err != nil {
+
+	var displayName, bio *string
+	if req.DisplayName != nil {
+		value := strings.TrimSpace(*req.DisplayName)
+		if len(value) == 0 || len(value) > 64 {
+			writeError(w, http.StatusBadRequest, "invalid_request", "display_name 1..64")
+			return
+		}
+		displayName = &value
+	}
+	if req.Bio != nil {
+		value := strings.TrimSpace(*req.Bio)
+		if len(value) > 512 {
+			writeError(w, http.StatusBadRequest, "invalid_request", "bio <= 512")
+			return
+		}
+		bio = &value
+	}
+
+	ctx := r.Context()
+	var username *string
+	if req.Username != nil {
+		value := strings.ToLower(strings.TrimSpace(*req.Username))
+		var current string
+		if err := s.pool.QueryRow(ctx, `SELECT coalesce(username, '') FROM users WHERE id = $1`, c.UserID).
+			Scan(&current); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "storage")
+			return
+		}
+		if value != strings.ToLower(current) {
+			if !usernameChangeRe.MatchString(value) {
+				writeError(w, http.StatusBadRequest, "invalid_username",
+					"username must be 4..32 latin letters, without _ - . or spaces")
+				return
+			}
+			if isReservedUsername(value) {
+				writeError(w, http.StatusConflict, "username_reserved", "this username is reserved")
+				return
+			}
+			var taken bool
+			if err := s.pool.QueryRow(ctx, `
+				SELECT EXISTS(SELECT 1 FROM users WHERE lower(username) = $1 AND id <> $2)`,
+				value, c.UserID).Scan(&taken); err != nil {
+				writeError(w, http.StatusInternalServerError, "internal", "storage")
+				return
+			}
+			if taken {
+				writeError(w, http.StatusConflict, "username_taken", "username is already taken")
+				return
+			}
+			// A handle is an identity: five changes a day is already a lot.
+			dec, err := s.abuse.Consume(ctx, abuse.User(c.UserID),
+				abuse.Rule{Name: "profile:username:day", Window: 24 * time.Hour, Limit: 5})
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal", "storage")
+				return
+			}
+			if !dec.Allowed {
+				writeLimit(w, dec, "too many username changes, try tomorrow")
+				return
+			}
+			username = &value
+		}
+	}
+
+	avatarSet := false
+	var avatarID *string
+	if len(req.Avatar) > 0 {
+		avatarSet = true
+		if !bytes.Equal(bytes.TrimSpace(req.Avatar), []byte("null")) {
+			var id string
+			if err := json.Unmarshal(req.Avatar, &id); err != nil || id == "" {
+				writeError(w, http.StatusBadRequest, "invalid_avatar", "avatar_media_id must be a media id or null")
+				return
+			}
+			var kind, status string
+			err := s.pool.QueryRow(ctx, `
+				SELECT kind, status FROM feed_media WHERE id = $1 AND owner_id = $2`,
+				id, c.UserID).Scan(&kind, &status)
+			if err != nil || kind != "image" || status != "ready" {
+				writeError(w, http.StatusBadRequest, "invalid_avatar", "avatar must be an image you uploaded")
+				return
+			}
+			avatarID = &id
+		}
+	}
+
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE users SET
+			display_name = COALESCE($1::text, display_name),
+			bio = COALESCE($2::text, bio),
+			username = COALESCE($3::text, username),
+			username_changed_at = CASE WHEN $3::text IS NULL THEN username_changed_at ELSE now() END,
+			avatar_media_id = CASE WHEN $4 THEN $5::text ELSE avatar_media_id END,
+			updated_at = now()
+		WHERE id = $6`,
+		displayName, bio, username, avatarSet, avatarID, c.UserID); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) {
+			switch pgErr.Code {
+			case "23505":
+				writeError(w, http.StatusConflict, "username_taken", "username is already taken")
+				return
+			case "23514":
+				writeError(w, http.StatusConflict, "username_reserved", "this username is reserved")
+				return
+			}
+		}
 		writeError(w, http.StatusInternalServerError, "internal", "update failed")
 		return
 	}
-	u, _ := s.loadUser(r.Context(), c.UserID)
+	u, err := s.loadUser(ctx, c.UserID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "update failed")
+		return
+	}
 	writeJSON(w, http.StatusOK, u)
 }
 

@@ -28,6 +28,7 @@ struct ContactsTab: View {
         let id: String
         let name: String
         let username: String
+        let avatar: String?
         let chat: APIChat
     }
 
@@ -44,6 +45,7 @@ struct ContactsTab: View {
             list.append(Contact(id: peerId,
                                 name: chat.title,
                                 username: chat.peerUsername ?? "",
+                                avatar: model.peer?.avatarURL,
                                 chat: model))
         }
         return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -219,7 +221,7 @@ struct ContactsTab: View {
 
     private func contactRow(_ contact: Contact) -> some View {
         HStack(spacing: 12) {
-            AvatarView(name: contact.name, size: 46)
+            AvatarView(name: contact.name, size: 46, url: contact.avatar)
             VStack(alignment: .leading, spacing: 2) {
                 Text(contact.name)
                     .font(NXFont.chatName)
@@ -242,7 +244,8 @@ struct ContactsTab: View {
 
     private func searchRow(_ user: APIUser) -> some View {
         HStack(spacing: 12) {
-            AvatarView(name: user.displayName.isEmpty ? user.username : user.displayName, size: 46)
+            AvatarView(name: user.displayName.isEmpty ? user.username : user.displayName,
+                       size: 46, url: user.avatarURL)
             VStack(alignment: .leading, spacing: 2) {
                 Text(user.displayName.isEmpty ? user.username : user.displayName)
                     .font(NXFont.chatName)

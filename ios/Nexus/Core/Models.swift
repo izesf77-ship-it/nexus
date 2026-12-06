@@ -30,11 +30,24 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     /// сообщения не шифруются MLS: их пишет сервер, и карточка говорит об этом
     /// прямо, а не притворяется расшифрованным текстом.
     var system: SystemCard? = nil
+    /// id сообщения, на которое это отвечает. Опционально, чтобы старый кэш
+    /// на устройстве продолжал читаться после обновления приложения.
+    var replyTo: String? = nil
+    var editedAt: Date? = nil
+    var deletedAt: Date? = nil
+    /// Реакции приходят с сервера и обновляются событиями. nil у старых
+    /// записей кэша.
+    var reactions: [APIReaction]? = nil
+    /// Подпись «Переслано от …» лежит внутри шифротекста, сервер её не видит.
+    var forwardedFrom: String? = nil
 
     var isPending: Bool { status == .sending }
+    var isDeleted: Bool { deletedAt != nil }
+    var chips: [APIReaction] { reactions ?? [] }
 
     /// Строка для списка чатов: подпись, если она есть, иначе тип вложения.
     var previewText: String {
+        if isDeleted { return "Сообщение удалено" }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
         if let media { return media.kind.title }
@@ -124,6 +137,10 @@ struct ChatItem: Identifiable, Equatable {
     var unread: Int
     var peerId: String?
     var peerUsername: String?
+    var peerAvatar: String?
+    /// Личные настройки списка: закреплён и заглушён.
+    var pinned: Bool = false
+    var muted: Bool = false
     /// Чат с официальным NEXUS: рисуется с галочкой и без композера.
     var official: Bool = false
 }

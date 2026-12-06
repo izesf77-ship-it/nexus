@@ -221,6 +221,20 @@ struct ChatsTab: View {
                                 Label("Отметить прочитанным", systemImage: "checkmark.circle")
                             }
                         }
+                        if let model = session.chatModels[item.id] {
+                            Button {
+                                Task { await session.togglePin(model) }
+                            } label: {
+                                Label(model.pinned == true ? "Открепить" : "Закрепить",
+                                      systemImage: model.pinned == true ? "pin.slash" : "pin")
+                            }
+                            Button {
+                                Task { await session.toggleMute(model) }
+                            } label: {
+                                Label(model.isMuted ? "Включить звук" : "Без звука на 8 часов",
+                                      systemImage: model.isMuted ? "bell" : "bell.slash")
+                            }
+                        }
                         if !item.official, let username = item.peerUsername, !username.isEmpty {
                             Button {
                                 UIPasteboard.general.string = "@" + username
@@ -281,7 +295,7 @@ struct ChatRow: View {
                     if item.official {
                         NXOfficialAvatar(size: 50)
                     } else {
-                        AvatarView(name: item.title, size: 50)
+                        AvatarView(name: item.title, size: 50, url: item.peerAvatar)
                     }
                 }
                 .contentShape(Circle())
@@ -305,6 +319,18 @@ struct ChatRow: View {
                         }
 
                         Spacer(minLength: 4)
+
+                        if item.pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(NXColor.textTertiary)
+                                .rotationEffect(.degrees(45))
+                        }
+                        if item.muted {
+                            Image(systemName: "bell.slash.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(NXColor.textTertiary)
+                        }
 
                         if let date = item.date {
                             Text(NXDate.listStamp(date))
@@ -446,7 +472,8 @@ struct NewChatView: View {
 
     private func userRow(_ user: APIUser) -> some View {
         HStack(spacing: 12) {
-            AvatarView(name: user.displayName.isEmpty ? user.username : user.displayName, size: 44)
+            AvatarView(name: user.displayName.isEmpty ? user.username : user.displayName,
+                       size: 44, url: user.avatarURL)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(user.displayName.isEmpty ? user.username : user.displayName)

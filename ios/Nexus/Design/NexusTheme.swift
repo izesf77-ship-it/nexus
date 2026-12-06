@@ -348,10 +348,63 @@ struct BubbleBackground: View {
 
 // MARK: - Аватар
 
+/// Относительные пути медиа превращаются в абсолютные здесь, а не в каждом
+/// экране: сервер отдаёт `/v1/feed/media/<id>` и не знает, с какого хоста его
+/// открыли.
+enum NXMediaURL {
+    static func resolve(_ path: String?) -> URL? {
+        guard let path, !path.isEmpty, let base = URL(string: BuildStamp.apiURL) else { return nil }
+        return URL(string: path, relativeTo: base)?.absoluteURL
+    }
+}
+
+/// Аватары листаются чаще любого другого изображения: один и тот же человек
+/// появляется в списке чатов, в шапке и в ленте. NSCache держит декодированные
+/// картинки в памяти, а URLCache — байты на диске, поэтому повторный заход в
+/// чат не мигает серым кругом.
+final class AvatarImageCache {
+    static let shared = AvatarImageCache()
+
+    private let cache = NSCache<NSString, UIImage>()
+    private let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.urlCache = URLCache(memoryCapacity: 16 << 20, diskCapacity: 64 << 20)
+        config.requestCachePolicy = .returnCacheDataElseLoad
+        config.timeoutIntervalForRequest = 20
+        return URLSession(configuration: config)
+    }()
+
+    private init() {
+        cache.countLimit = 300
+    }
+
+    func cached(_ url: URL) -> UIImage? {
+        cache.object(forKey: url.absoluteString as NSString)
+    }
+
+    func image(for url: URL) async -> UIImage? {
+        if let hit = cached(url) { return hit }
+        guard let (data, _) = try? await session.data(from: url),
+              let image = UIImage(data: data) else { return nil }
+        cache.setObject(image, forKey: url.absoluteString as NSString)
+        return image
+    }
+
+    func store(_ image: UIImage, for url: URL) {
+        cache.setObject(image, forKey: url.absoluteString as NSString)
+    }
+}
+
 struct AvatarView: View {
     let name: String
     var size: CGFloat = NXMetric.avatar
     var online: Bool = false
+    /// Относительный путь с сервера. nil — фото нет, показываем инициалы.
+    var url: String? = nil
+
+    @State private var photo: UIImage?
+
+    private var remoteURL: URL? { NXMediaURL.resolve(url) }
 
     private var initials: String {
         let letters = name.split(separator: " ")
@@ -379,15 +432,37 @@ struct AvatarView: View {
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            Circle()
-                .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
-                .frame(width: size, height: size)
-                .overlay {
-                    Text(initials)
-                        .font(.system(size: size * 0.35, weight: .semibold))
-                        .foregroundStyle(.white)
+            Group {
+                if let photo {
+                    Image(uiImage: photo)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size, height: size)
+                        .clipShape(Circle())
+                        .overlay { Circle().stroke(Color.white.opacity(0.18), lineWidth: 1) }
+                } else {
+                    Circle()
+                        .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: size, height: size)
+                        .overlay {
+                            Text(initials)
+                                .font(.system(size: size * 0.35, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                        .overlay { Circle().stroke(Color.white.opacity(0.18), lineWidth: 1) }
                 }
-                .overlay { Circle().stroke(Color.white.opacity(0.18), lineWidth: 1) }
+            }
+            .task(id: remoteURL) {
+                guard let remoteURL else {
+                    photo = nil
+                    return
+                }
+                if let cached = AvatarImageCache.shared.cached(remoteURL) {
+                    photo = cached
+                    return
+                }
+                photo = await AvatarImageCache.shared.image(for: remoteURL)
+            }
 
             if online {
                 Circle()

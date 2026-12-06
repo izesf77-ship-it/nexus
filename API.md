@@ -4,7 +4,9 @@
 **Формат:** JSON (`application/json`), ошибки — `application/problem+json`
 **Аутентификация:** `Authorization: Bearer <access_token>` + `X-Device-Id`
 **Версия:** v1 (draft, Stage 1)
-**Связанные документы:** `PROTOCOL.md` (семантика), `DATABASE.md` (модель), `SECURITY.md`
+**Связанные документы:** `PROTOCOL.md` (семантика), `DATABASE.md` (модель), `SECURITY.md`, `docs/stage5/TELEGRAM_PARITY.md` (что из функциональности закрыто)
+
+> **Важно.** Разделы 2–12 — это проектная спецификация: они описывают целевой контракт и местами расходятся с тем, что реально отдаёт MVP (например, реакции в спецификации висят на `/messages/{id}/reactions`, а в коде — на `/chats/{id}/messages/{message_id}/reaction`). **Фактические пути MVP, включая профиль, аватары, действия с сообщениями и настройки чата, собраны в §18.**
 
 ---
 
@@ -153,7 +155,19 @@ GET /v1/chats/{chat_id}/messages?limit=50&before_seq=4211
 { "display_name": "Alex", "bio": "Building NEXUS", "avatar_media_id": "01J8ZD..." }
 ```
 
-Валидация: `display_name` 1–64, `bio` ≤ 512, username `^[a-z][a-z0-9_]{4,31}$`, смена username — не чаще 1 раза в 30 дней.
+Все поля необязательные: отсутствующее поле не трогается, `avatar_media_id: null` стирает фото.
+
+Валидация: `display_name` 1–64, `bio` ≤ 512.
+
+**Юзернейм** — только латинские буквы: `^[a-z]{4,32}$`. Подчёркивания, дефисы, точки, запятые и пробелы запрещены. Зарезервированы `nexus`, `support`, `admin`, `moderator`, `official`, `system`, `security`, `help`, `info`, `news`, `team`, `api`, `www`, `root`, `staff`, `mail` и их производные (проверяет SQL-функция `nexus_reserved_username()`). Смена — не чаще 5 раз в сутки (`profile:username:day`). Занятый юзернейм — `409 username_taken`, зарезервированный — `409 username_reserved`.
+
+### 3.1.1. `POST /users/me/avatar`
+
+`multipart/form-data`, поле `file`. Только JPEG и PNG, ≤ 4 МиБ, ≤ 16 Мп. Клиент присылает уже обрезанный квадрат (iOS режет 512×512). Ответ — обновлённый объект пользователя с `avatar_url`. Старое фото помечается `deleted` и удаляется из блоб-хранилища. Лимит — 10 смен в час.
+
+### 3.1.2. `DELETE /users/me/avatar`
+
+Стирает фото, аккаунт откатывается к инициалам. Ответ — обновлённый пользователь без `avatar_url`.
 
 ### 3.2. `POST /users/lookup`
 
@@ -354,12 +368,14 @@ If-Match: "rev:3"
 
 ### 7.4. Реакции
 
-```json
-POST /messages/{id}/reactions
-{ "emoji": "👍" }
+Фактические пути MVP — с чатом в префиксе (см. §18.4), чтобы проверка членства была частью адреса:
+
+```http
+PUT    /v1/chats/{chat_id}/messages/{message_id}/reaction   { "emoji": "👍" }
+DELETE /v1/chats/{chat_id}/messages/{message_id}/reaction
 ```
 
-Идемпотентно; лимит 20 уникальных эмодзи на сообщение, 1 реакция пользователя на эмодзи.
+Идемпотентно; одна реакция на пользователя на сообщение (повторная `PUT` заменяет эмодзи). Ответ — `{ "reactions": [{ "emoji": "👍", "count": 3, "me": true }] }`.
 
 ---
 
@@ -864,3 +880,126 @@ idempotent: a repeated ACK produces no second event.
 | `blocked` | 403 | действие между заблокировавшими друг друга |
 | `account_blocked` | 403 | аккаунт не имеет права публиковать |
 | `too_many_attempts` | 429 | лимит; в ответе `Retry-After` |
+
+---
+
+## 18. Реализовано в MVP: профиль, аватары, действия с сообщениями
+
+Раздел фиксирует **фактический** контракт, который отдаёт `internal/mvp`. Пути здесь — источник истины для клиента; §2–§12 остаются проектной спецификацией.
+
+### 18.1. Профиль
+
+```http
+GET   /v1/users/me
+PATCH /v1/users/me
+POST  /v1/users/me/avatar      (multipart/form-data, поле file)
+DELETE /v1/users/me/avatar
+```
+
+`PATCH` частичный: любое подмножество `display_name`, `bio`, `username`, `avatar_media_id`. Явный `null` в `avatar_media_id` стирает фото; отсутствие ключа — не трогает.
+
+```json
+{ "display_name": "Алекс", "username": "alex", "bio": "тут" }
+```
+
+Ответ везде — объект пользователя:
+
+```json
+{
+  "id": "01J8ZD...",
+  "username": "alex",
+  "display_name": "Алекс",
+  "bio": "тут",
+  "avatar_url": "/v1/feed/media/01J8ZE...",
+  "created_at": "2026-11-02T09:00:00Z",
+  "official": false,
+  "blocked": false
+}
+```
+
+`avatar_url` — относительный путь к публичному эндпоинту медиа. Пустое поле означает «фото нет, рисуй инициалы». Аватар публичен по замыслу: тот же неизменяемый URL отдают лента, контакты и поиск.
+
+Правила юзернейма: `^[a-z]{4,32}$` — только буквы. Зарезервированные имена отклоняются и в Go, и SQL-функцией `nexus_reserved_username()`. Лимит смены — 5 в сутки.
+
+Ошибки:
+
+| `code` | HTTP | Когда |
+|---|---|---|
+| `invalid_username` | 400 | не `^[a-z]{4,32}$` |
+| `username_reserved` | 409 | служебное имя |
+| `username_taken` | 409 | занято |
+| `too_large` | 413 | аватар больше 4 МиБ |
+| `unsupported_media` | 415 | не JPEG/PNG или битый заголовок |
+| `image_too_large` | 400 | больше 16 Мп |
+| `too_many_attempts` | 429 | больше 10 смен в час |
+
+### 18.2. Настройки чата (личные для участника)
+
+```http
+PATCH /v1/chats/{chat_id}
+{ "pinned": true, "muted_until": "2026-12-07T09:00:00Z" }
+```
+
+Оба поля необязательные, хотя бы одно должно присутствовать. `pinned: false` снимает закрепление. `muted_until: null` снимает мьют; дата должна быть в будущем (допуск — минута). Настройки **не разделяются** с собеседником: это взгляд вызывающего на список чатов.
+
+Ответ — объект чата с `pinned` и `muted_until`. `GET /v1/chats` отдаёт закреплённые первыми.
+
+### 18.3. Сообщения
+
+```http
+POST   /v1/chats/{chat_id}/messages
+PATCH  /v1/chats/{chat_id}/messages/{message_id}
+DELETE /v1/chats/{chat_id}/messages/{message_id}
+```
+
+Отправка принимает необязательный `reply_to` — id сообщения **того же чата**, не удалённого. Чужой чат или tombstone → `400 invalid_reply`.
+
+Редактирование заменяет конверт той же строки:
+
+```json
+{ "payload": { "scheme": "mls", "epoch": 7, "ciphertext": "base64..." } }
+```
+
+Ограничения: только автор, только `type = mls_application` (переписывать commit нельзя — сломается состояние группы), только не удалённое сообщение, payload ≤ 256 КиБ. В ответе — сообщение с `edited_at`; счётчик правок растёт, история ревизий не хранится.
+
+Удаление — мягкое: строка остаётся tombstone'ом с `deleted_at`, payload не стирается физически, чтобы гонка «правка против удаления» не воскресила сообщение. Повторное удаление → `204`. Удалять может только автор.
+
+| `code` | HTTP | Когда |
+|---|---|---|
+| `invalid_reply` | 400 | `reply_to` из другого чата или удалён |
+| `invalid_payload` | 400 | пусто или больше 256 КиБ |
+| `invalid_type` | 400 | не `mls_application` |
+| `message_deleted` | 409 | править tombstone |
+| `system_chat_readonly` | 403 | чат NEXUS только для чтения |
+| `forbidden` | 403 | не автор |
+
+### 18.4. Реакции
+
+```http
+PUT    /v1/chats/{chat_id}/messages/{message_id}/reaction   { "emoji": "👍" }
+DELETE /v1/chats/{chat_id}/messages/{message_id}/reaction
+```
+
+Одна реакция на пользователя на сообщение. `PUT` с другим эмодзи **переносит** реакцию, а не добавляет вторую. Эмодзи — 1–16 символов. Удаление несуществующей реакции не ошибка: ответ всё равно `200` с актуальным списком, но события в WebSocket не будет.
+
+```json
+{ "reactions": [ { "emoji": "👍", "count": 3, "me": true } ] }
+```
+
+Реакции приходят вложенными в `Message.reactions` при чтении истории, так что отдельный запрос на отрисовку не нужен.
+
+### 18.5. Realtime-события
+
+Всё уходит через существующий fan-out `device_outbox`, кроме устройства-инициатора.
+
+| Тип | Payload | Когда |
+|---|---|---|
+| `message.edited` | объект сообщения целиком | после успешной правки |
+| `message.deleted` | `{ message_id, chat_id, deleted_at }` | после удаления |
+| `message.reaction` | `{ chat_id, message_id, user_id, emoji, previous, action }` | `action` = `set` или `remove` |
+
+`previous` — эмодзи, который стоял до операции. Без него клиент не может уменьшить правильный чип: `set` может быть переносом с ❤️ на 👍, а не добавлением. Клиенты обязаны применять ту же свёртку чипов локально и по событию, иначе счётчики разъедутся.
+
+### 18.6. Что из этого не работает в системном чате
+
+Чат NEXUS (`type = 'system'`) только для чтения: правка, удаление и реакции возвращают `403 system_chat_readonly`. Закрепление и мьют при этом разрешены — это личные настройки списка.

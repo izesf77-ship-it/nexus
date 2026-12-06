@@ -714,13 +714,49 @@ final class AppSession: ObservableObject {
 
     /// Возвращает true, если сервер принял изменения. UI не должен показывать
     /// «сохранено», пока это не подтверждено.
-    func updateProfile(displayName: String, bio: String) async -> Bool {
+    func updateProfile(displayName: String, bio: String, username: String? = nil) async -> Bool {
         error = nil
         do {
-            let updated = try await api.updateMe(displayName: displayName, bio: bio)
+            let updated = try await api.updateMe(displayName: displayName, bio: bio, username: username)
             me = updated
             CachedProfile.save(updated)
             Haptics.success()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Фото уже обрезано и сжато на клиенте: сервер хранит ровно те байты,
+    /// которые увидит собеседник, и ничего не перерисовывает.
+    func uploadAvatar(_ data: Data) async -> Bool {
+        error = nil
+        do {
+            let updated = try await api.uploadAvatar(data: data)
+            me = updated
+            CachedProfile.save(updated)
+            if let path = updated.avatarURL,
+               let url = NXMediaURL.resolve(path),
+               let image = UIImage(data: data) {
+                // Сразу кладём в кеш, чтобы шапка не мигала старыми инициалами.
+                AvatarImageCache.shared.store(image, for: url)
+            }
+            Haptics.success()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    func removeAvatar() async -> Bool {
+        error = nil
+        do {
+            let updated = try await api.deleteAvatar()
+            me = updated
+            CachedProfile.save(updated)
+            Haptics.tap()
             return true
         } catch {
             self.error = error.localizedDescription
@@ -798,10 +834,16 @@ final class AppSession: ObservableObject {
                 unread: chat.unreadCount,
                 peerId: chat.peer?.id,
                 peerUsername: chat.peer?.username,
+                peerAvatar: chat.peer?.avatarURL,
+                pinned: chat.pinned ?? false,
+                muted: chat.isMuted,
                 official: official
             )
         }
-        .sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+        .sorted { lhs, rhs in
+            if lhs.pinned != rhs.pinned { return lhs.pinned }
+            return (lhs.date ?? .distantPast) > (rhs.date ?? .distantPast)
+        }
     }
 
     func searchUsers(_ query: String) async -> [APIUser] {
@@ -901,6 +943,24 @@ final class AppSession: ObservableObject {
                 known.insert(item.id)
                 continue
             }
+            if item.type == "mls_application" {
+                // Надгробие: сообщение удалили, пока устройство было офлайн.
+                if item.deletedAt != nil {
+                    confirmed.removeAll { $0.id == item.id }
+                    known.remove(item.id)
+                    continue
+                }
+                // Известное сообщение не расшифровываем повторно: MLS-рачет
+                // уже прошёл, а реакции и отметка «изменено» приходят
+                // открытым текстом и обновляются без криптографии.
+                if let index = confirmed.firstIndex(where: { $0.id == item.id }) {
+                    confirmed[index].reactions = item.reactions
+                    if let edited = item.editedAt.flatMap({ DateParsing.date(from: $0) }) {
+                        confirmed[index].editedAt = edited
+                    }
+                    continue
+                }
+            }
             guard item.type == "mls_application", !known.contains(item.id) else { continue }
             guard let payload = decrypt(item, chatId: chat.id) else { continue }
             confirmed.append(ChatMessage(
@@ -911,7 +971,11 @@ final class AppSession: ObservableObject {
                 text: payload.text ?? "",
                 createdAt: DateParsing.date(from: item.createdAt) ?? Date(),
                 status: .sent,
-                media: payload.media.map(NXMedia.init(wire:))
+                media: payload.media.map(NXMedia.init(wire:)),
+                replyTo: item.replyTo,
+                editedAt: item.editedAt.flatMap { DateParsing.date(from: $0) },
+                reactions: item.reactions,
+                forwardedFrom: payload.forwardedFrom
             ))
             known.insert(item.id)
         }
@@ -965,7 +1029,8 @@ final class AppSession: ObservableObject {
 
     // MARK: - Отправка
 
-    func send(_ text: String, to chat: APIChat) async {
+    func send(_ text: String, to chat: APIChat,
+              replyTo: String? = nil, forwardedFrom: String? = nil) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
@@ -979,21 +1044,29 @@ final class AppSession: ObservableObject {
                                   senderId: me?.id ?? "",
                                   text: trimmed,
                                   createdAt: Date(),
-                                  status: .sending)
+                                  status: .sending,
+                                  replyTo: replyTo,
+                                  forwardedFrom: forwardedFrom)
         messages[chat.id, default: []].append(pending)
         Drafts.clear(chat.id)
         Haptics.tap()
 
         do {
             try await ensureGroup(for: chat)
+            // v2 — JSON-конверт: он несёт подпись «переслано», не превращая
+            // текст в отдельный формат. Старые сообщения (v1) декодер читает
+            // как обычный UTF-8.
+            let payload = NXMessagePayload(text: trimmed, media: nil, forwardedFrom: forwardedFrom)
+            let plaintext = try JSONEncoder().encode(payload)
             guard let crypto,
-                  let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: Data(trimmed.utf8)) else {
+                  let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: plaintext) else {
                 throw NXError.crypto
             }
             let result = try await api.sendEnvelope(chatId: chat.id,
                                                     clientMsgId: clientMsgId,
                                                     type: "mls_application",
-                                                    payload: CiphertextPayload(ciphertextHex: ciphertext.hexString))
+                                                    payload: CiphertextPayload(ciphertextHex: ciphertext.hexString),
+                                                    replyTo: replyTo)
             update(clientMsgId, in: chat.id) { message in
                 message.id = result.messageId
                 message.seq = result.chatSeq
@@ -1007,6 +1080,170 @@ final class AppSession: ObservableObject {
         }
 
         cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
+    }
+
+    // MARK: - Действия с сообщением
+
+    /// Правка перешифровывает текст и заменяет конверт той же строки. Сервер
+    /// проверяет авторство, но не читает содержимое.
+    func edit(_ message: ChatMessage, text: String, in chat: APIChat) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, message.media == nil else { return false }
+        do {
+            try await ensureGroup(for: chat)
+            let payload = NXMessagePayload(text: trimmed, media: nil)
+            let plaintext = try JSONEncoder().encode(payload)
+            guard let crypto,
+                  let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: plaintext) else {
+                throw NXError.crypto
+            }
+            let updated = try await api.editMessage(chatId: chat.id,
+                                                    messageId: message.id,
+                                                    payload: CiphertextPayload(ciphertextHex: ciphertext.hexString))
+            update(message.id, in: chat.id) { item in
+                item.text = trimmed
+                item.editedAt = updated.editedAt.flatMap { DateParsing.date(from: $0) } ?? Date()
+            }
+            cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
+            await refreshChats()
+            Haptics.success()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            Haptics.error()
+            return false
+        }
+    }
+
+    func delete(_ message: ChatMessage, in chat: APIChat) async {
+        do {
+            try await api.deleteMessage(chatId: chat.id, messageId: message.id)
+            if var list = messages[chat.id] {
+                list.removeAll { $0.id == message.id }
+                messages[chat.id] = list
+                cache.saveMessages(list, for: chat.id)
+            }
+            await refreshChats()
+            Haptics.tap()
+        } catch {
+            self.error = error.localizedDescription
+            Haptics.error()
+        }
+    }
+
+    /// Одна реакция на человека: повторный тап по тому же эмодзи снимает её.
+    /// Сначала обновляем чип локально, затем подтверждаем сервером; ошибка
+    /// возвращает список к серверной правде.
+    func react(_ message: ChatMessage, emoji: String, in chat: APIChat) async {
+        let mine = message.chips.first(where: { $0.me })?.emoji
+        let removing = mine == emoji
+        update(message.id, in: chat.id) { item in
+            var chips = item.reactions ?? []
+            applyReactionChips(&chips, userId: userId ?? "", emoji: emoji,
+                               previous: mine ?? "", action: removing ? "remove" : "set")
+            item.reactions = chips
+        }
+        do {
+            let updated = removing
+                ? try await api.removeReaction(chatId: chat.id, messageId: message.id)
+                : try await api.setReaction(chatId: chat.id, messageId: message.id, emoji: emoji)
+            update(message.id, in: chat.id) { $0.reactions = updated }
+            cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
+        } catch {
+            self.error = error.localizedDescription
+            update(message.id, in: chat.id) { $0.reactions = message.reactions }
+        }
+    }
+
+    /// Пересылка: медиа скачивается, расшифровывается и загружается заново.
+    /// Отдать чужой ключ в другой чат нельзя — blob авторизован по участникам
+    /// исходного чата, поэтому «переслать ссылку» здесь не работает.
+    func forward(_ message: ChatMessage, from sourceTitle: String, to chat: APIChat) async {
+        guard !message.isDeleted else { return }
+        if let media = message.media {
+            do {
+                let file = try await MediaStore.shared.file(for: media)
+                var draft: NXMediaDraft?
+                switch media.kind {
+                case .photo:
+                    if let image = UIImage(contentsOfFile: file.path) {
+                        draft = MediaImport.image(image)
+                    }
+                case .video, .videoNote:
+                    draft = await MediaImport.video(from: file, name: media.name,
+                                                    kind: media.kind == .videoNote ? .videoNote : .video)
+                case .document, .audio, .voice:
+                    draft = MediaImport.document(from: file)
+                }
+                if let draft {
+                    await sendMedia([draft], caption: message.text, to: chat)
+                    return
+                }
+            } catch {
+                self.error = "Не удалось подготовить вложение к пересылке"
+                return
+            }
+        }
+        guard !message.text.isEmpty else { return }
+        await send(message.text, to: chat, forwardedFrom: sourceTitle)
+    }
+
+    func togglePin(_ chat: APIChat) async {
+        let target = !(chatModels[chat.id]?.pinned ?? false)
+        do {
+            let updated = try await api.updateChat(chatId: chat.id, pinned: target)
+            chatModels[chat.id] = updated
+            await refreshChats()
+            Haptics.tap()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func toggleMute(_ chat: APIChat) async {
+        let muted = chatModels[chat.id]?.isMuted ?? false
+        do {
+            let updated = try await api.updateChat(chatId: chat.id,
+                                                   mutedUntil: muted ? .some(nil)
+                                                                     : .some(Self.muteUntil()))
+            chatModels[chat.id] = updated
+            await refreshChats()
+            Haptics.tap()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private static func muteUntil() -> String {
+        let date = Calendar.current.date(byAdding: .hour, value: 8, to: Date()) ?? Date()
+        return ISO8601DateFormatter().string(from: date)
+    }
+
+    /// Общий расчёт чипов: его используют и оптимистичный тап, и событие с
+    /// сервера, поэтому счётчики не расходятся между устройствами.
+    private func applyReactionChips(_ chips: inout [APIReaction], userId: String,
+                                    emoji: String, previous: String, action: String) {
+        if !previous.isEmpty {
+            adjustChip(&chips, emoji: previous, delta: -1, mine: userId == self.userId ? false : nil)
+        }
+        if action == "set", !emoji.isEmpty {
+            adjustChip(&chips, emoji: emoji, delta: 1, mine: userId == self.userId ? true : nil)
+        }
+    }
+
+    private func adjustChip(_ chips: inout [APIReaction], emoji: String, delta: Int, mine: Bool?) {
+        guard let index = chips.firstIndex(where: { $0.emoji == emoji }) else {
+            if delta > 0 {
+                chips.append(APIReaction(emoji: emoji, count: 1, me: mine ?? false))
+            }
+            return
+        }
+        let count = chips[index].count + delta
+        if count <= 0 {
+            chips.remove(at: index)
+            return
+        }
+        chips[index] = APIReaction(emoji: emoji, count: count, mine: mine ?? chips[index].me)
     }
 
     // MARK: - Медиа
@@ -1371,6 +1608,27 @@ final class AppSession: ObservableObject {
             return
         }
 
+        if event.type == "message.deleted", let deleted = event.deleted {
+            if var list = messages[deleted.chatId] {
+                list.removeAll { $0.id == deleted.messageId }
+                messages[deleted.chatId] = list
+                cache.saveMessages(list, for: deleted.chatId)
+            }
+            await refreshChats()
+            return
+        }
+
+        if event.type == "message.reaction", let reaction = event.reaction {
+            applyReactionEvent(reaction)
+            return
+        }
+
+        if event.type == "message.edited", let incoming = event.payload {
+            applyEdited(incoming, chatId: chatId)
+            await refreshChats()
+            return
+        }
+
         guard let incoming = event.payload else { return }
         if incoming.type == "system_event" {
             let known = messages[chatId]?.contains(where: { $0.id == incoming.id }) ?? false
@@ -1407,7 +1665,11 @@ final class AppSession: ObservableObject {
                     text: payload.text ?? "",
                     createdAt: DateParsing.date(from: incoming.createdAt) ?? Date(),
                     status: .sent,
-                    media: payload.media.map(NXMedia.init(wire:))
+                    media: payload.media.map(NXMedia.init(wire:)),
+                    replyTo: incoming.replyTo,
+                    editedAt: incoming.editedAt.flatMap { DateParsing.date(from: $0) },
+                    reactions: incoming.reactions,
+                    forwardedFrom: payload.forwardedFrom
                 ))
                 list.sort { $0.seq < $1.seq }
                 messages[chatId] = list
@@ -1418,6 +1680,33 @@ final class AppSession: ObservableObject {
         // Превью и счётчик в списке чатов обновляем из сервера: он знает
         // прочитанность всех устройств, а не только этого.
         await refreshChats()
+    }
+
+    /// Правка приходит полным зашифрованным конвертом: расшифровываем и
+    /// заменяем текст, не создавая второе сообщение и не двигая seq.
+    private func applyEdited(_ item: APIMessage, chatId: String) {
+        guard item.deletedAt == nil,
+              let payload = decrypt(item, chatId: chatId),
+              var list = messages[chatId],
+              let index = list.firstIndex(where: { $0.id == item.id }) else { return }
+        list[index].text = payload.text ?? list[index].text
+        if let media = payload.media {
+            list[index].media = NXMedia(wire: media)
+        }
+        list[index].editedAt = item.editedAt.flatMap { DateParsing.date(from: $0) } ?? Date()
+        messages[chatId] = list
+        cache.saveMessages(list, for: chatId)
+    }
+
+    private func applyReactionEvent(_ event: RealtimeReaction) {
+        guard var list = messages[event.chatId],
+              let index = list.firstIndex(where: { $0.id == event.messageId }) else { return }
+        var chips = list[index].reactions ?? []
+        applyReactionChips(&chips, userId: event.userId,
+                           emoji: event.emoji, previous: event.previous, action: event.action)
+        list[index].reactions = chips
+        messages[event.chatId] = list
+        cache.saveMessages(list, for: event.chatId)
     }
 
     /// Двигает галочки только по чужому подтверждению. Своё событие

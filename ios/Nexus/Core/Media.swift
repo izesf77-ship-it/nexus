@@ -190,11 +190,15 @@ struct NXMessagePayload: Codable {
     var v: Int
     var text: String?
     var media: NXMediaWire?
+    /// «Переслано от …». Лежит внутри шифротекста: сервер не должен знать,
+    /// откуда пришло сообщение, даже если это просто подпись.
+    var forwardedFrom: String?
 
-    init(v: Int = 2, text: String?, media: NXMediaWire?) {
+    init(v: Int = 2, text: String?, media: NXMediaWire?, forwardedFrom: String? = nil) {
         self.v = v
         self.text = text
         self.media = media
+        self.forwardedFrom = forwardedFrom
     }
 }
 

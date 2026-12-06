@@ -49,6 +49,8 @@ struct APIUser: Codable, Identifiable, Hashable {
     let username: String
     let displayName: String
     let bio: String?
+    /// Относительный путь к публичному медиа. nil — фото нет, рисуем инициалы.
+    let avatarURL: String?
     /// Ставит сервер: true только у единственного официального аккаунта.
     let official: Bool?
     /// Относительно текущего пользователя: он заблокировал этого человека.
@@ -58,6 +60,7 @@ struct APIUser: Codable, Identifiable, Hashable {
     enum CodingKeys: String, CodingKey {
         case id, username, bio, official, blocked
         case displayName = "display_name"
+        case avatarURL = "avatar_url"
         case createdAt = "created_at"
     }
 }
@@ -307,19 +310,29 @@ struct APIChat: Codable, Identifiable {
     /// отображает и никогда не выводит из имени собеседника.
     let official: Bool?
 
+    /// Личные настройки списка: закрепление и «не беспокоить».
+    var pinned: Bool?
+    var mutedUntil: String?
+
     /// Подтверждения второй стороны. nil означает «подтверждения не было»,
     /// а не «прочитано всё»: рисовать вторую галочку без события нельзя.
     var peerReadSeq: Int64?
     var peerDeliveredSeq: Int64?
 
     enum CodingKeys: String, CodingKey {
-        case id, type, title, peer, official
+        case id, type, title, peer, official, pinned
         case unreadCount = "unread_count"
         case lastSeq = "last_seq"
         case lastMessage = "last_message"
         case createdAt = "created_at"
+        case mutedUntil = "muted_until"
         case peerReadSeq = "peer_read_seq"
         case peerDeliveredSeq = "peer_delivered_seq"
+    }
+
+    var isMuted: Bool {
+        guard let mutedUntil, let date = DateParsing.date(from: mutedUntil) else { return false }
+        return date > Date()
     }
 }
 
@@ -336,17 +349,30 @@ struct APIMessage: Codable, Identifiable {
     /// confirmed message to its pending bubble after a lost response instead of
     /// showing the same photo twice.
     let clientMsgId: String?
+    let editedAt: String?
+    let deletedAt: String?
+    let reactions: [APIReaction]?
 
     enum CodingKeys: String, CodingKey {
         case id = "message_id"
         case chatId = "chat_id"
         case chatSeq = "chat_seq"
         case senderId = "sender_id"
-        case type, payload
+        case type, payload, reactions
         case createdAt = "created_at"
         case replyTo = "reply_to"
         case clientMsgId = "client_msg_id"
+        case editedAt = "edited_at"
+        case deletedAt = "deleted_at"
     }
+}
+
+/// Один эмодзи на сообщении. `me` — сервер уже посчитал, ставил ли его
+/// текущий пользователь, чтобы клиент не угадывал по списку участников.
+struct APIReaction: Codable, Hashable {
+    let emoji: String
+    let count: Int
+    let me: Bool
 }
 
 /// Ответ `GET /v1/system/chat`: идентификатор канала и подтверждённая
@@ -874,16 +900,59 @@ actor APIClient {
         try await request("GET", "/v1/users/me", body: Optional<Empty>.none)
     }
 
-    func updateMe(displayName: String, bio: String) async throws -> APIUser {
+    func updateMe(displayName: String, bio: String, username: String? = nil) async throws -> APIUser {
         struct Body: Encodable {
             let displayName: String
             let bio: String
+            let username: String?
             enum CodingKeys: String, CodingKey {
                 case displayName = "display_name"
                 case bio
+                case username
             }
         }
-        return try await request("PATCH", "/v1/users/me", body: Body(displayName: displayName, bio: bio))
+        return try await request("PATCH", "/v1/users/me",
+                                 body: Body(displayName: displayName, bio: bio, username: username))
+    }
+
+    /// Фото профиля: multipart, один запрос. Сервер сам решает, как назвать
+    /// файл, и возвращает уже обновлённого пользователя с avatar_url.
+    func uploadAvatar(data: Data) async throws -> APIUser {
+        let boundary = "nexus-\(UUID().uuidString)"
+        var body = Data()
+        func append(_ text: String) { body.append(Data(text.utf8)) }
+        append("--\(boundary)\r\n")
+        append("Content-Disposition: form-data; name=\"file\"; filename=\"avatar.jpg\"\r\n")
+        append("Content-Type: image/jpeg\r\n\r\n")
+        body.append(data)
+        append("\r\n--\(boundary)--\r\n")
+
+        func makeRequest() -> URLRequest {
+            var req = URLRequest(url: url("/v1/users/me/avatar"))
+            req.httpMethod = "POST"
+            req.timeoutInterval = 60
+            req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            req.setValue(UUID().uuidString, forHTTPHeaderField: "X-Request-Id")
+            if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+            if let deviceId { req.setValue(deviceId, forHTTPHeaderField: "X-Device-Id") }
+            req.httpBody = body
+            return req
+        }
+
+        var (payload, response) = try await urlSession.data(for: makeRequest())
+        if let http = response as? HTTPURLResponse, http.statusCode == 401 {
+            _ = try await coordinatedRefresh()
+            (payload, response) = try await urlSession.data(for: makeRequest())
+        }
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else {
+            throw decodeError(payload, status: http.statusCode)
+        }
+        return try JSONDecoder().decode(APIUser.self, from: payload)
+    }
+
+    func deleteAvatar() async throws -> APIUser {
+        try await request("DELETE", "/v1/users/me/avatar", body: Optional<Empty>.none)
     }
 
     func searchUsers(_ query: String) async throws -> [APIUser] {
@@ -952,6 +1021,65 @@ actor APIClient {
                                     replyTo: String? = nil) async throws -> SendResult {
         let envelope = Envelope(clientMsgId: clientMsgId, type: type, payload: payload, replyTo: replyTo)
         return try await request("POST", "/v1/chats/\(chatId)/messages", body: envelope)
+    }
+
+    /// Правка — это новый шифротекст для той же строки. Сервер не читает
+    /// содержимое, поэтому проверяет только автора и тип конверта.
+    func editMessage(chatId: String, messageId: String, payload: CiphertextPayload) async throws -> APIMessage {
+        struct Body: Encodable { let payload: CiphertextPayload }
+        return try await request("PATCH", "/v1/chats/\(chatId)/messages/\(messageId)",
+                                 body: Body(payload: payload))
+    }
+
+    func deleteMessage(chatId: String, messageId: String) async throws {
+        try await requestNoContent("DELETE", "/v1/chats/\(chatId)/messages/\(messageId)", body: Optional<Empty>.none)
+    }
+
+    func setReaction(chatId: String, messageId: String, emoji: String) async throws -> [APIReaction] {
+        struct Body: Encodable { let emoji: String }
+        struct Response: Decodable { let reactions: [APIReaction] }
+        let response: Response = try await request("PUT",
+                                                   "/v1/chats/\(chatId)/messages/\(messageId)/reaction",
+                                                   body: Body(emoji: emoji))
+        return response.reactions
+    }
+
+    func removeReaction(chatId: String, messageId: String) async throws -> [APIReaction] {
+        struct Response: Decodable { let reactions: [APIReaction] }
+        let response: Response = try await request("DELETE",
+                                                   "/v1/chats/\(chatId)/messages/\(messageId)/reaction",
+                                                   body: Optional<Empty>.none)
+        return response.reactions
+    }
+
+    /// Личные настройки чата: закрепить и/или заглушить до момента.
+    /// Двойной optional у mutedUntil: nil — «не трогать», .some(nil) — «снять».
+    func updateChat(chatId: String, pinned: Bool? = nil, mutedUntil: String?? = nil) async throws -> APIChat {
+        struct Body: Encodable {
+            let pinned: Bool?
+            let mutedUntil: String?
+            let clearMute: Bool
+
+            enum CodingKeys: String, CodingKey {
+                case pinned
+                case mutedUntil = "muted_until"
+            }
+
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encodeIfPresent(pinned, forKey: .pinned)
+                if clearMute {
+                    try container.encodeNil(forKey: .mutedUntil)
+                } else {
+                    try container.encodeIfPresent(mutedUntil, forKey: .mutedUntil)
+                }
+            }
+        }
+        let clear = mutedUntil.map { $0 == nil } ?? false
+        let body = Body(pinned: pinned,
+                        mutedUntil: mutedUntil.flatMap { $0 },
+                        clearMute: clear)
+        return try await request("PATCH", "/v1/chats/\(chatId)", body: body)
     }
 
     // MARK: вложения
