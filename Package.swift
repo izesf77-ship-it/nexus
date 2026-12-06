@@ -76,7 +76,12 @@ let package = Package(
            linkerSettings: [
             // Gradle packages jniLibs into the APK; the linker needs the same
             // directory to record DT_NEEDED against libnexus_crypto.so.
-            .unsafeFlags(["-L", "\(Context.packageDirectory)/Android/app/src/main/jniLibs/arm64-v8a"]),
+            // Each platform gets its own search path: the Android .so is an
+            // ELF file and the metadata pass for iOS links a Mach-O archive,
+            // so an unconditional path makes the Darwin linker open the .so
+            // and fail with "unknown file type".
+            .unsafeFlags(["-L", "\(Context.packageDirectory)/Android/app/src/main/jniLibs/arm64-v8a"],
+                         .when(platforms: [.android])),
             // Skip also builds this target for the iOS triple to extract the
             // bridging metadata, and that link needs the same C ABI for the
             // device architecture. The workflow builds it from the same crate,
