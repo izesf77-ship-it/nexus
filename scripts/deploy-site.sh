@@ -68,7 +68,7 @@ meta = {
     "size_bytes": size,
     "size_human": f"{size / 1024 / 1024:.0f} МБ",
     "sha256": digest.hexdigest(),
-    "abi": "arm64-v8a, armeabi-v7a, x86, x86_64",
+    "abi": "arm64-v8a",
     "min_sdk": 26,
 }
 with open(os.path.join(site, "download", "version.json"), "w", encoding="utf-8") as fh:
@@ -78,7 +78,8 @@ PY
 
 echo "==> uploading to $VPS:$REMOTE_DIR"
 tar -C "$SITE" -cf - . | ssh -i "$KEY" -o StrictHostKeyChecking=no "$VPS" \
-  "mkdir -p '$REMOTE_DIR' && tar -C '$REMOTE_DIR' -xf -"
+  "mkdir -p '$REMOTE_DIR' && tar -C '$REMOTE_DIR' -xf - && \
+   find '$REMOTE_DIR/download' -name '*.apk' ! -name '$(basename "$APK_FILE")' -delete"
 
 echo "==> reloading caddy"
 ssh -i "$KEY" -o StrictHostKeyChecking=no "$VPS" \

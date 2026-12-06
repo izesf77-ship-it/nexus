@@ -904,7 +904,7 @@ pre {
     #0c0d13;
   padding: 52px;
   display: grid;
-  grid-template-columns: 1.15fr 0.85fr;
+  grid-template-columns: 1fr 340px;
   gap: 48px;
   align-items: center;
   overflow: hidden;
@@ -931,6 +931,14 @@ pre {
   font-size: 12.5px;
   color: var(--dim);
   line-height: 1.7;
+  min-width: 0;
+}
+
+/* A 64-character hash has no spaces: without this it sets the min-content
+   width of the whole card and pushes the specs column out of the padding. */
+.dl-note code {
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 .dl-note code {
@@ -945,7 +953,7 @@ pre {
 
 .dl-side {
   display: flex;
-  gap: 24px;
+  gap: 16px;
   align-items: center;
   justify-content: flex-end;
 }
@@ -961,8 +969,8 @@ pre {
 .qr img,
 .qr svg {
   display: block;
-  width: 128px;
-  height: 128px;
+  width: 108px;
+  height: 108px;
 }
 
 .specs {
@@ -978,10 +986,16 @@ pre {
 .specs li {
   display: flex;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   border-bottom: 1px dashed rgba(255, 255, 255, 0.07);
   padding-bottom: 8px;
-  min-width: 168px;
+  min-width: 0;
+}
+
+/* A build number must never be clipped: the row is the only place where the
+   version is spelled out in full. */
+.specs b {
+  white-space: nowrap;
 }
 
 .specs b {
@@ -996,12 +1010,20 @@ pre {
   gap: 18px;
 }
 
-.install div {
+.install > div {
   display: flex;
   gap: 12px;
   font-size: 13.5px;
   color: var(--muted);
   line-height: 1.55;
+}
+
+/* The text column is a block, not a flex row: otherwise the bold title and
+   the description become two competing flex items and both get squeezed. */
+.install > div > div {
+  display: block;
+  flex: 1;
+  min-width: 0;
 }
 
 .install b {
