@@ -95,6 +95,9 @@ services:
       NEXUS_DOMAIN: ${NEXUS_DOMAIN:?NEXUS_DOMAIN is required}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Static landing page. Lives outside the image so copy changes ship
+      # without rebuilding the Go binary; Caddy only reads it.
+      - ${NEXUS_SITE_DIR:-/srv/nexus-site}:/srv/site:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:

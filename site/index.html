@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nexus — мессенджер со сквозным шифрованием</title>
+<meta name="description" content="Nexus — независимый мессенджер на протоколе MLS (RFC 9420). Ключи остаются на устройстве, сервер видит только шифротекст. Скачать APK для Android.">
+<link rel="canonical" href="https://nexus.valhalla.zoomix-one.ru/">
+<meta name="theme-color" content="#08090d">
+
+<meta property="og:type" content="website">
+<meta property="og:locale" content="ru_RU">
+<meta property="og:site_name" content="Nexus">
+<meta property="og:title" content="Nexus — переписка, которую не прочитать со стороны">
+<meta property="og:description" content="Сквозное шифрование на MLS. Ключи на устройстве, сервер передаёт только шифротекст. APK для Android.">
+<meta property="og:url" content="https://nexus.valhalla.zoomix-one.ru/">
+<meta property="og:image" content="https://nexus.valhalla.zoomix-one.ru/assets/img/og.png">
+<meta name="twitter:card" content="summary_large_image">
+
+<link rel="icon" href="assets/img/favicon.ico" sizes="any">
+<link rel="icon" href="assets/img/favicon-32.png" type="image/png">
+<link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png">
+<link rel="preload" href="assets/fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/css/style.css">
+</head>
+<body>
+
+<a class="skip-link" href="#main">Перейти к содержимому</a>
+
+<div class="bg-fx" aria-hidden="true"></div>
+<div class="grain" aria-hidden="true"></div>
+
+<header class="nav" id="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="/">
+      <img src="assets/img/icon-192.png" alt="" width="28" height="28">
+      NEXUS
+    </a>
+    <nav class="nav-links" aria-label="Основная навигация">
+      <a href="#features">Возможности</a>
+      <a href="#security">Безопасность</a>
+      <a href="#screens">Скриншоты</a>
+      <a href="#faq">Вопросы</a>
+    </nav>
+    <div class="nav-cta">
+      <a class="btn btn-primary btn-sm" href="#download">Скачать APK</a>
+      <button class="menu-btn" id="menuBtn" aria-label="Меню" aria-expanded="false">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+  <!-- ================= HERO ================= -->
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div>
+        <div class="pill">
+          <span class="dot-live"></span>
+          <b>Android 0.1.0</b> · сборка 1 · arm64
+        </div>
+        <h1>Переписка, которую <span class="grad">не прочитать со стороны</span>.</h1>
+        <p class="sub">
+          Nexus — независимый мессенджер со сквозным шифрованием на протоколе MLS.
+          Ключи живут на вашем устройстве, сервер передаёт только шифротекст.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#download">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 20h16" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            Скачать для Android
+          </a>
+          <a class="btn btn-ghost" href="#security">Как это работает</a>
+        </div>
+        <div class="hero-meta">
+          <span>Android 8.0+</span>
+          <span>arm64-v8a</span>
+          <span>Бесплатно</span>
+          <span>Без рекламы</span>
+        </div>
+      </div>
+
+      <div class="stage">
+        <div class="device device-front">
+          <div class="punch" aria-hidden="true"></div>
+          <div class="screen"><img src="assets/shots/shot4.webp" alt="Экран переписки в Nexus" width="780" height="1688"></div>
+        </div>
+        <div class="float-card fc-1">
+          <span class="fc-ico">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3l7 3v6c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6l7-3z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M9 12l2 2 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+          <span><b>MLS</b> · RFC 9420</span>
+        </div>
+        <div class="float-card fc-2">
+          <span class="fc-ico">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="10" width="16" height="10" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M8 10V7a4 4 0 018 0v3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </span>
+          <span>Ключи <b>на устройстве</b></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= STRIP ================= -->
+  <div class="strip">
+    <div class="wrap strip-inner">
+      <span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3l7 3v6c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6l7-3z" stroke="currentColor" stroke-width="1.7"/></svg> <b>MLS</b> — стандарт группового E2EE</span>
+      <span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.7"/><path d="M12 7v5l3 2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg> <b>Argon2id</b> для производной ключа</span>
+      <span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.7"/><path d="M6 6l12 12" stroke="currentColor" stroke-width="1.7"/></svg> <b>0 трекеров</b> и рекламных SDK</span>
+      <span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="12" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M8 20h8M12 16.5V20" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg> <b>Своя инфраструктура</b>, не облако</span>
+    </div>
+  </div>
+
+  <!-- ================= FEATURES ================= -->
+  <section id="features">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <div class="eyebrow">Что внутри</div>
+        <h2>Всё нужное для приватной переписки</h2>
+        <p class="lead">Без облачных бэкапов, без чтения сообщений на сервере и без профилей для рекламы. Только то, что помогает общаться.</p>
+      </div>
+
+      <div class="grid-3">
+        <article class="card reveal">
+          <span class="tag live">работает</span>
+          <div class="ico">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3l7 3v6c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6l7-3z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9 12l2 2 4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+          <h3>Сквозное шифрование</h3>
+          <p>MLS (RFC 9420) вместо самодельной криптографии. У каждого устройства свои ключи, сервер не может расшифровать ни личный чат, ни группу.</p>
+        </article>
+
+        <article class="card reveal">
+          <span class="tag live">работает</span>
+          <div class="ico">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="9" cy="8" r="3.2" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M16 6.2a3.2 3.2 0 010 6M17.5 14.4c2 .5 3.4 2.3 3.4 4.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          </div>
+          <h3>Групповые чаты</h3>
+          <p>Участники, приглашения и общий ключ через MLS. При входе нового человека ключ ротируется — старые сообщения ему не достанутся.</p>
+        </article>
+
+        <article class="card reveal">
+          <span class="tag live">работает</span>
+          <div class="ico">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="3" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 9.5h17" stroke="currentColor" stroke-width="1.7"/><circle cx="8" cy="7.2" r=".9" fill="currentColor"/></svg>
+          </div>
+          <h3>Официальный канал</h3>
+          <p>Уведомления безопасности и новости сборок от команды. Ответить в канал нельзя — это гарантирует, что сообщение действительно от нас.</p>
+        </article>
+
+        <article class="card reveal">
+          <span class="tag live">работает</span>
+          <div class="ico">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="10" width="16" height="10" rx="2.5" stroke="currentColor" stroke-width="1.7"/><path d="M8 10V7a4 4 0 018 0v3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="12" cy="15" r="1.4" fill="currentColor"/></svg>
+          </div>
+          <h3>Вход без пароля</h3>
+          <p>Имя и ключ восстановления из 32 символов. На сервере — только Argon2id-хеш производной: украсть из базы нечего.</p>
+        </article>
+
+        <article class="card reveal">
+          <span class="tag">в разработке</span>
+          <div class="ico">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 6.5A2.5 2.5 0 016.5 4H20v13.5H6.5A2.5 2.5 0 004 20V6.5z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8 9h8M8 12.5h5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          </div>
+          <h3>Медиа и голосовые</h3>
+          <p>Фото, видео, документы и голосовые сообщения шифруются до загрузки и докачиваются частями при обрыве связи.</p>
+        </article>
+
+        <article class="card reveal">
+          <span class="tag">в разработке</span>
+          <div class="ico">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 5.5h16v11H9l-5 4v-15z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9 10.5h.01M12 10.5h.01M15 10.5h.01" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+          </div>
+          <h3>Стикеры из фото</h3>
+          <p>Свой набор стикеров из любого снимка — без редактора и без загрузки картинки на чужой сервер.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= SECURITY ================= -->
+  <section id="security">
+    <div class="wrap sec-grid">
+      <div class="reveal">
+        <div class="eyebrow">Безопасность</div>
+        <h2>Сервер видит конверт, а не письмо.</h2>
+        <p class="lead">Открытый текст существует только на устройствах участников. Вот что реально уходит на сервер.</p>
+
+        <div class="steps">
+          <div class="step">
+            <span class="num">1</span>
+            <div>
+              <h4>Ключ рождается на устройстве</h4>
+              <p>Из ключа восстановления выводится ключ шифрования. Наружу уходит только Argon2id-хеш производной — по нему нельзя восстановить сам ключ.</p>
+            </div>
+          </div>
+          <div class="step">
+            <span class="num">2</span>
+            <div>
+              <h4>MLS договаривается о групповом ключе</h4>
+              <p>Протокол RFC 9420 выдаёт каждому устройству свою долю ключа. Сервер видит только открытые части handshake.</p>
+            </div>
+          </div>
+          <div class="step">
+            <span class="num">3</span>
+            <div>
+              <h4>Сервер хранит конверт</h4>
+              <p>Шифротекст, nonce, epoch и метаданные доставки. Расшифровать нечем: ключей у сервера нет по устройству протокола.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="code-card reveal">
+        <div class="code-head">
+          <i></i><i></i><i></i>
+          <span>POST /v1/chats/…/messages — то, что видит сервер</span>
+        </div>
+<pre><code>{
+  <span class="k">"id"</span>: <span class="s">"01JC7Q9K3M"</span>,
+  <span class="k">"chat_id"</span>: <span class="s">"c_8f21"</span>,
+  <span class="k">"sender"</span>: <span class="s">"u_44a9"</span>,
+  <span class="k">"epoch"</span>: <span class="w">184</span>,
+  <span class="k">"ciphertext"</span>: <span class="s">"Ao8kQ2x9…9f1c"</span>,  <span class="c">// 412 байт</span>
+  <span class="k">"nonce"</span>: <span class="s">"7c1e5b…"</span>,
+  <span class="k">"created_at"</span>: <span class="s">"2026-12-06T21:03:11Z"</span>,
+  <span class="k">"size"</span>: <span class="w">412</span>
+}</code></pre>
+        <div class="code-note">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7"/><path d="M12 8h.01M11 12h1v4h1" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          Метаданные видны всегда: кто, когда и сколько. Это честная граница E2EE.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= SCREENS ================= -->
+  <section id="screens" class="shots">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <div class="eyebrow">Интерфейс</div>
+        <h2>Так это выглядит</h2>
+        <p class="lead">Тёмная тема, крупные пузыри и ничего лишнего. Скриншоты сняты с Android-сборки 0.1.0.</p>
+      </div>
+
+      <div class="shots-row">
+        <figure class="shot reveal">
+          <div class="device"><div class="punch"></div><div class="screen"><img src="assets/shots/shot1.webp" alt="Экран запуска Nexus" loading="lazy" width="780" height="1688"></div></div>
+          <figcaption>Запуск</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <div class="device"><div class="punch"></div><div class="screen"><img src="assets/shots/shot2.webp" alt="Вход по имени и ключу восстановления" loading="lazy" width="780" height="1688"></div></div>
+          <figcaption>Вход по ключу</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <div class="device"><div class="punch"></div><div class="screen"><img src="assets/shots/shot3.webp" alt="Список чатов" loading="lazy" width="780" height="1688"></div></div>
+          <figcaption>Список чатов</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <div class="device"><div class="punch"></div><div class="screen"><img src="assets/shots/shot4.webp" alt="Экран переписки" loading="lazy" width="780" height="1688"></div></div>
+          <figcaption>Переписка</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= DOWNLOAD ================= -->
+  <section id="download">
+    <div class="wrap">
+      <div class="dl reveal">
+        <div>
+          <div class="eyebrow">Скачать</div>
+          <h2>Nexus для Android</h2>
+          <p class="lead">Прямая ссылка на APK — без Google Play и без регистрации в магазине. Файл ставится за минуту.</p>
+
+          <div class="dl-btn">
+            <a class="btn btn-primary" id="apkLink" href="download/nexus-android-0.1.0-build-1.apk" download>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 20h16" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              Скачать APK · <span data-apk-size>236 МБ</span>
+            </a>
+            <a class="btn btn-ghost" href="#install">Как установить</a>
+          </div>
+
+          <div class="dl-note">
+            Версия <b data-apk-version>0.1.0</b> (сборка <span data-apk-build>1</span>) ·
+            arm64-v8a · Android 8.0+<br>
+            SHA-256: <code data-apk-sha>8173ec1e949418a98a35271156dfeea0f63176ad9e78110658d7871e8fe9735a</code>
+          </div>
+        </div>
+
+        <div class="dl-side">
+          <div class="qr">
+            <img src="assets/img/qr.svg" alt="QR-код на страницу загрузки" width="128" height="128">
+          </div>
+          <ul class="specs">
+            <li>Версия <b><span data-apk-version>0.1.0</span> · build <span data-apk-build>1</span></b></li>
+            <li>Размер <b data-apk-size>236 МБ</b></li>
+            <li>Архитектура <b>arm64-v8a</b></li>
+            <li>Минимум <b>Android 8.0</b></li>
+            <li>Подпись <b>тестовая</b></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="install" id="install">
+        <div>
+          <span class="n">1</span>
+          <div><b>Скачайте файл</b>Нажмите кнопку выше и дождитесь окончания загрузки — около 236 МБ.</div>
+        </div>
+        <div>
+          <span class="n">2</span>
+          <div><b>Разрешите установку</b>Откройте APK и подтвердите установку из этого источника в настройках браузера.</div>
+        </div>
+        <div>
+          <span class="n">3</span>
+          <div><b>Войдите по ключу</b>Введите имя и ключ восстановления из 32 символов — и чаты на месте.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= iOS ================= -->
+  <section id="ios" style="padding-top:0">
+    <div class="wrap">
+      <div class="ios reveal">
+        <div>
+          <h3>iOS — скоро в App Store</h3>
+          <p>Клиент для iPhone готов и собран. Публикация ждёт аккаунт разработчика Apple: как только сборка пройдёт ревью, кнопка появится здесь же.</p>
+        </div>
+        <span class="store-badge" aria-disabled="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.4 12.7c0-2.1 1.7-3.1 1.8-3.2-1-1.4-2.5-1.6-3-1.6-1.3-.1-2.5.7-3.1.7-.6 0-1.6-.7-2.7-.7-1.4 0-2.7.8-3.4 2-1.5 2.5-.4 6.3 1 8.3.7 1 1.5 2.1 2.6 2.1 1 0 1.4-.7 2.7-.7s1.6.7 2.7.6c1.1 0 1.8-1 2.5-2 .8-1.1 1.1-2.2 1.1-2.3-.1 0-2.2-.9-2.2-3.2zM14.3 6.3c.6-.7 1-1.7.9-2.7-.9.1-1.9.6-2.5 1.3-.5.6-1 1.6-.9 2.6 1 .1 2-.5 2.5-1.2z"/></svg>
+          <span>Загрузить в<br><b>App Store · скоро</b></span>
+        </span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= FAQ ================= -->
+  <section id="faq">
+    <div class="wrap">
+      <div class="section-head reveal" style="margin-left:auto;margin-right:auto;text-align:center">
+        <div class="eyebrow" style="justify-content:center">Вопросы</div>
+        <h2>Коротко о главном</h2>
+      </div>
+
+      <div class="faq reveal">
+        <details>
+          <summary>Это бесплатно?</summary>
+          <div class="answer"><p>Да. Ни подписки, ни рекламы, ни платных функций. Сервер и разработка живут за счёт команды, а не за счёт продажи данных.</p></div>
+        </details>
+        <details>
+          <summary>Где хранятся ключи и что будет, если я их потеряю?</summary>
+          <div class="answer"><p>Ключ шифрования выводится на устройстве и на сервер не передаётся. Ключ восстановления — единственный способ войти. Если потерять его и не иметь активной сессии, восстановить доступ невозможно: у нас физически нет данных, чтобы его сбросить.</p></div>
+        </details>
+        <details>
+          <summary>Сервер правда не видит сообщения?</summary>
+          <div class="answer"><p>Содержимое — нет. Сообщения шифруются на устройстве отправки и расшифровываются только на устройствах участников. Метаданные при этом видны: кто участвует в чате, когда и какого размера отправлено сообщение. Это честная граница любой E2EE-системы.</p></div>
+        </details>
+        <details>
+          <summary>Почему нет в Google Play?</summary>
+          <div class="answer"><p>Сейчас распространяем тестовую сборку напрямую: так релизы выходят быстрее, а обновления не зависят от ревью магазина. Публикация в Play — в планах после стабилизации клиента.</p></div>
+        </details>
+        <details>
+          <summary>Какие устройства поддерживаются?</summary>
+          <div class="answer"><p>Android 8.0 и новее, архитектура arm64-v8a. Для эмулятора в сборку добавлен x86_64. Планшеты работают, но интерфейс пока рассчитан на телефон.</p></div>
+        </details>
+        <details>
+          <summary>Как удалить аккаунт?</summary>
+          <div class="answer"><p>Напишите на <a href="mailto:nexus@zoomix-one.ru">nexus@zoomix-one.ru</a> с того адреса, на который зарегистрирован аккаунт. Удалим учётную запись и связанные данные в течение 30 дней, если нет законных оснований хранить их дольше.</p></div>
+        </details>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <a class="brand" href="/">
+          <img src="assets/img/icon-192.png" alt="" width="28" height="28">
+          NEXUS
+        </a>
+        <p>Независимый мессенджер со сквозным шифрованием. MLS, Go и PostgreSQL — без чужих облаков.</p>
+      </div>
+      <div class="foot-col">
+        <h5>Продукт</h5>
+        <a href="#features">Возможности</a>
+        <a href="#security">Безопасность</a>
+        <a href="#screens">Скриншоты</a>
+        <a href="#download">Скачать APK</a>
+      </div>
+      <div class="foot-col">
+        <h5>Документы</h5>
+        <a href="privacy.html">Политика конфиденциальности</a>
+        <a href="terms.html">Условия использования</a>
+        <a href="mailto:nexus@zoomix-one.ru">Поддержка</a>
+      </div>
+      <div class="foot-col">
+        <h5>Контакты</h5>
+        <a href="mailto:nexus@zoomix-one.ru">nexus@zoomix-one.ru</a>
+        <a href="#faq">Частые вопросы</a>
+      </div>
+    </div>
+    <div class="foot-bottom">
+      <span>© 2026 Nexus. Тестовая сборка 0.1.0 — возможны ошибки.</span>
+      <span>Сделано без рекламы и трекеров.</span>
+    </div>
+  </div>
+</footer>
+
+<script src="assets/js/main.js" defer></script>
+</body>
+</html>

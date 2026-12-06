@@ -1,5 +1,6 @@
-# Caddy terminates TLS for the API. Certificates come from Let's Encrypt over
-# HTTP-01/TLS-ALPN automatically; nothing is stored in the repository.
+# Caddy terminates TLS for the API and serves the public site.
+# Certificates come from Let's Encrypt over HTTP-01/TLS-ALPN automatically;
+# nothing is stored in the repository.
 #
 # NEXUS_DOMAIN is injected by compose. It must resolve to this host, otherwise
 # certificate issuance fails and the site is served with an internal cert.
@@ -7,21 +8,52 @@
 {$NEXUS_DOMAIN} {
 	encode zstd gzip
 
-	# The API is a plain HTTP/1.1 server; Caddy upgrades WebSocket connections
-	# on its own, so no extra matcher is needed for /v1/ws.
-	reverse_proxy api:8080 {
-		# Long-lived sockets: do not cut idle connections at the proxy.
-		transport http {
-			read_timeout 0
-			write_timeout 0
+	# Everything the client talks to lives under /v1; the health endpoints are
+	# the only other paths the API answers. The API is a plain HTTP/1.1 server
+	# and Caddy upgrades WebSocket connections on its own, so /v1/ws needs no
+	# extra matcher.
+	@api path /v1/* /healthz /readyz /version
+	handle @api {
+		reverse_proxy api:8080 {
+			# Long-lived sockets: do not cut idle connections at the proxy.
+			transport http {
+				read_timeout 0
+				write_timeout 0
+			}
 		}
 	}
+
+	# The landing page and legal documents are static files baked into the
+	# image at /srv/site (mounted read-only by compose).
+	handle {
+		root * /srv/site
+		try_files {path} {path}.html
+		file_server
+	}
+
+	# An APK must download as a file, not render as text in the browser.
+	@apk path /download/*.apk
+	header @apk Content-Type "application/vnd.android.package-archive"
+	header @apk Content-Disposition "attachment"
+
+	@assets path /assets/*
+	header @assets Cache-Control "public, max-age=3600"
+
+	@versionfile path /download/version.json
+	header @versionfile Cache-Control "no-store"
 
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "no-referrer"
 		-Server
+	}
+
+	handle_errors {
+		rewrite * /404.html
+		file_server {
+			root /srv/site
+		}
 	}
 
 	log {

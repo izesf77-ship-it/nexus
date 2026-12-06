@@ -1,0 +1,10 @@
+{
+  "version": "0.1.0",
+  "build": "1",
+  "file": "nexus-android-0.1.0-build-1.apk",
+  "size_bytes": 247395194,
+  "size_human": "236 МБ",
+  "sha256": "8173ec1e949418a98a35271156dfeea0f63176ad9e78110658d7871e8fe9735a",
+  "abi": "arm64-v8a",
+  "min_sdk": 26
+}

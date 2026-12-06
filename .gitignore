@@ -46,3 +46,6 @@ Android/.gradle/
 Android/build/
 Android/app/build/
 android-scaffold.tar.gz
+
+# The APK is a build artifact, not source: it ships to the VPS directly.
+site/download/*.apk
