@@ -130,7 +130,11 @@ final class RealtimeClient {
         self.api = api
         self.lastSeq = sinceSeq
         let cfg = URLSessionConfiguration.default
+        // Read-only in swift-corelibs-foundation (Linux, Android). The socket
+        // reconnects on its own there, so the flag is not needed.
+        #if !canImport(FoundationNetworking)
         cfg.waitsForConnectivity = true
+        #endif
         self.session = URLSession(configuration: cfg)
     }
 
