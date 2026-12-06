@@ -116,13 +116,13 @@ gh workflow run ios-unsigned-ipa.yml --ref stage4-5 \
 
 | Параметр | Значение |
 |---|---|
-| Коммит | `091d844` (`d9e6012` — сам пакет функций, `091d844` — правки компиляции) |
+| Коммит | `514a5a3` — группы, стикеры из фото, удаление чата (`5043d3b` — правка Swift-компиляции, сервер не меняет) |
 | Схема | 16 (`0016_profile_and_message_actions`), применена сервисом `migrate` |
-| Сборка iOS | build 6501, коммит `091d844`, sha256 `ca1f0ff3…d88edf1` |
+| Сборка iOS | build 6901, коммит `5043d3b`, sha256 `eec03c69…3d696a76` |
 | Новые таблицы | `message_reactions` |
 | Новые колонки | `users.avatar_media_id` (FK), `users.username_changed_at`, `chat_members.pinned_at`, `chat_members.muted_until` |
 | Дамп перед миграцией | `/var/backups/nexus/nexus-20261206T052954Z.dump` |
-| Образы | `nexus-api` и `nexus-migrate` собраны на сервере из `d9e6012` |
+| Образы | `nexus-api` и `nexus-migrate` собраны на сервере из `514a5a3` |
 
 Проверено после деплоя:
 
@@ -133,6 +133,14 @@ gh workflow run ios-unsigned-ipa.yml --ref stage4-5 \
 | `POST /v1/users/me/avatar` без токена | 401 (маршрут есть, а не 404) |
 | `PATCH /v1/chats/{id}` без токена | 401 |
 | `PUT /v1/chats/{id}/messages/{mid}/reaction` без токена | 401 |
+| `POST /v1/chats/group` без токена | 401 |
+| `GET /v1/chats/{id}/members` без токена | 401 |
+| `POST /v1/chats/{id}/members` без токена | 401 |
+| `POST /v1/chats/{id}/members/{uid}/remove` без токена | 401 |
+| `DELETE /v1/chats/{id}` без токена | 401 |
+
+Стикеры серверу не видны: это обычное вложение `kind=image` с пометкой
+`sticker` внутри MLS-конверта, поэтому новых маршрутов и таблиц под них нет.
 
 ## Что даёт схема 16
 
