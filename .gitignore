@@ -38,3 +38,11 @@ ios/Generated/
 ios/Nexus.xcodeproj/
 ios/build/
 *.ipa
+
+# Android: native libraries are cross-compiled per build (scripts/build-android-rust.sh)
+Android/app/src/main/jniLibs/
+# Skip/Gradle output
+Android/.gradle/
+Android/build/
+Android/app/build/
+android-scaffold.tar.gz

@@ -1,0 +1,64 @@
+name: android-scaffold
+
+# One-shot bootstrap. `skip init` writes the Gradle project, the Xcode
+# workspace and Skip.env from the tool's own templates, which is the only way
+# to get files that match the installed Skip version. The result is uploaded as
+# an artifact, reviewed, and committed; after that android-apk.yml builds the
+# committed project and this workflow is only used to regenerate it on a Skip
+# upgrade.
+
+on:
+  workflow_dispatch:
+    inputs:
+      skip_version:
+        description: "Skip version to install (empty = latest from the tap)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  scaffold:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+          java -version 2>&1 | head -3
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
+          ls "$HOME/Library/Android/sdk" 2>/dev/null | head -5 || true
+
+      - name: Install Skip
+        run: |
+          if ! command -v brew >/dev/null; then
+            echo "::error::Homebrew is missing on this runner"
+            exit 1
+          fi
+          brew install skip || brew install skiptools/skip/skip
+          skip --version
+
+      - name: Generate project
+        run: |
+          rm -rf /tmp/scaffold && mkdir -p /tmp/scaffold
+          cd /tmp/scaffold
+          skip init --native-app \
+            --appid=com.nexus.messenger.android \
+            nexus-android NexusAndroid
+          echo "=== tree ==="
+          find nexus-android -maxdepth 4 -not -path '*/.git/*' | sort | sed -n '1,120p'
+
+      - name: Package scaffold
+        run: |
+          cd /tmp/scaffold
+          tar czf "$GITHUB_WORKSPACE/android-scaffold.tar.gz" nexus-android
+          ls -la "$GITHUB_WORKSPACE/android-scaffold.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-scaffold
+          path: android-scaffold.tar.gz
+          if-no-files-found: error
