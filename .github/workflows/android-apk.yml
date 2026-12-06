@@ -86,7 +86,7 @@ jobs:
           # swiftly needs its config before it can install anything; the
           # toolchain itself is installed by Skip, so skip that here.
           if [ ! -f "$HOME/.swiftly/config.json" ]; then
-            swiftly init --quiet --assume-yes --skip-install
+            swiftly init --quiet-shell-followup --assume-yes --skip-install
           fi
           skip android sdk install || { cat /tmp/skip-install-*.txt 2>/dev/null || true; exit 1; }
           skip android sdk list || true
