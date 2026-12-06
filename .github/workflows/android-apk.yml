@@ -92,6 +92,17 @@ jobs:
         run: |
           swift package resolve
 
+      - name: Skip prebuild (diagnostics)
+        run: |
+          # The Gradle plugin consumes the skipstone plugin outputs. They only
+          # appear after SwiftPM has built the target, so a Swift error shows up
+          # as a missing file in Gradle — surface the real message first.
+          skip plugin --prebuild --package-path "$PWD" --plugin-ref /tmp/skip-plugin.txt || true
+          echo "--- plugin ref ---"
+          cat /tmp/skip-plugin.txt || true
+          echo "--- outputs ---"
+          ls -R .build/plugins/outputs 2>/dev/null | head -40 || true
+
       - name: Assemble APK
         run: |
           set -o pipefail
