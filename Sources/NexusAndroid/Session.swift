@@ -288,7 +288,9 @@ public final class Session {
             case "account_blocked": return "Аккаунт заблокирован"
             case "invalid_certificate": return "Сервер отклонил сертификат устройства"
             case "device_error": return "Это устройство уже привязано к другому аккаунту"
-            default: return apiError.detail.isEmpty ? apiError.code : apiError.detail
+            default:
+                let detail = apiError.detail ?? ""
+                return detail.isEmpty ? apiError.code : detail
             }
         }
         return error.localizedDescription
