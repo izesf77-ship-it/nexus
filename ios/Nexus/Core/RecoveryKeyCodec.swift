@@ -1,5 +1,5 @@
 //
-//  RecoveryKey.swift
+//  RecoveryKeyCodec.swift
 //  Nexus
 //
 //  Ключ восстановления: 20 байт энтропии и их текстовое представление base32

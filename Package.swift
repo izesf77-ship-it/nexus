@@ -38,7 +38,7 @@ let package = Package(
             "Core/Media.swift",
             "Core/Log.swift",
             "Core/RecoveryTypes.swift",
-            "Core/RecoveryKey.swift",
+            "Core/RecoveryKeyCodec.swift",
             "Core/CryptoPrimitives.swift",
             "Core/Escrow.swift",
             "Core/SecretStore.swift",
