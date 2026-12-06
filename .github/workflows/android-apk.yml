@@ -260,7 +260,7 @@ jobs:
             "build_number": "${BUILD}",
             "commit": "${GITHUB_SHA}",
             "commit_short": "${GITHUB_SHA:0:7}",
-            "abi": "arm64-v8a, armeabi-v7a, x86, x86_64",
+            "abi": "arm64-v8a",
             "min_sdk": ${ANDROID_API_LEVEL},
             "compile_sdk": ${ANDROID_COMPILE_SDK},
             "sha256": "${SHA256}",

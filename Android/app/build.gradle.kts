@@ -40,6 +40,13 @@ android {
         // applicationId = ANDROID_APPLICATION_ID ?? PRODUCT_BUNDLE_IDENTIFIER
         // versionCode = CURRENT_PROJECT_VERSION
         // versionName = MARKETING_VERSION
+
+        // A universal APK would carry four copies of the Swift runtime — about
+        // 600 MB unpacked. Every phone that runs this build is arm64, so only
+        // that slice is packaged; emulator builds come from the debug variant.
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     buildFeatures {
