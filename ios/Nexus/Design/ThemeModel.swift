@@ -8,6 +8,9 @@
 //
 
 import Foundation
+#if !SKIP
+import SwiftUI
+#endif
 
 enum NXThemeCategory: String, Codable, CaseIterable, Identifiable {
     case minimal, light, dark, amoled, gradient, glass, premium
@@ -59,6 +62,7 @@ enum NXThemeTypeface: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    #if !SKIP
     var design: Font.Design {
         switch self {
         case .system: return .default
@@ -66,6 +70,7 @@ enum NXThemeTypeface: String, Codable, CaseIterable, Identifiable {
         case .serif: return .serif
         }
     }
+    #endif
 }
 
 // MARK: - Тема

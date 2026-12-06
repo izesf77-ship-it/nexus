@@ -36,7 +36,7 @@ let package = Package(
             "Core/Log.swift",
             "Core/RecoveryTypes.swift",
             "Design/ThemeModel.swift",
-        ]),
+        ], swiftSettings: [.swiftLanguageMode(.v5)]),
         // The Rust MLS core. Same header the iOS target uses through its
         // bridging header; on Android the .so comes from jniLibs.
         .systemLibrary(name: "NexusCryptoBridge", path: "Sources/NexusCryptoBridge"),
@@ -50,6 +50,7 @@ let package = Package(
             // directory to record DT_NEEDED against libnexus_crypto.so.
             .unsafeFlags(["-L", "\(Context.packageDirectory)/Android/app/src/main/jniLibs/arm64-v8a"])
            ],
+           swiftSettings: [.swiftLanguageMode(.v5)],
            plugins: [.plugin(name: "skipstone", package: "skip")]),
     ]
 )
