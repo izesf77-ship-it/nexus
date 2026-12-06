@@ -163,7 +163,15 @@ jobs:
       - name: Verify APK
         run: |
           set -e
-          APK=$(find Android/app/build/outputs/apk -name '*.apk' | head -1)
+          # Skip builds into .build/Android/<name>/app/build/outputs/apk, not
+          # into Android/ — search both so a layout change cannot silently
+          # turn into "APK is missing".
+          APK=$(find .build/Android Android -path '*/build/outputs/apk/*' -name '*.apk' 2>/dev/null | head -1)
+          if [ -z "$APK" ]; then
+            echo "::error::no APK produced; build/outputs/apk is empty"
+            find .build/Android Android -name '*.apk' 2>/dev/null | head -20 || true
+            exit 1
+          fi
           echo "APK=$APK"
           "$ANDROID_HOME/build-tools/${ANDROID_COMPILE_SDK}.0.0/aapt2" dump badging "$APK" | head -12
           unzip -l "$APK" | grep -E "lib/|classes" | head -10
