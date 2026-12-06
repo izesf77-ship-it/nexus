@@ -26,8 +26,10 @@ android {
         jniLibs {
             keepDebugSymbols.add("**/*.so")
             pickFirsts.add("**/*.so")
-            // this option would compress JNI .so files and reduce overall size for Skip Fuse apps, but cost more at install time
-            //useLegacyPackaging = true
+            // Skip Fuse ships ~200 MB of uncompressed Swift runtime .so files.
+            // Compressing them cuts the download roughly in half; the price is
+            // that the installer has to extract them at install time.
+            useLegacyPackaging = true
         }
     }
 
@@ -81,8 +83,12 @@ android {
     buildTypes {
         release {
             signingConfig = signingConfigs.findByName("release")
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // R8 stays off on purpose: Skip's JNI bridge and Compose call into
+            // Kotlin/Swift by name, and a stripped build that we cannot run on a
+            // device is a crash waiting to happen. Size is handled by compressing
+            // the native libraries instead.
+            isMinifyEnabled = false
+            isShrinkResources = false
             isDebuggable = false // can be set to true for debugging release build, but needs to be false when uploading to store
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

@@ -49,3 +49,9 @@ android-scaffold.tar.gz
 
 # The APK is a build artifact, not source: it ships to the VPS directly.
 site/download/*.apk
+
+# Signing material never enters the tree: the release key lives in GitHub
+# Actions secrets and on the owner's machine only.
+Android/app/keystore.properties
+*.jks
+*.keystore

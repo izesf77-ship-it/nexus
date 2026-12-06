@@ -148,12 +148,40 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
+      # The release key lives in repository secrets, never in the tree. The
+      # keystore is decoded into $RUNNER_TEMP and referenced by absolute path
+      # from keystore.properties, which build.gradle.kts already knows how to
+      # read. Without these secrets the build falls back to the debug key and
+      # the APK could never be updated in place.
+      - name: Configure release signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -e
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not set — refusing to build a debug-signed release"
+            exit 1
+          fi
+          KEYSTORE="$RUNNER_TEMP/nexus-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          chmod 600 "$KEYSTORE"
+          cat > Android/app/keystore.properties <<EOF
+          storeFile=$KEYSTORE
+          storePassword=$KEYSTORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+          echo "keystore: $(keytool -list -keystore "$KEYSTORE" -storepass "$KEYSTORE_PASSWORD" | grep -c 'PrivateKeyEntry') key(s)"
+
       - name: Assemble APK
         id: assemble
         run: |
           set -o pipefail
           cd Android
-          gradle :app:assembleDebug --no-daemon --console=plain --build-cache 2>&1 | tee /tmp/gradle.log | tail -120
+          gradle :app:assembleRelease --no-daemon --console=plain --build-cache 2>&1 | tee /tmp/gradle.log | tail -120
 
       # Полный лог Gradle весит десятки мегабайт, но именно в нём лежит причина
       # падения: хвост из ста строк — это стектрейс без первой строки. Поэтому
@@ -181,7 +209,7 @@ jobs:
           # APK ends up in .build/Android/app/outputs/apk/debug — there is no
           # "build/" segment in that path. Search for any .apk outside
           # intermediates instead of hardcoding the layout.
-          APK=$(find .build/Android Android -name 'app-debug.apk' -not -path '*/intermediates/*' 2>/dev/null | head -1)
+          APK=$(find .build/Android Android -name 'app-release.apk' -not -path '*/intermediates/*' 2>/dev/null | head -1)
           if [ -z "$APK" ]; then
             APK=$(find .build/Android Android -name '*.apk' -not -path '*/intermediates/*' 2>/dev/null | head -1)
           fi
@@ -192,6 +220,19 @@ jobs:
           fi
           echo "APK=$APK"
           "$ANDROID_HOME/build-tools/${ANDROID_COMPILE_SDK}.0.0/aapt2" dump badging "$APK" | head -12
+
+          # A debug-signed release would install fine today and then refuse every
+          # future update, so the certificate is checked, not assumed.
+          APKSIGNER="$ANDROID_HOME/build-tools/${ANDROID_COMPILE_SDK}.0.0/apksigner"
+          "$APKSIGNER" verify --print-certs "$APK" | head -8
+          CERT=$("$APKSIGNER" verify --print-certs "$APK" | grep -m1 "certificate DN")
+          case "$CERT" in
+            *"CN=Android Debug"*) echo "::error::APK is signed with the debug key: $CERT"; exit 1;;
+            *"CN=Nexus"*) echo "release certificate: $CERT";;
+            *) echo "::error::unexpected signing certificate: $CERT"; exit 1;;
+          esac
+          "$APKSIGNER" verify "$APK" || { echo "::error::signature does not verify"; exit 1; }
+
           unzip -l "$APK" | grep -E "lib/|classes" | head -10
           # The MLS core must be inside, otherwise every message fails at runtime.
           unzip -l "$APK" | grep -q "lib/arm64-v8a/libnexus_crypto.so" || {
@@ -215,12 +256,12 @@ jobs:
             "build_number": "${BUILD}",
             "commit": "${GITHUB_SHA}",
             "commit_short": "${GITHUB_SHA:0:7}",
-            "abi": "arm64-v8a",
+            "abi": "arm64-v8a, armeabi-v7a, x86, x86_64",
             "min_sdk": ${ANDROID_API_LEVEL},
             "compile_sdk": ${ANDROID_COMPILE_SDK},
             "sha256": "${SHA256}",
             "size_bytes": $(stat -f%z "out/${NAME}.apk"),
-            "signed": "debug",
+            "signed": "release",
             "run_id": "${GITHUB_RUN_ID}"
           }
           EOF
