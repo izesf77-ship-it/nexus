@@ -278,7 +278,7 @@ struct DialogueView: View {
                     }
 
                     ForEach(Array(items.enumerated()), id: \.element.id) { pair in
-                        messageRow(pair.element, at: pair.offset)
+                        messageRow(pair.element, at: pair.offset, proxy: proxy)
                     }
 
                     Color.clear.frame(height: 1).id("bottom")
@@ -302,7 +302,7 @@ struct DialogueView: View {
         }
     }
 
-    private func messageRow(_ message: ChatMessage, at index: Int) -> some View {
+    private func messageRow(_ message: ChatMessage, at index: Int, proxy: ScrollViewProxy) -> some View {
         let previous = index > 0 ? items[index - 1] : nil
         let next = index + 1 < items.count ? items[index + 1] : nil
 

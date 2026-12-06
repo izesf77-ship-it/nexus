@@ -1243,7 +1243,7 @@ final class AppSession: ObservableObject {
             chips.remove(at: index)
             return
         }
-        chips[index] = APIReaction(emoji: emoji, count: count, mine: mine ?? chips[index].me)
+        chips[index] = APIReaction(emoji: emoji, count: count, me: mine ?? chips[index].me)
     }
 
     // MARK: - Медиа
