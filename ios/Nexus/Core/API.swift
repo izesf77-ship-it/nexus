@@ -644,7 +644,12 @@ actor APIClient {
         self.baseURL = baseURL
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 20
+        // swift-corelibs-foundation (Linux, Android) exposes this read-only.
+        // The behaviour it turns off is the same either way: a request that
+        // cannot connect fails after the timeout instead of waiting forever.
+        #if !canImport(FoundationNetworking)
         cfg.waitsForConnectivity = false
+        #endif
         self.urlSession = URLSession(configuration: cfg)
     }
 
