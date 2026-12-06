@@ -22,16 +22,20 @@ let package = Package(
     ],
     targets: [
         // Shared, platform-neutral layer: the REST client, the wire models, the
-        // realtime socket and the media descriptor. These files are compiled by
-        // the iOS app as well, so a change here lands on both platforms at once.
-        .target(name: "NexusCore", path: "ios/Nexus/Core", exclude: [
-            // Apple-only: Keychain, CryptoKit, UIKit rendering, device attestation.
-            "Core.swift",
-            "Cache.swift",
-            "DeviceAttestation.swift",
-            "FeedStore.swift",
-            "MediaCipher.swift",
-            "MediaStore.swift",
+        // realtime socket, the media descriptor and the theme format. These are
+        // the same files the iOS target compiles, listed one by one so that
+        // adding an Apple-only file to the folder cannot silently break
+        // Android.
+        .target(name: "NexusCore", path: "ios/Nexus", sources: [
+            "Core/API.swift",
+            "Core/Models.swift",
+            "Core/Realtime.swift",
+            "Core/FeedAPI.swift",
+            "Core/AppearanceSync.swift",
+            "Core/Media.swift",
+            "Core/Log.swift",
+            "Core/RecoveryTypes.swift",
+            "Design/ThemeModel.swift",
         ]),
         // The Rust MLS core. Same header the iOS target uses through its
         // bridging header; on Android the .so comes from jniLibs.
