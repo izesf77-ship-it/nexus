@@ -1,4 +1,10 @@
 import Foundation
+// In the SwiftPM targets (iOS prebuild and Android) the C ABI arrives as a
+// module. The Xcode app target instead sees the same header through its
+// bridging header, where this module does not exist — hence the check.
+#if canImport(NexusCryptoBridge)
+import NexusCryptoBridge
+#endif
 
 /// Failures that must never be resolved by silently minting a new MLS identity.
 /// The Rust core only distinguishes success/failure through `nexus_last_error()`,
