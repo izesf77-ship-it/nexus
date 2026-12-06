@@ -107,7 +107,26 @@ jobs:
         run: |
           set -o pipefail
           cd Android
-          gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log | tail -80
+          gradle :app:assembleDebug --no-daemon --console=plain 2>&1 | tee /tmp/gradle.log | tail -120
+
+      # Полный лог Gradle весит десятки мегабайт, но именно в нём лежит причина
+      # падения: хвост из ста строк — это стектрейс без первой строки. Поэтому
+      # при ошибке печатаем отфильтрованную выжимку и складываем лог артефактом.
+      - name: Gradle diagnostics
+        if: failure()
+        run: |
+          echo "--- first error lines ---"
+          grep -nE "^e: |^w: .*error|error:|FAILURE:|What went wrong|Execution failed for task|Caused by:" /tmp/gradle.log | head -60 || true
+          echo "--- context around first FAILURE ---"
+          awk '/FAILURE:/{for (i=NR-5; i<=NR+40; i++) lines[i]=1} END{for (i=1;i<=NR;i++) if (lines[i]) print}' /tmp/gradle.log | head -80 || true
+
+      - name: Upload Gradle log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-log-build-${{ github.run_number }}
+          path: /tmp/gradle.log
+          retention-days: 7
 
       - name: Verify APK
         run: |
