@@ -134,12 +134,26 @@ jobs:
           echo "--- outputs ---"
           ls -R .build/plugins/outputs 2>/dev/null | head -40 || true
 
+      # A cold Gradle run spends most of its 16 minutes re-downloading the
+      # AndroidX/Kotlin artifacts and re-running unchanged Kotlin compile
+      # tasks. Both are cacheable: the dependency cache is keyed by the build
+      # files, the task cache by input hashes.
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('Android/**/*.gradle*', 'Android/**/gradle-wrapper.properties', 'Skip.env', 'Package.resolved') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
       - name: Assemble APK
         id: assemble
         run: |
           set -o pipefail
           cd Android
-          gradle :app:assembleDebug --no-daemon --console=plain 2>&1 | tee /tmp/gradle.log | tail -120
+          gradle :app:assembleDebug --no-daemon --console=plain --build-cache 2>&1 | tee /tmp/gradle.log | tail -120
 
       # Полный лог Gradle весит десятки мегабайт, но именно в нём лежит причина
       # падения: хвост из ста строк — это стектрейс без первой строки. Поэтому
@@ -163,10 +177,14 @@ jobs:
       - name: Verify APK
         run: |
           set -e
-          # Skip builds into .build/Android/<name>/app/build/outputs/apk, not
-          # into Android/ — search both so a layout change cannot silently
-          # turn into "APK is missing".
-          APK=$(find .build/Android Android -path '*/build/outputs/apk/*' -name '*.apk' 2>/dev/null | head -1)
+          # Skip redirects Gradle's buildDir to .build/Android/<name>, so the
+          # APK ends up in .build/Android/app/outputs/apk/debug — there is no
+          # "build/" segment in that path. Search for any .apk outside
+          # intermediates instead of hardcoding the layout.
+          APK=$(find .build/Android Android -name 'app-debug.apk' -not -path '*/intermediates/*' 2>/dev/null | head -1)
+          if [ -z "$APK" ]; then
+            APK=$(find .build/Android Android -name '*.apk' -not -path '*/intermediates/*' 2>/dev/null | head -1)
+          fi
           if [ -z "$APK" ]; then
             echo "::error::no APK produced; build/outputs/apk is empty"
             find .build/Android Android -name '*.apk' 2>/dev/null | head -20 || true
