@@ -76,7 +76,13 @@ let package = Package(
            linkerSettings: [
             // Gradle packages jniLibs into the APK; the linker needs the same
             // directory to record DT_NEEDED against libnexus_crypto.so.
-            .unsafeFlags(["-L", "\(Context.packageDirectory)/Android/app/src/main/jniLibs/arm64-v8a"])
+            .unsafeFlags(["-L", "\(Context.packageDirectory)/Android/app/src/main/jniLibs/arm64-v8a"]),
+            // Skip also builds this target for the iOS triple to extract the
+            // bridging metadata, and that link needs the same C ABI for the
+            // device architecture. The workflow builds it from the same crate,
+            // so the metadata pass links the real core, not a stub.
+            .unsafeFlags(["-L", "\(Context.packageDirectory)/target/aarch64-apple-ios/release"],
+                         .when(platforms: [.iOS]))
            ],
            plugins: [.plugin(name: "skipstone", package: "skip")]),
     ]
