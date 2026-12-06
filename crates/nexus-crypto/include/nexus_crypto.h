@@ -96,6 +96,31 @@ int32_t nexus_members_json(NexusClient *client, const uint8_t *group_id,
 int32_t nexus_encrypt_file(const uint8_t *data, size_t data_len,
                            NexusBuf *out_ciphertext, NexusBuf *out_manifest_json);
 
+/* Platform cryptography.
+ *
+ * iOS gets these three from CryptoKit. Android has no CryptoKit, so the same
+ * primitives come from here and both platforms derive identical bytes for the
+ * same seed or recovery key. */
+
+/* 32-byte Ed25519 public key for a 32-byte seed. */
+int32_t nexus_ed25519_public(const uint8_t *seed, size_t seed_len,
+                             NexusBuf *out_pubkey);
+
+/* 64-byte Ed25519 signature over `message`. */
+int32_t nexus_ed25519_sign(const uint8_t *seed, size_t seed_len,
+                           const uint8_t *message, size_t message_len,
+                           NexusBuf *out_signature);
+
+/* HKDF-SHA256; `out_len` is capped at 8160 bytes. */
+int32_t nexus_hkdf_sha256(const uint8_t *ikm, size_t ikm_len,
+                          const uint8_t *salt, size_t salt_len,
+                          const uint8_t *info, size_t info_len,
+                          size_t out_len, NexusBuf *out_key);
+
+/* SHA-256; 32 bytes out. */
+int32_t nexus_sha256(const uint8_t *data, size_t data_len,
+                     NexusBuf *out_digest);
+
 void nexus_buf_free(NexusBuf buf);
 
 /* Last error for the current thread; do not free. */

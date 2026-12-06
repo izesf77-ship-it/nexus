@@ -1,0 +1,11 @@
+// The MLS core is the same Rust library on both platforms. On iOS it arrives as
+// a static XCFramework through the bridging header; on Android it is a .so in
+// jniLibs, and this module map is what makes `import NexusCryptoBridge` work in
+// Skip Fuse mode (native Swift, so ordinary C interop applies).
+module NexusCryptoBridge {
+    header "nexus_crypto.h"
+    // Emits DT_NEEDED so the dynamic linker pulls libnexus_crypto.so in
+    // automatically when the Swift library loads.
+    link "nexus_crypto"
+    export *
+}

@@ -8,7 +8,9 @@
 //
 
 import Foundation
+#if !SKIP
 import UIKit
+#endif
 
 enum NXMediaKind: String, Codable, CaseIterable, Sendable {
     case photo
@@ -106,7 +108,9 @@ struct NXMedia: Codable, Equatable, Identifiable, Sendable {
 
     var id: String { mediaId }
     var isUploaded: Bool { attachmentId != nil }
+    #if !SKIP
     var thumbnailImage: UIImage? { thumbnail.flatMap(UIImage.init(data:)) }
+    #endif
 
     /// Display aspect ratio, clamped so a panorama does not become a strip and
     /// a very tall screenshot does not fill the whole transcript.

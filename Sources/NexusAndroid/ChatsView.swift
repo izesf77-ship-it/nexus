@@ -1,0 +1,146 @@
+//
+//  ChatsView.swift
+//  NexusAndroid
+//
+//  Список чатов. Данные приходят из того же `APIClient`, что и на iOS: это не
+//  копия, а один и тот же файл `ios/Nexus/Core/API.swift`, собранный в модуль
+//  NexusCore.
+//
+
+import SwiftUI
+import NexusCore
+
+struct ChatsView: View {
+    let session: Session
+    @Environment(\.nx) private var p
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                p.bg.ignoresSafeArea()
+
+                if session.chats.isEmpty {
+                    emptyState
+                } else {
+                    list
+                }
+            }
+            .navigationTitle("Чаты")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        Task { await session.reloadChats() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .foregroundStyle(p.accent)
+                    }
+                }
+            }
+        }
+    }
+
+    private var list: some View {
+        List {
+            ForEach(session.chats) { chat in
+                row(chat)
+                    .listRowBackground(p.bg)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+    }
+
+    private func row(_ chat: APIChat) -> some View {
+        HStack(spacing: 12) {
+            avatar(chat)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(chat.displayTitle)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                    if chat.isOfficial {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.accent)
+                    }
+                    Spacer(minLength: 4)
+                    if let stamp = chat.lastMessage?.createdAt, let date = ISO8601DateFormatter().date(from: stamp) {
+                        Text(Self.timeLabel(date))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(p.textTertiary)
+                    }
+                }
+                HStack(spacing: 6) {
+                    Text(preview(chat))
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(p.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if chat.unreadCount > 0 {
+                        Text("\(chat.unreadCount)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(p.accentSolid, in: Capsule())
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+    }
+
+    private func avatar(_ chat: APIChat) -> some View {
+        ZStack {
+            if chat.isOfficial {
+                Circle().fill(NXPalette.brandGradient)
+            } else {
+                Circle().fill(p.accentSoft)
+            }
+            Text(initials(chat.displayTitle))
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(chat.isOfficial ? Color.white : p.accent)
+        }
+        .frame(width: 48, height: 48)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "bubble.left.and.bubble.right")
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(p.textTertiary)
+            Text("Пока пусто")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(p.text)
+            Text("Чаты появятся здесь, как только собеседник напишет или вы начнёте диалог на iPhone.")
+                .font(.system(size: 13))
+                .foregroundStyle(p.textSecondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 40)
+        }
+    }
+
+    private func preview(_ chat: APIChat) -> String {
+        guard let message = chat.lastMessage else { return "Нет сообщений" }
+        if let text = message.payload["text"]?.stringValue, !text.isEmpty {
+            return text
+        }
+        return "Вложение"
+    }
+
+    private func initials(_ title: String) -> String {
+        let letters = title.split(separator: " ").prefix(2).compactMap { $0.first }
+        let value = String(letters).uppercased()
+        return value.isEmpty ? "?" : value
+    }
+
+    private static func timeLabel(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "d MMM"
+        formatter.locale = Locale(identifier: "ru_RU")
+        return formatter.string(from: date)
+    }
+}

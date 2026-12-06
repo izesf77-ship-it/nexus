@@ -496,3 +496,95 @@ pub unsafe extern "C" fn nexus_buf_free(buf: NexusBuf) {
         drop(Vec::from_raw_parts(buf.ptr, buf.len, buf.len));
     }
 }
+
+// MARK: - Platform cryptography
+//
+// iOS signs the device certificate with CryptoKit and derives the recovery
+// secret with CryptoKit's HKDF. Android has no CryptoKit, so the same three
+// primitives are exposed here rather than reimplemented in Kotlin: the
+// derivation must be byte-identical on both platforms, otherwise one and the
+// same recovery key would unlock two different accounts.
+
+use ed25519_dalek::{Signer, SigningKey};
+use hkdf::Hkdf;
+use sha2::{Digest, Sha256};
+
+/// Writes the 32-byte Ed25519 public key belonging to `seed`.
+#[no_mangle]
+/// # Safety
+/// `seed` must point to 32 readable bytes; `out` must be a valid pointer.
+pub unsafe extern "C" fn nexus_ed25519_public(
+    seed: *const u8,
+    seed_len: usize,
+    out: *mut NexusBuf,
+) -> i32 {
+    let seed = slice(seed, seed_len);
+    let Ok(seed) = <[u8; 32]>::try_from(seed) else {
+        return set_error("ed25519: seed must be 32 bytes");
+    };
+    let key = SigningKey::from_bytes(&seed);
+    *out = to_buf(key.verifying_key().to_bytes().to_vec());
+    0
+}
+
+/// Signs `msg` with the Ed25519 key derived from `seed`; writes 64 bytes.
+#[no_mangle]
+/// # Safety
+/// `seed` must point to 32 readable bytes, `msg` to `msg_len` bytes, and `out`
+/// to a valid pointer.
+pub unsafe extern "C" fn nexus_ed25519_sign(
+    seed: *const u8,
+    seed_len: usize,
+    msg: *const u8,
+    msg_len: usize,
+    out: *mut NexusBuf,
+) -> i32 {
+    let seed = slice(seed, seed_len);
+    let Ok(seed) = <[u8; 32]>::try_from(seed) else {
+        return set_error("ed25519: seed must be 32 bytes");
+    };
+    let message = slice(msg, msg_len);
+    let key = SigningKey::from_bytes(&seed);
+    *out = to_buf(key.sign(message).to_bytes().to_vec());
+    0
+}
+
+/// HKDF-SHA256, the derivation behind `auth_secret` and `escrow_key`.
+#[no_mangle]
+/// # Safety
+/// All pointers must be valid for their stated lengths; `out` must be a valid
+/// pointer. `out_len` is capped at 8160 bytes, the HKDF limit for SHA-256.
+pub unsafe extern "C" fn nexus_hkdf_sha256(
+    ikm: *const u8,
+    ikm_len: usize,
+    salt: *const u8,
+    salt_len: usize,
+    info: *const u8,
+    info_len: usize,
+    out_len: usize,
+    out: *mut NexusBuf,
+) -> i32 {
+    let ikm = slice(ikm, ikm_len);
+    let salt = slice(salt, salt_len);
+    let info = slice(info, info_len);
+    if out_len == 0 || out_len > 8160 {
+        return set_error("hkdf: output length out of range");
+    }
+    let hk = Hkdf::<Sha256>::new(Some(salt), ikm);
+    let mut okm = vec![0u8; out_len];
+    if hk.expand(info, &mut okm).is_err() {
+        return set_error("hkdf: expand failed");
+    }
+    *out = to_buf(okm);
+    0
+}
+
+/// SHA-256 of `data`; 32 bytes out.
+#[no_mangle]
+/// # Safety
+/// `data` must be readable for `len` bytes; `out` must be a valid pointer.
+pub unsafe extern "C" fn nexus_sha256(data: *const u8, len: usize, out: *mut NexusBuf) -> i32 {
+    let input = slice(data, len);
+    *out = to_buf(Sha256::digest(input).to_vec());
+    0
+}

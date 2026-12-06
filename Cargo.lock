@@ -1239,8 +1239,10 @@ name = "nexus-crypto"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "ed25519-dalek",
  "fs2",
  "hex",
+ "hkdf 0.12.4",
  "openmls",
  "openmls_basic_credential",
  "openmls_memory_storage",

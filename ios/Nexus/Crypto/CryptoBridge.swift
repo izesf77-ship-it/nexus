@@ -356,13 +356,6 @@ final class CryptoBridge {
     }
 }
 
-enum NexusLog {
-    static func error(_ message: String) {
-        // Never log ciphertext or keys.
-        NSLog("[NEXUS] %@", message)
-    }
-}
-
 extension Array where Element == UInt8 {
     var data: Data { Data(self) }
 }

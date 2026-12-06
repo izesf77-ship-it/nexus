@@ -1,0 +1,144 @@
+name: android-apk
+
+# Builds the Android client with Skip Fuse. Skip needs Xcode to drive the Swift
+# toolchain, so this runs on the same macOS runner as the iOS job; the Android
+# SDK and NDK are installed explicitly rather than assumed.
+#
+# The MLS core is the iOS one: scripts/build-android-rust.sh cross-compiles
+# crates/nexus-crypto with the NDK and drops libnexus_crypto.so into jniLibs,
+# where Gradle packages it and the linker records DT_NEEDED against it.
+
+on:
+  push:
+    branches: [android/skip-fuse]
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: "Backend URL baked into the build"
+        type: string
+        default: "https://nexus.valhalla.zoomix-one.ru"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: xcode-27
+    env:
+      ANDROID_API_LEVEL: "26"
+      ANDROID_COMPILE_SDK: "36"
+      ANDROID_NDK_VERSION: "27.2.12479018"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+          rustc --version
+          java -version 2>&1 | head -2
+
+      - name: Install Skip
+        run: |
+          brew install skip || brew install skiptools/skip/skip
+          skip version
+
+      - name: Install Android SDK and NDK
+        run: |
+          if [ -z "${ANDROID_HOME:-}" ]; then
+            export ANDROID_HOME="$HOME/Library/Android/sdk"
+            export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          fi
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+          if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            curl -sSL -o /tmp/cmdline.zip https://dl.google.com/android/repository/commandlinetools-mac-11076708_latest.zip
+            unzip -q /tmp/cmdline.zip -d "$ANDROID_HOME/cmdline-tools"
+            mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          fi
+
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" \
+            "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "build-tools;${ANDROID_COMPILE_SDK}.0.0" \
+            "ndk;${ANDROID_NDK_VERSION}"
+
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "PATH=$ANDROID_HOME/platform-tools:$PATH" >> "$GITHUB_ENV"
+
+      - name: Build Rust core for Android
+        run: |
+          rustup target add aarch64-linux-android
+          chmod +x scripts/build-android-rust.sh
+          ABIS=arm64-v8a bash scripts/build-android-rust.sh
+          ls -la Android/app/src/main/jniLibs/arm64-v8a/
+
+      - name: Verify header matches the crate
+        run: |
+          # The SwiftPM module map ships a copy of the header; a silent drift
+          # here would let Android compile against a different ABI than iOS.
+          diff -u crates/nexus-crypto/include/nexus_crypto.h Sources/NexusCryptoBridge/nexus_crypto.h
+
+      - name: Resolve Swift packages
+        run: |
+          swift package resolve 2>&1 | tail -20 || true
+
+      - name: Assemble APK
+        run: |
+          cd Android
+          gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log | tail -80
+
+      - name: Verify APK
+        run: |
+          set -e
+          APK=$(find Android/app/build/outputs/apk -name '*.apk' | head -1)
+          echo "APK=$APK"
+          "$ANDROID_HOME/build-tools/${ANDROID_COMPILE_SDK}.0.0/aapt2" dump badging "$APK" | head -12
+          unzip -l "$APK" | grep -E "lib/|classes" | head -10
+          # The MLS core must be inside, otherwise every message fails at runtime.
+          unzip -l "$APK" | grep -q "lib/arm64-v8a/libnexus_crypto.so" || {
+            echo "::error::libnexus_crypto.so is missing from the APK"
+            exit 1
+          }
+          echo "SHA256=$(shasum -a 256 "$APK" | awk '{print $1}')" >> "$GITHUB_ENV"
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+
+      - name: Publish artifact
+        run: |
+          mkdir -p out
+          BUILD=$(grep -E '^CURRENT_PROJECT_VERSION' Skip.env | awk '{print $3}')
+          VERSION=$(grep -E '^MARKETING_VERSION' Skip.env | awk '{print $3}')
+          NAME="nexus-android-${VERSION}-build-${BUILD}"
+          cp "$APK_PATH" "out/${NAME}.apk"
+          printf '%s  %s\n' "$SHA256" "${NAME}.apk" > "out/${NAME}.sha256"
+          cat > "out/${NAME}-manifest.json" <<EOF
+          {
+            "version": "${VERSION}",
+            "build_number": "${BUILD}",
+            "commit": "${GITHUB_SHA}",
+            "commit_short": "${GITHUB_SHA:0:7}",
+            "abi": "arm64-v8a",
+            "min_sdk": ${ANDROID_API_LEVEL},
+            "compile_sdk": ${ANDROID_COMPILE_SDK},
+            "sha256": "${SHA256}",
+            "size_bytes": $(stat -f%z "out/${NAME}.apk"),
+            "signed": "debug",
+            "run_id": "${GITHUB_RUN_ID}"
+          }
+          EOF
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexus-android-apk
+          path: out/*
+          if-no-files-found: error
