@@ -39,6 +39,19 @@ public final class Session {
     public var isSending = false
     public var composer = ""
 
+    /// Сообщение, на которое отвечают. Полоса над композером и `reply_to`
+    /// в конверте — единственное, что видит сервер: текст цитаты он не читает.
+    public var replyTarget: ChatMessage?
+    /// Сообщение, открытое в панели действий (тап по пузырю).
+    public var actionTarget: ChatMessage?
+    /// Правка: пока поле заполнено, кнопка отправки сохраняет, а не шлёт.
+    public var editing: ChatMessage?
+
+    /// Имена участников группы: без них цитата в ответе подписывалась бы
+    /// «участник», а реакция — без автора. У диалога имени нет и не нужно:
+    /// там собеседник один.
+    public var memberNames: [String: String] = [:]
+
     /// Ссылка-приглашение, пришедшая до входа. Открывается сразу после него.
     public var pendingInvite: String?
 
@@ -196,13 +209,35 @@ public final class Session {
         openChat = chat
         messages = []
         composer = ""
+        replyTarget = nil
+        actionTarget = nil
+        editing = nil
+        memberNames = [:]
         await loadMessages(for: chat)
+        await loadMemberNames(for: chat)
     }
 
     public func closeChat() {
         openChat = nil
         messages = []
         composer = ""
+        replyTarget = nil
+        actionTarget = nil
+        editing = nil
+        memberNames = [:]
+    }
+
+    /// Ростер нужен только группе. Ошибку здесь глотаем: без имён переписка
+    /// читается, а падать из-за подписи под цитатой незачем.
+    private func loadMemberNames(for chat: APIChat) async {
+        guard chat.type == "group" else { return }
+        guard let members = try? await api.chatMembers(chatId: chat.id) else { return }
+        var names: [String: String] = [:]
+        for member in members {
+            let name = member.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            names[member.userId] = name.isEmpty ? "@\(member.username)" : name
+        }
+        memberNames = names
     }
 
     public func loadMessages(for chat: APIChat) async {
@@ -343,11 +378,18 @@ public final class Session {
     }
 
     public func send() async {
+        // Правка и отправка — одна кнопка: пока открыта правка, она сохраняет.
+        if let editing {
+            await commitEdit(editing)
+            return
+        }
         guard let chat = openChat, let chatCore = self.chat else { return }
         let text = composer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
 
+        let replyId = replyTarget?.id
         composer = ""
+        replyTarget = nil
         let pendingId = "local-\(UUID().uuidString)"
         messages.append(ChatMessage(id: pendingId,
                                     chatId: chat.id,
@@ -355,10 +397,11 @@ public final class Session {
                                     senderId: me?.id ?? "",
                                     text: text,
                                     createdAt: Date(),
-                                    status: .sending))
+                                    status: .sending,
+                                    replyTo: replyId))
 
         do {
-            let result = try await chatCore.send(text: text, to: chat)
+            let result = try await chatCore.send(text: text, to: chat, replyTo: replyId)
             if let index = messages.firstIndex(where: { $0.id == pendingId }) {
                 messages[index] = ChatMessage(id: result.messageId,
                                               chatId: chat.id,
@@ -366,7 +409,8 @@ public final class Session {
                                               senderId: me?.id ?? "",
                                               text: text,
                                               createdAt: Date(),
-                                              status: .sent)
+                                              status: .sent,
+                                              replyTo: replyId)
             }
             messages.sort { $0.seq < $1.seq }
             if let index = chats.firstIndex(where: { $0.id == chat.id }) {
@@ -380,10 +424,126 @@ public final class Session {
                                               senderId: me?.id ?? "",
                                               text: text,
                                               createdAt: Date(),
-                                              status: .failed)
+                                              status: .failed,
+                                              replyTo: replyId)
             }
             self.error = Session.describe(error)
         }
+    }
+
+    // MARK: - Действия с сообщением
+
+    public func beginReply(_ message: ChatMessage) {
+        editing = nil
+        actionTarget = nil
+        replyTarget = message
+    }
+
+    public func cancelReply() {
+        replyTarget = nil
+    }
+
+    /// Правка возможна только для своего текста: медиа и удалённое сообщение
+    /// перешифровать нельзя — у первого нет текста, у второго нет строки.
+    public func beginEdit(_ message: ChatMessage) {
+        guard message.senderId == me?.id, message.media == nil, !message.isDeleted else { return }
+        replyTarget = nil
+        actionTarget = nil
+        editing = message
+        composer = message.text
+    }
+
+    public func cancelEdit() {
+        editing = nil
+        composer = ""
+    }
+
+    private func commitEdit(_ message: ChatMessage) async {
+        guard let chat = openChat, let chatCore = self.chat else { return }
+        let text = composer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        guard let index = messages.firstIndex(where: { $0.id == message.id }) else {
+            cancelEdit()
+            return
+        }
+        let before = messages[index].text
+        messages[index].text = text
+        do {
+            let updated = try await chatCore.edit(text: text, messageId: message.id, in: chat)
+            if let index = messages.firstIndex(where: { $0.id == message.id }) {
+                messages[index].editedAt = updated.editedAt.flatMap { DateParsing.date(from: $0) } ?? Date()
+            }
+            editing = nil
+            composer = ""
+        } catch {
+            if let index = messages.firstIndex(where: { $0.id == message.id }) {
+                messages[index].text = before
+            }
+            // Черновик правки не теряем: поле остаётся заполненным.
+            self.error = Session.describe(error)
+        }
+    }
+
+    /// Удаление убирает строку сразу, а ошибку откатывает снимком списка.
+    /// Так пропавшая сеть не оставляет «полуудалённое» сообщение на экране.
+    public func delete(_ message: ChatMessage) async {
+        guard let chat = openChat else { return }
+        actionTarget = nil
+        let snapshot = messages
+        messages.removeAll { $0.id == message.id }
+        if editing?.id == message.id { cancelEdit() }
+        if replyTarget?.id == message.id { replyTarget = nil }
+        do {
+            try await api.deleteMessage(chatId: chat.id, messageId: message.id)
+        } catch {
+            messages = snapshot
+            self.error = Session.describe(error)
+        }
+    }
+
+    /// Одна реакция на человека: повторный выбор того же эмодзи снимает её.
+    /// Список берём из ответа сервера — он уже посчитал и `count`, и `me`.
+    public func react(_ message: ChatMessage, emoji: String) async {
+        guard let chat = openChat else { return }
+        actionTarget = nil
+        let mine = message.chips.first(where: { $0.me })?.emoji
+        let removing = mine == emoji
+        do {
+            let updated = removing
+                ? try await api.removeReaction(chatId: chat.id, messageId: message.id)
+                : try await api.setReaction(chatId: chat.id, messageId: message.id, emoji: emoji)
+            if let index = messages.firstIndex(where: { $0.id == message.id }) {
+                messages[index].reactions = updated
+            }
+        } catch {
+            self.error = Session.describe(error)
+        }
+    }
+
+    /// Пересылка текста: копия уходит новым конвертом, подпись «Переслано от»
+    /// лежит внутри шифротекста. Медиа пока не пересылается — его пришлось бы
+    /// скачать и зашифровать заново.
+    public func forward(_ message: ChatMessage, to chat: APIChat) async {
+        guard let chatCore = self.chat, !message.isDeleted else { return }
+        let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        do {
+            _ = try await chatCore.send(text: text, to: chat, forwardedFrom: senderName(for: message))
+            chats = try await api.chats()
+        } catch {
+            self.error = Session.describe(error)
+        }
+    }
+
+    /// Имя автора для цитаты и подписи пересылки.
+    public func senderName(for message: ChatMessage) -> String {
+        if message.senderId == me?.id { return "Вы" }
+        if let name = memberNames[message.senderId] { return name }
+        if let peer = openChat?.peer, peer.id == message.senderId {
+            let display = peer.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return display.isEmpty ? "@\(peer.username)" : display
+        }
+        return "Участник"
     }
 
     // MARK: - Идентификатор устройства

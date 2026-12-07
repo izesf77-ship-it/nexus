@@ -121,9 +121,14 @@ final class MLSChat {
 
     /// Шифрует и отправляет текст. Возвращает подтверждённую строку, чтобы
     /// экран заменил ею «часики» даже если ответ сервера пришёл с опозданием.
-    func send(text: String, to chat: APIChat, replyTo: String? = nil) async throws -> SendResult {
+    ///
+    /// `forwardedFrom` едет внутри конверта: сервер не должен знать даже того,
+    /// что сообщение переслано, поэтому подпись «Переслано от …» — это часть
+    /// шифротекста, а не поле в запросе.
+    func send(text: String, to chat: APIChat, replyTo: String? = nil,
+              forwardedFrom: String? = nil) async throws -> SendResult {
         try await ensureGroup(for: chat)
-        let payload = NXMessagePayload(text: text, media: nil)
+        let payload = NXMessagePayload(text: text, media: nil, forwardedFrom: forwardedFrom)
         let plaintext = try JSONEncoder().encode(payload)
         guard let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: plaintext) else {
             throw ChatCryptoError.encryptFailed
@@ -135,6 +140,21 @@ final class MLSChat {
             payload: CiphertextPayload(ciphertextHex: ciphertext.hexString),
             replyTo: replyTo
         )
+    }
+
+    /// Правка перешифровывает текст и заменяет конверт той же строки. Сервер
+    /// проверяет авторство, но содержимого не видит: новая версия — такой же
+    /// MLS-конверт, как и первая.
+    func edit(text: String, messageId: String, in chat: APIChat) async throws -> APIMessage {
+        try await ensureGroup(for: chat)
+        let payload = NXMessagePayload(text: text, media: nil)
+        let plaintext = try JSONEncoder().encode(payload)
+        guard let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: plaintext) else {
+            throw ChatCryptoError.encryptFailed
+        }
+        return try await api.editMessage(chatId: chat.id,
+                                         messageId: messageId,
+                                         payload: CiphertextPayload(ciphertextHex: ciphertext.hexString))
     }
 
     // MARK: - Приём
@@ -207,6 +227,9 @@ final class MLSChat {
                            text: text,
                            createdAt: DateParsing.date(from: item.createdAt) ?? Date(),
                            status: .sent,
+                           replyTo: item.replyTo,
+                           editedAt: item.editedAt.flatMap { DateParsing.date(from: $0) },
+                           reactions: item.reactions,
                            forwardedFrom: forwarded)
     }
 }
