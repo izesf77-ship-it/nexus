@@ -250,14 +250,14 @@ struct ChatView: View {
     var composerArea: some View {
         VStack(spacing: 0) {
             if let target = session.replyTarget {
-                contextBar(icon: "arrowshape.turn.up.left",
+                contextBar(icon: "chevron.left",
                            title: "Ответ · \(session.senderName(for: target))",
                            text: target.previewText) {
                     session.cancelReply()
                 }
             }
             if let editing = session.editing {
-                contextBar(icon: "pencil", title: "Правка", text: editing.text) {
+                contextBar(icon: "square.and.pencil", title: "Правка", text: editing.text) {
                     session.cancelEdit()
                 }
             }
@@ -378,27 +378,29 @@ struct ChatView: View {
 
             Divider().overlay(p.hairline)
 
-            actionRow("arrowshape.turn.up.left", "Ответить", false) {
+            actionRow("Ответить", false) {
                 session.beginReply(message)
+                composerFocused = true
             }
             if !message.text.isEmpty {
-                actionRow("doc.on.doc", "Копировать", false) {
+                actionRow("Копировать", false) {
                     UIPasteboard.general.string = message.text
                     session.actionTarget = nil
                 }
-                actionRow("arrowshape.turn.up.right", "Переслать", false) {
+                actionRow("Переслать", false) {
                     session.actionTarget = nil
                     forwardMessage = message
                     showForward = true
                 }
             }
             if mine, message.media == nil, !message.isDeleted {
-                actionRow("pencil", "Изменить", false) {
+                actionRow("Изменить", false) {
                     session.beginEdit(message)
+                    composerFocused = true
                 }
             }
             if mine {
-                actionRow("trash", "Удалить", true) {
+                actionRow("Удалить", true) {
                     Task { await session.delete(message) }
                 }
             }
@@ -426,20 +428,18 @@ struct ChatView: View {
         message.chips.contains { $0.me && $0.emoji == emoji }
     }
 
-    func actionRow(_ icon: String, _ title: String, _ destructive: Bool,
+    /// Строки панели без иконок: набор SF Symbols на Android отображается
+    /// неполно, а пустая колонка слева выглядит как сломанная вёрстка.
+    func actionRow(_ title: String, _ destructive: Bool,
                    _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 15))
-                    .foregroundStyle(destructive ? p.danger : p.textSecondary)
-                    .frame(width: 22)
+            HStack(spacing: 0) {
                 Text(title)
                     .font(.system(size: 15))
                     .foregroundStyle(destructive ? p.danger : p.text)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 18)
             .frame(maxWidth: .infinity)
             .frame(height: 46)
             .background(p.card)
