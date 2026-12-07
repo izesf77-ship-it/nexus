@@ -30,11 +30,17 @@ enum NexusProfileLink {
     }
 
     /// Разбирает и внешнюю ссылку, и внутреннюю схему:
-    /// nexus://u/name, https://…/u/name.
+    /// nexus://u/name (здесь «u» — host) и https://…/u/name.
     static func username(from url: URL) -> String? {
         let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
-        guard parts.count >= 2, parts[0].lowercased() == "u" else { return nil }
-        let name = parts[1].lowercased()
+        let name: String
+        if url.scheme?.lowercased() == "nexus", url.host?.lowercased() == "u" {
+            guard let first = parts.first else { return nil }
+            name = first.lowercased()
+        } else {
+            guard parts.count >= 2, parts[0].lowercased() == "u" else { return nil }
+            name = parts[1].lowercased()
+        }
         guard name.count >= 2 else { return nil }
         return name
     }

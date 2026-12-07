@@ -255,15 +255,6 @@
     lead.textContent = "Нажмите «Открыть в Nexus» — приложение откроет чат. Если Nexus ещё не установлен, дождитесь публикации в App Store.";
   }
 
-  // Android App Links intercept the https URL before this page is shown; if
-  // the page did load, a small automatic attempt still helps when the app is
-  // installed but the link was opened in an in-app browser.
-  if (isAndroid) {
-    setTimeout(function () {
-      window.location.href = "nexus://u/" + username;
-    }, 700);
-  }
-
   var copyBtn = document.getElementById("copyBtn");
   copyBtn.addEventListener("click", function () {
     var done = function () {

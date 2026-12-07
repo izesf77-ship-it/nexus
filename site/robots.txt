@@ -1,5 +1,6 @@
 User-agent: *
 Allow: /
 Disallow: /download/
+Disallow: /u/
 
 Sitemap: https://nexus.valhalla.zoomix-one.ru/sitemap.xml

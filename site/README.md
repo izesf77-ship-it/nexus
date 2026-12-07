@@ -7,9 +7,14 @@
 
 | Путь | Назначение |
 |---|---|
-| `index.html` | лендинг: возможности, безопасность, скриншоты, загрузка APK, FAQ |
+| `index.html` | лендинг: продукт, безопасность, компания, документы, загрузка APK, FAQ |
+| `u.html` | страница-приглашение `/u/<username>`: QR, ссылка, кнопки «Открыть» и «Скачать» |
+| `security.html` | архитектура, модель угроз, отпечаток подписи |
+| `changelog.html` | история публичных версий |
 | `privacy.html` | политика конфиденциальности |
 | `terms.html` | условия использования |
+| `.well-known/assetlinks.json` | App Links: пакет и SHA-256 релизного сертификата |
+| `assets/js/qr.js` | QR-генератор для страницы-приглашения (без внешних сервисов) |
 | `404.html` | страница ошибки (Caddy отдаёт её через `handle_errors`) |
 | `assets/shots/*.webp` | скриншоты приложения 780×1688 |
 | `assets/fonts/*.woff2` | Inter, подмножества cyrillic / latin / latin-ext |
@@ -26,6 +31,14 @@ scripts/deploy-site.sh                   # только правки вёрст�
 Скрипт пересчитывает `version.json` из фактического APK, заливает каталог в
 `/srv/nexus-site` на VPS и перезагружает Caddy. Размер и SHA-256 на странице
 поэтому всегда совпадают с файлом, который скачивает пользователь.
+
+## Ссылки-приглашения
+
+`/u/<username>` отдаётся Caddy как `/u.html` (правило `@invite` в
+`deploy/docker/Caddyfile`), имя читает JS. На Android ссылку перехватывают
+App Links после проверки `/.well-known/assetlinks.json`; на iOS работает схема
+`nexus://u/<username>`, а Universal Links включаются скриптом
+`scripts/make-app-association.sh` после появления Apple Team ID.
 
 ## Локальный просмотр
 

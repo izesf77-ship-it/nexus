@@ -290,11 +290,17 @@ public final class Session {
 
     // MARK: - Ссылки-приглашения
 
-    /// nexus://u/<username> или https://…/u/<username>.
+    /// nexus://u/<username> (здесь «u» — host) или https://…/u/<username>.
     public static func inviteUsername(from url: URL) -> String? {
         let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
-        guard parts.count >= 2, parts[0].lowercased() == "u" else { return nil }
-        let name = parts[1].lowercased()
+        let name: String
+        if url.scheme?.lowercased() == "nexus", url.host?.lowercased() == "u" {
+            guard let first = parts.first else { return nil }
+            name = first.lowercased()
+        } else {
+            guard parts.count >= 2, parts[0].lowercased() == "u" else { return nil }
+            name = parts[1].lowercased()
+        }
         return name.count >= 2 ? name : nil
     }
 
