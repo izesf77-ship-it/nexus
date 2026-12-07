@@ -54,6 +54,7 @@ let package = Package(
             "Crypto/CryptoBridge.swift",
             "Core/ThemeSupport.swift",
             "Core/NexusPaths.swift",
+            "Core/QRCode.swift",
             "Design/ThemeModel.swift",
         ], swiftSettings: [.swiftLanguageMode(.v5)]),
         // The Rust MLS core. Same header the iOS target uses through its

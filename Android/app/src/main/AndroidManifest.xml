@@ -25,6 +25,27 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- Ссылка-приглашение: https://nexus.valhalla.zoomix-one.ru/u/<username>.
+                 autoVerify сверяет домен с /.well-known/assetlinks.json, после
+                 чего Android открывает приложение сразу, без страницы-прослойки. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https"
+                      android:host="nexus.valhalla.zoomix-one.ru"
+                      android:pathPrefix="/u/" />
+            </intent-filter>
+
+            <!-- Та же ссылка своей схемой: работает, пока домен не проверен,
+                 и в WebView, который не отдаёт https приложению. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="nexus" android:host="u" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>

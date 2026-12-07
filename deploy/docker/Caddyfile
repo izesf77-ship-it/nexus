@@ -23,6 +23,24 @@
 		}
 	}
 
+	# Ссылки-приглашения: /u/<username> отдаёт одну страницу, имя читает JS.
+	# Такой адрес выглядит как t.me/name и не требует отдельного файла на
+	# каждого пользователя.
+	@invite path /u /u/*
+	handle @invite {
+		root * /srv/site
+		rewrite * /u.html
+		file_server
+	}
+
+	# App Links (Android) и Universal Links (iOS) должны отдаваться с домена
+	# напрямую, без редиректов и HTML-обёрток.
+	@wellknown path /.well-known/*
+	handle @wellknown {
+		root * /srv/site
+		file_server
+	}
+
 	# The landing page and legal documents are static files baked into the
 	# image at /srv/site (mounted read-only by compose).
 	handle {

@@ -23,8 +23,10 @@ struct ChatView: View {
 
                 VStack(spacing: 0) {
                     messageList
-                    Divider().overlay(p.hairline)
-                    composerBar
+                    if !isSystem {
+                        Divider().overlay(p.hairline)
+                        composerBar
+                    }
                 }
             }
             .navigationTitle(chat.displayTitle)
@@ -57,11 +59,14 @@ struct ChatView: View {
     }
 
     var subtitle: String {
+        if isSystem { return "официальный канал" }
         if let count = chat.memberCount, count > 1 {
             return "\(count) участников"
         }
         return chat.peer.map { "@\($0.username)" } ?? "личный чат"
     }
+
+    var isSystem: Bool { chat.type == "system" }
 
     // MARK: - Лента
 
@@ -102,10 +107,19 @@ struct ChatView: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(mine ? p.bubbleOutText.opacity(0.75) : p.textSecondary)
                 }
-                Text(message.text.isEmpty ? "…" : message.text)
-                    .font(.system(size: 15))
-                    .foregroundStyle(mine ? p.bubbleOutText : p.text)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(message.text.isEmpty ? "…" : message.text)
+                        .font(.system(size: 15, weight: message.system != nil ? .semibold : .regular))
+                        .foregroundStyle(mine ? p.bubbleOutText : p.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let body = message.system?.body, !body.isEmpty {
+                        Text(body)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(p.textSecondary)
+                            .lineSpacing(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 HStack(spacing: 4) {
                     Text(Self.time(message.createdAt))
                         .font(.system(size: 10))

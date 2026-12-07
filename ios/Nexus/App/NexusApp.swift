@@ -863,6 +863,57 @@ final class AppSession: ObservableObject {
         }
     }
 
+    // MARK: - Ссылки-приглашения
+
+    /// Чат, который нужно открыть по внешней ссылке. Оболочка переключается
+    /// на вкладку чатов и показывает его; сама сессия навигацией не владеет.
+    @Published var pendingChat: APIChat?
+    /// Ссылка пришла до входа. Ждёт, пока человек войдёт, и открывается сама.
+    @Published private(set) var pendingInvite: String?
+
+    /// nexus://u/<username> или https://…/u/<username>.
+    func handleInvite(_ url: URL) async {
+        guard let username = NexusProfileLink.username(from: url) else { return }
+        guard phase == .signedIn else {
+            pendingInvite = username
+            return
+        }
+        await openInvite(username: username)
+    }
+
+    /// Открывает диалог с человеком по его username. Официальный аккаунт
+    /// живёт в системном чате: сервер запрещает создавать с ним direct.
+    func openInvite(username: String) async {
+        do {
+            let user = try await api.lookup(username: username)
+            if user.official == true {
+                let system = try await api.systemChat()
+                if chatModels[system.chatId] == nil {
+                    await refreshChats()
+                }
+                if let chat = chatModels[system.chatId] {
+                    pendingChat = chat
+                } else if let chat = try await api.chats().first(where: { $0.id == system.chatId }) {
+                    pendingChat = chat
+                }
+                return
+            }
+            if let chat = await startChat(with: user) {
+                pendingChat = chat
+            }
+        } catch {
+            self.error = "Не удалось открыть чат с @\(username)"
+        }
+    }
+
+    /// Вызывается оболочкой после входа: ссылка, пришедшая до авторизации,
+    /// не должна потеряться.
+    func consumePendingInvite() async {
+        guard phase == .signedIn, let username = pendingInvite else { return }
+        pendingInvite = nil
+        await openInvite(username: username)
+    }
+
     // MARK: - Сообщения
 
     func loadMessages(for chat: APIChat) async {
@@ -2047,7 +2098,10 @@ struct RootView: View {
             // проверяется до показа — устанавливает человек, не ссылка.
             if let theme = NXThemeStore.shared.theme(fromLink: url) {
                 NXThemeStore.shared.pendingImport = theme
+                return
             }
+            // Ссылка-приглашение: nexus://u/<username> или https://…/u/<username>.
+            Task { await session.handleInvite(url) }
         }
         .sheet(item: $themes.pendingImport) { theme in
             NXThemeImportView(theme: theme)

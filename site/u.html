@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Открыть чат в Nexus</title>
+<meta name="description" content="Ссылка-приглашение Nexus: откройте чат с пользователем в приложении Nexus для Android или iOS.">
+<meta name="theme-color" content="#08090d">
+<meta name="robots" content="noindex">
+<link rel="icon" href="/assets/img/favicon.ico" sizes="any">
+<link rel="icon" href="/assets/img/favicon-32.png" type="image/png">
+<link rel="apple-touch-icon" href="/assets/img/apple-touch-icon.png">
+<link rel="stylesheet" href="/assets/css/style.css">
+<style>
+  .invite {
+    min-height: 100vh;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    align-items: center;
+    padding: 96px 20px 64px;
+  }
+  .invite-card {
+    width: 100%;
+    max-width: 440px;
+    min-width: 0;
+    overflow: hidden;
+    text-align: center;
+    border-radius: 26px;
+    border: 1px solid var(--line);
+    background:
+      radial-gradient(130% 120% at 50% -10%, rgba(79, 70, 229, 0.22), transparent 60%),
+      rgba(255, 255, 255, 0.025);
+    padding: 34px 30px 30px;
+    box-shadow: 0 40px 90px rgba(0, 0, 0, 0.45);
+  }
+  .invite-logo {
+    width: 62px;
+    height: 62px;
+    margin: 0 auto 16px;
+    border-radius: 17px;
+    display: grid;
+    place-items: center;
+    background: linear-gradient(135deg, var(--indigo), var(--violet) 55%, var(--cyan));
+    color: #fff;
+    font-weight: 800;
+    font-size: 26px;
+    letter-spacing: -0.03em;
+  }
+  .invite h1 {
+    margin: 0 0 6px;
+    font-size: 24px;
+    letter-spacing: -0.025em;
+  }
+  .invite .handle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 14.5px;
+    color: var(--accent);
+    background: rgba(139, 135, 255, 0.12);
+    border-radius: 999px;
+    padding: 4px 11px;
+    margin-bottom: 14px;
+  }
+  .invite p {
+    margin: 0 0 22px;
+    color: var(--muted);
+    font-size: 13.5px;
+    line-height: 1.65;
+  }
+  .invite-actions {
+    display: grid;
+    gap: 10px;
+  }
+  .invite-actions .btn {
+    width: 100%;
+    justify-content: center;
+    height: 50px;
+  }
+  .invite-qr {
+    margin: 24px auto 0;
+    width: 148px;
+    padding: 10px;
+    background: #fff;
+    border-radius: 14px;
+  }
+  .invite-qr img,
+  .invite-qr svg {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+  .invite-qr-caption {
+    font-size: 11.5px;
+    color: var(--dim);
+    margin-top: 10px;
+  }
+  .invite-foot {
+    margin-top: 22px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+    font-size: 11.5px;
+    color: var(--dim);
+    line-height: 1.6;
+  }
+  .invite-foot a {
+    color: var(--muted);
+    border-bottom: 1px solid var(--line-strong);
+  }
+  .copy-row {
+    display: flex;
+    gap: 8px;
+    margin-top: 18px;
+    min-width: 0;
+  }
+  .copy-row input {
+    flex: 1 1 0;
+    width: 100%;
+    min-width: 0;
+    background: var(--field, #0f1116);
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    color: var(--text);
+    font-size: 12.5px;
+    padding: 0 12px;
+    height: 42px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .copy-row button {
+    height: 42px;
+    padding: 0 14px;
+    border-radius: 11px;
+    border: 1px solid var(--line-strong);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .copy-row button:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
+  .invite-note {
+    margin-top: 14px;
+    font-size: 11.5px;
+    color: var(--dim);
+    line-height: 1.55;
+    min-height: 17px;
+  }
+  .invite-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--dim);
+    margin-bottom: 18px;
+  }
+  .invite-brand img {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+  }
+</style>
+</head>
+<body>
+
+<div class="bg-fx" aria-hidden="true"></div>
+<div class="grain" aria-hidden="true"></div>
+
+<main class="invite">
+  <div class="invite-card">
+    <div class="invite-brand">
+      <img src="/assets/img/icon-192.png" alt="">
+      Nexus · Zoomix
+    </div>
+
+    <div class="invite-logo" id="avatar">N</div>
+    <h1 id="title">Открыть чат в Nexus</h1>
+    <div class="handle" id="handle">@…</div>
+    <p id="lead">Откройте ссылку в приложении Nexus — чат с этим человеком появится автоматически.</p>
+
+    <div class="invite-actions">
+      <a class="btn btn-primary" id="openApp" href="nexus://u/">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 5.5h16v11H9l-5 4v-15z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+        Открыть в Nexus
+      </a>
+      <a class="btn btn-ghost" href="/download/nexus-android-0.2.0-build-3.apk" download>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 20h16" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        Скачать для Android
+      </a>
+    </div>
+
+    <div class="copy-row">
+      <input id="link" type="text" readonly value="" aria-label="Ссылка на профиль">
+      <button id="copyBtn" type="button">Копировать</button>
+    </div>
+    <div class="invite-note" id="note"></div>
+
+    <div class="invite-qr" id="qrBox">
+      <noscript><img src="/assets/img/qr.svg" alt="QR-код со ссылкой на профиль" width="128" height="128"></noscript>
+    </div>
+    <div class="invite-qr-caption">Наведите камеру, чтобы открыть ссылку</div>
+
+    <div class="invite-foot">
+      Nexus — защищённый мессенджер компании Zoomix.<br>
+      <a href="/">О продукте</a> · <a href="/privacy.html">Конфиденциальность</a> · <a href="mailto:nexus@zoomix-one.ru">Поддержка</a>
+    </div>
+  </div>
+</main>
+
+<script src="/assets/js/qr.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  var path = window.location.pathname.replace(/\/+$/, "");
+  var match = path.match(/\/u\/([A-Za-z0-9_]{2,32})$/);
+  var raw = match ? match[1] : new URLSearchParams(window.location.search).get("u");
+  var username = (raw || "").toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 32);
+
+  var handle = document.getElementById("handle");
+  var title = document.getElementById("title");
+  var lead = document.getElementById("lead");
+  var avatar = document.getElementById("avatar");
+  var openApp = document.getElementById("openApp");
+  var linkInput = document.getElementById("link");
+  var qrBox = document.getElementById("qrBox");
+  var note = document.getElementById("note");
+
+  if (!username) {
+    handle.textContent = "@nexus";
+    username = "nexus";
+  }
+
+  var pageURL = "https://nexus.valhalla.zoomix-one.ru/u/" + username;
+  document.title = "Чат с @" + username + " в Nexus";
+  handle.textContent = "@" + username;
+  avatar.textContent = username.charAt(0).toUpperCase();
+  openApp.setAttribute("href", "nexus://u/" + username);
+  linkInput.value = pageURL;
+  // QR рисуется на месте: ссылка не уходит ни в один внешний сервис.
+  qrBox.innerHTML = window.NXQR ? window.NXQR.svg(pageURL) : "";
+
+  var isAndroid = /Android/i.test(navigator.userAgent);
+  var isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+
+  if (isAndroid) {
+    title.textContent = "Открыть чат с @" + username;
+    lead.textContent = "Если Nexus установлен, чат откроется сразу. Если нет — скачайте APK, войдите и вернитесь по этой ссылке.";
+  } else if (isIOS) {
+    title.textContent = "Открыть чат с @" + username;
+    lead.textContent = "Нажмите «Открыть в Nexus» — приложение откроет чат. Если Nexus ещё не установлен, дождитесь публикации в App Store.";
+  }
+
+  // Android App Links intercept the https URL before this page is shown; if
+  // the page did load, a small automatic attempt still helps when the app is
+  // installed but the link was opened in an in-app browser.
+  if (isAndroid) {
+    setTimeout(function () {
+      window.location.href = "nexus://u/" + username;
+    }, 700);
+  }
+
+  var copyBtn = document.getElementById("copyBtn");
+  copyBtn.addEventListener("click", function () {
+    var done = function () {
+      copyBtn.textContent = "Скопировано";
+      note.textContent = "Ссылка скопирована — отправьте её в любом мессенджере.";
+      setTimeout(function () { copyBtn.textContent = "Копировать"; }, 1800);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(pageURL).then(done).catch(fallback);
+    } else {
+      fallback();
+    }
+    function fallback() {
+      linkInput.select();
+      try { document.execCommand("copy"); done(); } catch (e) { note.textContent = "Скопируйте ссылку вручную."; }
+    }
+  });
+})();
+</script>
+</body>
+</html>

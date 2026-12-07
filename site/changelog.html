@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>История версий — Nexus</title>
+<meta name="description" content="Что менялось в каждой публичной сборке Nexus для Android: версии, даты и состав изменений.">
+<link rel="canonical" href="https://nexus.valhalla.zoomix-one.ru/changelog.html">
+<meta name="theme-color" content="#08090d">
+<link rel="icon" href="assets/img/favicon.ico" sizes="any">
+<link rel="icon" href="assets/img/favicon-32.png" type="image/png">
+<link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png">
+<link rel="preload" href="assets/fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/css/style.css">
+<style>
+  .rel {
+    border-top: 1px solid var(--line);
+    padding: 28px 0 8px;
+    display: grid;
+    grid-template-columns: 170px 1fr;
+    gap: 28px;
+  }
+  .rel:first-of-type { border-top: 0; }
+  .rel h3 { margin: 0 0 4px; font-size: 21px; letter-spacing: -0.02em; }
+  .rel .date { color: var(--dim); font-size: 12.5px; }
+  .rel .tagline { display: inline-block; margin-top: 8px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+  .rel ul { margin: 0; padding-left: 20px; }
+  .rel li { color: #b9bec9; font-size: 15px; line-height: 1.75; margin-bottom: 8px; }
+  .rel li b { color: var(--text); }
+  @media (max-width: 760px) {
+    .rel { grid-template-columns: 1fr; gap: 8px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="bg-fx" aria-hidden="true"></div>
+<div class="grain" aria-hidden="true"></div>
+
+<header class="nav" id="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="/">
+      <img src="assets/img/icon-192.png" alt="" width="28" height="28">
+      NEXUS
+      <span class="brand-by">Zoomix</span>
+    </a>
+    <nav class="nav-links" aria-label="Основная навигация">
+      <a href="/#product">Продукт</a>
+      <a href="/#security">Безопасность</a>
+      <a href="/#company">Компания</a>
+      <a href="/#docs">Документы</a>
+      <a href="/#download">Загрузка</a>
+    </nav>
+    <div class="nav-cta">
+      <a class="btn btn-primary btn-sm" href="/#download">Скачать</a>
+    </div>
+  </div>
+</header>
+
+<main class="legal">
+  <div class="wrap">
+    <a class="back-link" href="/">← На главную</a>
+    <h1>История версий</h1>
+    <div class="updated">Публичные сборки Nexus. Каждая версия указывает дату, платформу и состав изменений.</div>
+
+    <div class="rel">
+      <div>
+        <h3>0.2.0</h3>
+        <div class="date">7 декабря 2026</div>
+        <div class="tagline">Android</div>
+      </div>
+      <ul>
+        <li><b>Профиль с QR-кодом.</b> Рядом с @username появилась кнопка QR: открывается большой код, ссылка и кнопки «Копировать» и «Поделиться».</li>
+        <li><b>Ссылки-приглашения.</b> Адрес <code>/u/имя</code> открывает чат в приложении на Android (App Links) и iOS (схема <code>nexus://</code>).</li>
+        <li><b>Поиск по @username.</b> Новый чат создаётся из списка чатов, без ручного ввода идентификаторов.</li>
+        <li><b>Группы.</b> Название и участники; ключ MLS создаётся и ротируется автоматически.</li>
+        <li><b>Официальный канал.</b> Отдельная вкладка с публикациями команды, без композера.</li>
+        <li><b>Нижняя навигация.</b> Чаты, Канал и Профиль — как в обычном мессенджере.</li>
+      </ul>
+    </div>
+
+    <div class="rel">
+      <div>
+        <h3>0.1.1</h3>
+        <div class="date">6 декабря 2026</div>
+        <div class="tagline">Android</div>
+      </div>
+      <ul>
+        <li><b>Релизная подпись.</b> Сборка подписана постоянным ключом; тестовый сертификат больше не используется.</li>
+        <li><b>Только arm64-v8a.</b> Размер APK уменьшен, x86-сборка выведена из публичной поставки.</li>
+        <li><b>Сжатие нативной библиотеки.</b> Криптоядро упаковано компактнее без потери производительности.</li>
+      </ul>
+    </div>
+
+    <div class="rel">
+      <div>
+        <h3>0.1.0</h3>
+        <div class="date">5 декабря 2026</div>
+        <div class="tagline">Android</div>
+      </div>
+      <ul>
+        <li><b>Первый публичный APK.</b> Вход по имени и ключу восстановления, список чатов и переписка.</li>
+        <li><b>Сквозное шифрование MLS.</b> Личные диалоги шифруются на устройстве; сервер хранит только конверты.</li>
+        <li><b>Сайт и правовые документы.</b> Политика конфиденциальности, условия использования, проверка SHA-256.</li>
+      </ul>
+    </div>
+
+    <div class="rel">
+      <div>
+        <h3>iOS</h3>
+        <div class="date">в разработке</div>
+        <div class="tagline">iPhone</div>
+      </div>
+      <ul>
+        <li>Клиент собран на том же протоколе: личные чаты, группы, медиа, голосовые, стикеры и официальный канал.</li>
+        <li>Публикация в App Store готовится. До релиза ссылки-приглашения на iPhone открываются схемой <code>nexus://</code>.</li>
+      </ul>
+    </div>
+
+    <p style="margin-top:36px"><a href="/#download">Скачать последнюю версию →</a></p>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="foot-bottom">
+      <span>© 2026 Zoomix. Nexus — продукт компании Zoomix.</span>
+      <span><a href="privacy.html">Конфиденциальность</a> · <a href="terms.html">Условия</a></span>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>

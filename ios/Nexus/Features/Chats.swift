@@ -113,6 +113,10 @@ struct ChatsTab: View {
                 if session.chats.isEmpty {
                     await session.refreshChats()
                 }
+                consumePendingChat()
+            }
+            .onChange(of: session.pendingChat?.id) { _, _ in
+                consumePendingChat()
             }
         }
     }
@@ -308,6 +312,16 @@ struct ChatsTab: View {
     private func open(_ item: ChatItem) {
         guard let chat = session.chatModels[item.id] else { return }
         Haptics.tap()
+        pendingChat = chat
+        openChat = true
+    }
+
+    /// Чат, пришедший по ссылке-приглашению. Сессия выставляет его один раз,
+    /// поэтому сразу забираем и очищаем — иначе повторный вход в чаты снова
+    /// открывал бы тот же диалог.
+    private func consumePendingChat() {
+        guard let chat = session.pendingChat else { return }
+        session.pendingChat = nil
         pendingChat = chat
         openChat = true
     }

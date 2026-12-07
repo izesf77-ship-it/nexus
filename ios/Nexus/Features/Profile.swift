@@ -16,6 +16,7 @@ struct ProfileView: View {
 
     @State private var showEdit = false
     @State private var showPublicPreview = false
+    @State private var showQR = false
     @State private var copied = false
     @State private var photoViewer: PhotoViewerSource?
 
@@ -44,6 +45,10 @@ struct ProfileView: View {
         .sheet(isPresented: $showPublicPreview) {
             PublicProfileSheet()
         }
+        .sheet(isPresented: $showQR) {
+            ProfileQRSheet(username: user?.username ?? "",
+                           displayName: session.myName)
+        }
         .fullScreenCover(item: $photoViewer) { source in
             PhotoViewer(source: source)
         }
@@ -69,21 +74,38 @@ struct ProfileView: View {
                     .foregroundStyle(NXColor.text)
                     .multilineTextAlignment(.center)
 
-                Button {
-                    copyUsername()
-                } label: {
-                    HStack(spacing: 5) {
-                        Text("@\(user?.username ?? "")")
-                            .font(.system(size: 14, weight: .medium))
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 10.5, weight: .semibold))
+                HStack(spacing: 8) {
+                    Button {
+                        copyUsername()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text("@\(user?.username ?? "")")
+                                .font(.system(size: 14, weight: .medium))
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(NXColor.accent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(NXColor.accentSoft, in: Capsule())
                     }
-                    .foregroundStyle(NXColor.accent)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(NXColor.accentSoft, in: Capsule())
+                    .buttonStyle(.plain)
+
+                    // QR рядом с именем: так человека проще найти вживую,
+                    // не диктуя username по буквам.
+                    Button {
+                        Haptics.tap()
+                        showQR = true
+                    } label: {
+                        Image(systemName: "qrcode")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(NXColor.accent)
+                            .frame(width: 28, height: 25)
+                            .background(NXColor.accentSoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Показать QR-код профиля")
                 }
-                .buttonStyle(.plain)
 
                 if let bio = user?.bio, !bio.isEmpty {
                     Text(bio)

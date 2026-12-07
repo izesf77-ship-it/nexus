@@ -3,16 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nexus — мессенджер со сквозным шифрованием</title>
-<meta name="description" content="Nexus — независимый мессенджер на протоколе MLS (RFC 9420). Ключи остаются на устройстве, сервер видит только шифротекст. Скачать APK для Android.">
+<title>Nexus — защищённый мессенджер компании Zoomix</title>
+<meta name="description" content="Nexus — официальный мессенджер компании Zoomix. Сквозное шифрование MLS (RFC 9420), собственные серверы, клиенты для Android и iOS. Скачать APK и подключиться по ссылке-приглашению.">
 <link rel="canonical" href="https://nexus.valhalla.zoomix-one.ru/">
 <meta name="theme-color" content="#08090d">
 
 <meta property="og:type" content="website">
 <meta property="og:locale" content="ru_RU">
 <meta property="og:site_name" content="Nexus">
-<meta property="og:title" content="Nexus — переписка, которую не прочитать со стороны">
-<meta property="og:description" content="Сквозное шифрование на MLS. Ключи на устройстве, сервер передаёт только шифротекст. APK для Android.">
+<meta property="og:title" content="Nexus — защищённый мессенджер компании Zoomix">
+<meta property="og:description" content="Сквозное шифрование MLS. Ключи на устройстве, сервер передаёт только шифротекст. Android и iOS.">
 <meta property="og:url" content="https://nexus.valhalla.zoomix-one.ru/">
 <meta property="og:image" content="https://nexus.valhalla.zoomix-one.ru/assets/img/og.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -36,15 +36,17 @@
     <a class="brand" href="/">
       <img src="assets/img/icon-192.png" alt="" width="28" height="28">
       NEXUS
+      <span class="brand-by">Zoomix</span>
     </a>
     <nav class="nav-links" aria-label="Основная навигация">
-      <a href="#features">Возможности</a>
+      <a href="#product">Продукт</a>
       <a href="#security">Безопасность</a>
-      <a href="#screens">Скриншоты</a>
-      <a href="#faq">Вопросы</a>
+      <a href="#company">Компания</a>
+      <a href="#docs">Документы</a>
+      <a href="#download">Загрузка</a>
     </nav>
     <div class="nav-cta">
-      <a class="btn btn-primary btn-sm" href="#download">Скачать APK</a>
+      <a class="btn btn-primary btn-sm" href="#download">Скачать</a>
       <button class="menu-btn" id="menuBtn" aria-label="Меню" aria-expanded="false">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
@@ -62,12 +64,12 @@
       <div>
         <div class="pill">
           <span class="dot-live"></span>
-          <b>Android 0.1.1</b> · сборка 2 · arm64
+          <b>Nexus 0.2</b> · Android и iOS · релиз 7 декабря 2026
         </div>
-        <h1>Переписка, которую <span class="grad">не прочитать со стороны</span>.</h1>
+        <h1>Мессенджер, которому <span class="grad">доверяют переписку</span>.</h1>
         <p class="sub">
-          Nexus — независимый мессенджер со сквозным шифрованием на протоколе MLS.
-          Ключи живут на вашем устройстве, сервер передаёт только шифротекст.
+          Nexus — защищённый мессенджер компании Zoomix. Сквозное шифрование на протоколе MLS,
+          собственные серверы и клиенты для Android и iOS. Сервер передаёт сообщения, но не может их прочитать.
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="#download">
@@ -76,11 +78,11 @@
             </svg>
             Скачать для Android
           </a>
-          <a class="btn btn-ghost" href="#security">Как это работает</a>
+          <a class="btn btn-ghost" href="#product">Возможности</a>
         </div>
         <div class="hero-meta">
           <span>Android 8.0+</span>
-          <span>arm64-v8a</span>
+          <span>iOS 17+</span>
           <span>Бесплатно</span>
           <span>Без рекламы</span>
         </div>
@@ -110,21 +112,20 @@
   <!-- ================= STRIP ================= -->
   <div class="strip">
     <div class="wrap strip-inner">
+      <span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 20V9l8-5 8 5v11" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9 20v-6h6v6" stroke="currentColor" stroke-width="1.7"/></svg> Продукт компании <b>Zoomix</b></span>
       <span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3l7 3v6c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6l7-3z" stroke="currentColor" stroke-width="1.7"/></svg> <b>MLS</b> — стандарт группового E2EE</span>
-      <span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.7"/><path d="M12 7v5l3 2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg> <b>Argon2id</b> для производной ключа</span>
+      <span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.7"/><path d="M12 7v5l3 2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg> <b>Своя инфраструктура</b>, не облако</span>
       <span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.7"/><path d="M6 6l12 12" stroke="currentColor" stroke-width="1.7"/></svg> <b>0 трекеров</b> и рекламных SDK</span>
-      <span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="12" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M8 20h8M12 16.5V20" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg> <b>Своя инфраструктура</b>, не облако</span>
     </div>
   </div>
 
-  <!-- ================= FEATURES ================= -->
-  <section id="features">
+  <!-- ================= PRODUCT ================= -->
+  <section id="product">
     <div class="wrap">
       <div class="section-head reveal">
-        <div class="eyebrow">Что внутри</div>
-        <h2>Всё нужное для приватной переписки</h2>
-        <p class="lead">Без облачных бэкапов, без чтения сообщений на сервере и без профилей для рекламы. Только то, что помогает общаться.</p>
-        <p class="tag-legend"><span><b class="k-live">работает</b> — есть в iPhone- и Android-сборке</span><span><b class="k-ios">iOS</b> — готово в iPhone-версии, в Android-порт придёт позже</span></p>
+        <div class="eyebrow">Продукт</div>
+        <h2>Всё для рабочей и личной переписки</h2>
+        <p class="lead">Один аккаунт на Android и iOS, один протокол шифрования, один официальный канал обновлений. Без облачных бэкапов и без чтения сообщений на сервере.</p>
       </div>
 
       <div class="grid-3">
@@ -138,7 +139,7 @@
         </article>
 
         <article class="card reveal">
-          <span class="tag tag-ios">iOS</span>
+          <span class="tag live">работает</span>
           <div class="ico">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="9" cy="8" r="3.2" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M16 6.2a3.2 3.2 0 010 6M17.5 14.4c2 .5 3.4 2.3 3.4 4.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
           </div>
@@ -147,7 +148,7 @@
         </article>
 
         <article class="card reveal">
-          <span class="tag tag-ios">iOS</span>
+          <span class="tag live">работает</span>
           <div class="ico">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="3" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 9.5h17" stroke="currentColor" stroke-width="1.7"/><circle cx="8" cy="7.2" r=".9" fill="currentColor"/></svg>
           </div>
@@ -165,12 +166,30 @@
         </article>
 
         <article class="card reveal">
+          <span class="tag live">работает</span>
+          <div class="ico">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="1.7"/><rect x="14" y="3" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="1.7"/><rect x="3" y="14" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="1.7"/><path d="M14 14h3v3h-3zM20 14h1M14 20h1M17 20h4v1" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          </div>
+          <h3>QR-профиль и ссылка</h3>
+          <p>У каждого аккаунта есть короткая ссылка и QR-код. Человек открывает её — и попадает сразу в чат с вами, на Android и на iOS.</p>
+        </article>
+
+        <article class="card reveal">
+          <span class="tag live">работает</span>
+          <div class="ico">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" stroke="currentColor" stroke-width="1.7"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          </div>
+          <h3>Поиск по @username</h3>
+          <p>Человека можно найти по имени пользователя, не пересылая номер телефона. Поиск отдаёт только совпадения — список всех пользователей недоступен.</p>
+        </article>
+
+        <article class="card reveal">
           <span class="tag tag-ios">iOS</span>
           <div class="ico">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 6.5A2.5 2.5 0 016.5 4H20v13.5H6.5A2.5 2.5 0 004 20V6.5z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8 9h8M8 12.5h5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
           </div>
           <h3>Медиа и голосовые</h3>
-          <p>Фото, видео, документы и голосовые сообщения шифруются до загрузки и докачиваются частями при обрыве связи. Запись голосовых и видеозаметок уже работает на iPhone.</p>
+          <p>Фото, видео, документы и голосовые сообщения шифруются до загрузки и докачиваются частями при обрыве связи. В Android-сборке — следующий шаг.</p>
         </article>
 
         <article class="card reveal">
@@ -182,6 +201,8 @@
           <p>Свой набор стикеров из любого снимка — без редактора и без загрузки картинки на чужой сервер. На iPhone уже можно вырезать стикер из фото.</p>
         </article>
       </div>
+
+      <p class="tag-legend reveal"><span><b class="k-live">работает</b> — есть и в Android, и в iOS</span><span><b class="k-ios">iOS</b> — готово в iPhone-версии, в Android появится в одном из ближайших обновлений</span></p>
     </div>
   </section>
 
@@ -216,6 +237,8 @@
             </div>
           </div>
         </div>
+
+        <p class="sec-link"><a href="security.html">Подробнее об архитектуре и модели угроз →</a></p>
       </div>
 
       <div class="code-card reveal">
@@ -241,13 +264,133 @@
     </div>
   </section>
 
+  <!-- ================= CHANNEL ================= -->
+  <section id="channel" class="channel-sec">
+    <div class="wrap">
+      <div class="channel reveal">
+        <div class="channel-main">
+          <div class="eyebrow">Официальный канал</div>
+          <h2>@nexus — единственный источник обновлений</h2>
+          <p class="lead">Релизы, работы на сервере и уведомления безопасности публикуются в канале внутри приложения. Писать в канал нельзя, поэтому любое сообщение там — от команды.</p>
+          <div class="channel-actions">
+            <a class="btn btn-primary" href="u/nexus">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 5.5h16v11H9l-5 4v-15z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+              Открыть канал
+            </a>
+            <a class="btn btn-ghost" href="#download">Установить Nexus</a>
+          </div>
+        </div>
+        <div class="channel-card">
+          <div class="cc-head">
+            <span class="cc-ava">N</span>
+            <div>
+              <b>NEXUS <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l2.4 2.1 3.2-.4 1 3.1 2.8 1.6-1.2 3 1.2 3-2.8 1.6-1 3.1-3.2-.4L12 22l-2.4-2.1-3.2.4-1-3.1L2.6 15.6l1.2-3-1.2-3 2.8-1.6 1-3.1 3.2.4L12 2z"/><path d="M9 12.2l2 2 4-4.2" stroke="#0b0c10" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></b>
+              <span>канал · официальный</span>
+            </div>
+          </div>
+          <div class="cc-msg">
+            <b>Nexus 0.2 для Android</b>
+            <p>Профиль с QR-кодом, поиск по @username, группы и официальный канал. Ссылка на профиль открывает чат прямо в приложении.</p>
+            <span class="cc-time">сегодня, 09:12</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= COMPANY ================= -->
+  <section id="company">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <div class="eyebrow">Компания</div>
+        <h2>Продукт, за который отвечает команда</h2>
+        <p class="lead">Nexus разрабатывает и поддерживает Zoomix: сервер, криптографическое ядро, клиенты для Android и iOS. Мы не перепродаём чужую платформу и не зависим от облачных провайдеров — код и инфраструктура наши.</p>
+      </div>
+
+      <div class="facts reveal">
+        <div><b>2026</b><span>год публичного релиза Nexus</span></div>
+        <div><b>2</b><span>платформы на одном протоколе</span></div>
+        <div><b>1</b><span>команда: сервер, клиенты, поддержка</span></div>
+        <div><b>0</b><span>рекламных SDK и трекеров</span></div>
+      </div>
+
+      <div class="grid-3">
+        <article class="card reveal">
+          <div class="ico">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="12" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M8 20h8M12 16.5V20" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          </div>
+          <h3>Своя инфраструктура</h3>
+          <p>Серверы, база и файловое хранилище развёрнуты на собственных мощностях. Данные не уходят в зарубежные облака и не смешиваются с чужими проектами.</p>
+        </article>
+        <article class="card reveal">
+          <div class="ico">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 6l-4 6 4 6M16 6l4 6-4 6M13 5l-2 14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+          <h3>Один код на две платформы</h3>
+          <p>Криптографическое ядро и сетевой слой общие: Android и iOS отправляют одинаковые MLS-конверты, поэтому переписка между ними работает без конвертеров.</p>
+        </article>
+        <article class="card reveal">
+          <div class="ico">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3l7 3v6c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6l7-3z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9 12l2 2 4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+          <h3>Прозрачные релизы</h3>
+          <p>Каждая сборка публикуется с версией, SHA-256 и отпечатком подписи. Изменения перечислены в истории версий — без «тихих» обновлений.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= DOCS ================= -->
+  <section id="docs" class="docs-sec">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <div class="eyebrow">Документы</div>
+        <h2>Всё официально и на своих местах</h2>
+        <p class="lead">Правовые документы, описание безопасности и материалы для прессы. Если чего-то не хватает — напишите, добавим.</p>
+      </div>
+
+      <div class="docs-grid reveal">
+        <a class="doc" href="privacy.html">
+          <span class="doc-ico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="5" y="3.5" width="14" height="17" rx="2.5" stroke="currentColor" stroke-width="1.7"/><path d="M9 8h6M9 12h6M9 16h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+          <b>Политика конфиденциальности</b>
+          <span>Какие данные обрабатываются и зачем</span>
+        </a>
+        <a class="doc" href="terms.html">
+          <span class="doc-ico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 3.5h9l4 4v13H6z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+          <b>Условия использования</b>
+          <span>Правила сервиса и ответственность сторон</span>
+        </a>
+        <a class="doc" href="security.html">
+          <span class="doc-ico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3l7 3v6c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6l7-3z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9 12l2 2 4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+          <b>Безопасность и архитектура</b>
+          <span>Протокол, ключи, модель угроз</span>
+        </a>
+        <a class="doc" href="changelog.html">
+          <span class="doc-ico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.7"/><path d="M12 7.5V12l3 2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+          <b>История версий</b>
+          <span>Что менялось в каждой сборке</span>
+        </a>
+        <a class="doc" href="assets/brand/nexus-brand.zip" download>
+          <span class="doc-ico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 016.5 5h3l2 2h6A2.5 2.5 0 0120 9.5v8A2.5 2.5 0 0117.5 20h-11A2.5 2.5 0 014 17.5v-10z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg></span>
+          <b>Бренд-ресурсы</b>
+          <span>Логотип и иконки для прессы</span>
+        </a>
+        <a class="doc" href="mailto:nexus@zoomix-one.ru">
+          <span class="doc-ico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="5.5" width="17" height="13" rx="2.5" stroke="currentColor" stroke-width="1.7"/><path d="M4.5 7l7.5 5.5L19.5 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+          <b>Связаться с нами</b>
+          <span>nexus@zoomix-one.ru</span>
+        </a>
+      </div>
+    </div>
+  </section>
+
   <!-- ================= SCREENS ================= -->
   <section id="screens" class="shots">
     <div class="wrap">
       <div class="section-head reveal">
         <div class="eyebrow">Интерфейс</div>
         <h2>Так это выглядит</h2>
-        <p class="lead">Тёмная тема, крупные пузыри и ничего лишнего. Так выглядит Android-сборка.</p>
+        <p class="lead">Тёмная тема, крупные пузыри и ничего лишнего. Один и тот же интерфейс на Android и iPhone.</p>
       </div>
 
       <div class="shots-row">
@@ -276,12 +419,12 @@
     <div class="wrap">
       <div class="dl reveal">
         <div>
-          <div class="eyebrow">Скачать</div>
+          <div class="eyebrow">Загрузка</div>
           <h2>Nexus для Android</h2>
-          <p class="lead">Прямая ссылка на APK — без Google Play и без регистрации в магазине. Это ранняя сборка: личные чаты и сквозное шифрование уже работают, группы, медиа и стикеры придут в следующих версиях.</p>
+          <p class="lead">Официальная сборка с сайта компании — без Google Play и без регистрации в магазине. Личные чаты, группы, поиск по @username, QR-профиль и официальный канал уже работают.</p>
 
           <div class="dl-btn">
-            <a class="btn btn-primary" id="apkLink" href="download/nexus-android-0.1.1-build-2.apk" download>
+            <a class="btn btn-primary" id="apkLink" href="download/nexus-android-0.2.0-build-3.apk" download>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 20h16" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
@@ -291,9 +434,9 @@
           </div>
 
           <div class="dl-note">
-            Версия <b data-apk-version>0.1.1</b> (сборка <span data-apk-build>2</span>) ·
+            Версия <b data-apk-version>0.2.0</b> (сборка <span data-apk-build>3</span>) ·
             arm64-v8a · Android 8.0+<br>
-            SHA-256: <code data-apk-sha>a3e1c351c0d7fc4a7324cadbb86d8c9b92e63a81b54c8a3642bfde2ff8640ab6</code><br>
+            SHA-256: <code data-apk-sha>—</code><br>
             <span class="dl-warn">Если ставили сборку 0.1.0 — сначала удалите её: подпись сменилась с тестовой на релизную, поверх не установится.</span>
           </div>
         </div>
@@ -303,7 +446,7 @@
             <img src="assets/img/qr.svg" alt="QR-код на страницу загрузки" width="104" height="104">
           </div>
           <ul class="specs">
-            <li>Версия <b><span data-apk-version>0.1.1</span> · build <span data-apk-build>2</span></b></li>
+            <li>Версия <b><span data-apk-version>0.2.0</span> · build <span data-apk-build>3</span></b></li>
             <li>Размер <b data-apk-size>106 МБ</b></li>
             <li>Архитектура <b>arm64-v8a</b></li>
             <li>Минимум <b>Android 8.0</b></li>
@@ -326,20 +469,39 @@
           <div><b>Войдите по ключу</b>Введите имя и ключ восстановления из 32 символов — и чаты на месте.</div>
         </div>
       </div>
+
+      <div class="changelog reveal">
+        <div class="cl-head">
+          <h3>История версий</h3>
+          <a href="changelog.html">Все изменения →</a>
+        </div>
+        <div class="cl-row">
+          <div class="cl-v"><b>0.2.0</b><span>7 декабря 2026</span></div>
+          <p>Профиль с QR-кодом и ссылкой, поиск по @username, группы, официальный канал. Ссылка <code>/u/имя</code> открывает чат в приложении.</p>
+        </div>
+        <div class="cl-row">
+          <div class="cl-v"><b>0.1.1</b><span>6 декабря 2026</span></div>
+          <p>Релизная подпись, сборка только под arm64-v8a, уменьшенный размер APK.</p>
+        </div>
+        <div class="cl-row">
+          <div class="cl-v"><b>0.1.0</b><span>5 декабря 2026</span></div>
+          <p>Первый публичный APK: вход по ключу, личные чаты, сквозное шифрование MLS.</p>
+        </div>
+      </div>
     </div>
   </section>
 
   <!-- ================= iOS ================= -->
-  <section id="ios" style="padding-top:0">
+  <section id="ios" class="ios-sec">
     <div class="wrap">
       <div class="ios reveal">
         <div>
-          <h3>iOS — скоро в App Store</h3>
-          <p>Клиент для iPhone готов и собран. Публикация ждёт аккаунт разработчика Apple: как только сборка пройдёт ревью, кнопка появится здесь же.</p>
+          <h3>Nexus для iPhone</h3>
+          <p>iOS-клиент собран на том же протоколе и уже работает. Публикация в App Store готовится: как только сборка пройдёт ревью, кнопка появится здесь же. Ссылки-приглашения на iPhone открываются схемой <code>nexus://</code>.</p>
         </div>
         <span class="store-badge" aria-disabled="true">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.4 12.7c0-2.1 1.7-3.1 1.8-3.2-1-1.4-2.5-1.6-3-1.6-1.3-.1-2.5.7-3.1.7-.6 0-1.6-.7-2.7-.7-1.4 0-2.7.8-3.4 2-1.5 2.5-.4 6.3 1 8.3.7 1 1.5 2.1 2.6 2.1 1 0 1.4-.7 2.7-.7s1.6.7 2.7.6c1.1 0 1.8-1 2.5-2 .8-1.1 1.1-2.2 1.1-2.3-.1 0-2.2-.9-2.2-3.2zM14.3 6.3c.6-.7 1-1.7.9-2.7-.9.1-1.9.6-2.5 1.3-.5.6-1 1.6-.9 2.6 1 .1 2-.5 2.5-1.2z"/></svg>
-          <span>Загрузить в<br><b>App Store · скоро</b></span>
+          <span>App Store<br><b>готовится</b></span>
         </span>
       </div>
     </div>
@@ -355,8 +517,16 @@
 
       <div class="faq reveal">
         <details>
+          <summary>Кто делает Nexus?</summary>
+          <div class="answer"><p>Nexus — продукт компании Zoomix. Команда отвечает за сервер, криптографическое ядро, клиенты для Android и iOS и поддержку пользователей. Связаться можно по адресу <a href="mailto:nexus@zoomix-one.ru">nexus@zoomix-one.ru</a>.</p></div>
+        </details>
+        <details>
           <summary>Это бесплатно?</summary>
-          <div class="answer"><p>Да. Ни подписки, ни рекламы, ни платных функций. Сервер и разработка живут за счёт команды, а не за счёт продажи данных.</p></div>
+          <div class="answer"><p>Да. Ни подписки, ни рекламы, ни платных функций. Сервер и разработку финансирует компания, а не продажа данных.</p></div>
+        </details>
+        <details>
+          <summary>Как найти человека по ссылке или QR-коду?</summary>
+          <div class="answer"><p>В профиле нажмите на QR рядом с именем — откроется код и ссылка вида <code>nexus.valhalla.zoomix-one.ru/u/имя</code>. Отправьте ссылку любым способом: на Android она открывает приложение напрямую, на iPhone — через кнопку «Открыть в Nexus». Внутри приложения откроется чат с этим человеком.</p></div>
         </details>
         <details>
           <summary>Где хранятся ключи и что будет, если я их потеряю?</summary>
@@ -368,7 +538,7 @@
         </details>
         <details>
           <summary>Почему нет в Google Play?</summary>
-          <div class="answer"><p>Сейчас распространяем тестовую сборку напрямую: так релизы выходят быстрее, а обновления не зависят от ревью магазина. Публикация в Play — в планах после стабилизации клиента.</p></div>
+          <div class="answer"><p>Сейчас распространяем официальную сборку напрямую с сайта: так релизы выходят быстрее, а обновления не зависят от ревью магазина. Публикация в Play — в планах после стабилизации клиента.</p></div>
         </details>
         <details>
           <summary>Как убедиться, что APK не подменили?</summary>
@@ -376,7 +546,7 @@
         </details>
         <details>
           <summary>Какие устройства поддерживаются?</summary>
-          <div class="answer"><p>Android 8.0 и новее, процессор arm64 (это все телефоны примерно с 2017 года). Сборка для эмуляторов x86 в публичный APK не входит — её собирают отдельно из исходников. Планшеты работают, но интерфейс пока рассчитан на телефон.</p></div>
+          <div class="answer"><p>Android 8.0 и новее, процессор arm64 (это все телефоны примерно с 2017 года). iPhone — iOS 17 и новее. Планшеты работают, но интерфейс пока рассчитан на телефон.</p></div>
         </details>
         <details>
           <summary>Как удалить аккаунт?</summary>
@@ -395,31 +565,35 @@
         <a class="brand" href="/">
           <img src="assets/img/icon-192.png" alt="" width="28" height="28">
           NEXUS
+          <span class="brand-by">Zoomix</span>
         </a>
-        <p>Независимый мессенджер со сквозным шифрованием. MLS, Go и PostgreSQL — без чужих облаков.</p>
+        <p>Защищённый мессенджер компании Zoomix. Сквозное шифрование MLS, собственные серверы, клиенты для Android и iOS.</p>
       </div>
       <div class="foot-col">
         <h5>Продукт</h5>
-        <a href="#features">Возможности</a>
+        <a href="#product">Возможности</a>
         <a href="#security">Безопасность</a>
-        <a href="#screens">Скриншоты</a>
+        <a href="#screens">Интерфейс</a>
         <a href="#download">Скачать APK</a>
       </div>
       <div class="foot-col">
-        <h5>Документы</h5>
-        <a href="privacy.html">Политика конфиденциальности</a>
-        <a href="terms.html">Условия использования</a>
+        <h5>Компания</h5>
+        <a href="#company">О Zoomix</a>
+        <a href="changelog.html">История версий</a>
+        <a href="assets/brand/nexus-brand.zip" download>Бренд-ресурсы</a>
         <a href="mailto:nexus@zoomix-one.ru">Поддержка</a>
       </div>
       <div class="foot-col">
-        <h5>Контакты</h5>
-        <a href="mailto:nexus@zoomix-one.ru">nexus@zoomix-one.ru</a>
-        <a href="#faq">Частые вопросы</a>
+        <h5>Документы</h5>
+        <a href="privacy.html">Конфиденциальность</a>
+        <a href="terms.html">Условия использования</a>
+        <a href="security.html">Безопасность</a>
+        <a href="u/nexus">Официальный канал</a>
       </div>
     </div>
     <div class="foot-bottom">
-      <span>© 2026 Nexus. Тестовая сборка 0.1.1 — возможны ошибки.</span>
-      <span>Сделано без рекламы и трекеров.</span>
+      <span>© 2026 Zoomix. Nexus — продукт компании Zoomix.</span>
+      <span>Сборка 0.2.0 · сделано без рекламы и трекеров</span>
     </div>
   </div>
 </footer>

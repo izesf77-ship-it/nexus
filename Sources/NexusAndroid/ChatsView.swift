@@ -13,10 +13,11 @@ import NexusCore
 struct ChatsView: View {
     let session: Session
     @Environment(\.nx) var p
+    @State var showNewChat = false
 
     var body: some View {
         NavigationStack {
-            ZStack {
+            ZStack(alignment: .bottomTrailing) {
                 p.bg.ignoresSafeArea()
 
                 if session.chats.isEmpty {
@@ -24,9 +25,25 @@ struct ChatsView: View {
                 } else {
                     list
                 }
+
+                Button {
+                    showNewChat = true
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 52, height: 52)
+                        .background(p.accentSolid, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 18)
+                .padding(.bottom, 18)
             }
             .navigationTitle("Чаты")
             .navigationBarTitleDisplayMode(.large)
+            .sheet(isPresented: $showNewChat) {
+                NewChatView(session: session)
+            }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -119,7 +136,7 @@ struct ChatsView: View {
             Text("Пока пусто")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(p.text)
-            Text("Чаты появятся здесь, как только собеседник напишет или вы начнёте диалог на iPhone.")
+            Text("Чаты появятся здесь, как только собеседник напишет или вы найдёте его по @username.")
                 .font(.system(size: 13))
                 .foregroundStyle(p.textSecondary)
                 .multilineTextAlignment(.center)

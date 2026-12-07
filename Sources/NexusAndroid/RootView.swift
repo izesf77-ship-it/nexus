@@ -2,15 +2,20 @@
 //  RootView.swift
 //  NexusAndroid
 //
-//  Состояния приложения: заставка, вход, список чатов, переписка. Никаких
+//  Состояния приложения: заставка, вход, три вкладки и переписка. Никаких
 //  заглушек между ними — переход в чаты возможен только после того, как сервер
 //  выдал токен на подписанный этим устройством сертификат.
 //
+//  Ссылки nexus://u/<username> и https://…/u/<username> приходят сюда через
+//  onOpenURL: Android отдаёт их активности, SkipUI — в SwiftUI.
+//
 
 import SwiftUI
+import NexusCore
 
 struct RootView: View {
     @State var session = Session(baseURL: NexusConfig.apiURL)
+    @State var tab = 0
 
     var body: some View {
         Group {
@@ -23,14 +28,88 @@ struct RootView: View {
                 if let chat = session.openChat {
                     ChatView(session: session, chat: chat)
                 } else {
-                    ChatsView(session: session)
+                    tabs
                 }
             }
         }
         .nxThemed()
+        .onOpenURL { url in
+            Task { await session.handleInvite(url) }
+        }
         .task {
             await session.start()
         }
+    }
+
+    var tabs: some View {
+        VStack(spacing: 0) {
+            Group {
+                switch tab {
+                case 1:
+                    ChannelView(session: session)
+                case 2:
+                    ProfileView(session: session)
+                default:
+                    ChatsView(session: session)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            tabBar
+        }
+        .task {
+            await session.consumePendingInvite()
+        }
+    }
+
+    var tabBar: some View {
+        NXTabBar(selection: $tab)
+            .nxThemed()
+    }
+}
+
+struct NXTabBar: View {
+    @Binding var selection: Int
+    @Environment(\.nx) var p
+
+    private let items: [(icon: String, title: String)] = [
+        ("bubble.left.and.bubble.right", "Чаты"),
+        ("megaphone", "Канал"),
+        ("person.crop.circle", "Профиль"),
+    ]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(0..<items.count, id: \.self) { index in
+                item(index)
+            }
+        }
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .background(p.card)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(p.hairline)
+                .frame(height: 1)
+        }
+    }
+
+    func item(_ index: Int) -> some View {
+        let active = selection == index
+        return Button {
+            selection = index
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: items[index].icon)
+                    .font(.system(size: 19, weight: active ? .semibold : .regular))
+                Text(items[index].title)
+                    .font(.system(size: 10.5, weight: active ? .semibold : .regular))
+            }
+            .foregroundStyle(active ? p.accent : p.textSecondary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
+        }
+        .buttonStyle(.plain)
     }
 }
 

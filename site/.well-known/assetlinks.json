@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.nexus.messenger.android",
+      "sha256_cert_fingerprints": [
+        "5E:37:80:33:37:00:12:95:63:40:97:CE:9D:CB:6C:3A:E3:84:F1:C6:70:2B:4A:58:2E:3F:4B:8E:7C:48:14:79"
+      ]
+    }
+  }
+]

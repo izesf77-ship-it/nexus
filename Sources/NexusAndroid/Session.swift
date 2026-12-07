@@ -39,6 +39,15 @@ public final class Session {
     public var isSending = false
     public var composer = ""
 
+    /// Ссылка-приглашение, пришедшая до входа. Открывается сразу после него.
+    public var pendingInvite: String?
+
+    /// Официальный канал: тот же APIChat с type == "system", но читается
+    /// отдельно от переписки — в нём нет MLS и нет композера.
+    public var channel: APIChat?
+    public var channelMessages: [ChatMessage] = []
+    public var isLoadingChannel = false
+
     public let api: APIClient
     private let baseURL: URL
     private let primitives: CryptoPrimitives = RustPrimitives()
@@ -166,6 +175,9 @@ public final class Session {
         messages = []
         openChat = nil
         composer = ""
+        channel = nil
+        channelMessages = []
+        pendingInvite = nil
         phase = .signedOut
     }
 
@@ -199,10 +211,129 @@ public final class Session {
         defer { isLoadingMessages = false }
         do {
             let page = try await api.messages(chatId: chat.id, limit: 50)
-            messages = chatCore.decode(page.messages, chat: chat)
+            // Официальный канал пишет сервер: сообщения не зашифрованы MLS и
+            // приходят карточками system_event. Расшифровывать там нечего.
+            if chat.type == "system" {
+                messages = page.messages.compactMap(Self.systemMessage(chatId: chat.id))
+            } else {
+                messages = chatCore.decode(page.messages, chat: chat)
+            }
         } catch {
             self.error = Session.describe(error)
         }
+    }
+
+    private static func systemMessage(chatId: String) -> (APIMessage) -> ChatMessage? {
+        { item in
+            guard let card = item.systemCard else { return nil }
+            return ChatMessage(id: item.id,
+                               chatId: chatId,
+                               seq: item.chatSeq,
+                               senderId: item.senderId,
+                               text: card.title,
+                               createdAt: DateParsing.date(from: item.createdAt) ?? Date(),
+                               status: .sent,
+                               system: card)
+        }
+    }
+
+    // MARK: - Канал
+
+    public func loadChannel() async {
+        isLoadingChannel = true
+        defer { isLoadingChannel = false }
+        do {
+            let system = try await api.systemChat()
+            if let existing = chats.first(where: { $0.id == system.chatId }) {
+                channel = existing
+            } else {
+                chats = try await api.chats()
+                channel = chats.first(where: { $0.id == system.chatId })
+            }
+            guard let channel else { return }
+            let page = try await api.messages(chatId: channel.id, limit: 50)
+            channelMessages = page.messages.compactMap(Self.systemMessage(chatId: channel.id))
+        } catch {
+            self.error = Session.describe(error)
+        }
+    }
+
+    // MARK: - Поиск и новые чаты
+
+    public func searchUsers(_ query: String) async -> [APIUser] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "@", with: "")
+        guard trimmed.count >= 3 else { return [] }
+        return (try? await api.searchUsers(trimmed)) ?? []
+    }
+
+    public func startChat(with user: APIUser) async {
+        do {
+            let chat = try await api.createDirectChat(peerId: user.id)
+            chats = try await api.chats()
+            await open(chat)
+        } catch {
+            self.error = Session.describe(error)
+        }
+    }
+
+    public func createGroup(title: String, members: [APIUser]) async -> APIChat? {
+        do {
+            let chat = try await api.createGroup(title: title, memberIds: members.map(\.id))
+            chats = try await api.chats()
+            return chat
+        } catch {
+            self.error = Session.describe(error)
+            return nil
+        }
+    }
+
+    // MARK: - Ссылки-приглашения
+
+    /// nexus://u/<username> или https://…/u/<username>.
+    public static func inviteUsername(from url: URL) -> String? {
+        let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+        guard parts.count >= 2, parts[0].lowercased() == "u" else { return nil }
+        let name = parts[1].lowercased()
+        return name.count >= 2 ? name : nil
+    }
+
+    public func handleInvite(_ url: URL) async {
+        guard let username = Session.inviteUsername(from: url) else { return }
+        guard phase == .signedIn else {
+            pendingInvite = username
+            return
+        }
+        await openInvite(username: username)
+    }
+
+    /// Открывает диалог по username. Официальный аккаунт живёт в системном
+    /// чате: сервер запрещает создавать с ним direct.
+    public func openInvite(username: String) async {
+        do {
+            let user = try await api.lookup(username: username)
+            if user.official == true {
+                let system = try await api.systemChat()
+                if !chats.contains(where: { $0.id == system.chatId }) {
+                    chats = try await api.chats()
+                }
+                if let chat = chats.first(where: { $0.id == system.chatId }) {
+                    await open(chat)
+                }
+                return
+            }
+            let chat = try await api.createDirectChat(peerId: user.id)
+            chats = try await api.chats()
+            await open(chat)
+        } catch {
+            self.error = "Не удалось открыть чат с @\(username)"
+        }
+    }
+
+    public func consumePendingInvite() async {
+        guard phase == .signedIn, let username = pendingInvite else { return }
+        pendingInvite = nil
+        await openInvite(username: username)
     }
 
     public func send() async {

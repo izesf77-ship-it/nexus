@@ -97,6 +97,14 @@ struct MainShell: View {
         .onPreferenceChange(NXChatOpenKey.self) { value in
             chatOpen = value
         }
+        // Ссылка-приглашение всегда ведёт в чаты: человек ждёт диалог,
+        // а не ленту новостей.
+        .onChange(of: session.pendingChat?.id) { _, _ in
+            if session.pendingChat != nil { tab = .chats }
+        }
+        .task {
+            await session.consumePendingInvite()
+        }
     }
 }
 
