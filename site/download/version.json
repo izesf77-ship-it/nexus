@@ -1,10 +1,10 @@
 {
-  "version": "0.1.1",
-  "build": "2",
-  "file": "nexus-android-0.1.1-build-2.apk",
-  "size_bytes": 111506278,
-  "size_human": "106 МБ",
-  "sha256": "a3e1c351c0d7fc4a7324cadbb86d8c9b92e63a81b54c8a3642bfde2ff8640ab6",
+  "version": "0.2.0",
+  "build": "3",
+  "file": "nexus-android-0.2.0-build-3.apk",
+  "size_bytes": 112028514,
+  "size_human": "107 МБ",
+  "sha256": "bbe551144d801172e3c8f70c9b51f3005358b3e6b5065f999e3ffff16f9c65a7",
   "abi": "arm64-v8a",
   "min_sdk": 26
 }

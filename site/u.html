@@ -109,23 +109,23 @@
     border-bottom: 1px solid var(--line-strong);
   }
   .copy-row {
-    display: flex;
+    display: grid;
     gap: 8px;
     margin-top: 18px;
     min-width: 0;
   }
-  .copy-row input {
-    flex: 1 1 0;
-    width: 100%;
-    min-width: 0;
+  .link-value {
     background: var(--field, #0f1116);
     border: 1px solid var(--line);
     border-radius: 11px;
     color: var(--text);
-    font-size: 12.5px;
-    padding: 0 12px;
-    height: 42px;
+    font-size: 11.5px;
+    line-height: 1.5;
+    padding: 10px 12px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    word-break: break-all;
+    text-align: left;
+    min-width: 0;
   }
   .copy-row button {
     height: 42px;
@@ -194,8 +194,8 @@
     </div>
 
     <div class="copy-row">
-      <input id="link" type="text" readonly value="" aria-label="Ссылка на профиль">
-      <button id="copyBtn" type="button">Копировать</button>
+      <div class="link-value" id="link" aria-label="Ссылка на профиль"></div>
+      <button id="copyBtn" type="button">Копировать ссылку</button>
     </div>
     <div class="invite-note" id="note"></div>
 
@@ -226,7 +226,7 @@
   var lead = document.getElementById("lead");
   var avatar = document.getElementById("avatar");
   var openApp = document.getElementById("openApp");
-  var linkInput = document.getElementById("link");
+  var linkView = document.getElementById("link");
   var qrBox = document.getElementById("qrBox");
   var note = document.getElementById("note");
 
@@ -240,7 +240,7 @@
   handle.textContent = "@" + username;
   avatar.textContent = username.charAt(0).toUpperCase();
   openApp.setAttribute("href", "nexus://u/" + username);
-  linkInput.value = pageURL;
+  linkView.textContent = pageURL;
   // QR рисуется на месте: ссылка не уходит ни в один внешний сервис.
   qrBox.innerHTML = window.NXQR ? window.NXQR.svg(pageURL) : "";
 
@@ -268,8 +268,15 @@
       fallback();
     }
     function fallback() {
-      linkInput.select();
+      var area = document.createElement("textarea");
+      area.value = pageURL;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
       try { document.execCommand("copy"); done(); } catch (e) { note.textContent = "Скопируйте ссылку вручную."; }
+      document.body.removeChild(area);
     }
   });
 })();
