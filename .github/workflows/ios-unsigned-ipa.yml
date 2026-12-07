@@ -19,7 +19,7 @@ on:
         options: [dev, preview, production]
         default: dev
       api_url:
-        description: "Backend URL baked into the build (empty = https://api.nexus.chat)"
+        description: "Backend URL baked into the build (empty = live stand for dev, https://api.nexus.chat otherwise)"
         type: string
         default: ""
       skip_simulator_tests:
@@ -109,6 +109,14 @@ jobs:
               fi
               ;;
           esac
+
+          # api.nexus.chat is the intended production host and has no DNS yet.
+          # A dev build without an explicit api_url would install fine and then
+          # fail every request with "hostname could not be found", so point it
+          # at the live stand instead. Production keeps the documented host.
+          if [ -z "$API_URL" ] && [ "$CHANNEL" = "dev" ]; then
+            API_URL="https://nexus.valhalla.zoomix-one.ru"
+          fi
 
           VERSION="$(tr -d '[:space:]' < ios/VERSION)"
 
