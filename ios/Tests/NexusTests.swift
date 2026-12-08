@@ -150,6 +150,29 @@ final class NexusTests: XCTestCase {
         XCTAssertEqual(chat.unreadCount, 3)
     }
 
+    func testVerifiedUserDecodesFromSearchPayload() throws {
+        // Ровно то, что отдаёт internal/mvp.SearchUsers для подтверждённого
+        // человека. Регрессия на `let verified: Bool? = nil`: синтезированный
+        // декодер пропускает неизменяемое свойство с начальным значением, и
+        // галочка не доезжала ни до поиска, ни до своего профиля.
+        let json = """
+        {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAX","username":"boldygin","display_name":"MBLORD",
+         "bio":"Владелец и основатель NEXUS","verified":true}
+        """
+        let user = try JSONDecoder().decode(APIUser.self, from: Data(json.utf8))
+        XCTAssertEqual(user.verified, true, "галочка обязана доехать из JSON")
+        XCTAssertEqual(user.username, "boldygin")
+    }
+
+    func testUnverifiedUserLeavesBadgeOff() throws {
+        // omitempty: у обычного человека ключа нет вовсе, и это не ошибка.
+        let json = """
+        {"id":"01ARZ3NDEKTSV4RRFFQ69G5FAX","username":"bobby","display_name":"Bobby"}
+        """
+        let user = try JSONDecoder().decode(APIUser.self, from: Data(json.utf8))
+        XCTAssertNil(user.verified)
+    }
+
     func testErrorBodyDecodes() throws {
         let json = """
         {"type":"https://docs.nexus.chat/errors/no_keypackage","title":"Not Found",
