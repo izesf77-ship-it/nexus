@@ -19,12 +19,16 @@ import Foundation
 import SkipFuse
 #endif
 
-/// Событие из Kotlin: выбранное фото, записанный кружок, ошибка записи.
+/// Событие из Kotlin: выбранное фото, документ, снимок камеры, кружок, ошибка.
 struct AndroidMediaEvent {
     let kind: String
     let path: String?
     let duration: Double?
     let message: String?
+    /// Документ: имя от провайдера («договор.pdf») и MIME. Нужны пузырю и
+    /// внешнему приложению, которое откроет файл по тапу.
+    var name: String?
+    var mime: String?
 }
 
 enum AndroidBridge {
@@ -229,6 +233,45 @@ enum AndroidBridge {
         #endif
     }
 
+    // MARK: - Файлы и камера
+
+    static func pickDocument() {
+        #if os(Android)
+        guard let media else { return }
+        let _: Bool? = try? media.pickDocument()
+        #endif
+    }
+
+    static func takePhoto() {
+        #if os(Android)
+        guard let media else { return }
+        let _: Bool? = try? media.takePhoto()
+        #endif
+    }
+
+    /// Открывает файл во внешнем приложении. false — подходящего нет.
+    static func openFile(_ path: String, mime: String) -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let ok: Bool? = try? media.openFile(path, mime)
+        return ok ?? false
+        #else
+        return false
+        #endif
+    }
+
+    /// Строка «0.3.2 (7)» из манифеста Android. На iOS Bundle.main не знает
+    /// versionName, поэтому значение берётся у платформы.
+    static func appVersion() -> String {
+        #if os(Android)
+        guard let media else { return "" }
+        let value: String? = try? media.appVersion()
+        return value ?? ""
+        #else
+        return ""
+        #endif
+    }
+
     // MARK: - События
 
     /// Забирает накопившиеся события. Пустой массив — ничего не произошло.
@@ -243,7 +286,9 @@ enum AndroidBridge {
                 kind: item["kind"] as? String ?? "",
                 path: item["path"] as? String,
                 duration: item["duration"] as? Double,
-                message: item["message"] as? String
+                message: item["message"] as? String,
+                name: item["name"] as? String,
+                mime: item["mime"] as? String
             )
         }
         #else

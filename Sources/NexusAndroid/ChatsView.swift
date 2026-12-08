@@ -14,6 +14,7 @@ struct ChatsView: View {
     let session: Session
     @Environment(\.nx) var p
     @State var showNewChat = false
+    @State var showContacts = false
 
     var body: some View {
         NavigationStack {
@@ -44,7 +45,18 @@ struct ChatsView: View {
             .sheet(isPresented: $showNewChat) {
                 NewChatView(session: session)
             }
+            .sheet(isPresented: $showContacts) {
+                NXContactsScreen(session: session) { showContacts = false }
+            }
             .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showContacts = true
+                    } label: {
+                        Image(systemName: "person.2")
+                            .foregroundStyle(p.accent)
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         Task { await session.reloadChats() }

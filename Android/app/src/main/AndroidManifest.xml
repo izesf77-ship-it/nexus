@@ -73,6 +73,34 @@
             android:exported="false"
             android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
 
+        <!-- Файлы: OpenDocument, любой тип. Имя и MIME забираются у
+             провайдера и едут в событии вместе с путём. -->
+        <activity
+            android:name=".DocumentPickActivity"
+            android:exported="false"
+            android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
+
+        <!-- Съёмка фото системной камерой: TakePicture пишет сразу в файл,
+             поэтому через границу идёт путь, а не Bitmap. -->
+        <activity
+            android:name=".CameraCaptureActivity"
+            android:exported="false"
+            android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
+
+        <!-- FileProvider нужен дважды: отдать камере файл для записи и
+             открыть полученный документ во внешнем приложении. Наружу
+             отдаются только cache/camera, cache/media-cache и documents;
+             outbox с шифротекстом закрыт. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/nexus_paths" />
+        </provider>
+
         <!-- Плеер видео и кружков: TextureView + MediaPlayer. -->
         <activity
             android:name=".VideoNotePlayerActivity"

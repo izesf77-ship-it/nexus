@@ -17,6 +17,8 @@ struct ProfileView: View {
     @State var showQR = false
     @State var copied = false
     @State var showVerification = false
+    @State var showEdit = false
+    @State var showSettings = false
 
     private var username: String { session.me?.username ?? "" }
     private var name: String { session.me?.displayName ?? "Вы" }
@@ -44,6 +46,12 @@ struct ProfileView: View {
             .sheet(isPresented: $showQR) {
                 ProfileQRSheet(session: session)
             }
+            .sheet(isPresented: $showEdit) {
+                NXProfileEditScreen(session: session) { showEdit = false }
+            }
+            .sheet(isPresented: $showSettings) {
+                NXSettingsScreen(session: session) { showSettings = false }
+            }
             .task {
                 await session.refreshMe()
             }
@@ -59,14 +67,8 @@ struct ProfileView: View {
 
     var header: some View {
         VStack(spacing: 10) {
-            ZStack {
-                Circle().fill(NXPalette.brandGradient)
-                Text(initials(name))
-                    .font(.system(size: 30, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 88, height: 88)
-            .padding(.top, 10)
+            NXAvatar(name: name, size: 88, url: session.me?.avatarURL)
+                .padding(.top, 10)
 
             HStack(spacing: 5) {
                 Text(name)
@@ -115,6 +117,37 @@ struct ProfileView: View {
                 }
                 .buttonStyle(.plain)
             }
+
+            HStack(spacing: 10) {
+                Button {
+                    showEdit = true
+                } label: {
+                    Text("Редактировать")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(p.accent)
+                        .padding(.horizontal, 14)
+                        .frame(height: 34)
+                        .background(p.accentSoft, in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    showSettings = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Настройки")
+                            .font(.system(size: 13.5, weight: .semibold))
+                    }
+                    .foregroundStyle(p.textSecondary)
+                    .padding(.horizontal, 14)
+                    .frame(height: 34)
+                    .background(p.field, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 6)
 
             Text("Аккаунт Nexus. Собеседник найдёт вас по @\(username) или по QR-коду.")
                 .font(.system(size: 12.5))

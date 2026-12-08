@@ -31,6 +31,8 @@ public final class Session {
 
     public var me: APIUser?
     public var chats: [APIChat] = []
+    /// Устройства аккаунта для экрана настроек.
+    public var devices: [APIDevice] = []
 
     /// Открытый чат и его сообщения. Пустой `openChat` означает список чатов.
     public var openChat: APIChat?
@@ -551,6 +553,59 @@ public final class Session {
     public func refreshMe() async {
         if let user = try? await api.me() {
             me = user
+        }
+    }
+
+    /// Правка профиля: имя, описание, @username. Сервер отвечает обновлённым
+    /// пользователем, поэтому `me` подменяется целиком — иначе галочка или
+    /// аватар остались бы от старого ответа.
+    public func updateProfile(displayName: String, bio: String, username: String?) async -> Bool {
+        error = nil
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            me = try await api.updateMe(displayName: displayName, bio: bio, username: username)
+            return true
+        } catch let apiError as APIError {
+            self.error = Session.describe(apiError)
+            return false
+        } catch {
+            self.error = Session.describe(error)
+            return false
+        }
+    }
+
+    public func updateAvatar(data: Data) async -> Bool {
+        error = nil
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            me = try await api.uploadAvatar(data: data)
+            return true
+        } catch {
+            self.error = Session.describe(error)
+            return false
+        }
+    }
+
+    public func removeAvatar() async -> Bool {
+        error = nil
+        do {
+            me = try await api.deleteAvatar()
+            return true
+        } catch {
+            self.error = Session.describe(error)
+            return false
+        }
+    }
+
+    /// Устройства аккаунта: список, а не управление. Отзыв требует подписи
+    /// ключом аккаунта и отдельного экрана подтверждения — это следующий шаг.
+    public func loadDevices() async {
+        do {
+            devices = try await api.devices()
+        } catch {
+            self.error = Session.describe(error)
         }
     }
 

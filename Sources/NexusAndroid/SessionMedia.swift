@@ -93,8 +93,17 @@ extension Session {
         await sendMedia([draft])
     }
 
-    public func sendVoice(file: URL, duration: Double, waveform: [Int]) async {
-        guard let draft = NXMediaDrafts.voice(file: file, duration: duration, waveform: waveform) else {
+    /// Документ любого типа. Файл уже в outbox, имя и MIME пришли от
+    /// системного выбора файла: пересылается как есть, без перекодирования.
+    public func sendDocument(file: URL, name: String, mime: String) async {
+        guard let draft = NXMediaDrafts.document(file: file, name: name, mime: mime) else {
+            error = "Файл не читается"
+            return
+        }
+        await sendMedia([draft])
+    }
+
+    public func sendVoice(file: URL, duration: Double, waveform: [Int]) async {        guard let draft = NXMediaDrafts.voice(file: file, duration: duration, waveform: waveform) else {
             error = "Запись не сохранилась"
             return
         }

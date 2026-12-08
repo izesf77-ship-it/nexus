@@ -151,8 +151,17 @@ enum NXMediaDrafts {
                             duration: nil, waveform: nil, thumbnail: thumb)
     }
 
-    static func voice(file: URL, duration: Double, waveform: [Int]) -> NXMediaDraft? {
+    /// Документ уже лежит в outbox: его перенёс туда выбор файла. Ни размеры,
+    /// ни миниатюра не нужны — пузырь рисует иконку по расширению и размер,
+    /// а содержимое шифруется как есть, без перекодирования.
+    static func document(file: URL, name: String, mime: String) -> NXMediaDraft? {
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        return NXMediaDraft(kind: .document, name: name, mime: mime, localURL: file,
+                            width: nil, height: nil, duration: nil,
+                            waveform: nil, thumbnail: nil)
+    }
+
+    static func voice(file: URL, duration: Double, waveform: [Int]) -> NXMediaDraft? {        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
         return NXMediaDraft(kind: .voice, name: "Голосовое.m4a", mime: "audio/mp4",
                             localURL: file, width: nil, height: nil,
                             duration: duration, waveform: waveform, thumbnail: nil)

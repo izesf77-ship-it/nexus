@@ -177,6 +177,20 @@ final class AndroidVoicePlayer {
         #endif
     }
 
+    /// Перемотка по волне. Работает только во время проигрывания: держать
+    /// отдельную «паузу с позицией» ради перетаскивания — лишнее состояние,
+    /// которое расходится с плеером.
+    func seek(fraction: Double) {
+        #if os(Android)
+        guard playingId != nil else { return }
+        let duration = AndroidBridge.voiceDuration()
+        guard duration > 0 else { return }
+        let target = max(0, min(duration, duration * min(1, max(0, fraction))))
+        AndroidBridge.seekVoice(target)
+        progress = target / duration
+        #endif
+    }
+
     func stop() {
         ticker?.cancel()
         ticker = nil

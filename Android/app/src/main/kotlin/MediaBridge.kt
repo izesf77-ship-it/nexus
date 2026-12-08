@@ -9,6 +9,7 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
+import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
 
@@ -257,6 +258,63 @@ object MediaBridge {
         return start(intent)
     }
 
+    /** Системный выбор файла любого типа. Событие kind=document несёт имя и
+     *  MIME: без них пузырь показывал бы «файл.bin». */
+    @JvmStatic
+    fun pickDocument(): Boolean {
+        val intent = Intent().apply {
+            setClassName(packageName(), "nexus.android.DocumentPickActivity")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return start(intent)
+    }
+
+    /** Системная камера. Снимок ложится в cache/camera, событие kind=photo. */
+    @JvmStatic
+    fun takePhoto(): Boolean {
+        val intent = Intent().apply {
+            setClassName(packageName(), "nexus.android.CameraCaptureActivity")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return start(intent)
+    }
+
+    /** Версия сборки для экрана настроек: versionName (build) из манифеста. */
+    @JvmStatic
+    fun appVersion(): String {
+        val ctx = context ?: return ""
+        return try {
+            val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+            val name = info.versionName ?: ""
+            val code = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+            "$name ($code)"
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    /** Открывает полученный файл во внешнем приложении. Свой просмотрщик
+     *  здесь не нужен: PDF, архивы и таблицы читает то приложение, которое
+     *  человек уже поставил. */
+    @JvmStatic
+    fun openFile(path: String, mime: String): Boolean {
+        val ctx = context ?: return false
+        val file = File(path)
+        if (!file.exists()) return false
+        return try {
+            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime.ifBlank { "*/*" })
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+            true
+        } catch (e: Exception) {
+            postVideoError("Нет приложения для этого файла")
+            false
+        }
+    }
+
     // ---------------------------------------------------------------- events
 
     /** Забирает накопившиеся события одним JSON-массивом. Пустая строка —
@@ -272,6 +330,18 @@ object MediaBridge {
     @JvmStatic
     fun postPicked(path: String) {
         events.add("{\"kind\":\"picked\",\"path\":${quote(path)}}")
+    }
+
+    /** Выбранный документ: путь, отображаемое имя и MIME от провайдера. */
+    @JvmStatic
+    fun postDocument(path: String, name: String, mime: String) {
+        events.add("{\"kind\":\"document\",\"path\":${quote(path)},\"name\":${quote(name)},\"mime\":${quote(mime)}}")
+    }
+
+    /** Снимок камеры. Ориентацию поправит Swift, читая файл как изображение. */
+    @JvmStatic
+    fun postPhoto(path: String) {
+        events.add("{\"kind\":\"photo\",\"path\":${quote(path)}}")
     }
 
     @JvmStatic

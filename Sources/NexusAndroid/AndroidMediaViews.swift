@@ -94,7 +94,7 @@ struct NXVoiceBubbleView: View {
 
     private var bars: [Int] {
         let values = media.waveform ?? []
-        return AndroidVoiceRecorder.compact(values, count: 32)
+        return AndroidVoiceRecorder.compact(values, count: 28)
     }
 
     private var tint: Color { mine ? p.bubbleOutText : p.accent }
@@ -128,7 +128,15 @@ struct NXVoiceBubbleView: View {
                         .frame(width: 2, height: max(3, CGFloat(value) / 100 * 26))
                 }
             }
-            .frame(height: 26)
+            .frame(width: 112, height: 26)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onEnded { value in
+                        guard player.isPlaying(media.mediaId) else { return }
+                        player.seek(fraction: Double(value.location.x / 112))
+                    }
+            )
 
             Text(Self.duration(media.duration ?? 0))
                 .font(.system(size: 11, weight: .medium))
@@ -246,5 +254,98 @@ struct NXVideoThumbView: View {
             guard let url = try? await session.mediaFile(for: media) else { return }
             AndroidVideoPlayer.open(url: url, round: isNote)
         }
+    }
+}
+
+// MARK: - Документы
+
+/// Пузырь файла: иконка по расширению, имя и размер. Тап открывает файл в том
+/// приложении, которое человек уже поставил, — свой просмотрщик PDF и таблиц
+/// здесь был бы хуже системного.
+struct NXDocumentBubbleView: View {
+    let session: Session
+    let media: NXMedia
+    let mine: Bool
+
+    @Environment(\.nx) var p
+    @State var loading = false
+    @State var missing = false
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill((mine ? Color.white : p.accent).opacity(0.14))
+                        .frame(width: 40, height: 40)
+                    Image(systemName: NXDocumentFormat.icon(for: media))
+                        .font(.system(size: 17))
+                        .foregroundStyle(mine ? p.bubbleOutText : p.accent)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(media.name)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(mine ? p.bubbleOutText : p.text)
+                        .lineLimit(1)
+                    Text(missing ? "Файл не открылся" : NXDocumentFormat.bytes(media.size))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(missing ? p.danger : (mine ? p.bubbleOutText.opacity(0.7) : p.textSecondary))
+                }
+
+                Spacer(minLength: 6)
+
+                if loading {
+                    ProgressView().scaleEffect(0.7)
+                } else {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.system(size: 17))
+                        .foregroundStyle(mine ? p.bubbleOutText.opacity(0.7) : p.textSecondary)
+                }
+            }
+            .frame(width: 230, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Файл \(media.name), \(NXDocumentFormat.bytes(media.size))")
+    }
+
+    private func open() {
+        guard !loading else { return }
+        loading = true
+        missing = false
+        Task {
+            defer { loading = false }
+            guard let url = try? await session.mediaFile(for: media) else {
+                missing = true
+                return
+            }
+            if !AndroidBridge.openFile(url.path, mime: media.mime) {
+                // Нет приложения под этот тип — честно сказать, а не молчать.
+                session.error = "Нет приложения, которое открывает \(media.fileExtension.uppercased())"
+            }
+        }
+    }
+}
+
+enum NXDocumentFormat {
+    static func icon(for media: NXMedia) -> String {
+        switch media.fileExtension {
+        case "pdf": return "doc.richtext"
+        case "zip", "rar", "7z", "gz": return "archivebox"
+        case "doc", "docx": return "doc.text"
+        case "xls", "xlsx", "csv": return "tablecells"
+        case "ppt", "pptx": return "rectangle.on.rectangle"
+        case "txt", "md": return "doc.plaintext"
+        default: return "doc"
+        }
+    }
+
+    static func bytes(_ value: Int64) -> String {
+        if value < 1024 { return "\(value) Б" }
+        let kb = Double(value) / 1024
+        if kb < 1024 { return String(format: "%.0f КБ", kb) }
+        let mb = kb / 1024
+        if mb < 1024 { return String(format: "%.1f МБ", mb) }
+        return String(format: "%.1f ГБ", mb / 1024)
     }
 }

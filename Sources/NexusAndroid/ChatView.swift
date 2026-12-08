@@ -25,6 +25,10 @@ struct ChatView: View {
     @State var forwardMessage: ChatMessage?
     @State var showForward = false
     @State var showAttach = false
+    @State var showMenu = false
+    @State var showBackground = false
+    @State var photoTarget: NXMedia?
+    @State var showPhoto = false
     @State var recorder = AndroidVoiceRecorder()
 
     /// Набор реакций тот же, что на iOS: шесть самых употребимых эмодзи.
@@ -34,7 +38,8 @@ struct ChatView: View {
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
-                p.bg.ignoresSafeArea()
+                NXChatBackgroundView(preset: NXBackgroundStore.shared.preset(for: chat.id),
+                                     dark: p.isDark)
 
                 VStack(spacing: 0) {
                     messageList
@@ -75,6 +80,17 @@ struct ChatView: View {
                             .foregroundStyle(p.textSecondary)
                     }
                 }
+                if !isSystem {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            showMenu = true
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(p.accent)
+                        }
+                    }
+                }
             }
             .task {
                 await session.loadMessages(for: chat)
@@ -92,6 +108,17 @@ struct ChatView: View {
             }
             .sheet(isPresented: $showAttach) {
                 attachSheet
+            }
+            .sheet(isPresented: $showMenu) {
+                chatMenu
+            }
+            .sheet(isPresented: $showBackground) {
+                NXBackgroundPicker(chatID: chat.id) { showBackground = false }
+            }
+            .sheet(isPresented: $showPhoto) {
+                if let media = photoTarget {
+                    NXPhotoViewer(session: session, media: media) { showPhoto = false }
+                }
             }
         }
     }
@@ -230,6 +257,19 @@ struct ChatView: View {
             .onTapGesture {
                 guard !isSystem else { return }
                 composerFocused = false
+                // Фото открывается на весь экран: это первое, чего ждёт
+                // человек от снимка. Действия с сообщением остаются на
+                // долгом нажатии, чтобы не потерять ответ и пересылку.
+                if let media = message.media, media.kind == .photo {
+                    photoTarget = media
+                    showPhoto = true
+                    return
+                }
+                session.actionTarget = message
+            }
+            .onLongPressGesture(minimumDuration: 0.45) {
+                guard !isSystem else { return }
+                composerFocused = false
                 session.actionTarget = message
             }
             if !mine { Spacer(minLength: 48) }
@@ -245,6 +285,8 @@ struct ChatView: View {
             NXVoiceBubbleView(session: session, media: media, mine: mine)
         case .video, .videoNote:
             NXVideoThumbView(session: session, media: media, mine: mine)
+        case .document, .audio:
+            NXDocumentBubbleView(session: session, media: media, mine: mine)
         default:
             HStack(spacing: 8) {
                 Image(systemName: media.kind.symbol)
@@ -486,6 +528,33 @@ struct ChatView: View {
         }
     }
 
+    var chatMenu: some View {
+        VStack(spacing: 12) {
+            Text("Чат")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(p.text)
+                .padding(.bottom, 4)
+
+            attachRow(title: "Фон чата", icon: "photo.on.rectangle") {
+                showMenu = false
+                // Два шита подряд SkipUI не показывает: второй ставим
+                // следующим кадром, когда первый уже закрылся.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    showBackground = true
+                }
+            }
+
+            Button("Закрыть") { showMenu = false }
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(p.textSecondary)
+                .buttonStyle(.plain)
+                .padding(.top, 6)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity)
+        .background(p.bg)
+    }
+
     var attachSheet: some View {
         VStack(spacing: 12) {
             Text("Прикрепить")
@@ -498,6 +567,26 @@ struct ChatView: View {
                 AndroidPhotoPicker.pickImage { data in
                     Task { await session.sendPhoto(data: data) }
                 }
+            }
+            attachRow(title: "Камера", icon: "camera") {
+                showAttach = false
+                AndroidFilePicker.capturePhoto(onCaptured: { data in
+                    Task { await session.sendPhoto(data: data) }
+                }, onError: { message in
+                    session.error = message
+                })
+            }
+            attachRow(title: "Файл", icon: "doc") {
+                showAttach = false
+                AndroidFilePicker.pickDocument(onPicked: { picked in
+                    Task {
+                        await session.sendDocument(file: picked.url,
+                                                   name: picked.name,
+                                                   mime: picked.mime)
+                    }
+                }, onError: { message in
+                    session.error = message
+                })
             }
             attachRow(title: "Стикер", icon: "face.smiling") {
                 showAttach = false

@@ -40,8 +40,12 @@ struct NXPalette {
     let bubbleIn: Color
     let bubbleOut: Color
     let bubbleOutText: Color
+    /// Тёмная тема сейчас. Нужен слоям, которые рисуют не палитрой, а
+    /// градиентом: фон чата выбирает свою половину пресета по этому флагу.
+    let isDark: Bool
 
     init(dark: Bool) {
+        isDark = dark
         bg = Color(hex: dark ? 0x0B0C10 : 0xF7F7FA)
         card = Color(hex: dark ? 0x14161C : 0xFFFFFF)
         field = Color(hex: dark ? 0x1B1E26 : 0xEFF0F4)

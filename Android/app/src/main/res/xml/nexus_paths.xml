@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Файлы, которые приложение отдаёт наружу: снимок камеры системному
+     приложению и полученный документ — просмотрщику по ACTION_VIEW.
+     Внутренние каталоги (outbox с шифротекстом) наружу не отдаются никогда. -->
+<paths>
+    <cache-path name="camera" path="camera/" />
+    <cache-path name="media" path="media-cache/" />
+    <files-path name="documents" path="documents/" />
+</paths>
