@@ -145,7 +145,8 @@ public final class Session {
     }
 
     /// Общая часть входа: сертификат устройства, токены, криптоядро, чаты.
-    private func establish(seed: Data, username: String, credential: RecoveryCredential) async throws {
+    private func establish(seed: Data, username: String,
+                           credential: APIClient.RecoveryCredential) async throws {
         guard let publicKey = primitives.ed25519PublicKey(seed: seed) else {
             throw ChatCryptoError.cryptoUnavailable
         }
