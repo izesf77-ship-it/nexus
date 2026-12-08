@@ -116,7 +116,7 @@ struct NXThemed: ViewModifier {
 /// чётким в списке чатов и в профиле. Клиент только рисует флаг с сервера:
 /// из имени или аватара знак не выводится никогда.
 struct NXVerifiedBadge: View {
-    @Environment(\.nx) private var p
+    @Environment(\.nx) var p
     var size: CGFloat = 12
     /// На исходящем пузыре синий сливается с индиго — белое кольцо
     /// возвращает границу, не меняя цвет знака.
