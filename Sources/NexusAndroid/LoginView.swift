@@ -15,6 +15,7 @@ struct LoginView: View {
 
     @State var username = ""
     @State var key = ""
+    @State var showSignUp = false
     @FocusState var focus: Field?
 
     enum Field { case username, key }
@@ -37,6 +38,7 @@ struct LoginView: View {
                         errorBox(error)
                     }
                     submitButton
+                    signUpButton
                     footer
                 }
                 .padding(.horizontal, 22)
@@ -133,6 +135,23 @@ struct LoginView: View {
         .disabled(!canSubmit)
     }
 
+    var signUpButton: some View {
+        Button {
+            showSignUp = true
+        } label: {
+            Text("Создать аккаунт")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(p.accent)
+                .frame(maxWidth: .infinity)
+                .frame(height: 50)
+                .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: $showSignUp) {
+            NXOnboardingScreen(session: session) { showSignUp = false }
+        }
+    }
+
     var footer: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let note = session.serverNote {
@@ -140,7 +159,7 @@ struct LoginView: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(note.hasPrefix("Сервер доступен") ? p.online : p.textTertiary)
             }
-            Text("Нет аккаунта? Регистрация появится в следующей сборке — сейчас Android-клиент входит в существующие аккаунты NEXUS.")
+            Text("Нет аккаунта? Его можно создать здесь же: почта, код из письма и ключ восстановления.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(p.textTertiary)
                 .lineSpacing(2)

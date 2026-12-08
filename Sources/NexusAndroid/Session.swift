@@ -136,7 +136,7 @@ public final class Session {
             let fetched = try await api.fetchEscrow(username: username, authSecret: secret)
             let seed = try Escrow.open(fetched.escrow, username: username,
                                        key: key.raw, crypto: primitives)
-            try await establish(seed: seed, username: username, ticket: fetched.ticket)
+            try await establish(seed: seed, username: username, credential: .ticket(fetched.ticket))
         } catch let apiError as APIError {
             self.error = Session.describe(apiError)
         } catch {
@@ -145,7 +145,7 @@ public final class Session {
     }
 
     /// Общая часть входа: сертификат устройства, токены, криптоядро, чаты.
-    private func establish(seed: Data, username: String, ticket: String) async throws {
+    private func establish(seed: Data, username: String, credential: RecoveryCredential) async throws {
         guard let publicKey = primitives.ed25519PublicKey(seed: seed) else {
             throw ChatCryptoError.cryptoUnavailable
         }
@@ -166,7 +166,7 @@ public final class Session {
                                     platform: "android",
                                     name: "NEXUS Android")
         let result = try await api.login(username: username,
-                                         credential: .ticket(ticket),
+                                         credential: credential,
                                          device: payload)
         await api.setCredentials(accessToken: result.tokens.accessToken, deviceId: deviceId)
         await api.setRefreshToken(result.tokens.refreshToken)
@@ -626,6 +626,137 @@ public final class Session {
         if userId == me?.id { return false }
         if let peer = openChat?.peer, peer.id == userId { return peer.verified ?? false }
         return verifiedMembers.contains(userId)
+    }
+
+    // MARK: - Регистрация
+
+    /// Что нужно помнить между отправкой письма и вводом кода. Ключ и seed
+    /// живут только в памяти: если приложение закроют, регистрацию придётся
+    /// начать заново — потерять ключ, который сервер уже запечатал, хуже,
+    /// чем потерять минуту.
+    public struct PendingRegistration {
+        public let intentId: String
+        public let email: String
+        public let emailMasked: String
+        public let username: String
+        public let keyText: String
+        public let expiresAt: Date
+    }
+
+    public var pendingRegistration: PendingRegistration?
+    private var registrationKey: RecoveryKey?
+    private var registrationSeed: Data?
+
+    /// Шаг 1: создать ключ аккаунта, запечатать его ключом восстановления и
+    /// попросить сервер отправить код. Аккаунта ещё нет.
+    public func startRegistration(email rawEmail: String, username rawUsername: String,
+                                  displayName rawName: String) async -> String? {
+        error = nil
+        isWorking = true
+        defer { isWorking = false }
+
+        let email = rawEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+        let username = rawUsername.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard email.contains("@"), email.count >= 5 else { return "Проверьте адрес почты" }
+        guard username.count >= 5, username.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else {
+            return "Username: латиница, цифры и _, от 5 символов"
+        }
+        guard !name.isEmpty else { return "Введите имя" }
+
+        do {
+            let key = try RecoveryKey.generate(using: RegistrationSecretStore())
+            let seed = RegistrationSecretStore.randomData(32)
+            guard let publicKey = primitives.ed25519PublicKey(seed: seed) else {
+                throw ChatCryptoError.cryptoUnavailable
+            }
+            guard let secret = Escrow.authSecret(key: key.raw, username: username, crypto: primitives) else {
+                throw ChatCryptoError.cryptoUnavailable
+            }
+            let escrow = try Escrow.seal(seed: seed, username: username, key: key.raw,
+                                         salt: RegistrationSecretStore.randomData(32),
+                                         nonce: RegistrationSecretStore.randomData(12),
+                                         crypto: primitives)
+            let start = try await api.startRegistration(
+                email: email,
+                username: username,
+                displayName: name,
+                accountKey: publicKey.base64EncodedString(),
+                recovery: RecoveryRegistration(scheme: "hkdf-v1",
+                                               authSecret: secret.base64EncodedString(),
+                                               escrow: escrow),
+                device: RegistrationDevice(deviceId: deviceId,
+                                           platform: "android",
+                                           name: "NEXUS Android",
+                                           appVersion: NXBuildInfo.version),
+                attestation: nil,
+                captchaToken: nil)
+            registrationKey = key
+            registrationSeed = seed
+            pendingRegistration = PendingRegistration(intentId: start.intentId,
+                                                      email: email,
+                                                      emailMasked: start.emailMasked,
+                                                      username: username,
+                                                      keyText: key.text,
+                                                      expiresAt: Date().addingTimeInterval(Double(start.expiresIn)))
+            return nil
+        } catch let apiError as APIError {
+            return Session.describe(apiError)
+        } catch {
+            return Session.describe(error)
+        }
+    }
+
+    /// Шаг 2: подтвердить код и сразу войти под созданным аккаунтом.
+    /// nil — успех; иначе текст, который показывается на месте.
+    public func verifyRegistration(code rawCode: String) async -> String? {
+        guard let pending = pendingRegistration,
+              let key = registrationKey,
+              let seed = registrationSeed else {
+            return "Регистрация не найдена. Начните заново."
+        }
+        let code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard code.count >= 4 else { return "Введите код из письма" }
+
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            let result = try await api.verifyRegistration(intentId: pending.intentId, code: code)
+            guard let secret = Escrow.authSecret(key: key.raw, username: result.username, crypto: primitives) else {
+                return "Не удалось вывести секрет входа"
+            }
+            try await establish(seed: seed, username: result.username, credential: .secret(secret))
+            pendingRegistration = nil
+            registrationKey = nil
+            registrationSeed = nil
+            return nil
+        } catch let apiError as APIError {
+            switch apiError.code {
+            case "invalid_code": return "Код не подошёл"
+            case "code_expired", "already_used", "invalid_intent":
+                pendingRegistration = nil
+                return "Код истёк. Начните регистрацию заново."
+            case "too_many_attempts": return "Слишком много попыток. Подождите немного."
+            case "email_taken": return "У этого адреса уже есть аккаунт. Войдите в него."
+            case "username_taken": return "Этот username только что заняли. Выберите другой."
+            default: return Session.describe(apiError)
+            }
+        } catch {
+            return Session.describe(error)
+        }
+    }
+
+    public func resendRegistrationCode() async -> String? {
+        guard let pending = pendingRegistration else { return "Регистрация не найдена" }
+        do {
+            _ = try await api.resendRegistration(intentId: pending.intentId)
+            return nil
+        } catch let apiError as APIError {
+            return Session.describe(apiError)
+        } catch {
+            return Session.describe(error)
+        }
     }
 
     // MARK: - Идентификатор устройства
