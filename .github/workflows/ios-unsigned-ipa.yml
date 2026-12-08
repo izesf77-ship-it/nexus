@@ -35,26 +35,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  environment:
-    runs-on: xcode-27
-    steps:
-      - uses: actions/checkout@v4
-      - name: Verify Xcode 27
-        run: |
-          xcodebuild -version
-          MAJOR=$(xcodebuild -version | head -1 | awk '{print $2}' | cut -d. -f1)
-          echo "Detected Xcode major: $MAJOR"
-          if [ "$MAJOR" != "27" ]; then
-            echo "::error::Xcode 27 is required, found $MAJOR. Failing instead of silently switching."
-            exit 1
-          fi
-          swift --version
-          rustc --version || true
-          xcrun --sdk iphoneos --show-sdk-version
-          xcrun simctl list devices available | head -20
-
+  # Один job, а не два. Проверка Xcode раньше жила отдельным job'ом, и это
+  # требовало двух выдач раннера подряд: пул xcode-27 отдаёт машину не всегда,
+  # а job, простоявший в очереди 15 минут, GitHub снимает. Первая выдача
+  # тратилась на двадцатисекундную проверку, после чего сборка садилась в
+  # очередь заново и умирала, не начавшись. Теперь проверка — первый шаг.
   build:
-    needs: environment
     runs-on: xcode-27
     permissions:
       contents: read
@@ -66,6 +52,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Verify Xcode 27
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          MAJOR=$(xcodebuild -version | head -1 | awk '{print $2}' | cut -d. -f1)
+          echo "Detected Xcode major: $MAJOR"
+          if [ "$MAJOR" != "27" ]; then
+            echo "::error::Xcode 27 is required, found $MAJOR. Failing instead of silently switching."
+            exit 1
+          fi
+          swift --version
+          rustc --version || true
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun simctl list devices available | head -20
 
       - name: Verify checkout is the triggering commit
         run: |

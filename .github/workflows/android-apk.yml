@@ -11,6 +11,15 @@ name: android-apk
 on:
   push:
     branches: [android/skip-fuse]
+    # Раннер xcode-27 один на всю сборку, и APK с iOS стоят в одной очереди.
+    # Пуш, который трогает только сайт, документацию или iOS-workflow, APK не
+    # меняет, а машину занимает на семнадцать минут — и iOS-job, простоявший
+    # в очереди пятнадцать минут, GitHub снимает.
+    paths-ignore:
+      - 'site/**'
+      - 'docs/**'
+      - '**/*.md'
+      - '.github/workflows/ios-unsigned-ipa.yml'
   workflow_dispatch:
     inputs:
       api_url:
