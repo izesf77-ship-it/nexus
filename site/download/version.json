@@ -2,9 +2,9 @@
   "version": "0.3.0",
   "build": "5",
   "file": "nexus-android-0.3.0-build-5.apk",
-  "size_bytes": 115939883,
+  "size_bytes": 115939635,
   "size_human": "111 МБ",
-  "sha256": "790889696fedd05be0eefa041c512b611fcd2e4b02c144bf3ca1a393b345cee8",
+  "sha256": "000b939262ec2dd5d6931238735d4145e52ecde5c84dab3c460b71e55d8bf900",
   "abi": "arm64-v8a",
   "min_sdk": 26
 }
