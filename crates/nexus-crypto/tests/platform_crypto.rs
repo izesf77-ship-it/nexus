@@ -4,9 +4,9 @@
 //! derives exactly the same bytes as an iPhone from the same seed or key.
 
 use nexus_crypto::ffi::{
-    nexus_buf_free, nexus_chacha20poly1305_open, nexus_chacha20poly1305_seal,
-    nexus_ed25519_public, nexus_ed25519_sign, nexus_hkdf_sha256, nexus_last_error, nexus_sha256,
-    NexusBuf,
+    nexus_aes256gcm_open, nexus_aes256gcm_seal, nexus_buf_free, nexus_chacha20poly1305_open,
+    nexus_chacha20poly1305_seal, nexus_ed25519_public, nexus_ed25519_sign, nexus_hkdf_sha256,
+    nexus_last_error, nexus_sha256, NexusBuf,
 };
 
 fn buf_bytes(buf: NexusBuf) -> Vec<u8> {
@@ -288,4 +288,70 @@ fn escrow_plaintext_round_trips() {
     let opened = open(&key, &nonce, aad, &sealed).expect("open");
     assert_eq!(opened, plaintext);
     assert_eq!(&opened[2..34], &seed);
+}
+
+// ---------------------------------------------------------------------------
+// AES-256-GCM (NXMF media blocks)
+// ---------------------------------------------------------------------------
+
+fn aes_seal(key: &[u8], nonce: &[u8], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = NexusBuf { ptr: std::ptr::null_mut(), len: 0 };
+    let rc = unsafe {
+        nexus_aes256gcm_seal(
+            key.as_ptr(), key.len(),
+            nonce.as_ptr(), nonce.len(),
+            aad.as_ptr(), aad.len(),
+            plaintext.as_ptr(), plaintext.len(),
+            &mut out,
+        )
+    };
+    if rc != 0 { return Err(last_error()); }
+    Ok(buf_bytes(out))
+}
+
+fn aes_open(key: &[u8], aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = NexusBuf { ptr: std::ptr::null_mut(), len: 0 };
+    let rc = unsafe {
+        nexus_aes256gcm_open(
+            key.as_ptr(), key.len(),
+            aad.as_ptr(), aad.len(),
+            sealed.as_ptr(), sealed.len(),
+            &mut out,
+        )
+    };
+    if rc != 0 { return Err(last_error()); }
+    Ok(buf_bytes(out))
+}
+
+#[test]
+fn aes256gcm_matches_nist_vector() {
+    // NIST GCM test case 13 (AES-256, all-zero key and IV).
+    let key = [0u8; 32];
+    let nonce = [0u8; 12];
+    let plaintext = [0u8; 16];
+    let sealed = aes_seal(&key, &nonce, &[], &plaintext).expect("seal");
+    let hex: String = sealed.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        hex,
+        "000000000000000000000000cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919",
+        "NXMF blocks must match CryptoKit's AES.GCM combined layout"
+    );
+    assert_eq!(aes_open(&key, &[], &sealed).expect("open"), plaintext);
+}
+
+#[test]
+fn aes256gcm_rejects_wrong_aad_and_tampering() {
+    let key = [7u8; 32];
+    let nonce = [9u8; 12];
+    let sealed = aes_seal(&key, &nonce, b"nexus-media-v1|abc", b"payload").expect("seal");
+    assert!(aes_open(&key, b"nexus-media-v1|xyz", &sealed).is_err());
+
+    let mut broken = sealed.clone();
+    let last = broken.len() - 1;
+    broken[last] ^= 0x01;
+    assert!(aes_open(&key, b"nexus-media-v1|abc", &broken).is_err());
+
+    let mut moved = sealed.clone();
+    moved[0] ^= 0x01; // nonce is part of the box and must be authenticated
+    assert!(aes_open(&key, b"nexus-media-v1|abc", &moved).is_err());
 }

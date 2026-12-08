@@ -87,7 +87,8 @@ struct DialogueView: View {
             UserProfileView(userID: chat.peer?.id,
                             fallbackName: chat.displayTitle,
                             fallbackUsername: chat.peer?.username ?? "",
-                            official: false)
+                            official: false,
+                            fallbackVerified: chat.peer?.verified ?? false)
         }
         .sheet(isPresented: $showGallery) {
             MediaGalleryView(chat: chat)
@@ -96,7 +97,10 @@ struct DialogueView: View {
             GroupInfoView(chat: liveChat, members: $members)
         }
         .sheet(item: $forwardTarget) { message in
-            ForwardPicker(message: message, sourceTitle: chat.displayTitle)
+            let source = forwardSource(for: message)
+            ForwardPicker(message: message,
+                          sourceTitle: source.title,
+                          sourceVerified: source.verified)
         }
         .sheet(isPresented: $showStickers) {
             StickerPicker { sticker in
@@ -275,10 +279,15 @@ struct DialogueView: View {
             AvatarView(name: chat.displayTitle, size: 36, url: chat.peer?.avatarURL)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(chat.displayTitle)
-                    .font(.system(size: 15.5, weight: .semibold))
-                    .foregroundStyle(NXColor.text)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(chat.displayTitle)
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(NXColor.text)
+                        .lineLimit(1)
+                    if chat.isOfficial || (chat.peer?.verified ?? false) {
+                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 15.5))
+                    }
+                }
                 HStack(spacing: 4) {
                     Image(systemName: "lock.fill")
                         .font(.system(size: 8, weight: .bold))
@@ -358,6 +367,7 @@ struct DialogueView: View {
                 quoted: message.replyTo.flatMap { id in items.first(where: { $0.id == id }) },
                 peerName: chat.displayTitle,
                 senderName: chat.type == "group" ? members[message.senderId]?.title : nil,
+                verifiedSenderIds: verifiedSenderIds,
                 isOutgoing: message.senderId == session.userId,
                 isFirst: first,
                 isLast: last,
@@ -432,6 +442,27 @@ struct DialogueView: View {
         var map: [String: APIChatMember] = [:]
         for member in list { map[member.userId] = member }
         members = map
+    }
+
+    /// Кто из участников подтверждён. Набор, а не словарь: в пузыре нужен
+    /// только ответ «есть ли галочка», а имя приходит отдельным полем.
+    /// Собеседник один на один в ростер не попадает, поэтому его добавляем
+    /// руками — иначе в цитате своего же диалога галочка бы пропадала.
+    /// Откуда сообщение уходит в другой чат: имя и галочка источника.
+    /// В группе источник — автор, в диалоге — собеседник; свои сообщения
+    /// подписываются «Вы» и галочки не получают.
+    private func forwardSource(for message: ChatMessage) -> (title: String, verified: Bool) {
+        if message.senderId == session.userId { return ("Вы", false) }
+        if chat.type == "group", let member = members[message.senderId] {
+            return (member.title, member.isVerified)
+        }
+        return (chat.displayTitle, chat.peer?.verified ?? false)
+    }
+
+    private var verifiedSenderIds: Set<String> {
+        var ids = Set(members.filter { $0.value.isVerified }.map(\.key))
+        if let peer = liveChat.peer, peer.verified { ids.insert(peer.id) }
+        return ids
     }
 
     // MARK: Композер
@@ -745,6 +776,8 @@ struct MessageRow: View {
     let peerName: String
     /// Автор входящего сообщения в группе. nil — диалог один на один.
     var senderName: String? = nil
+    /// Подтверждённые сервером авторы. Пусто — ни у кого в чате нет галочки.
+    var verifiedSenderIds: Set<String> = []
     let isOutgoing: Bool
     let isFirst: Bool
     let isLast: Bool
@@ -783,17 +816,28 @@ struct MessageRow: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 if let senderName, !isOutgoing, !message.isSticker {
-                    Text(senderName)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(NXColor.accent)
-                        .lineLimit(1)
+                    HStack(spacing: 3) {
+                        Text(senderName)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(NXColor.accent)
+                            .lineLimit(1)
+                        if verifiedSenderIds.contains(message.senderId) {
+                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 11.5))
+                        }
+                    }
                 }
 
                 if let from = message.forwardedFrom, !from.isEmpty {
-                    Label("Переслано · \(from)", systemImage: "arrowshape.turn.up.right")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.accent)
-                        .lineLimit(1)
+                    HStack(spacing: 3) {
+                        Label("Переслано · \(from)", systemImage: "arrowshape.turn.up.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.accent)
+                            .lineLimit(1)
+                        if message.forwardedVerified == true {
+                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 10.5),
+                                            onAccent: isOutgoing)
+                        }
+                    }
                 }
 
                 if message.replyTo != nil {
@@ -983,6 +1027,13 @@ struct MessageRow: View {
         return quoted.senderId == session.userId ? "Вы" : peerName
     }
 
+    /// У «Вы» галочки нет даже в подтверждённом аккаунте: это подпись
+    /// отправителя, а не витрина профиля.
+    private var quotedAuthorVerified: Bool {
+        guard let quoted, quoted.senderId != session.userId else { return false }
+        return verifiedSenderIds.contains(quoted.senderId)
+    }
+
     private var quotedText: String {
         guard let quoted else { return "Недоступно" }
         return quoted.isDeleted ? "Удалено" : quoted.previewText
@@ -998,10 +1049,16 @@ struct MessageRow: View {
                     .frame(width: 2.5)
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(quotedAuthor)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.accent)
-                        .lineLimit(1)
+                    HStack(spacing: 3) {
+                        Text(quotedAuthor)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.accent)
+                            .lineLimit(1)
+                        if quotedAuthorVerified {
+                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 10.5),
+                                            onAccent: isOutgoing)
+                        }
+                    }
                     Text(quotedText)
                         .font(.system(size: 11))
                         .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.textSecondary)

@@ -113,10 +113,15 @@ struct SettingsTab: View {
                 AvatarView(name: session.myName, size: 56)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(session.myName)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(NXColor.text)
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(session.myName)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(NXColor.text)
+                            .lineLimit(1)
+                        if session.me?.verified == true {
+                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 17))
+                        }
+                    }
                     Text("@\(session.me?.username ?? "")")
                         .font(NXFont.caption)
                         .foregroundStyle(NXColor.textSecondary)

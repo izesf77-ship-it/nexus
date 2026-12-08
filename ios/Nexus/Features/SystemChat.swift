@@ -13,21 +13,6 @@ import UIKit
 
 // MARK: - Официальная личность
 
-/// Галочка «подтверждено сервером». Живёт рядом с каналом, а не в дизайн-
-/// системе, потому что означает не украшение, а факт: этот аккаунт нельзя
-/// зарегистрировать, и никто, кроме сервера, не может от его имени писать.
-/// Клиент её только рисует — из имени собеседника она не выводится никогда.
-struct NXVerifiedBadge: View {
-    var size: CGFloat = 12
-
-    var body: some View {
-        Image(systemName: "checkmark.seal.fill")
-            .font(.system(size: size, weight: .bold))
-            .foregroundStyle(NXColor.accentText, NXColor.accentSolid)
-            .accessibilityLabel("Подтверждённый аккаунт")
-    }
-}
-
 /// Аватар официального канала: фирменный знак вместо инициала. Квадратная
 /// плитка в кругу аватаров — единственное место, где форма отличается, и это
 /// намеренно: официальный аккаунт не человек.
@@ -53,7 +38,7 @@ struct NXOfficialAvatar: View {
 /// «NEXUS ✓» одной строкой — для шапок и строк списка.
 struct NXOfficialName: View {
     var font: Font = .system(size: 15.5, weight: .semibold)
-    var badgeSize: CGFloat = 11
+    var badgeSize: CGFloat = NXVerifiedBadge.size(forText: 15.5)
     var text: String = "NEXUS"
 
     var body: some View {
@@ -250,8 +235,7 @@ struct SystemChatView: View {
     private var intro: some View {
         VStack(spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: "checkmark.seal.fill")
-                    .font(.system(size: 10, weight: .bold))
+                NXVerifiedBadge(size: 11)
                 Text("Официальный канал")
                     .font(.system(size: 10.5, weight: .semibold))
                     .tracking(1.1)

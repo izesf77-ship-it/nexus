@@ -446,9 +446,13 @@ type User struct {
 	// the account has no photo and the client should draw initials instead.
 	AvatarURL string `json:"avatar_url,omitempty"`
 	CreatedAt string `json:"created_at,omitempty"`
-	// Official is the verified badge. Only the single NEXUS account can have
-	// it; the database refuses any other row with verified = true.
+	// Official — это системный аккаунт NEXUS, а не «любой с галочкой».
+	// Клиент по нему скрывает композер и рисует карточки, поэтому путать его
+	// с подтверждённым человеком нельзя.
 	Official bool `json:"official,omitempty"`
+	// Verified — галочка подтверждённого аккаунта. Выдаётся оператором через
+	// cmd/nexus-verify, у системного аккаунта стоит всегда.
+	Verified bool `json:"verified,omitempty"`
 	// Blocked is relative to the caller: true when the caller has blocked
 	// this user. It is never exposed on public lookups.
 	Blocked bool `json:"blocked,omitempty"`
@@ -481,9 +485,9 @@ func (s *Server) loadUser(ctx context.Context, id string) (User, error) {
 	var avatar *string
 	err := s.pool.QueryRow(ctx, `
 		SELECT id, coalesce(username, ''), display_name, coalesce(bio, ''), created_at, verified,
-		       avatar_media_id
+		       is_system, avatar_media_id
 		FROM users WHERE id = $1 AND deleted_at IS NULL AND status = 'active'`, id).
-		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio, &created, &u.Official, &avatar)
+		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio, &created, &u.Verified, &u.Official, &avatar)
 	if err != nil {
 		return u, err
 	}
@@ -544,7 +548,8 @@ func (s *Server) SearchUsers(w http.ResponseWriter, r *http.Request, _ session.C
 	// The official account is not a person to chat with; it is reachable only
 	// through the system chat the server creates.
 	rows, err := s.pool.Query(r.Context(), `
-		SELECT id, coalesce(username, ''), display_name, coalesce(bio, ''), verified, avatar_media_id
+		SELECT id, coalesce(username, ''), display_name, coalesce(bio, ''), verified, is_system,
+		       avatar_media_id
 		FROM users
 		WHERE deleted_at IS NULL AND status = 'active' AND NOT is_system
 		  AND lower(username) LIKE $1
@@ -558,7 +563,7 @@ func (s *Server) SearchUsers(w http.ResponseWriter, r *http.Request, _ session.C
 	for rows.Next() {
 		var u User
 		var avatar *string
-		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio, &u.Official, &avatar); err != nil {
+		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio, &u.Verified, &u.Official, &avatar); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "search failed")
 			return
 		}

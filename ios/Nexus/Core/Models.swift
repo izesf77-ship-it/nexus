@@ -40,6 +40,9 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var reactions: [APIReaction]? = nil
     /// Подпись «Переслано от …» лежит внутри шифротекста, сервер её не видит.
     var forwardedFrom: String? = nil
+    /// Галочка источника на момент пересылки. nil у старых сообщений и у
+    /// источников без подтверждения.
+    var forwardedVerified: Bool? = nil
 
     var isPending: Bool { status == .sending }
     var isDeleted: Bool { deletedAt != nil }
@@ -144,6 +147,9 @@ struct ChatItem: Identifiable, Equatable {
     var muted: Bool = false
     /// Чат с официальным NEXUS: рисуется с галочкой и без композера.
     var official: Bool = false
+    /// Подтверждённый аккаунт собеседника. Сервер отдаёт флаг в `peer`;
+    /// список чатов его только показывает, вывести галочку из имени нельзя.
+    var verified: Bool = false
 }
 
 /// One MLS leaf. `identity` is the device id the leaf was created from, which

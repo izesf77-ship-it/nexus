@@ -352,8 +352,22 @@ CREATE INDEX dialogs_user_sort_idx ON dialogs (user_id, pinned DESC, last_messag
 ALTER TABLE users ADD COLUMN is_system boolean NOT NULL DEFAULT false;
 ALTER TABLE users ADD COLUMN verified  boolean NOT NULL DEFAULT false;
 CREATE UNIQUE INDEX users_single_system_idx ON users (is_system) WHERE is_system;
-ALTER TABLE users ADD CONSTRAINT users_verified_is_system_check
-    CHECK (NOT verified OR is_system);           -- галочку нельзя выдать обычному
+
+-- 0017: галочка больше не только у системного аккаунта. Вместо constraint
+-- «только is_system» — журнал: verified нельзя включить без активной строки
+-- в verification_grants. Выдача и отзыв — cmd/nexus-verify.
+ALTER TABLE users ADD COLUMN verified_at timestamptz;
+CREATE TABLE verification_grants (
+    id         bigserial PRIMARY KEY,
+    user_id    text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    granted_by text NOT NULL,
+    note       text,
+    granted_at timestamptz NOT NULL DEFAULT now(),
+    revoked_at timestamptz,
+    revoked_by text
+);
+CREATE UNIQUE INDEX verification_grants_active_idx
+    ON verification_grants (user_id) WHERE revoked_at IS NULL;
 
 -- Один канал на человека, неудаляемый (триггеры в 0011).
 CREATE TABLE system_chats (

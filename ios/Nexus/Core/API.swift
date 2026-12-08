@@ -57,13 +57,19 @@ struct APIUser: Codable, Identifiable, Hashable {
     /// Относительный путь к публичному медиа. nil — фото нет, рисуем инициалы.
     let avatarURL: String?
     /// Ставит сервер: true только у единственного официального аккаунта.
+    /// По этому флагу клиент скрывает композер и рисует системный чат.
     let official: Bool?
+    /// Галочка подтверждённого аккаунта. Приходит только когда true;
+    /// отсутствие ключа означает «не подтверждён», а не «неизвестно».
+    /// Значение по умолчанию держит memberwise init совместимым с вызовами,
+    /// которые собирают автора из ленты и не знают про галочку.
+    let verified: Bool? = nil
     /// Относительно текущего пользователя: он заблокировал этого человека.
     let blocked: Bool?
     let createdAt: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, username, bio, official, blocked
+        case id, username, bio, official, verified, blocked
         case displayName = "display_name"
         case avatarURL = "avatar_url"
         case createdAt = "created_at"
@@ -397,10 +403,14 @@ struct APIChatMember: Codable, Identifiable, Hashable {
     let role: String
     let joinedAt: String?
     let deviceIds: [String]?
+    /// Галочка подтверждённого аккаунта. Необязательное поле: старые
+    /// серверы его не присылают, и ростер должен остаться читаемым.
+    let verified: Bool?
 
     var id: String { userId }
     var isOwner: Bool { role == "owner" }
     var canManage: Bool { role == "owner" || role == "admin" }
+    var isVerified: Bool { verified ?? false }
     var title: String { displayName.isEmpty ? "@\(username)" : displayName }
 
     enum CodingKeys: String, CodingKey {
@@ -411,6 +421,7 @@ struct APIChatMember: Codable, Identifiable, Hashable {
         case role
         case joinedAt = "joined_at"
         case deviceIds = "device_ids"
+        case verified
     }
 }
 

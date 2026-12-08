@@ -207,12 +207,19 @@ struct NXMessagePayload: Codable {
     /// «Переслано от …». Лежит внутри шифротекста: сервер не должен знать,
     /// откуда пришло сообщение, даже если это просто подпись.
     var forwardedFrom: String?
+    /// Была ли у источника галочка в момент пересылки. Тоже внутри
+    /// шифротекста: сервер не должен знать, что сообщение переслано, а тем
+    /// более — что его автор подтверждён. Старые конверты не содержат поле,
+    /// поэтому оно опционально.
+    var forwardedVerified: Bool?
 
-    init(v: Int = 2, text: String?, media: NXMediaWire?, forwardedFrom: String? = nil) {
+    init(v: Int = 2, text: String?, media: NXMediaWire?,
+         forwardedFrom: String? = nil, forwardedVerified: Bool? = nil) {
         self.v = v
         self.text = text
         self.media = media
         self.forwardedFrom = forwardedFrom
+        self.forwardedVerified = forwardedVerified
     }
 }
 

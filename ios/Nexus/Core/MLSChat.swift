@@ -126,9 +126,12 @@ final class MLSChat {
     /// что сообщение переслано, поэтому подпись «Переслано от …» — это часть
     /// шифротекста, а не поле в запросе.
     func send(text: String, to chat: APIChat, replyTo: String? = nil,
-              forwardedFrom: String? = nil) async throws -> SendResult {
+              forwardedFrom: String? = nil,
+              forwardedVerified: Bool? = nil) async throws -> SendResult {
         try await ensureGroup(for: chat)
-        let payload = NXMessagePayload(text: text, media: nil, forwardedFrom: forwardedFrom)
+        let payload = NXMessagePayload(text: text, media: nil,
+                                       forwardedFrom: forwardedFrom,
+                                       forwardedVerified: forwardedVerified)
         let plaintext = try JSONEncoder().encode(payload)
         guard let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: plaintext) else {
             throw ChatCryptoError.encryptFailed
@@ -136,6 +139,27 @@ final class MLSChat {
         return try await api.sendEnvelope(
             chatId: chat.id,
             clientMsgId: UUID().uuidString.lowercased(),
+            type: "mls_application",
+            payload: CiphertextPayload(ciphertextHex: ciphertext.hexString),
+            replyTo: replyTo
+        )
+    }
+
+    /// Медиа едет тем же MLS-конвертом, что и текст: сервер видит только
+    /// шифротекст, а ключ файла лежит внутри дескриптора. `clientMsgId`
+    /// приходит снаружи, чтобы оптимистичный пузырь и подтверждение сервера
+    /// были одной строкой, а не двумя.
+    func send(media: NXMedia, text: String, to chat: APIChat,
+              replyTo: String? = nil, clientMsgId: String) async throws -> SendResult {
+        try await ensureGroup(for: chat)
+        let payload = NXMessagePayload(text: text.isEmpty ? nil : text, media: media.wire)
+        let plaintext = try JSONEncoder().encode(payload)
+        guard let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: plaintext) else {
+            throw ChatCryptoError.encryptFailed
+        }
+        return try await api.sendEnvelope(
+            chatId: chat.id,
+            clientMsgId: clientMsgId,
             type: "mls_application",
             payload: CiphertextPayload(ciphertextHex: ciphertext.hexString),
             replyTo: replyTo
@@ -210,10 +234,14 @@ final class MLSChat {
         // читаем как строку.
         var text = ""
         var forwarded: String?
+        var forwardedVerified: Bool?
+        var media: NXMedia?
         if let payload = try? JSONDecoder().decode(NXMessagePayload.self, from: processed.1),
            payload.v >= 2, payload.text != nil || payload.media != nil {
             text = payload.text ?? ""
             forwarded = payload.forwardedFrom
+            forwardedVerified = payload.forwardedVerified
+            media = payload.media.map(NXMedia.init(wire:))
         } else if let raw = String(data: processed.1, encoding: .utf8) {
             text = raw
         } else {
@@ -227,9 +255,11 @@ final class MLSChat {
                            text: text,
                            createdAt: DateParsing.date(from: item.createdAt) ?? Date(),
                            status: .sent,
+                           media: media,
                            replyTo: item.replyTo,
                            editedAt: item.editedAt.flatMap { DateParsing.date(from: $0) },
                            reactions: item.reactions,
-                           forwardedFrom: forwarded)
+                           forwardedFrom: forwarded,
+                           forwardedVerified: forwardedVerified)
     }
 }

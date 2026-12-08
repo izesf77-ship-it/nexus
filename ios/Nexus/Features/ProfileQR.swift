@@ -79,6 +79,7 @@ struct NXQRCodeView: View {
 struct ProfileQRSheet: View {
     let username: String
     let displayName: String
+    var verified: Bool = false
     @Environment(\.dismiss) private var dismiss
 
     @State private var copied = false
@@ -90,9 +91,14 @@ struct ProfileQRSheet: View {
             ScrollView {
                 VStack(spacing: 18) {
                     VStack(spacing: 6) {
-                        Text(displayName)
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(NXColor.text)
+                        HStack(spacing: 4) {
+                            Text(displayName)
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(NXColor.text)
+                            if verified {
+                                NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 20))
+                            }
+                        }
                         Text("@\(username)")
                             .font(NXFont.captionMedium)
                             .foregroundStyle(NXColor.accent)

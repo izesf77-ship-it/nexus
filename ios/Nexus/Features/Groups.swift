@@ -16,6 +16,7 @@ struct GroupCandidate: Identifiable, Hashable {
     let name: String
     let username: String
     let avatar: String?
+    var verified: Bool = false
 
     var subtitle: String { username.isEmpty ? "" : "@" + username }
 }
@@ -45,7 +46,8 @@ struct NewGroupView: View {
             seen.insert(id)
             list.append(GroupCandidate(id: id, name: chat.title,
                                        username: chat.peerUsername ?? "",
-                                       avatar: model.peer?.avatarURL))
+                                       avatar: model.peer?.avatarURL,
+                                       verified: model.peer?.verified ?? false))
         }
         return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
@@ -141,9 +143,14 @@ struct NewGroupView: View {
                     ForEach(visible.filter { picked.contains($0.id) }) { person in
                         HStack(spacing: 6) {
                             AvatarView(name: person.name, size: 22, url: person.avatar)
-                            Text(person.name)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .lineLimit(1)
+                            HStack(spacing: 3) {
+                                Text(person.name)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .lineLimit(1)
+                                if person.verified {
+                                    NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 12.5))
+                                }
+                            }
                             Button {
                                 picked.remove(person.id)
                                 Haptics.tap()
@@ -181,10 +188,15 @@ struct NewGroupView: View {
                     HStack(spacing: 12) {
                         AvatarView(name: person.name, size: 44, url: person.avatar)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(person.name)
-                                .font(NXFont.chatName)
-                                .foregroundStyle(NXColor.text)
-                                .lineLimit(1)
+                            HStack(spacing: 4) {
+                                Text(person.name)
+                                    .font(NXFont.chatName)
+                                    .foregroundStyle(NXColor.text)
+                                    .lineLimit(1)
+                                if person.verified {
+                                    NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 16))
+                                }
+                            }
                             if !person.subtitle.isEmpty {
                                 Text(person.subtitle)
                                     .font(NXFont.caption)
@@ -230,7 +242,8 @@ struct NewGroupView: View {
                 GroupCandidate(id: $0.id,
                                name: $0.displayName.isEmpty ? $0.username : $0.displayName,
                                username: $0.username,
-                               avatar: $0.avatarURL)
+                               avatar: $0.avatarURL,
+                               verified: $0.verified == true)
             }
         }
     }
@@ -445,6 +458,9 @@ struct GroupInfoView: View {
                         .font(NXFont.chatName)
                         .foregroundStyle(NXColor.text)
                         .lineLimit(1)
+                    if member.userId != session.userId, member.isVerified {
+                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 16))
+                    }
                     if member.isOwner {
                         Text("владелец")
                             .font(.system(size: 9.5, weight: .semibold))
@@ -582,9 +598,14 @@ struct AddMemberView: View {
                             AvatarView(name: user.displayName.isEmpty ? user.username : user.displayName,
                                        size: 42, url: user.avatarURL)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(user.displayName.isEmpty ? user.username : user.displayName)
-                                    .font(NXFont.chatName)
-                                    .foregroundStyle(NXColor.text)
+                                HStack(spacing: 4) {
+                                    Text(user.displayName.isEmpty ? user.username : user.displayName)
+                                        .font(NXFont.chatName)
+                                        .foregroundStyle(NXColor.text)
+                                    if user.verified == true {
+                                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 16))
+                                    }
+                                }
                                 Text("@" + user.username)
                                     .font(NXFont.caption)
                                     .foregroundStyle(NXColor.textSecondary)

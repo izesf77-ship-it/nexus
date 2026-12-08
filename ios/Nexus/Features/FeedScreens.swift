@@ -196,6 +196,10 @@ struct FeedCommentRow: View {
                     Text(comment.author.displayName)
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(NXColor.text)
+                        .lineLimit(1)
+                    if comment.author.verified {
+                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 12.5))
+                    }
                     Text(comment.author.handle)
                         .font(.system(size: 11))
                         .foregroundStyle(NXColor.textSecondary)
@@ -253,9 +257,7 @@ struct FeedAuthorView: View {
                                 .font(.system(size: 21, weight: .bold))
                                 .foregroundStyle(NXColor.text)
                             if profile?.verified ?? author.verified {
-                                Image(systemName: "checkmark.seal.fill")
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(NXColor.accent)
+                                NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 21))
                             }
                         }
                         Text(author.handle)
@@ -428,12 +430,18 @@ struct FeedCompactPostRow: View {
     let post: FeedPost
     var onTap: () -> Void
 
+    private var verified: Bool { post.channel?.verified ?? post.author.verified }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 Text(post.channel?.title ?? post.author.displayName)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(NXColor.text)
+                    .lineLimit(1)
+                if verified {
+                    NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 13))
+                }
                 Text(post.channel.map { "@" + $0.handle } ?? post.author.handle)
                     .font(.system(size: 11.5))
                     .foregroundStyle(NXColor.textSecondary)
@@ -572,10 +580,9 @@ struct FeedSearchView: View {
                                     Text(user.displayName)
                                         .font(.system(size: 14, weight: .semibold))
                                         .foregroundStyle(NXColor.text)
+                                        .lineLimit(1)
                                     if user.verified {
-                                        Image(systemName: "checkmark.seal.fill")
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(NXColor.accent)
+                                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 14))
                                     }
                                 }
                                 Text(user.handle)
@@ -599,9 +606,15 @@ struct FeedSearchView: View {
                     HStack(spacing: 10) {
                         AvatarView(name: channel.title, size: 36, url: channel.avatarURL)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(channel.title)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(NXColor.text)
+                            HStack(spacing: 4) {
+                                Text(channel.title)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(NXColor.text)
+                                    .lineLimit(1)
+                                if channel.verified {
+                                    NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 14))
+                                }
+                            }
                             Text("@" + channel.handle)
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(NXColor.textSecondary)

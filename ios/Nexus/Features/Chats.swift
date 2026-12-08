@@ -60,7 +60,8 @@ struct ChatsTab: View {
                 UserProfileView(userID: item.peerId,
                                 fallbackName: item.title,
                                 fallbackUsername: item.peerUsername ?? "",
-                                official: item.official) {
+                                official: item.official,
+                                fallbackVerified: item.verified) {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                         open(item)
                     }
@@ -342,6 +343,16 @@ struct ChatRow: View {
 
     private var hasUnread: Bool { item.unread > 0 }
 
+    /// Голосом имя и галочка должны читаться одной фразой: иначе VoiceOver
+    /// произносит «Подтверждённый аккаунт» отдельным элементом после превью.
+    private var accessibilityTitle: String {
+        let status = item.official ? "официальный аккаунт"
+            : (item.verified ? "подтверждённый аккаунт" : "")
+        return status.isEmpty
+            ? "\(item.title). \(item.preview)"
+            : "\(item.title), \(status). \(item.preview)"
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             Button(action: onProfile) {
@@ -360,16 +371,15 @@ struct ChatRow: View {
             Button(action: onOpen) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(item.title)
-                            .font(NXFont.chatName)
-                            .foregroundStyle(NXColor.text)
-                            .lineLimit(1)
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(item.title)
+                                .font(NXFont.chatName)
+                                .foregroundStyle(NXColor.text)
+                                .lineLimit(1)
 
-                        if item.official {
-                            NXVerifiedBadge(size: 12)
-                                // У картинки нет базовой линии текста: без этого
-                                // галочка повиснет выше имени.
-                                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+                            if item.official || item.verified {
+                                NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 16))
+                            }
                         }
 
                         Spacer(minLength: 4)
@@ -410,7 +420,7 @@ struct ChatRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(item.official ? "\(item.title), официальный аккаунт. \(item.preview)" : "\(item.title). \(item.preview)")
+            .accessibilityLabel(accessibilityTitle)
         }
         .padding(.vertical, 11)
         .contentShape(Rectangle())
@@ -530,10 +540,15 @@ struct NewChatView: View {
                        size: 44, url: user.avatarURL)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(user.displayName.isEmpty ? user.username : user.displayName)
-                    .font(NXFont.chatName)
-                    .foregroundStyle(NXColor.text)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(user.displayName.isEmpty ? user.username : user.displayName)
+                        .font(NXFont.chatName)
+                        .foregroundStyle(NXColor.text)
+                        .lineLimit(1)
+                    if user.verified == true {
+                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 16))
+                    }
+                }
                 Text("@\(user.username)")
                     .font(NXFont.caption)
                     .foregroundStyle(NXColor.textSecondary)

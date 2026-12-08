@@ -147,4 +147,19 @@ const char *nexus_last_error(void);
 }
 #endif
 
+
+/* AES-256-GCM for NXMF media blocks. `nonce` is 12 bytes; the output is
+ * `nonce || ciphertext || tag`, the same layout CryptoKit's `combined` uses.
+ * `nexus_aes256gcm_open` takes that combined box and returns the plaintext. */
+int32_t nexus_aes256gcm_seal(const uint8_t *key, size_t key_len,
+                             const uint8_t *nonce, size_t nonce_len,
+                             const uint8_t *aad, size_t aad_len,
+                             const uint8_t *plaintext, size_t plaintext_len,
+                             NexusBuf *out);
+
+int32_t nexus_aes256gcm_open(const uint8_t *key, size_t key_len,
+                             const uint8_t *aad, size_t aad_len,
+                             const uint8_t *sealed, size_t sealed_len,
+                             NexusBuf *out);
+
 #endif /* NEXUS_CRYPTO_H */

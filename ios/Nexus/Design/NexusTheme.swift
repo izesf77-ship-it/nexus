@@ -193,6 +193,12 @@ enum NXColor {
     static let danger = Color.nx(light: 0xDC3A40, dark: 0xFF6369)
     static let warning = Color.nx(light: 0xB7791F, dark: 0xF5B84B)
 
+    /// Галочка подтверждённого аккаунта. Цвет намеренно не берётся из акцента
+    /// темы: подтверждение — обещание платформы, а не украшение, и знак должен
+    /// выглядеть одинаково при любом оформлении. #3390EC даёт 3.3:1 к белому —
+    /// этого достаточно для графического знака (WCAG 1.4.11), но не для текста.
+    static let verified = Color.nx(light: 0x3390EC, dark: 0x3390EC)
+
     static let bubbleShadow = Color(hex: 0x0B1020).opacity(0.05)
     static var glassTint: Color { p.card }
 
@@ -758,6 +764,72 @@ struct NXGlassButton: View {
 }
 
 // MARK: - Бейджи и состояния
+
+/// Галочка подтверждённого аккаунта: синий круг с белой птичкой.
+///
+/// Геометрия задана в долях диаметра, поэтому знак остаётся собой и в строке
+/// списка (12 pt), и в профиле (19 pt). Птичка собрана из двух капсул: их
+/// круглые концы дают ровно тот же силуэт, что и обводка с `round`-концами,
+/// но не требуют `Path.stroke`, который на Android может лечь иначе. Цвет
+/// фиксированный — см. `NXColor.verified`.
+///
+/// Клиент только рисует флаг с сервера: из имени, ника или аватара знак не
+/// выводится никогда. Это не украшение, а утверждение, что личность проверена.
+struct NXVerifiedBadge: View {
+    var size: CGFloat = 12
+    /// На цветной плашке (исходящий пузырь) синий круг сливается с фоном.
+    /// Тонкое белое кольцо возвращает границу, не меняя смысл знака.
+    var onAccent: Bool = false
+
+    /// Диаметр для кегля текста: галочка чуть ниже высоты заглавной буквы.
+    /// 15–16 pt → 12, 25 pt → 19, подпись 11 pt → 9.
+    static func size(forText textSize: CGFloat) -> CGFloat {
+        max(9, (textSize * 0.75).rounded())
+    }
+
+    // Точки птички в единичном квадрате. Центр силуэта — (0.507, 0.500):
+    // знак не «съезжает» вправо, хотя длинное плечо уходит к верхнему углу.
+    private static let a = CGPoint(x: 0.280, y: 0.525)
+    private static let b = CGPoint(x: 0.425, y: 0.665)
+    private static let c = CGPoint(x: 0.735, y: 0.335)
+    private static let stroke: CGFloat = 0.115
+
+    var body: some View {
+        let width = max(1.2, size * Self.stroke)
+        ZStack {
+            // Круг задаёт размер стека: у капсул он свой, и без этого
+            // ZStack сжался бы до птички, а не до диаметра знака.
+            Circle()
+                .fill(NXColor.verified)
+                .frame(width: size, height: size)
+            capsule(Self.a, Self.b, width: width)
+            capsule(Self.b, Self.c, width: width)
+        }
+        .frame(width: size, height: size)
+        .overlay {
+            if onAccent {
+                Circle().stroke(Color.white.opacity(0.9),
+                                lineWidth: max(0.8, size * 0.07))
+            }
+        }
+        // В строке с текстом низ галочки садится чуть выше базовой линии:
+        // иначе она визуально «висит» над именем.
+        .alignmentGuide(.firstTextBaseline) { $0[.bottom] - size * 0.08 }
+        .accessibilityLabel("Подтверждённый аккаунт")
+    }
+
+    private func capsule(_ from: CGPoint, _ to: CGPoint, width: CGFloat) -> some View {
+        let dx = (to.x - from.x) * size
+        let dy = (to.y - from.y) * size
+        let length = CGFloat(hypot(Double(dx), Double(dy))) + width
+        return Capsule()
+            .fill(Color.white)
+            .frame(width: length, height: width)
+            .rotationEffect(.radians(atan2(Double(dy), Double(dx))))
+            .offset(x: (from.x + to.x) / 2 * size - size / 2,
+                    y: (from.y + to.y) / 2 * size - size / 2)
+    }
+}
 
 struct NXBadge: View {
     let count: Int

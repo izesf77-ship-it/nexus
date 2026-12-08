@@ -38,6 +38,7 @@ type ChatMember struct {
 	Role        string   `json:"role"`
 	JoinedAt    string   `json:"joined_at"`
 	DeviceIDs   []string `json:"device_ids,omitempty"`
+	Verified    bool     `json:"verified,omitempty"`
 }
 
 func validGroupTitle(title string) bool {
@@ -167,14 +168,15 @@ func (s *Server) ChatMembers(w http.ResponseWriter, r *http.Request, c session.C
 	}
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT u.id, coalesce(u.username, ''), u.display_name, u.avatar_media_id,
-		       cm.role, cm.joined_at,
+		       u.verified, cm.role, cm.joined_at,
 		       coalesce(array_agg(d.id ORDER BY d.created_at)
 		                FILTER (WHERE d.id IS NOT NULL AND d.revoked_at IS NULL), '{}')
 		FROM chat_members cm
 		JOIN users u ON u.id = cm.user_id
 		LEFT JOIN devices d ON d.user_id = u.id
 		WHERE cm.chat_id = $1 AND cm.left_at IS NULL
-		GROUP BY u.id, u.username, u.display_name, u.avatar_media_id, cm.role, cm.joined_at
+		GROUP BY u.id, u.username, u.display_name, u.avatar_media_id, u.verified,
+		         cm.role, cm.joined_at
 		ORDER BY CASE cm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, cm.joined_at`,
 		chatID)
 	if err != nil {
@@ -189,7 +191,7 @@ func (s *Server) ChatMembers(w http.ResponseWriter, r *http.Request, c session.C
 		var avatar *string
 		var joined time.Time
 		if err := rows.Scan(&m.UserID, &m.Username, &m.DisplayName, &avatar,
-			&m.Role, &joined, &m.DeviceIDs); err != nil {
+			&m.Verified, &m.Role, &joined, &m.DeviceIDs); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "storage")
 			return
 		}

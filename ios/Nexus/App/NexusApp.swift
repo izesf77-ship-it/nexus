@@ -419,6 +419,17 @@ final class AppSession: ObservableObject {
 
     // MARK: - Email аккаунта
 
+    /// Перечитать только профиль. Нужен экрану профиля: галочку могли выдать
+    /// или отозвать, пока приложение было открыто, и знак должен появиться без
+    /// перезапуска. Полный `loadProfile` здесь избыточен: он трогает системный
+    /// чат и ключевые пакеты.
+    func refreshMe() async {
+        if let user = try? await api.me() {
+            me = user
+            CachedProfile.save(user)
+        }
+    }
+
     func refreshEmailStatus() async {
         emailStatus = try? await api.emailStatus()
     }
@@ -837,7 +848,8 @@ final class AppSession: ObservableObject {
                 peerAvatar: chat.peer?.avatarURL,
                 pinned: chat.pinned ?? false,
                 muted: chat.isMuted,
-                official: official
+                official: official,
+                verified: chat.peer?.verified ?? false
             )
         }
         .sorted { lhs, rhs in
@@ -1026,7 +1038,8 @@ final class AppSession: ObservableObject {
                 replyTo: item.replyTo,
                 editedAt: item.editedAt.flatMap { DateParsing.date(from: $0) },
                 reactions: item.reactions,
-                forwardedFrom: payload.forwardedFrom
+                forwardedFrom: payload.forwardedFrom,
+                forwardedVerified: payload.forwardedVerified
             ))
             known.insert(item.id)
         }
@@ -1081,7 +1094,8 @@ final class AppSession: ObservableObject {
     // MARK: - Отправка
 
     func send(_ text: String, to chat: APIChat,
-              replyTo: String? = nil, forwardedFrom: String? = nil) async {
+              replyTo: String? = nil, forwardedFrom: String? = nil,
+              forwardedVerified: Bool? = nil) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
@@ -1097,7 +1111,8 @@ final class AppSession: ObservableObject {
                                   createdAt: Date(),
                                   status: .sending,
                                   replyTo: replyTo,
-                                  forwardedFrom: forwardedFrom)
+                                  forwardedFrom: forwardedFrom,
+                                  forwardedVerified: forwardedVerified)
         messages[chat.id, default: []].append(pending)
         Drafts.clear(chat.id)
         Haptics.tap()
@@ -1107,7 +1122,9 @@ final class AppSession: ObservableObject {
             // v2 — JSON-конверт: он несёт подпись «переслано», не превращая
             // текст в отдельный формат. Старые сообщения (v1) декодер читает
             // как обычный UTF-8.
-            let payload = NXMessagePayload(text: trimmed, media: nil, forwardedFrom: forwardedFrom)
+            let payload = NXMessagePayload(text: trimmed, media: nil,
+                                           forwardedFrom: forwardedFrom,
+                                           forwardedVerified: forwardedVerified)
             let plaintext = try JSONEncoder().encode(payload)
             guard let crypto,
                   let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: plaintext) else {
@@ -1209,7 +1226,8 @@ final class AppSession: ObservableObject {
     /// Пересылка: медиа скачивается, расшифровывается и загружается заново.
     /// Отдать чужой ключ в другой чат нельзя — blob авторизован по участникам
     /// исходного чата, поэтому «переслать ссылку» здесь не работает.
-    func forward(_ message: ChatMessage, from sourceTitle: String, to chat: APIChat) async {
+    func forward(_ message: ChatMessage, from sourceTitle: String,
+                 fromVerified: Bool, to chat: APIChat) async {
         guard !message.isDeleted else { return }
         if let media = message.media {
             do {
@@ -1239,7 +1257,8 @@ final class AppSession: ObservableObject {
             }
         }
         guard !message.text.isEmpty else { return }
-        await send(message.text, to: chat, forwardedFrom: sourceTitle)
+        await send(message.text, to: chat, forwardedFrom: sourceTitle,
+                   forwardedVerified: fromVerified)
     }
 
     func togglePin(_ chat: APIChat) async {
@@ -1935,7 +1954,8 @@ final class AppSession: ObservableObject {
                     replyTo: incoming.replyTo,
                     editedAt: incoming.editedAt.flatMap { DateParsing.date(from: $0) },
                     reactions: incoming.reactions,
-                    forwardedFrom: payload.forwardedFrom
+                    forwardedFrom: payload.forwardedFrom,
+                    forwardedVerified: payload.forwardedVerified
                 ))
                 list.sort { $0.seq < $1.seq }
                 messages[chatId] = list

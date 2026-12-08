@@ -18,6 +18,7 @@ struct ProfileView: View {
     @State private var showPublicPreview = false
     @State private var showQR = false
     @State private var copied = false
+    @State private var showVerification = false
     @State private var photoViewer: PhotoViewerSource?
 
     private var user: APIUser? { session.me }
@@ -47,12 +48,19 @@ struct ProfileView: View {
         }
         .sheet(isPresented: $showQR) {
             ProfileQRSheet(username: user?.username ?? "",
-                           displayName: session.myName)
+                           displayName: session.myName,
+                           verified: session.me?.verified == true)
         }
         .fullScreenCover(item: $photoViewer) { source in
             PhotoViewer(source: source)
         }
+        .alert("Подтверждённый аккаунт", isPresented: $showVerification) {
+            Button("Понятно", role: .cancel) {}
+        } message: {
+            Text("NEXUS подтвердил, что за аккаунтом стоит реальный человек или организация. Галочка не покупается и не выдаётся автоматически: её выдаёт оператор, а каждая выдача и отзыв остаются в журнале.")
+        }
         .task {
+            await session.refreshMe()
             await session.refreshEmailStatus()
         }
     }
@@ -69,10 +77,23 @@ struct ProfileView: View {
                 }
 
             VStack(spacing: 5) {
-                Text(session.myName)
-                    .font(.system(size: 25, weight: .bold))
-                    .foregroundStyle(NXColor.text)
-                    .multilineTextAlignment(.center)
+                HStack(spacing: 5) {
+                    Text(session.myName)
+                        .font(.system(size: 25, weight: .bold))
+                        .foregroundStyle(NXColor.text)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(1)
+
+                    if session.me?.verified == true {
+                        Button {
+                            showVerification = true
+                        } label: {
+                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 25))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Подтверждённый аккаунт. Подробнее")
+                    }
+                }
 
                 HStack(spacing: 8) {
                     Button {
@@ -254,9 +275,15 @@ struct PublicProfileSheet: View {
                             AvatarView(name: session.myName, size: 88, url: session.me?.avatarURL)
                                 .padding(.top, 10)
 
-                            Text(session.myName)
-                                .font(.system(size: 23, weight: .bold))
-                                .foregroundStyle(NXColor.text)
+                            HStack(spacing: 5) {
+                                Text(session.myName)
+                                    .font(.system(size: 23, weight: .bold))
+                                    .foregroundStyle(NXColor.text)
+                                    .lineLimit(1)
+                                if session.me?.verified == true {
+                                    NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 23))
+                                }
+                            }
 
                             Text("@\(session.me?.username ?? "")")
                                 .font(.system(size: 13.5, weight: .medium))

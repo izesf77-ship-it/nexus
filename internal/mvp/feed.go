@@ -267,9 +267,9 @@ func (s *Server) feedPostsDepth(ctx context.Context, viewer, where string, args 
 		       p.like_count, p.reply_count, p.repost_count, p.bookmark_count,
 		       p.pinned, p.reply_to, p.root_id, p.depth, p.repost_of, p.topics, p.link_url,
 		       u.id, u.username, u.display_name,
-		       (u.verified OR EXISTS (
-		           SELECT 1 FROM feed_verifications v
-		           WHERE v.subject_type = 'user' AND v.subject_id = u.id AND v.revoked_at IS NULL)),
+		       -- Галочка человека одна: users.verified + verification_grants
+		       -- (0018). Каналы по-прежнему живут в feed_verifications.
+		       u.verified,
 		       u.banner_media_id, u.avatar_media_id,
 		       c.id, c.handle, c.title, c.description, c.avatar_media_id, c.is_private,
 		       (c.id IS NOT NULL AND EXISTS (
@@ -782,9 +782,7 @@ func (s *Server) FeedProfile(w http.ResponseWriter, r *http.Request, c session.C
 	)
 	err := s.pool.QueryRow(ctx, `
 		SELECT u.username, u.display_name, u.bio, u.banner_media_id, u.avatar_media_id, u.created_at,
-		       (u.verified OR EXISTS (
-		           SELECT 1 FROM feed_verifications v
-		           WHERE v.subject_type = 'user' AND v.subject_id = u.id AND v.revoked_at IS NULL))
+		       u.verified
 		FROM users u WHERE u.id = $1 AND u.deleted_at IS NULL`, id).
 		Scan(&username, &displayName, &bio, &banner, &avatar, &createdAt, &verified)
 	if err != nil {
@@ -887,9 +885,7 @@ func (s *Server) feedFollowList(w http.ResponseWriter, r *http.Request, c sessio
 	id := r.PathValue("id")
 	query := `
 		SELECT u.id, u.username, u.display_name,
-		       (u.verified OR EXISTS (
-		           SELECT 1 FROM feed_verifications v
-		           WHERE v.subject_type = 'user' AND v.subject_id = u.id AND v.revoked_at IS NULL))
+		       u.verified
 		FROM feed_follows f
 		JOIN users u ON u.id = f.follower_id
 		WHERE f.target_type = 'user' AND f.target_id = $1
@@ -897,9 +893,7 @@ func (s *Server) feedFollowList(w http.ResponseWriter, r *http.Request, c sessio
 	if !followers {
 		query = `
 			SELECT u.id, u.username, u.display_name,
-			       (u.verified OR EXISTS (
-			           SELECT 1 FROM feed_verifications v
-			           WHERE v.subject_type = 'user' AND v.subject_id = u.id AND v.revoked_at IS NULL))
+			       u.verified
 			FROM feed_follows f
 			JOIN users u ON u.id = f.target_id AND f.target_type = 'user'
 			WHERE f.follower_id = $1
@@ -951,9 +945,7 @@ func (s *Server) FeedSearch(w http.ResponseWriter, r *http.Request, c session.Cl
 	if kind == "" || kind == "users" || kind == "all" {
 		rows, err := s.pool.Query(ctx, `
 			SELECT id, username, display_name,
-			       (verified OR EXISTS (
-			           SELECT 1 FROM feed_verifications v
-			           WHERE v.subject_type = 'user' AND v.subject_id = users.id AND v.revoked_at IS NULL))
+			       verified
 			FROM users
 			WHERE deleted_at IS NULL AND (username ILIKE $1 OR display_name ILIKE $1)
 			ORDER BY display_name LIMIT 20`, like)

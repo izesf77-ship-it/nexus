@@ -680,3 +680,102 @@ pub unsafe extern "C" fn nexus_chacha20poly1305_open(
         Err(_) => set_error("chacha20poly1305: authentication failed"),
     }
 }
+
+// ---------------------------------------------------------------------------
+// AES-256-GCM for media blocks
+// ---------------------------------------------------------------------------
+//
+// iOS seals media blocks with CryptoKit; Android has no AES-GCM in its Swift
+// stdlib, so the same primitive comes from the crate that already links on both
+// platforms. The output layout is CryptoKit's `combined`: nonce ‖ ciphertext ‖
+// tag, which is exactly what NXMF v1 stores inside each block frame. Keeping
+// one implementation on the Android side removes the risk of two formats
+// drifting apart the first time a block is sealed on one device and opened on
+// another.
+
+/// AES-256-GCM seal. `nonce` is 12 bytes, output is `nonce ‖ ciphertext ‖ tag`.
+#[no_mangle]
+/// # Safety
+/// `key` must point to 32 bytes, `nonce` to 12, `plaintext` to
+/// `plaintext_len` bytes and `out` to a valid pointer.
+pub unsafe extern "C" fn nexus_aes256gcm_seal(
+    key: *const u8,
+    key_len: usize,
+    nonce: *const u8,
+    nonce_len: usize,
+    aad: *const u8,
+    aad_len: usize,
+    plaintext: *const u8,
+    plaintext_len: usize,
+    out: *mut NexusBuf,
+) -> i32 {
+    use aes_gcm::aead::{Aead, Payload};
+    use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+
+    if out.is_null() {
+        return set_error("aes256gcm: null out pointer");
+    }
+    let Ok(key) = <[u8; 32]>::try_from(slice(key, key_len)) else {
+        return set_error("aes256gcm: key must be 32 bytes");
+    };
+    let Ok(nonce_bytes) = <[u8; 12]>::try_from(slice(nonce, nonce_len)) else {
+        return set_error("aes256gcm: nonce must be 12 bytes");
+    };
+    let cipher = Aes256Gcm::new((&key).into());
+    let payload = Payload {
+        msg: slice(plaintext, plaintext_len),
+        aad: slice(aad, aad_len),
+    };
+    match cipher.encrypt(Nonce::from_slice(&nonce_bytes), payload) {
+        Ok(sealed) => {
+            let mut combined = Vec::with_capacity(12 + sealed.len());
+            combined.extend_from_slice(&nonce_bytes);
+            combined.extend_from_slice(&sealed);
+            *out = to_buf(combined);
+            0
+        }
+        Err(_) => set_error("aes256gcm: seal failed"),
+    }
+}
+
+/// AES-256-GCM open of `nonce ‖ ciphertext ‖ tag`.
+#[no_mangle]
+/// # Safety
+/// `key` must point to 32 bytes, `sealed` to `sealed_len` bytes (at least 28)
+/// and `out` to a valid pointer.
+pub unsafe extern "C" fn nexus_aes256gcm_open(
+    key: *const u8,
+    key_len: usize,
+    aad: *const u8,
+    aad_len: usize,
+    sealed: *const u8,
+    sealed_len: usize,
+    out: *mut NexusBuf,
+) -> i32 {
+    use aes_gcm::aead::{Aead, Payload};
+    use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+
+    if out.is_null() {
+        return set_error("aes256gcm: null out pointer");
+    }
+    let Ok(key) = <[u8; 32]>::try_from(slice(key, key_len)) else {
+        return set_error("aes256gcm: key must be 32 bytes");
+    };
+    let sealed = slice(sealed, sealed_len);
+    if sealed.len() < 12 + 16 {
+        return set_error("aes256gcm: sealed box shorter than nonce and tag");
+    }
+    let (nonce_bytes, ciphertext) = sealed.split_at(12);
+    let cipher = Aes256Gcm::new((&key).into());
+    let payload = Payload {
+        msg: ciphertext,
+        aad: slice(aad, aad_len),
+    };
+    match cipher.decrypt(Nonce::from_slice(nonce_bytes), payload) {
+        Ok(plaintext) => {
+            *out = to_buf(plaintext);
+            0
+        }
+        Err(_) => set_error("aes256gcm: authentication failed"),
+    }
+}

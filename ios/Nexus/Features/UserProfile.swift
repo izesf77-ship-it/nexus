@@ -19,6 +19,9 @@ struct UserProfileView: View {
     let fallbackName: String
     let fallbackUsername: String
     let official: Bool
+    /// Галочка из строки списка: пока профиль грузится, знак уже на месте.
+    /// После ответа сервера истиной становится `user.verified`.
+    var fallbackVerified: Bool = false
     /// Для человека из списка чатов: открыть переписку. У официального
     /// канала кнопки нет — в него нельзя написать.
     var onMessage: (() -> Void)?
@@ -44,6 +47,10 @@ struct UserProfileView: View {
 
     private var isOfficial: Bool {
         official || (user?.official ?? false)
+    }
+
+    private var isVerified: Bool {
+        user?.verified ?? fallbackVerified
     }
 
     var body: some View {
@@ -77,10 +84,13 @@ struct UserProfileView: View {
                 }
             }
             .task { await load() }
-            .alert("Официальный аккаунт", isPresented: $showVerification) {
+            .alert(Text(isOfficial ? "Официальный аккаунт" : "Подтверждённый аккаунт"),
+                   isPresented: $showVerification) {
                 Button("Понятно", role: .cancel) {}
             } message: {
-                Text("Аккаунт верифицирован системой NEXUS. Это официальный аккаунт мессенджера NEXUS.")
+                Text(isOfficial
+                     ? "Аккаунт верифицирован системой NEXUS. Это официальный аккаунт мессенджера NEXUS."
+                     : "NEXUS подтвердил, что за аккаунтом стоит реальный человек или организация. Галочка не покупается и не выдаётся автоматически.")
             }
             .confirmationDialog(blocked ? "Разблокировать пользователя?" : "Заблокировать пользователя?",
                                 isPresented: $showBlockConfirm,
@@ -134,17 +144,18 @@ struct UserProfileView: View {
             }
 
             VStack(spacing: 6) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Text(name)
                         .font(.system(size: 25, weight: .bold))
                         .foregroundStyle(NXColor.text)
                         .multilineTextAlignment(.center)
+                        .lineLimit(1)
 
-                    if isOfficial {
+                    if isOfficial || isVerified {
                         Button {
                             showVerification = true
                         } label: {
-                            NXVerifiedBadge(size: 18)
+                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 25))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Что значит галочка")
@@ -177,7 +188,12 @@ struct UserProfileView: View {
         NXCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
-                    NXIconTile(systemName: "checkmark.seal.fill", tint: NXColor.accent, size: 38)
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(NXColor.accentSoft)
+                        NXVerifiedBadge(size: 22)
+                    }
+                    .frame(width: 38, height: 38)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Подтверждён системой")
                             .font(NXFont.bodyMedium)

@@ -29,6 +29,7 @@ struct ContactsTab: View {
         let name: String
         let username: String
         let avatar: String?
+        let verified: Bool
         let chat: APIChat
     }
 
@@ -46,6 +47,7 @@ struct ContactsTab: View {
                                 name: chat.title,
                                 username: chat.peerUsername ?? "",
                                 avatar: model.peer?.avatarURL,
+                                verified: model.peer?.verified ?? false,
                                 chat: model))
         }
         return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -223,10 +225,15 @@ struct ContactsTab: View {
         HStack(spacing: 12) {
             AvatarView(name: contact.name, size: 46, url: contact.avatar)
             VStack(alignment: .leading, spacing: 2) {
-                Text(contact.name)
-                    .font(NXFont.chatName)
-                    .foregroundStyle(NXColor.text)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(contact.name)
+                        .font(NXFont.chatName)
+                        .foregroundStyle(NXColor.text)
+                        .lineLimit(1)
+                    if contact.verified {
+                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 16))
+                    }
+                }
                 Text("@\(contact.username)")
                     .font(NXFont.caption)
                     .foregroundStyle(NXColor.textSecondary)
@@ -247,9 +254,15 @@ struct ContactsTab: View {
             AvatarView(name: user.displayName.isEmpty ? user.username : user.displayName,
                        size: 46, url: user.avatarURL)
             VStack(alignment: .leading, spacing: 2) {
-                Text(user.displayName.isEmpty ? user.username : user.displayName)
-                    .font(NXFont.chatName)
-                    .foregroundStyle(NXColor.text)
+                HStack(spacing: 4) {
+                    Text(user.displayName.isEmpty ? user.username : user.displayName)
+                        .font(NXFont.chatName)
+                        .foregroundStyle(NXColor.text)
+                        .lineLimit(1)
+                    if user.verified == true {
+                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 16))
+                    }
+                }
                 Text("@\(user.username)")
                     .font(NXFont.caption)
                     .foregroundStyle(NXColor.textSecondary)

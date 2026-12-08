@@ -331,9 +331,7 @@ struct FeedPostCard: View {
                             .foregroundStyle(NXColor.text)
                             .lineLimit(1)
                         if verified {
-                            Image(systemName: "checkmark.seal.fill")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(NXColor.accent)
+                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 15))
                         }
                         Spacer(minLength: 4)
                         Text(FeedTime.short(post.createdAt))
@@ -491,9 +489,7 @@ struct FeedQuoteCard: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(NXColor.text)
                 if quoted.author.verified || (quoted.channel?.verified ?? false) {
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(NXColor.accent)
+                    NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 12.5))
                 }
                 Text(quoted.author.handle)
                     .font(.system(size: 11.5))

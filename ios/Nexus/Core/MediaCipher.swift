@@ -7,11 +7,20 @@
 //  Ключ и префикс nonce едут в MLS-конверте, сервер не может открыть ни один
 //  блок. Привязка к mediaId через AAD не даёт подменить блоб от другого файла.
 //
+//  Файл общий для iOS и Android. Различается только источник AES-GCM:
+//  CryptoKit на Apple, C ABI Rust-ядра на Android (`nexus_aes256gcm_*`).
+//  Раскладка одна — `nonce ‖ ciphertext ‖ tag`, как у CryptoKit `combined`.
+//  `crates/nexus-crypto/tests/platform_crypto.rs` сверяет Android-примитив
+//  с вектором NIST и с этой раскладкой, поэтому файл, запечатанный на iPhone,
+//  открывается на Android и наоборот.
+//
 
 import Foundation
+#if canImport(CryptoKit)
 import CryptoKit
-import Security
-import UIKit
+#else
+import NexusCryptoBridge
+#endif
 
 enum NXMediaCipher {
     static let magic = Data([0x4E, 0x58, 0x4D, 0x46]) // "NXMF"
@@ -27,14 +36,19 @@ enum NXMediaCipher {
     }
 
     static func randomKey() -> Data {
-        var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        return Data(bytes)
+        randomBytes(32)
     }
 
     static func randomNoncePrefix() -> Data {
-        var bytes = [UInt8](repeating: 0, count: 4)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        randomBytes(4)
+    }
+
+    private static func randomBytes(_ count: Int) -> Data {
+        var generator = SystemRandomNumberGenerator()
+        var bytes = [UInt8](repeating: 0, count: count)
+        for index in 0..<count {
+            bytes[index] = UInt8.random(in: 0...255, using: &generator)
+        }
         return Data(bytes)
     }
 
@@ -73,15 +87,13 @@ enum NXMediaCipher {
         header.append(contentsOf: beBytes(UInt32(count)))
         try output.write(contentsOf: header)
 
-        let symmetricKey = SymmetricKey(data: keyData)
         let aad = additionalData(mediaId: mediaId)
         for index in 0..<count {
             let plain = try readExactly(input, min(chunkSize, Int(size) - index * chunkSize))
             guard !plain.isEmpty else { throw NXMediaError.corrupt("файл короче заголовка") }
-            let nonce = try makeNonce(prefix: prefix, counter: UInt64(index))
-            let sealed = try AES.GCM.seal(plain, using: symmetricKey, nonce: nonce, authenticating: aad)
-            guard let combined = sealed.combined else {
-                throw NXMediaError.corrupt("AES-GCM не вернул контейнер")
+            let nonce = nonceBytes(prefix: prefix, counter: UInt64(index))
+            guard let combined = sealBlock(key: keyData, nonce: nonce, aad: aad, plaintext: plain) else {
+                throw NXMediaError.corrupt("AES-GCM не запечатал блок \(index + 1)")
             }
             var frame = beBytes(UInt32(combined.count))
             frame.append(combined)
@@ -124,7 +136,6 @@ enum NXMediaCipher {
         let output = try FileHandle(forWritingTo: destination)
         defer { try? output.close() }
 
-        let symmetricKey = SymmetricKey(data: key)
         let aad = additionalData(mediaId: mediaId)
         for index in 0..<count {
             let lengthBytes = try readExactly(input, 4)
@@ -133,13 +144,13 @@ enum NXMediaCipher {
                 throw NXMediaError.corrupt("повреждён блок \(index + 1)")
             }
             let combined = try readExactly(input, length)
-            let box = try AES.GCM.SealedBox(combined: combined)
             let expected = nonceBytes(prefix: noncePrefix, counter: UInt64(index))
-            let actual = box.nonce.withUnsafeBytes { Data($0) }
-            guard actual == expected else {
+            guard combined.prefix(12) == expected else {
                 throw NXMediaError.corrupt("блок \(index + 1) стоит не на своём месте")
             }
-            let plain = try AES.GCM.open(box, using: symmetricKey, authenticating: aad)
+            guard let plain = openBlock(key: key, combined: combined, aad: aad) else {
+                throw NXMediaError.corrupt("блок \(index + 1) не открылся")
+            }
             try output.write(contentsOf: plain)
             progress?(Double(index + 1) / Double(count))
         }
@@ -149,12 +160,76 @@ enum NXMediaCipher {
     static func sha256(fileAt url: URL) throws -> Data {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
+        #if canImport(CryptoKit)
         var hasher = SHA256()
         while true {
             guard let data = try handle.read(upToCount: 1 << 20), !data.isEmpty else { break }
             hasher.update(data: data)
         }
         return Data(hasher.finalize())
+        #else
+        var hasher = NexusSha256()
+        while true {
+            guard let data = try handle.read(upToCount: 1 << 20), !data.isEmpty else { break }
+            hasher.update(data)
+        }
+        return hasher.finalize()
+        #endif
+    }
+
+    // MARK: - AES-256-GCM
+
+    /// Returns `nonce ‖ ciphertext ‖ tag`, the same layout CryptoKit's
+    /// `AES.GCM.SealedBox.combined` uses.
+    private static func sealBlock(key: Data, nonce: Data, aad: Data, plaintext: Data) -> Data? {
+        #if canImport(CryptoKit)
+        let symmetricKey = SymmetricKey(data: key)
+        guard let box = try? AES.GCM.seal(plaintext, using: symmetricKey,
+                                          nonce: try AES.GCM.Nonce(data: nonce),
+                                          authenticating: aad) else { return nil }
+        return box.combined
+        #else
+        var out = NexusBuf(ptr: nil, len: 0)
+        let status = key.withUnsafeBytes { keyRaw in
+            nonce.withUnsafeBytes { nonceRaw in
+                aad.withUnsafeBytes { aadRaw in
+                    plaintext.withUnsafeBytes { plainRaw in
+                        nexus_aes256gcm_seal(keyRaw.bindMemory(to: UInt8.self).baseAddress, key.count,
+                                             nonceRaw.bindMemory(to: UInt8.self).baseAddress, nonce.count,
+                                             aadRaw.bindMemory(to: UInt8.self).baseAddress, aad.count,
+                                             plainRaw.bindMemory(to: UInt8.self).baseAddress, plaintext.count,
+                                             &out)
+                    }
+                }
+            }
+        }
+        guard status == 0, let ptr = out.ptr else { return nil }
+        defer { nexus_buf_free(out) }
+        return Data(bytes: ptr, count: out.len)
+        #endif
+    }
+
+    private static func openBlock(key: Data, combined: Data, aad: Data) -> Data? {
+        #if canImport(CryptoKit)
+        let symmetricKey = SymmetricKey(data: key)
+        guard let box = try? AES.GCM.SealedBox(combined: combined) else { return nil }
+        return try? AES.GCM.open(box, using: symmetricKey, authenticating: aad)
+        #else
+        var out = NexusBuf(ptr: nil, len: 0)
+        let status = key.withUnsafeBytes { keyRaw in
+            aad.withUnsafeBytes { aadRaw in
+                combined.withUnsafeBytes { sealedRaw in
+                    nexus_aes256gcm_open(keyRaw.bindMemory(to: UInt8.self).baseAddress, key.count,
+                                         aadRaw.bindMemory(to: UInt8.self).baseAddress, aad.count,
+                                         sealedRaw.bindMemory(to: UInt8.self).baseAddress, combined.count,
+                                         &out)
+                }
+            }
+        }
+        guard status == 0, let ptr = out.ptr else { return nil }
+        defer { nexus_buf_free(out) }
+        return Data(bytes: ptr, count: out.len)
+        #endif
     }
 
     // MARK: - Примитивы
@@ -167,10 +242,6 @@ enum NXMediaCipher {
         var bytes = prefix
         bytes.append(contentsOf: beBytes(counter))
         return bytes
-    }
-
-    private static func makeNonce(prefix: Data, counter: UInt64) throws -> AES.GCM.Nonce {
-        try AES.GCM.Nonce(data: nonceBytes(prefix: prefix, counter: counter))
     }
 
     private static func beBytes<T: FixedWidthInteger>(_ value: T) -> Data {
@@ -197,51 +268,25 @@ enum NXMediaCipher {
     }
 }
 
-// MARK: - Миниатюры
+#if !canImport(CryptoKit)
+/// Incremental SHA-256 over the C ABI. The Rust core only exposes a one-shot
+/// call, so the buffer grows in 1 MiB steps; a media file is bounded by the
+/// upload limits, and this keeps the digest byte-identical to CryptoKit's.
+private struct NexusSha256 {
+    private var data = Data()
 
-enum NXThumbnail {
-    /// A small JPEG for the bubble. The cap is a protocol requirement, not a
-    /// cosmetic one: the descriptor must fit in one MLS envelope.
-    static func jpeg(from image: UIImage,
-                     maxDimension: CGFloat = 320,
-                     limit: Int = NXMediaLimits.thumbnailBytes) -> Data? {
-        var dimension = maxDimension
-        var best: Data?
-        for _ in 0..<3 {
-            let resized = scaled(image, maxDimension: dimension)
-            for quality in [0.7, 0.55, 0.4, 0.28] as [CGFloat] {
-                guard let data = resized.jpegData(compressionQuality: quality) else { continue }
-                if best == nil || data.count < (best?.count ?? .max) { best = data }
-                if data.count <= limit { return data }
-            }
-            dimension *= 0.72
-        }
-        return best
+    mutating func update(_ chunk: Data) {
+        data.append(chunk)
     }
 
-    static func square(_ image: UIImage, side: CGFloat = 320) -> UIImage {
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        format.opaque = true
-        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
-            let scale = max(side / max(image.size.width, 1), side / max(image.size.height, 1))
-            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-            let origin = CGPoint(x: (side - size.width) / 2, y: (side - size.height) / 2)
-            image.draw(in: CGRect(origin: origin, size: size))
+    mutating func finalize() -> Data {
+        var out = NexusBuf(ptr: nil, len: 0)
+        let status = data.withUnsafeBytes { raw in
+            nexus_sha256(raw.bindMemory(to: UInt8.self).baseAddress, data.count, &out)
         }
-    }
-
-    static func scaled(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
-        let longest = max(image.size.width, image.size.height)
-        guard longest > maxDimension, longest > 0 else { return image }
-        let scale = maxDimension / longest
-        let target = CGSize(width: floor(image.size.width * scale),
-                            height: floor(image.size.height * scale))
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        format.opaque = true
-        return UIGraphicsImageRenderer(size: target, format: format).image { _ in
-            image.draw(in: CGRect(origin: .zero, size: target))
-        }
+        guard status == 0, let ptr = out.ptr else { return Data() }
+        defer { nexus_buf_free(out) }
+        return Data(bytes: ptr, count: out.len)
     }
 }
+#endif

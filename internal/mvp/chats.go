@@ -320,10 +320,10 @@ func (s *Server) peerOfID(chatID, userID string) *User {
 	var avatar *string
 	err := s.pool.QueryRow(context.Background(), `
 		SELECT u.id, coalesce(u.username, ''), u.display_name, coalesce(u.bio, ''), u.verified,
-		       u.avatar_media_id
+		       u.is_system, u.avatar_media_id
 		FROM chat_members cm JOIN users u ON u.id = cm.user_id
 		WHERE cm.chat_id = $1 AND cm.user_id <> $2 AND cm.left_at IS NULL LIMIT 1`, chatID, userID).
-		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio, &u.Official, &avatar)
+		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Bio, &u.Verified, &u.Official, &avatar)
 	if err != nil {
 		return nil
 	}

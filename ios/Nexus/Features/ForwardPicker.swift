@@ -14,6 +14,7 @@ struct ForwardPicker: View {
 
     let message: ChatMessage
     let sourceTitle: String
+    let sourceVerified: Bool
 
     @State private var query = ""
     @State private var sending = false
@@ -77,10 +78,15 @@ struct ForwardPicker: View {
         HStack(spacing: 12) {
             AvatarView(name: item.title, size: 44, url: item.peerAvatar)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.title)
-                    .font(NXFont.chatName)
-                    .foregroundStyle(NXColor.text)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(item.title)
+                        .font(NXFont.chatName)
+                        .foregroundStyle(NXColor.text)
+                        .lineLimit(1)
+                    if item.official || item.verified {
+                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 16))
+                    }
+                }
                 Text(item.preview)
                     .font(NXFont.caption)
                     .foregroundStyle(NXColor.textSecondary)
@@ -99,7 +105,8 @@ struct ForwardPicker: View {
         guard let chat = session.chatModels[item.id] else { return }
         sending = true
         Task {
-            await session.forward(message, from: sourceTitle, to: chat)
+            await session.forward(message, from: sourceTitle,
+                                  fromVerified: sourceVerified, to: chat)
             dismiss()
         }
     }
