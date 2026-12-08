@@ -52,14 +52,14 @@ struct NXMediaThumbView: View {
         .task(id: media.mediaId) { await load() }
     }
 
-    private var size: CGSize {
-        if isSticker { return CGSize(width: 148, height: 148) }
+    private var size: (width: CGFloat, height: CGFloat) {
+        if isSticker { return (148, 148) }
         let width = CGFloat(media.width ?? 4)
         let height = CGFloat(media.height ?? 3)
-        guard width > 0, height > 0 else { return CGSize(width: 200, height: 150) }
+        guard width > 0, height > 0 else { return (200, 150) }
         let scale = min(maxWidth / width, maxHeight / height, 1)
-        return CGSize(width: max(140, (width * scale).rounded()),
-                      height: max(96, (height * scale).rounded()))
+        return (max(140, (width * scale).rounded()),
+                max(96, (height * scale).rounded()))
     }
 
     private func load() async {
@@ -227,14 +227,14 @@ struct NXVideoThumbView: View {
         }
     }
 
-    private var size: CGSize {
-        if isNote { return CGSize(width: 196, height: 196) }
+    private var size: (width: CGFloat, height: CGFloat) {
+        if isNote { return (196, 196) }
         let width = CGFloat(media.width ?? 16)
         let height = CGFloat(media.height ?? 9)
-        guard width > 0, height > 0 else { return CGSize(width: 220, height: 160) }
+        guard width > 0, height > 0 else { return (220, 160) }
         let scale = min(230 / width, 280 / height, 1)
-        return CGSize(width: max(160, (width * scale).rounded()),
-                      height: max(120, (height * scale).rounded()))
+        return (max(160, (width * scale).rounded()),
+                max(120, (height * scale).rounded()))
     }
 
     private func play() {

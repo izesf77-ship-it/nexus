@@ -569,7 +569,7 @@ public final class Session {
     /// не подписывается, а в цитате это была бы витрина, а не авторство.
     public func isVerifiedSender(_ userId: String) -> Bool {
         if userId == me?.id { return false }
-        if let peer = openChat?.peer, peer.id == userId { return peer.verified }
+        if let peer = openChat?.peer, peer.id == userId { return peer.verified ?? false }
         return verifiedMembers.contains(userId)
     }
 

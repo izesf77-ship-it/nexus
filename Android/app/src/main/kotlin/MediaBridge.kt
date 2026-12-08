@@ -124,24 +124,24 @@ object MediaBridge {
     }
 
     @JvmStatic
-    fun openVideoNoteRecorder(path: String) {
+    fun openVideoNoteRecorder(path: String): Boolean {
         val intent = Intent().apply {
             setClassName(packageName(), "nexus.android.VideoNoteRecordActivity")
             putExtra("path", path)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        start(intent)
+        return start(intent)
     }
 
     @JvmStatic
-    fun openVideoPlayer(path: String, round: Boolean) {
+    fun openVideoPlayer(path: String, round: Boolean): Boolean {
         val intent = Intent().apply {
             setClassName(packageName(), "nexus.android.VideoNotePlayerActivity")
             putExtra("path", path)
             putExtra("round", round)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        start(intent)
+        return start(intent)
     }
 
     // ----------------------------------------------------------------- voice
@@ -193,11 +193,12 @@ object MediaBridge {
     }
 
     @JvmStatic
-    fun cancelVoice() {
-        val media = recorder ?: return
+    fun cancelVoice(): Boolean {
+        val media = recorder ?: return false
         recorder = null
         try { media.reset() } catch (e: Exception) { }
         try { media.release() } catch (e: Exception) { }
+        return true
     }
 
     @JvmStatic
@@ -226,28 +227,34 @@ object MediaBridge {
     fun voiceIsPlaying(): Boolean = try { player?.isPlaying ?: false } catch (e: Exception) { false }
 
     @JvmStatic
-    fun seekVoice(ms: Long) {
-        try { player?.seekTo(ms.toInt()) } catch (e: Exception) { }
+    fun seekVoice(ms: Long): Boolean {
+        return try {
+            player?.seekTo(ms.toInt())
+            true
+        } catch (e: Exception) {
+            false
+        }
     }
 
     @JvmStatic
-    fun stopVoicePlayback() {
-        val media = player ?: return
+    fun stopVoicePlayback(): Boolean {
+        val media = player ?: return false
         player = null
         try { media.stop() } catch (e: Exception) { }
         try { media.release() } catch (e: Exception) { }
+        return true
     }
 
     // ---------------------------------------------------------------- picker
 
     /** Открывает системную галерею. Результат придёт событием kind=picked. */
     @JvmStatic
-    fun pickImage() {
+    fun pickImage(): Boolean {
         val intent = Intent().apply {
             setClassName(packageName(), "nexus.android.MediaPickActivity")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        start(intent)
+        return start(intent)
     }
 
     // ---------------------------------------------------------------- events
@@ -281,11 +288,13 @@ object MediaBridge {
 
     private fun packageName(): String = context?.packageName ?: "com.nexus.messenger.android"
 
-    private fun start(intent: Intent) {
-        try {
+    private fun start(intent: Intent): Boolean {
+        return try {
             context?.startActivity(intent)
+            true
         } catch (e: Exception) {
             postVideoError("Не удалось открыть экран: ${e.message}")
+            false
         }
     }
 

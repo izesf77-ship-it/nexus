@@ -116,14 +116,14 @@ enum AndroidBridge {
     static func openVideoPlayer(_ path: String, round: Bool) {
         #if os(Android)
         guard let media else { return }
-        let _: Any? = try? media.openVideoPlayer(path, round)
+        let _: Bool? = try? media.openVideoPlayer(path, round)
         #endif
     }
 
     static func openVideoNoteRecorder(_ path: String) {
         #if os(Android)
         guard let media else { return }
-        let _: Any? = try? media.openVideoNoteRecorder(path)
+        let _: Bool? = try? media.openVideoNoteRecorder(path)
         #endif
     }
 
@@ -162,7 +162,7 @@ enum AndroidBridge {
     static func cancelVoice() {
         #if os(Android)
         guard let media else { return }
-        let _: Any? = try? media.cancelVoice()
+        let _: Bool? = try? media.cancelVoice()
         #endif
     }
 
@@ -209,14 +209,14 @@ enum AndroidBridge {
     static func seekVoice(_ seconds: Double) {
         #if os(Android)
         guard let media else { return }
-        let _: Any? = try? media.seekVoice(Int64(seconds * 1000))
+        let _: Bool? = try? media.seekVoice(Int64(seconds * 1000))
         #endif
     }
 
     static func stopVoicePlayback() {
         #if os(Android)
         guard let media else { return }
-        let _: Any? = try? media.stopVoicePlayback()
+        let _: Bool? = try? media.stopVoicePlayback()
         #endif
     }
 
@@ -225,7 +225,7 @@ enum AndroidBridge {
     static func pickImage() {
         #if os(Android)
         guard let media else { return }
-        let _: Any? = try? media.pickImage()
+        let _: Bool? = try? media.pickImage()
         #endif
     }
 
