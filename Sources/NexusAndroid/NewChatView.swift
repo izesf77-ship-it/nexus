@@ -149,10 +149,8 @@ struct NewChatView: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(p.text)
                         .lineLimit(1)
-                    if user.official == true {
-                        Image(systemName: "checkmark.seal.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(p.accent)
+                    if user.official == true || user.verified == true {
+                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 15))
                     }
                 }
                 Text("@" + user.username)
@@ -209,9 +207,14 @@ struct NewGroupView: View {
                                     .foregroundStyle(p.textSecondary)
                                 ForEach(selected) { user in
                                     HStack(spacing: 10) {
-                                        Text(user.displayName)
-                                            .font(.system(size: 14))
-                                            .foregroundStyle(p.text)
+                                        HStack(spacing: 3) {
+                                            Text(user.displayName)
+                                                .font(.system(size: 14))
+                                                .foregroundStyle(p.text)
+                                            if user.verified == true {
+                                                NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 14))
+                                            }
+                                        }
                                         Text("@" + user.username)
                                             .font(.system(size: 12))
                                             .foregroundStyle(p.textSecondary)
@@ -259,9 +262,14 @@ struct NewGroupView: View {
                                 }
                             } label: {
                                 HStack(spacing: 12) {
-                                    Text(user.displayName)
-                                        .font(.system(size: 15, weight: .medium))
-                                        .foregroundStyle(p.text)
+                                    HStack(spacing: 3) {
+                                        Text(user.displayName)
+                                            .font(.system(size: 15, weight: .medium))
+                                            .foregroundStyle(p.text)
+                                        if user.verified == true {
+                                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 15))
+                                        }
+                                    }
                                     Text("@" + user.username)
                                         .font(.system(size: 12.5))
                                         .foregroundStyle(p.textSecondary)

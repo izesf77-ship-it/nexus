@@ -24,6 +24,8 @@ struct ChatView: View {
 
     @State var forwardMessage: ChatMessage?
     @State var showForward = false
+    @State var showAttach = false
+    @State var recorder = AndroidVoiceRecorder()
 
     /// Набор реакций тот же, что на iOS: шесть самых употребимых эмодзи.
     /// Полный пикер здесь не нужен — он превратил бы панель в клавиатуру.
@@ -60,9 +62,14 @@ struct ChatView: View {
                 }
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 1) {
-                        Text(chat.displayTitle)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(p.text)
+                        HStack(spacing: 4) {
+                            Text(chat.displayTitle)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(p.text)
+                            if chat.isOfficial || (chat.peer?.verified ?? false) {
+                                NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 16))
+                            }
+                        }
                         Text(subtitle)
                             .font(.system(size: 12))
                             .foregroundStyle(p.textSecondary)
@@ -72,12 +79,19 @@ struct ChatView: View {
             .task {
                 await session.loadMessages(for: chat)
             }
+            .onDisappear {
+                recorder.cancel()
+                AndroidVoicePlayer.shared.stop()
+            }
             .sheet(isPresented: $showForward) {
                 if let message = forwardMessage {
                     ForwardPicker(session: session, message: message) {
                         showForward = false
                     }
                 }
+            }
+            .sheet(isPresented: $showAttach) {
+                attachSheet
             }
         }
     }
@@ -126,10 +140,29 @@ struct ChatView: View {
         return HStack {
             if mine { Spacer(minLength: 48) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
+                if chat.type == "group", !mine, message.media?.kind != .sticker,
+                   let sender = session.memberNames[message.senderId] {
+                    HStack(spacing: 3) {
+                        Text(sender)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(p.accent)
+                            .lineLimit(1)
+                        if session.isVerifiedSender(message.senderId) {
+                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 11.5))
+                        }
+                    }
+                }
                 if let forwarded = message.forwardedFrom, !forwarded.isEmpty {
-                    Text("Переслано от \(forwarded)")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(mine ? p.bubbleOutText.opacity(0.75) : p.textSecondary)
+                    HStack(spacing: 3) {
+                        Text("Переслано от \(forwarded)")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(mine ? p.bubbleOutText.opacity(0.75) : p.textSecondary)
+                            .lineLimit(1)
+                        if message.forwardedVerified == true {
+                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 11),
+                                            onAccent: mine)
+                        }
+                    }
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     if let quoted = quotedMessage(for: message) {
@@ -138,6 +171,14 @@ struct ChatView: View {
                         Text("Ответ на сообщение")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(mine ? p.bubbleOutText.opacity(0.7) : p.textTertiary)
+                    }
+                    if let media = message.media {
+                        mediaBody(media, mine: mine)
+                        if let progress = message.uploadProgress, progress < 1 {
+                            ProgressView(value: progress)
+                                .tint(mine ? p.bubbleOutText : p.accent)
+                                .frame(width: 140)
+                        }
                     }
                     if !message.text.isEmpty {
                         Text(message.text)
@@ -178,9 +219,13 @@ struct ChatView: View {
                         .padding(.top, 2)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(mine ? p.bubbleOut : p.bubbleIn)
+            .padding(.horizontal, message.media?.kind == .sticker ? 0 : 12)
+            .padding(.vertical, message.media?.kind == .sticker ? 0 : 8)
+            .background {
+                if message.media?.kind != .sticker {
+                    (mine ? p.bubbleOut : p.bubbleIn)
+                }
+            }
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .onTapGesture {
                 guard !isSystem else { return }
@@ -188,6 +233,28 @@ struct ChatView: View {
                 session.actionTarget = message
             }
             if !mine { Spacer(minLength: 48) }
+        }
+    }
+
+    @ViewBuilder
+    func mediaBody(_ media: NXMedia, mine: Bool) -> some View {
+        switch media.kind {
+        case .photo, .sticker:
+            NXMediaThumbView(session: session, media: media, mine: mine)
+        case .voice:
+            NXVoiceBubbleView(session: session, media: media, mine: mine)
+        case .video, .videoNote:
+            NXVideoThumbView(media: media, mine: mine)
+        default:
+            HStack(spacing: 8) {
+                Image(systemName: media.kind.symbol)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(mine ? p.bubbleOutText : p.accent)
+                Text(media.name)
+                    .font(.system(size: 13))
+                    .foregroundStyle(mine ? p.bubbleOutText : p.text)
+                    .lineLimit(1)
+            }
         }
     }
 
@@ -199,10 +266,16 @@ struct ChatView: View {
                 .fill(mine ? p.bubbleOutText.opacity(0.55) : p.accent)
                 .frame(width: 3)
             VStack(alignment: .leading, spacing: 1) {
-                Text(session.senderName(for: quoted))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(mine ? p.bubbleOutText.opacity(0.9) : p.accent)
-                    .lineLimit(1)
+                HStack(spacing: 3) {
+                    Text(session.senderName(for: quoted))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(mine ? p.bubbleOutText.opacity(0.9) : p.accent)
+                        .lineLimit(1)
+                    if session.isVerifiedSender(quoted.senderId) {
+                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 11),
+                                        onAccent: mine)
+                    }
+                }
                 Text(quoted.previewText)
                     .font(.system(size: 11.5))
                     .foregroundStyle(mine ? p.bubbleOutText.opacity(0.75) : p.textSecondary)
@@ -304,36 +377,169 @@ struct ChatView: View {
     }
 
     var composerBar: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField("Сообщение", text: Binding(
-                get: { session.composer },
-                set: { session.composer = $0 }
-            ), axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.system(size: 15))
-                .foregroundStyle(p.text)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(p.field)
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                // SkipUI принимает только целое число строк.
-                .lineLimit(5)
-                .focused($composerFocused)
+        Group {
+            if recorder.isRecording {
+                recordingBar
+            } else {
+                HStack(alignment: .bottom, spacing: 8) {
+                    Button {
+                        composerFocused = false
+                        showAttach = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(p.accent)
+                            .frame(width: 34, height: 38)
+                    }
+                    .buttonStyle(.plain)
 
-            Button {
-                Task { await session.send() }
-            } label: {
-                Image(systemName: session.editing == nil ? "arrow.up" : "checkmark")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
-                    .background(canSend ? p.accentSolid : p.textTertiary.opacity(0.4))
-                    .clipShape(Circle())
+                    TextField("Сообщение", text: Binding(
+                        get: { session.composer },
+                        set: { session.composer = $0 }
+                    ), axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 15))
+                        .foregroundStyle(p.text)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(p.field)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        // SkipUI принимает только целое число строк.
+                        .lineLimit(5)
+                        .focused($composerFocused)
+
+                    if canSend {
+                        Button {
+                            Task { await session.send() }
+                        } label: {
+                            Image(systemName: session.editing == nil ? "arrow.up" : "checkmark")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 38, height: 38)
+                                .background(p.accentSolid)
+                                .clipShape(Circle())
+                        }
+                    } else {
+                        Button {
+                            Task { await recorder.start() }
+                        } label: {
+                            Image(systemName: "mic.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(p.accent)
+                                .frame(width: 38, height: 38)
+                                .background(p.field)
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
-            .disabled(!canSend)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
+    }
+
+    var recordingBar: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(p.danger)
+                .frame(width: 9, height: 9)
+            Text(NXVoiceBubbleView.duration(recorder.elapsed))
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(p.text)
+                .monospacedDigit()
+
+            HStack(alignment: .center, spacing: 2) {
+                ForEach(0..<24) { index in
+                    Capsule()
+                        .fill(index % 3 == 0 ? p.accent : p.textTertiary.opacity(0.4))
+                        .frame(width: 2, height: max(CGFloat(3), CGFloat(recorder.level) * 24))
+                }
+            }
+            .frame(height: 26)
+
+            Spacer(minLength: 4)
+
+            Button("Отмена") {
+                recorder.cancel()
+            }
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(p.textSecondary)
+            .buttonStyle(.plain)
+
+            Button {
+                Task {
+                    if let result = await recorder.stop() {
+                        await session.sendVoice(file: result.url,
+                                                duration: result.duration,
+                                                waveform: result.waveform)
+                    }
+                }
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(p.accentSolid)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    var attachSheet: some View {
+        VStack(spacing: 12) {
+            Text("Прикрепить")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(p.text)
+                .padding(.bottom, 4)
+
+            attachRow(title: "Фото", icon: "photo") {
+                showAttach = false
+                AndroidPhotoPicker.pickImage { data in
+                    Task { await session.sendPhoto(data: data) }
+                }
+            }
+            attachRow(title: "Стикер", icon: "face.smiling") {
+                showAttach = false
+                AndroidPhotoPicker.pickImage { data in
+                    Task { await session.sendSticker(data: data) }
+                }
+            }
+            attachRow(title: "Голосовое", icon: "waveform") {
+                showAttach = false
+                Task { await recorder.start() }
+            }
+
+            Button("Закрыть") { showAttach = false }
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(p.textSecondary)
+                .buttonStyle(.plain)
+                .padding(.top, 6)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity)
+        .background(p.bg)
+    }
+
+    func attachRow(title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(p.accent)
+                    .frame(width: 34, height: 34)
+                    .background(p.accentSoft, in: Circle())
+                Text(title)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(p.text)
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     var canSend: Bool {
@@ -490,10 +696,15 @@ struct ForwardPicker: View {
                                 }
                                 .frame(width: 40, height: 40)
 
-                                Text(chat.displayTitle)
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(p.text)
-                                    .lineLimit(1)
+                                HStack(spacing: 4) {
+                                    Text(chat.displayTitle)
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(p.text)
+                                        .lineLimit(1)
+                                    if chat.isOfficial || (chat.peer?.verified ?? false) {
+                                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 15))
+                                    }
+                                }
                                 Spacer(minLength: 0)
                             }
                             .padding(.vertical, 2)

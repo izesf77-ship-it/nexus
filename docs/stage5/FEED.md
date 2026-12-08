@@ -41,7 +41,12 @@
 | `feed_follows` | подписки: `target_type = user | channel` |
 | `feed_channels` | публичные каналы: `handle`, `title`, приватность |
 | `feed_channel_admins` | админы и владелец канала |
-| `feed_verifications` | галочка: кто и за что получил |
+| `feed_verifications` | галочка каналов; галочки людей — в `verification_grants` |
+
+С миграции 0018 у человека один источник галочки — `users.verified` и
+`verification_grants` (выдача `cmd/nexus-verify`). Строки
+`feed_verifications` с `subject_type = 'user'` перенесены и больше не
+читаются: иначе аккаунт был бы подтверждён в ленте и не подтверждён в чате.
 | `hashtags`, `post_hashtags` | хэштеги и счётчики |
 | `feed_preferences` | интересы, языки, рекомендации, автоплей |
 | `feed_feedback` | «не интересно», mute, жалобы |

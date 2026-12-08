@@ -17,6 +17,10 @@ struct RootView: View {
     @State var session = Session(baseURL: NexusConfig.apiURL)
     @State var tab = 0
 
+    /// Лента живёт в оболочке, а не в самой вкладке: переключение на чаты и
+    /// обратно не должно стирать загруженные страницы и позицию в списке.
+    @State var feed = FeedStore()
+
     var body: some View {
         Group {
             switch session.phase {
@@ -45,12 +49,14 @@ struct RootView: View {
         VStack(spacing: 0) {
             Group {
                 switch tab {
+                case 0:
+                    FeedView(session: session, store: feed)
                 case 1:
-                    ChannelView(session: session)
-                case 2:
-                    ProfileView(session: session)
-                default:
                     ChatsView(session: session)
+                case 2:
+                    ChannelView(session: session)
+                default:
+                    ProfileView(session: session)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -73,6 +79,7 @@ struct NXTabBar: View {
     @Environment(\.nx) var p
 
     private let items: [(icon: String, title: String)] = [
+        ("newspaper", "Лента"),
         ("bubble.left.and.bubble.right", "Чаты"),
         ("megaphone", "Канал"),
         ("person.crop.circle", "Профиль"),

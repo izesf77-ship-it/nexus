@@ -78,14 +78,14 @@ struct ChatsView: View {
             avatar(chat)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(chat.displayTitle)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
-                    if chat.isOfficial {
-                        Image(systemName: "checkmark.seal.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(p.accent)
+                    HStack(spacing: 4) {
+                        Text(chat.displayTitle)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(p.text)
+                            .lineLimit(1)
+                        if chat.isOfficial || (chat.peer?.verified ?? false) {
+                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 16))
+                        }
                     }
                     Spacer(minLength: 4)
                     if let stamp = chat.lastMessage?.createdAt, let date = ISO8601DateFormatter().date(from: stamp) {

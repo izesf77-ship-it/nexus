@@ -1,0 +1,200 @@
+//
+//  AndroidMediaViews.swift
+//  NexusAndroid
+//
+//  Как медиа выглядит в переписке. Фото и стикеры показываются из миниатюры,
+//  которая пришла внутри MLS-конверта, — поэтому пузырь рисуется сразу, ещё
+//  до скачивания файла. Голосовое играет MediaPlayer, волна приходит в
+//  дескрипторе и не пересчитывается на устройстве получателя.
+//
+
+import Foundation
+import SwiftUI
+import NexusCore
+
+// MARK: - Фото и стикеры
+
+struct NXMediaThumbView: View {
+    let session: Session
+    let media: NXMedia
+    let mine: Bool
+    var maxWidth: CGFloat = 230
+    var maxHeight: CGFloat = 280
+
+    @Environment(\.nx) var p
+    @State var data: Data?
+    @State var loading = false
+
+    private var isSticker: Bool { media.kind == .sticker }
+
+    var body: some View {
+        Group {
+            if let image = data.flatMap(NXImageTools.image) {
+                image
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                ZStack {
+                    LinearGradient(colors: [p.accentSoft, p.field],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    if loading {
+                        ProgressView().tint(p.accent)
+                    } else {
+                        Image(systemName: media.kind.symbol)
+                            .font(.system(size: 22, weight: .medium))
+                            .foregroundStyle(p.textTertiary)
+                    }
+                }
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipShape(RoundedRectangle(cornerRadius: isSticker ? 6 : 12, style: .continuous))
+        .task(id: media.mediaId) { await load() }
+    }
+
+    private var size: CGSize {
+        if isSticker { return CGSize(width: 148, height: 148) }
+        let width = CGFloat(media.width ?? 4)
+        let height = CGFloat(media.height ?? 3)
+        guard width > 0, height > 0 else { return CGSize(width: 200, height: 150) }
+        let scale = min(maxWidth / width, maxHeight / height, 1)
+        return CGSize(width: max(140, (width * scale).rounded()),
+                      height: max(96, (height * scale).rounded()))
+    }
+
+    private func load() async {
+        if let thumb = media.thumbnail {
+            data = thumb
+            return
+        }
+        if let cached = AndroidMediaStore.shared.cachedFile(for: media),
+           let bytes = try? Data(contentsOf: cached) {
+            data = bytes
+            return
+        }
+        loading = true
+        defer { loading = false }
+        guard let url = try? await session.mediaFile(for: media),
+              let bytes = try? Data(contentsOf: url) else { return }
+        data = bytes
+    }
+}
+
+// MARK: - Голосовое
+
+struct NXVoiceBubbleView: View {
+    let session: Session
+    let media: NXMedia
+    let mine: Bool
+
+    @Environment(\.nx) var p
+    @State var loading = false
+
+    private var player: AndroidVoicePlayer { AndroidVoicePlayer.shared }
+
+    private var bars: [Int] {
+        let values = media.waveform ?? []
+        return AndroidVoiceRecorder.compact(values, count: 32)
+    }
+
+    private var tint: Color { mine ? p.bubbleOutText : p.accent }
+    private var dim: Color { mine ? p.bubbleOutText.opacity(0.35) : p.textTertiary.opacity(0.45) }
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Button {
+                play()
+            } label: {
+                ZStack {
+                    Circle().fill(tint.opacity(0.16))
+                    if loading {
+                        ProgressView().tint(tint)
+                    } else {
+                        Image(systemName: player.isPlaying(media.mediaId) ? "pause.fill" : "play.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(tint)
+                            .padding(.leading, player.isPlaying(media.mediaId) ? 0 : 2)
+                    }
+                }
+                .frame(width: 34, height: 34)
+            }
+            .buttonStyle(.plain)
+
+            HStack(alignment: .center, spacing: 2) {
+                ForEach(Array(bars.enumerated()), id: \.offset) { index, value in
+                    Capsule()
+                        .fill(Double(index) / Double(max(bars.count - 1, 1)) <= player.progress
+                              ? tint : dim)
+                        .frame(width: 2, height: max(3, CGFloat(value) / 100 * 26))
+                }
+            }
+            .frame(height: 26)
+
+            Text(Self.duration(media.duration ?? 0))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(mine ? p.bubbleOutText.opacity(0.75) : p.textTertiary)
+                .monospacedDigit()
+        }
+        .frame(width: 214, alignment: .leading)
+    }
+
+    private func play() {
+        if player.isPlaying(media.mediaId) {
+            player.stop()
+            return
+        }
+        if let cached = AndroidMediaStore.shared.cachedFile(for: media) {
+            player.toggle(media: media, url: cached)
+            return
+        }
+        loading = true
+        Task {
+            defer { loading = false }
+            guard let url = try? await session.mediaFile(for: media) else { return }
+            player.toggle(media: media, url: url)
+        }
+    }
+
+    static func duration(_ value: Double) -> String {
+        let total = max(0, Int(value.rounded()))
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+// MARK: - Видео
+
+/// Видео и «кружки» пока без встроенного плеера: SkipUI не даёт VideoView, а
+/// встраивать Compose-плеер в этот экран — отдельная работа. Пузырь честно
+/// показывает миниатюру и длительность, а не притворяется, что видео играет.
+struct NXVideoThumbView: View {
+    let media: NXMedia
+    let mine: Bool
+
+    @Environment(\.nx) var p
+    @State var data: Data?
+
+    var body: some View {
+        ZStack {
+            if let image = data.flatMap(NXImageTools.image) {
+                image.resizable().scaledToFill()
+            } else {
+                LinearGradient(colors: [p.accentSoft, p.field],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+            Circle()
+                .fill(Color.black.opacity(0.42))
+                .frame(width: 46, height: 46)
+            Image(systemName: "play.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.leading, 3)
+        }
+        .frame(width: 180, height: 180)
+        .clipShape(Circle())
+        .task(id: media.mediaId) {
+            if let thumb = media.thumbnail {
+                data = thumb
+            }
+        }
+    }
+}

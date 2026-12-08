@@ -32,6 +32,9 @@ struct NXPalette {
     let accentSolid: Color
     let danger: Color
     let online: Color
+    /// Галочка подтверждённого аккаунта. Не акцент: знак платформы должен
+    /// читаться одинаково при любом оформлении.
+    let verified: Color
     let hairline: Color
     let accentSoft: Color
     let bubbleIn: Color
@@ -49,6 +52,7 @@ struct NXPalette {
         accentSolid = Color(hex: dark ? 0x6D67F5 : 0x4F46E5)
         danger = Color(hex: dark ? 0xFF6369 : 0xDC3A40)
         online = Color(hex: dark ? 0x35D07F : 0x14A06A)
+        verified = Color(hex: 0x3390EC)
         hairline = Color(hex: dark ? 0xF2F3F7 : 0x12141A).opacity(0.07)
         accentSoft = Color(hex: dark ? 0x8B87FF : 0x4F46E5).opacity(0.12)
         bubbleIn = Color(hex: dark ? 0x1B1E26 : 0xFFFFFF)
@@ -62,6 +66,17 @@ extension NXPalette {
         LinearGradient(colors: [Color(hex: 0x4F46E5), Color(hex: 0x7C3AED), Color(hex: 0x22D3EE)],
                        startPoint: .topLeading, endPoint: .bottomTrailing)
     }
+
+    /// Текст на акцентной плашке. Белый в обеих схемах: акцент достаточно
+    /// тёмный, чтобы контраст держался без отдельного оттенка.
+    var accentText: Color { Color.white }
+
+    /// Линия-разделитель внутри карточки: на волосок светлее фона, но не
+    /// рамка. На iOS это `NXColor.separator`.
+    var separator: Color { text.opacity(0.08) }
+
+    /// Тень капсулы переключателя режимов — та же, что у пузырей на iOS.
+    var bubbleShadow: Color { Color(hex: 0x0B1020).opacity(0.05) }
 }
 
 /// Палитра, доступная в окружении: `@Environment(\.nx) var p`.
@@ -88,5 +103,64 @@ struct NXThemed: ViewModifier {
 
     func body(content: Content) -> some View {
         content.environment(\.nx, NXPalette(dark: scheme == .dark))
+    }
+}
+
+// MARK: - Галочка подтверждённого аккаунта
+
+/// Синий круг с белой птичкой — тот же знак, что на iOS.
+///
+/// Птичка собрана из двух капсул, а не из `Path.stroke`: капсулы дают тот же
+/// силуэт с круглыми концами и одинаково рисуются в SkipUI и SwiftUI. Размер
+/// задаётся диаметром, поэтому знак не зависит от кегля шрифта и остаётся
+/// чётким в списке чатов и в профиле. Клиент только рисует флаг с сервера:
+/// из имени или аватара знак не выводится никогда.
+struct NXVerifiedBadge: View {
+    @Environment(\.nx) private var p
+    var size: CGFloat = 12
+    /// На исходящем пузыре синий сливается с индиго — белое кольцо
+    /// возвращает границу, не меняя цвет знака.
+    var onAccent: Bool = false
+
+    static func size(forText textSize: CGFloat) -> CGFloat {
+        max(9, (textSize * 0.75).rounded())
+    }
+
+    private static let a = CGPoint(x: 0.280, y: 0.525)
+    private static let b = CGPoint(x: 0.425, y: 0.665)
+    private static let c = CGPoint(x: 0.735, y: 0.335)
+    private static let stroke: CGFloat = 0.115
+
+    var body: some View {
+        let width = max(1.2, size * Self.stroke)
+        ZStack {
+            // Круг задаёт размер стека: у капсул он свой, и без этого
+            // ZStack сжался бы до птички, а не до диаметра знака.
+            Circle()
+                .fill(p.verified)
+                .frame(width: size, height: size)
+            capsule(Self.a, Self.b, width: width)
+            capsule(Self.b, Self.c, width: width)
+        }
+        .frame(width: size, height: size)
+        .overlay {
+            if onAccent {
+                Circle().stroke(Color.white.opacity(0.9),
+                                lineWidth: max(0.8, size * 0.07))
+            }
+        }
+        .accessibilityLabel("Подтверждённый аккаунт")
+    }
+
+    private func capsule(_ from: CGPoint, _ to: CGPoint, width: CGFloat) -> some View {
+        let dx = (to.x - from.x) * size
+        let dy = (to.y - from.y) * size
+        let length = CGFloat(hypot(Double(dx), Double(dy))) + width
+        return Capsule()
+            .fill(Color.white)
+            .frame(width: length, height: width)
+            .rotationEffect(.radians(atan2(Double(dy), Double(dx))))
+            .offset(x: (from.x + to.x) / 2 * size - size / 2,
+                    y: (from.y + to.y) / 2 * size - size / 2)
     }
 }

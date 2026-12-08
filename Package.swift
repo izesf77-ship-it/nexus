@@ -44,6 +44,7 @@ let package = Package(
             "Core/Realtime.swift",
             "Core/FeedAPI.swift",
             "Core/Media.swift",
+            "Core/MediaCipher.swift",
             "Core/Log.swift",
             "Core/RecoveryTypes.swift",
             "Core/RecoveryKeyCodec.swift",

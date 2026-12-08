@@ -77,9 +77,7 @@ struct ChannelView: View {
                 Text("NEXUS")
                     .font(.system(size: 19, weight: .bold))
                     .foregroundStyle(p.text)
-                Image(systemName: "checkmark.seal.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(p.accent)
+                NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 19))
             }
 
             Text("Официальный канал компании Zoomix")

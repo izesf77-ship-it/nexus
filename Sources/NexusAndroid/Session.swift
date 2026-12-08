@@ -51,6 +51,9 @@ public final class Session {
     /// «участник», а реакция — без автора. У диалога имени нет и не нужно:
     /// там собеседник один.
     public var memberNames: [String: String] = [:]
+    /// Кто из участников подтверждён сервером. Отдельный набор, потому что
+    /// имя нужно всегда, а галочка — только когда сервер её выдал.
+    public var verifiedMembers: Set<String> = []
 
     /// Ссылка-приглашение, пришедшая до входа. Открывается сразу после него.
     public var pendingInvite: String?
@@ -70,7 +73,7 @@ public final class Session {
     private var accountSeed: Data?
     private var deviceId: String
     private var crypto: CryptoBridge?
-    private var chat: MLSChat?
+    var chat: MLSChat?
 
     public init(baseURL: URL) {
         self.baseURL = baseURL
@@ -173,6 +176,7 @@ public final class Session {
         accountSeed = seed
         crypto = bridge
         chat = MLSChat(api: api, crypto: bridge, userId: result.user.id)
+        AndroidMediaStore.shared.attach(api)
         me = result.user
         chats = try await api.chats()
         serverNote = nil
@@ -213,6 +217,7 @@ public final class Session {
         actionTarget = nil
         editing = nil
         memberNames = [:]
+        verifiedMembers = []
         await loadMessages(for: chat)
         await loadMemberNames(for: chat)
     }
@@ -225,6 +230,7 @@ public final class Session {
         actionTarget = nil
         editing = nil
         memberNames = [:]
+        verifiedMembers = []
     }
 
     /// Ростер нужен только группе. Ошибку здесь глотаем: без имён переписка
@@ -233,11 +239,14 @@ public final class Session {
         guard chat.type == "group" else { return }
         guard let members = try? await api.chatMembers(chatId: chat.id) else { return }
         var names: [String: String] = [:]
+        var verified: Set<String> = []
         for member in members {
             let name = member.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
             names[member.userId] = name.isEmpty ? "@\(member.username)" : name
+            if member.isVerified { verified.insert(member.userId) }
         }
         memberNames = names
+        verifiedMembers = verified
     }
 
     public func loadMessages(for chat: APIChat) async {
@@ -528,10 +537,20 @@ public final class Session {
         let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         do {
-            _ = try await chatCore.send(text: text, to: chat, forwardedFrom: senderName(for: message))
+            _ = try await chatCore.send(text: text, to: chat,
+                                        forwardedFrom: senderName(for: message),
+                                        forwardedVerified: isVerifiedSender(message.senderId))
             chats = try await api.chats()
         } catch {
             self.error = Session.describe(error)
+        }
+    }
+
+    /// Перечитать профиль: галочку могли выдать или отозвать, пока экран был
+    /// закрыт. Полный вход не нужен — меняется только объект пользователя.
+    public func refreshMe() async {
+        if let user = try? await api.me() {
+            me = user
         }
     }
 
@@ -544,6 +563,14 @@ public final class Session {
             return display.isEmpty ? "@\(peer.username)" : display
         }
         return "Участник"
+    }
+
+    /// Галочка у автора. «Вы» её не получают: в собственных сообщениях имя
+    /// не подписывается, а в цитате это была бы витрина, а не авторство.
+    public func isVerifiedSender(_ userId: String) -> Bool {
+        if userId == me?.id { return false }
+        if let peer = openChat?.peer, peer.id == userId { return peer.verified }
+        return verifiedMembers.contains(userId)
     }
 
     // MARK: - Идентификатор устройства
@@ -579,7 +606,7 @@ public final class Session {
         return String(time + random)
     }
 
-    private static func describe(_ error: Error) -> String {
+    static func describe(_ error: Error) -> String {
         if let apiError = error as? APIError {
             switch apiError.code {
             case "invalid_credentials": return "Неверное имя или ключ восстановления"

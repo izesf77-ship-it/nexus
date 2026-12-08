@@ -16,6 +16,7 @@ struct ProfileView: View {
 
     @State var showQR = false
     @State var copied = false
+    @State var showVerification = false
 
     private var username: String { session.me?.username ?? "" }
     private var name: String { session.me?.displayName ?? "Вы" }
@@ -43,6 +44,14 @@ struct ProfileView: View {
             .sheet(isPresented: $showQR) {
                 ProfileQRSheet(session: session)
             }
+            .task {
+                await session.refreshMe()
+            }
+            .alert("Подтверждённый аккаунт", isPresented: $showVerification) {
+                Button("Понятно", role: .cancel) {}
+            } message: {
+                Text("NEXUS подтвердил, что за аккаунтом стоит реальный человек или организация. Галочка не покупается и не выдаётся автоматически: её выдаёт оператор, а каждая выдача и отзыв остаются в журнале.")
+            }
         }
     }
 
@@ -59,10 +68,22 @@ struct ProfileView: View {
             .frame(width: 88, height: 88)
             .padding(.top, 10)
 
-            Text(name)
-                .font(.system(size: 23, weight: .bold))
-                .foregroundStyle(p.text)
-                .multilineTextAlignment(.center)
+            HStack(spacing: 5) {
+                Text(name)
+                    .font(.system(size: 23, weight: .bold))
+                    .foregroundStyle(p.text)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(1)
+                if session.me?.verified ?? false {
+                    Button {
+                        showVerification = true
+                    } label: {
+                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 23))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Подтверждённый аккаунт. Подробнее")
+                }
+            }
 
             HStack(spacing: 8) {
                 Button {
@@ -246,10 +267,15 @@ struct ProfileQRSheet: View {
 
                 ScrollView {
                     VStack(spacing: 16) {
-                        Text(session.me?.displayName ?? "Вы")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(p.text)
-                            .padding(.top, 10)
+                        HStack(spacing: 4) {
+                            Text(session.me?.displayName ?? "Вы")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(p.text)
+                            if session.me?.verified == true {
+                                NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 20))
+                            }
+                        }
+                        .padding(.top, 10)
 
                         Text("@" + username)
                             .font(.system(size: 13, weight: .medium))

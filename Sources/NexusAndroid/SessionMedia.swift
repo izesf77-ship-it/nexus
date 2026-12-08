@@ -1,0 +1,207 @@
+//
+//  SessionMedia.swift
+//  NexusAndroid
+//
+//  Отправка медиа: фото, стикеры, голосовые и видеосообщения. Логика та же,
+//  что на iOS: файл шифруется в NXMF, едет чанками, а ключ и миниатюра
+//  уходят получателю внутри MLS-конверта. Отличие одно — источник файла:
+//  на iOS это PhotosPicker и AVFoundation, здесь — галерея Android и
+//  MediaRecorder.
+//
+
+import Foundation
+import NexusCore
+
+extension Session {
+    /// Отправляет уже подготовленные файлы. Каждый — отдельным сообщением,
+    /// подпись ставится на первое: так же ведёт себя iOS-клиент, и так
+    /// альбом из десяти фото не превращается в десять одинаковых подписей.
+    public func sendMedia(_ drafts: [NXMediaDraft], caption: String = "") async {
+        guard let chat = openChat, let core = self.chat, !drafts.isEmpty else { return }
+        let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        for (index, draft) in drafts.enumerated() {
+            let clientMsgId = UUID().uuidString.lowercased()
+            let text = index == 0 ? trimmed : ""
+            var media = NXMedia(mediaId: UUID().uuidString.lowercased(),
+                                kind: draft.kind,
+                                name: draft.name,
+                                mime: draft.mime,
+                                size: draft.size,
+                                width: draft.width,
+                                height: draft.height,
+                                duration: draft.duration,
+                                waveform: draft.waveform,
+                                thumbnail: draft.thumbnail,
+                                localPath: draft.localURL.path)
+            let pending = ChatMessage(id: clientMsgId,
+                                      chatId: chat.id,
+                                      seq: Int64.max,
+                                      senderId: me?.id ?? "",
+                                      text: text,
+                                      createdAt: Date(),
+                                      status: .sending,
+                                      media: media,
+                                      uploadProgress: 0)
+            messages.append(pending)
+
+            do {
+                media = try await upload(media, chat: chat, clientMsgId: clientMsgId)
+                let result = try await core.send(media: media, text: text, to: chat,
+                                                 clientMsgId: clientMsgId)
+                // Отправленный файл уже лежит расшифрованным: переносим его
+                // из outbox в кэш, чтобы пузырь не скачивал сам себя.
+                if let path = media.localPath {
+                    AndroidMediaStore.shared.adopt(URL(fileURLWithPath: path), for: media)
+                    media.localPath = nil
+                }
+                AndroidMediaStore.shared.removeOutbox(media.cipherPath)
+                if let index = messages.firstIndex(where: { $0.id == clientMsgId }) {
+                    messages[index] = ChatMessage(id: result.messageId,
+                                                  chatId: chat.id,
+                                                  seq: result.chatSeq,
+                                                  senderId: me?.id ?? "",
+                                                  text: text,
+                                                  createdAt: Date(),
+                                                  status: .sent,
+                                                  media: media)
+                }
+                messages.sort { $0.seq < $1.seq }
+            } catch {
+                if let index = messages.firstIndex(where: { $0.id == clientMsgId }) {
+                    messages[index].status = .failed
+                    messages[index].uploadProgress = nil
+                }
+                self.error = Session.describe(error)
+            }
+        }
+    }
+
+    public func sendPhoto(data: Data) async {
+        guard let draft = NXMediaDrafts.photo(data: data) else {
+            error = "Не удалось прочитать изображение"
+            return
+        }
+        await sendMedia([draft])
+    }
+
+    public func sendSticker(data: Data) async {
+        guard let draft = NXMediaDrafts.sticker(data: data) else {
+            error = "Не удалось прочитать стикер"
+            return
+        }
+        await sendMedia([draft])
+    }
+
+    public func sendVoice(file: URL, duration: Double, waveform: [Int]) async {
+        guard let draft = NXMediaDrafts.voice(file: file, duration: duration, waveform: waveform) else {
+            error = "Запись не сохранилась"
+            return
+        }
+        await sendMedia([draft])
+    }
+
+    /// Файл сообщения для показа. Скачивает и расшифровывает только если
+    /// этого ещё не сделал: повторный тап по пузырю не должен тянуть блоб.
+    public func mediaFile(for media: NXMedia) async throws -> URL {
+        try await AndroidMediaStore.shared.file(for: media)
+    }
+
+    // MARK: - Загрузка
+
+    private func upload(_ initial: NXMedia, chat: APIChat, clientMsgId: String) async throws -> NXMedia {
+        var media = initial
+        guard let localPath = media.localPath,
+              FileManager.default.fileExists(atPath: localPath) else {
+            throw NXMediaError.missingFile
+        }
+        if media.key.count != 32 || media.noncePrefix.count != 4 {
+            media.key = NXMediaCipher.randomKey()
+            media.noncePrefix = NXMediaCipher.randomNoncePrefix()
+        }
+
+        let cipherURL = AndroidMediaStore.shared.cipherURL(mediaId: media.mediaId)
+        if !FileManager.default.fileExists(atPath: cipherURL.path) || media.cipherSHA256.isEmpty {
+            let plain = URL(fileURLWithPath: localPath)
+            let mediaId = media.mediaId
+            let key = media.key
+            let prefix = media.noncePrefix
+            let result = try await Task.detached(priority: .userInitiated) {
+                try NXMediaCipher.encrypt(fileAt: plain, mediaId: mediaId, to: cipherURL,
+                                          key: key, noncePrefix: prefix)
+            }.value
+            media.key = result.key
+            media.noncePrefix = result.noncePrefix
+            media.cipherSHA256 = result.sha256
+            media.size = result.plaintextSize
+            media.cipherPath = cipherURL.path
+            setProgress(clientMsgId, 0.15)
+        }
+
+        var cipherSize: Int64 = 0
+        if let attributes = try? FileManager.default.attributesOfItem(atPath: cipherURL.path),
+           let number = attributes[.size] as? NSNumber {
+            cipherSize = number.int64Value
+        }
+        guard cipherSize > 0 else { throw NXMediaError.emptyFile }
+        let chunkSize = NXMediaLimits.chunkSize
+        let total = Int((cipherSize + Int64(chunkSize) - 1) / Int64(chunkSize))
+        var uploadId = media.uploadId
+        var received = Set<Int>()
+
+        if let existing = uploadId, let state = try? await api.uploadStatus(uploadId: existing) {
+            switch state.status {
+            case "open":
+                received = Set(state.receivedChunks)
+            case "complete":
+                let receipt = try await api.completeUpload(uploadId: existing)
+                media.attachmentId = receipt.attachmentId
+                media.size = receipt.size
+                setProgress(clientMsgId, 1)
+                return media
+            default:
+                uploadId = nil
+            }
+        }
+
+        if uploadId == nil {
+            let started = try await api.initUpload(chatId: chat.id,
+                                                   size: cipherSize,
+                                                   chunkSize: chunkSize,
+                                                   totalChunks: total,
+                                                   sha256: media.cipherSHA256,
+                                                   mime: media.mime,
+                                                   kind: media.kind.uploadKind)
+            uploadId = started.uploadId
+            media.uploadId = uploadId
+        }
+        guard let uploadId else { throw NXMediaError.corrupt("сервер не выдал upload id") }
+
+        for index in 1...total where !received.contains(index) {
+            let data = try readChunk(cipherURL, index: index, chunkSize: chunkSize)
+            try await api.uploadChunk(uploadId: uploadId, index: index, data: data)
+            setProgress(clientMsgId, 0.15 + 0.8 * Double(index) / Double(total))
+        }
+
+        let receipt = try await api.completeUpload(uploadId: uploadId)
+        media.attachmentId = receipt.attachmentId
+        media.size = receipt.size
+        setProgress(clientMsgId, 1)
+        return media
+    }
+
+    private func setProgress(_ clientMsgId: String, _ value: Double) {
+        guard let index = messages.firstIndex(where: { $0.id == clientMsgId }) else { return }
+        messages[index].uploadProgress = value
+    }
+
+    private func readChunk(_ url: URL, index: Int, chunkSize: Int) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: UInt64((index - 1) * chunkSize))
+        guard let data = try handle.read(upToCount: chunkSize), !data.isEmpty else {
+            throw NXMediaError.corrupt("чанк \(index) не читается")
+        }
+        return data
+    }
+}
