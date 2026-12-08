@@ -296,10 +296,14 @@ jobs:
           ')"
 
           if [ -z "$CANDIDATES" ]; then
-            echo "::error::No iPhone simulator for an iOS runtime not newer than the SDK."
-            xcrun simctl list runtimes
-            xcrun simctl list devices available
-            exit 1
+            # Same rule as an unbootable device: the image has no iPhone
+            # runtime this Xcode can launch, and nothing from this checkout
+            # has been compiled yet. Publish the IPA and say it is untested.
+            echo "::warning::no iPhone simulator for an iOS runtime this SDK can run; building the IPA without a launch test"
+            xcrun simctl list runtimes || true
+            xcrun simctl list devices available || true
+            echo "SMOKE_SKIPPED=1" >> "$GITHUB_ENV"
+            exit 0
           fi
 
           # Six candidates at six minutes each is half an hour spent proving
@@ -384,6 +388,10 @@ jobs:
           BUILD_STATUS=$?
           set -e
           if [ $BUILD_STATUS -ne 0 ]; then
+            # The tail alone can miss the error: xcodebuild interleaves
+            # warnings from every file, and the failing line can sit a
+            # thousand lines above the summary.
+            grep -n ": error: " ../build-test.log | head -40 || true
             tail -n 300 ../build-test.log || true
             echo "::error::building the simulator test bundle failed (exit $BUILD_STATUS)"
             exit $BUILD_STATUS
