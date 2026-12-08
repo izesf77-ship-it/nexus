@@ -161,40 +161,92 @@ struct NXVoiceBubbleView: View {
     }
 }
 
-// MARK: - Видео
+// MARK: - Видео и кружки
 
-/// Видео и «кружки» пока без встроенного плеера: SkipUI не даёт VideoView, а
-/// встраивать Compose-плеер в этот экран — отдельная работа. Пузырь честно
-/// показывает миниатюру и длительность, а не притворяется, что видео играет.
+/// Показ видео и «кружков». Плеер платформенный (TextureView + MediaPlayer),
+/// поэтому пузырь остаётся лёгким: миниатюра из конверта, длительность и
+/// кнопка запуска. Файл качается только по нажатию.
 struct NXVideoThumbView: View {
+    let session: Session
     let media: NXMedia
     let mine: Bool
 
     @Environment(\.nx) var p
     @State var data: Data?
+    @State var loading = false
+
+    private var isNote: Bool { media.kind == .videoNote }
 
     var body: some View {
-        ZStack {
-            if let image = data.flatMap(NXImageTools.image) {
-                image.resizable().scaledToFill()
-            } else {
-                LinearGradient(colors: [p.accentSoft, p.field],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
+        Button {
+            play()
+        } label: {
+            ZStack {
+                if let image = data.flatMap(NXImageTools.image) {
+                    image.resizable().scaledToFill()
+                } else {
+                    LinearGradient(colors: [p.accentSoft, p.field],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                }
+                Circle()
+                    .fill(Color.black.opacity(0.42))
+                    .frame(width: 46, height: 46)
+                if loading {
+                    ProgressView().tint(.white)
+                } else {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.leading, 3)
+                }
+                if let duration = media.duration, duration > 0 {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            Text(NXVoiceBubbleView.duration(duration))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .monospacedDigit()
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(.black.opacity(0.45), in: Capsule())
+                        }
+                    }
+                    .padding(8)
+                }
             }
-            Circle()
-                .fill(Color.black.opacity(0.42))
-                .frame(width: 46, height: 46)
-            Image(systemName: "play.fill")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.leading, 3)
+            .frame(width: size.width, height: size.height)
+            .clipShape(RoundedRectangle(cornerRadius: isNote ? 98 : 12, style: .continuous))
         }
-        .frame(width: 180, height: 180)
-        .clipShape(Circle())
+        .buttonStyle(.plain)
         .task(id: media.mediaId) {
             if let thumb = media.thumbnail {
                 data = thumb
             }
+        }
+    }
+
+    private var size: CGSize {
+        if isNote { return CGSize(width: 196, height: 196) }
+        let width = CGFloat(media.width ?? 16)
+        let height = CGFloat(media.height ?? 9)
+        guard width > 0, height > 0 else { return CGSize(width: 220, height: 160) }
+        let scale = min(230 / width, 280 / height, 1)
+        return CGSize(width: max(160, (width * scale).rounded()),
+                      height: max(120, (height * scale).rounded()))
+    }
+
+    private func play() {
+        if let cached = AndroidMediaStore.shared.cachedFile(for: media) {
+            AndroidVideoPlayer.open(url: cached, round: isNote)
+            return
+        }
+        loading = true
+        Task {
+            defer { loading = false }
+            guard let url = try? await session.mediaFile(for: media) else { return }
+            AndroidVideoPlayer.open(url: url, round: isNote)
         }
     }
 }

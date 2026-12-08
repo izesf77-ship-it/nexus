@@ -244,7 +244,7 @@ struct ChatView: View {
         case .voice:
             NXVoiceBubbleView(session: session, media: media, mine: mine)
         case .video, .videoNote:
-            NXVideoThumbView(media: media, mine: mine)
+            NXVideoThumbView(session: session, media: media, mine: mine)
         default:
             HStack(spacing: 8) {
                 Image(systemName: media.kind.symbol)
@@ -509,6 +509,14 @@ struct ChatView: View {
             attachRow(title: "Голосовое", icon: "waveform") {
                 showAttach = false
                 Task { await recorder.start() }
+            }
+            attachRow(title: "Видеосообщение", icon: "video") {
+                showAttach = false
+                AndroidVideoNotes.record(onFinish: { url, duration in
+                    Task { await session.sendVideoNote(file: url, duration: duration) }
+                }, onError: { message in
+                    session.error = message
+                })
             }
 
             Button("Закрыть") { showAttach = false }

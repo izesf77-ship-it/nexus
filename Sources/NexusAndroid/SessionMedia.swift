@@ -101,6 +101,16 @@ extension Session {
         await sendMedia([draft])
     }
 
+    /// Кружок: файл пишет CameraX, дескриптор собирается здесь же, чтобы
+    /// отправить его одним сообщением с миниатюрой и длительностью.
+    public func sendVideoNote(file: URL, duration: Double) async {
+        guard let draft = NXMediaDrafts.videoNote(file: file, duration: duration) else {
+            error = "Видео не сохранилось"
+            return
+        }
+        await sendMedia([draft])
+    }
+
     /// Файл сообщения для показа. Скачивает и расшифровывает только если
     /// этого ещё не сделал: повторный тап по пузырю не должен тянуть блоб.
     public func mediaFile(for media: NXMedia) async throws -> URL {

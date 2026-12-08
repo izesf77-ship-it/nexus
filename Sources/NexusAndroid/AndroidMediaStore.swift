@@ -157,4 +157,15 @@ enum NXMediaDrafts {
                             localURL: file, width: nil, height: nil,
                             duration: duration, waveform: waveform, thumbnail: nil)
     }
+
+    /// Кружок уже лежит в outbox: его записала CameraX. Здесь только
+    /// метаданные и квадратная миниатюра — без повторного перекодирования.
+    static func videoNote(file: URL, duration: Double) -> NXMediaDraft? {
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        guard let meta = NXVideoTools.metadata(for: file, square: true) else { return nil }
+        let seconds = duration > 0 ? duration : meta.duration
+        return NXMediaDraft(kind: .videoNote, name: "Видеосообщение.mp4", mime: "video/mp4",
+                            localURL: file, width: meta.width, height: meta.height,
+                            duration: seconds, waveform: nil, thumbnail: meta.thumbnail)
+    }
 }

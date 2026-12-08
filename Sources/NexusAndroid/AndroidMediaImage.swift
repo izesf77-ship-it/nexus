@@ -72,6 +72,19 @@ enum NXImageTools {
         return Bitmap.createScaledBitmap(cropped, side, side, true)
     }
 
+    /// Поворот кадра по метаданным ролика. MediaMetadataRetriever отдаёт
+    /// картинку в ориентации матрицы, а не экрана, поэтому вертикальное
+    /// видео без этого поворота приезжает в чат лежащим на боку.
+    static func rotated(_ source: Bitmap, degrees: Int) -> Bitmap {
+        let normalized = ((degrees % 360) + 360) % 360
+        guard normalized != 0 else { return source }
+        let matrix = android.graphics.Matrix()
+        matrix.postRotate(Float(normalized))
+        return Bitmap.createBitmap(source, 0, 0,
+                                   Int(source.width), Int(source.height),
+                                   matrix, true)
+    }
+
     /// Миниатюра, которая обязана влезть в один MLS-конверт. Как и на iOS,
     /// сначала уменьшаем сторону, потом роняем качество, и берём первый
     /// вариант, который уложился в лимит.

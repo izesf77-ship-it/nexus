@@ -10,6 +10,12 @@
     <!-- Голосовые сообщения: запись с микрофона по кнопке, разрешение
          спрашивается в момент первого нажатия, а не при запуске. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Кружки: камера нужна только на экране записи, разрешение
+         спрашивается там же. required=false — приложение ставится и на
+         планшеты без камеры, просто кружок записать не получится. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" /> -->
 
     <application
@@ -50,5 +56,21 @@
                 <data android:scheme="nexus" android:host="u" />
             </intent-filter>
         </activity>
+
+        <!-- Кружок: отдельная Activity, потому что Skip Fuse не умеет
+             встраивать TextureView в SwiftUI. Запускается по имени класса
+             из Swift, результат — путь к mp4 в outbox. -->
+        <activity
+            android:name=".VideoNoteRecordActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
+
+        <!-- Плеер видео и кружков: TextureView + MediaPlayer. -->
+        <activity
+            android:name=".VideoNotePlayerActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
     </application>
 </manifest>

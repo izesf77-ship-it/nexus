@@ -77,7 +77,7 @@ final class AndroidVoiceRecorder {
                 let normalized = min(1.0, log10(Double(amplitude) + 1) / 4.0)
                 self.level = normalized
                 self.waveform.append(Int(normalized * 100))
-                if self.elapsed >= NXMediaLimits.videoNoteSeconds {
+                if self.elapsed >= Self.maxSeconds {
                     await self.stop()
                 }
             }
@@ -108,7 +108,19 @@ final class AndroidVoiceRecorder {
             try? FileManager.default.removeItem(at: file)
             return nil
         }
-        media.stop()
+        // stop() бросает RuntimeException, если кодек не успел отдать
+        // первый кадр. Это не повод ронять экран чата: запись просто
+        // выбрасываем, как и слишком короткую.
+        do {
+            media.stop()
+        } catch {
+            media.reset()
+            media.release()
+            recorder = nil
+            self.file = nil
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
         media.release()
         recorder = nil
         self.file = nil
@@ -137,6 +149,11 @@ final class AndroidVoiceRecorder {
         level = 0
         waveform = []
     }
+
+    /// Голосовое не обрезается на минуте, в отличие от кружка: iOS пишет
+    /// столько, сколько человек говорит. Пять минут — предохранитель от
+    /// случайно забытой кнопки, а не продуктовое ограничение.
+    private static let maxSeconds: Double = 300
 
     /// Сорок столбиков — столько же, сколько рисует iOS. Длинную запись
     /// усредняем, короткую добиваем, чтобы волна не прыгала при первом кадре.
