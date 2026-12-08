@@ -461,7 +461,7 @@ struct DialogueView: View {
 
     private var verifiedSenderIds: Set<String> {
         var ids = Set(members.filter { $0.value.isVerified }.map(\.key))
-        if let peer = liveChat.peer, peer.isVerified { ids.insert(peer.id) }
+        if let peer = liveChat.peer, peer.verified ?? false { ids.insert(peer.id) }
         return ids
     }
 
