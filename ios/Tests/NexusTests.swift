@@ -3,7 +3,32 @@ import SwiftUI
 import UIKit
 @testable import Nexus
 
+/// Сейф для тестов: настоящий Keychain в тестовом хосте живёт между запусками
+/// и может отдать ключ от прошлого прогона. Здесь всё в памяти, поэтому ключ
+/// каждый раз новый, а тест не зависит от состояния устройства.
+private struct TestSecretStore: SecretStore {
+    func load(_ name: String) -> Data? { nil }
+    func saveVerified(_ data: Data, for name: String) throws {}
+    func delete(_ name: String) {}
+
+    func random(_ count: Int) throws -> Data {
+        var generator = SystemRandomNumberGenerator()
+        return Data((0..<count).map { _ in UInt8.random(in: 0...255, using: &generator) })
+    }
+}
+
 final class NexusTests: XCTestCase {
+    /// Ключ восстановления теперь рождается только из платформенного
+    /// источника случайности, поэтому в тестах ему нужен сейф.
+    private func newRecoveryKey() -> RecoveryKey {
+        do {
+            return try RecoveryKey.generate(using: TestSecretStore())
+        } catch {
+            XCTFail("не удалось сгенерировать ключ: \(error)")
+            return RecoveryKey(text: "", raw: Data())
+        }
+    }
+
     // MARK: - Подписи, которые проверяет Go-сервер
 
     func testDeviceCertificateMessageMatchesServerFormat() {
@@ -237,7 +262,7 @@ final class NexusTests: XCTestCase {
 
     func testRecoveryKeyFormatAndRoundTrip() {
         for _ in 0..<50 {
-            let key = RecoveryKey.generate()
+            let key = newRecoveryKey()
             XCTAssertEqual(key.text.count, 32)
             XCTAssertEqual(key.raw.count, 20)
             XCTAssertTrue(key.text.allSatisfy { "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".contains($0) })
@@ -292,7 +317,7 @@ final class NexusTests: XCTestCase {
     }
 
     func testEscrowRoundTripHidesSeed() throws {
-        let key = RecoveryKey.generate()
+        let key = newRecoveryKey()
         let seed = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
         let payload = try RecoveryCrypto.seal(seed: seed, username: "anna", key: key)
         XCTAssertNotEqual(payload.ciphertext, seed.base64EncodedString())
@@ -307,16 +332,16 @@ final class NexusTests: XCTestCase {
     }
 
     func testEscrowRejectsWrongKeyAndWrongAccount() throws {
-        let key = RecoveryKey.generate()
+        let key = newRecoveryKey()
         let seed = Data(repeating: 7, count: 32)
         let payload = try RecoveryCrypto.seal(seed: seed, username: "anna", key: key)
 
-        XCTAssertThrowsError(try RecoveryCrypto.open(payload, username: "anna", key: RecoveryKey.generate())) { error in
-            XCTAssertEqual(error as? RecoveryKeyError, .decryptionFailed)
+        XCTAssertThrowsError(try RecoveryCrypto.open(payload, username: "anna", key: newRecoveryKey())) { error in
+            XCTAssertEqual(error as? EscrowError, .decryptionFailed)
         }
         // AAD привязан к username: блоб нельзя переклеить на другой аккаунт.
         XCTAssertThrowsError(try RecoveryCrypto.open(payload, username: "boris", key: key)) { error in
-            XCTAssertEqual(error as? RecoveryKeyError, .decryptionFailed)
+            XCTAssertEqual(error as? EscrowError, .decryptionFailed)
         }
         // Подмена fingerprint в открытом виде ловится до расшифровки.
         let tampered = EscrowPayload(version: payload.version, kdf: payload.kdf,
@@ -327,15 +352,17 @@ final class NexusTests: XCTestCase {
     }
 
     func testAuthSecretIsDomainSeparated() {
-        let key = RecoveryKey.generate()
+        let key = newRecoveryKey()
         let secret = RecoveryCrypto.authSecret(for: key, username: "anna")
         XCTAssertEqual(secret.count, 32)
         XCTAssertEqual(secret, RecoveryCrypto.authSecret(for: key, username: "ANNA"))
         XCTAssertNotEqual(secret, RecoveryCrypto.authSecret(for: key, username: "boris"))
 
-        let escrowKey = RecoveryCrypto.escrowKey(for: key, salt: Data(repeating: 9, count: 32))
-        let escrowBytes = escrowKey.withUnsafeBytes { Data($0) }
-        XCTAssertNotEqual(secret, escrowBytes,
+        let escrowKey = Escrow.escrowKey(key: key.raw,
+                                         salt: Data(repeating: 9, count: 32),
+                                         crypto: CryptoKitPrimitives())
+        XCTAssertEqual(escrowKey?.count, 32)
+        XCTAssertNotEqual(secret, escrowKey ?? Data(),
                           "auth_secret и ключ escrow обязаны быть разными")
     }
 
