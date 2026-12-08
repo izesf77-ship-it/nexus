@@ -1,10 +1,10 @@
 {
-  "version": "0.3.1",
-  "build": "6",
-  "file": "nexus-android-0.3.1-build-6.apk",
-  "size_bytes": 115940083,
+  "version": "0.3.2",
+  "build": "7",
+  "file": "nexus-android-0.3.2-build-7.apk",
+  "size_bytes": 116760163,
   "size_human": "111 МБ",
-  "sha256": "11c31a1f93360b4ea4380a1ca6cf75d5856905e4a2a71ab715c804206821eafd",
+  "sha256": "55cd01c44c5eb568a18ae70961ac5719e9dc216e39fb4d0a91debeed56698117",
   "abi": "arm64-v8a",
   "min_sdk": 26
 }
