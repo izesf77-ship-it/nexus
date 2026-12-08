@@ -319,8 +319,8 @@ struct NXProfileEditScreen: View {
             TextField(hint, text: text)
                 .font(.system(size: 15))
                 .foregroundStyle(p.text)
-                .textInputAutocapitalization(plain ? .never : .sentences)
-                .autocorrectionDisabled(plain)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
                 .padding(.horizontal, 14)
                 .frame(height: 48)
                 .background(p.card, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
@@ -391,7 +391,7 @@ struct NXDevicesScreen: View {
                                         .foregroundStyle(p.danger)
                                 }
                             }
-                            Text("\(device.platform) · \(device.trusted ? "доверенное" : "не подтверждено")")
+                            Text("\(device.platform) · \((device.trusted ?? false) ? "доверенное" : "не подтверждено")")
                                 .font(.system(size: 12))
                                 .foregroundStyle(p.textSecondary)
                         }
@@ -487,7 +487,7 @@ struct NXContactsScreen: View {
         var list: [Person] = []
         for chat in session.chats {
             // Официальный канал — не человек; группы в контакты не входят.
-            guard !chat.official, chat.type == "direct", let peer = chat.peer else { continue }
+            guard chat.official != true, chat.type == "direct", let peer = chat.peer else { continue }
             guard !seen.contains(peer.id) else { continue }
             seen.insert(peer.id)
             list.append(Person(id: peer.id,

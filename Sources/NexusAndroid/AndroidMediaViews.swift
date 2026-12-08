@@ -129,7 +129,6 @@ struct NXVoiceBubbleView: View {
                 }
             }
             .frame(width: 112, height: 26)
-            .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onEnded { value in

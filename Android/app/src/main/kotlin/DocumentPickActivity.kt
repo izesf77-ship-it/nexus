@@ -28,7 +28,7 @@ class DocumentPickActivity : AppCompatActivity() {
             return@registerForActivityResult
         }
         val meta = describe(uri)
-        val path = copyToCache(uri, meta.extension)
+        val path = copyToCache(uri, meta.suffix)
         if (path != null) {
             MediaBridge.postDocument(path, meta.name, meta.mime)
         } else {
@@ -44,7 +44,7 @@ class DocumentPickActivity : AppCompatActivity() {
         }
     }
 
-    private data class Meta(val name: String, val extension: String, val mime: String)
+    private data class Meta(val name: String, val suffix: String, val mime: String)
 
     private fun describe(uri: Uri): Meta {
         var name = "Файл"
@@ -63,14 +63,14 @@ class DocumentPickActivity : AppCompatActivity() {
             // соберём из последнего сегмента пути.
             uri.lastPathSegment?.let { name = it }
         }
-        val extension = name.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }.take(8)
+        val suffix = name.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }.take(8)
         val mime = contentResolver.getType(uri) ?: "application/octet-stream"
-        return Meta(name.ifBlank { "Файл" }, extension, mime)
+        return Meta(name.ifBlank { "Файл" }, suffix, mime)
     }
 
-    private fun copyToCache(uri: Uri, extension: String): String? = try {
-        val suffix = if (extension.isEmpty()) "bin" else extension
-        val file = File(cacheDir, "doc-${System.currentTimeMillis()}.$suffix")
+    private fun copyToCache(uri: Uri, suffix: String): String? = try {
+        val tail = if (suffix.isEmpty()) "bin" else suffix
+        val file = File(cacheDir, "doc-${System.currentTimeMillis()}.$tail")
         contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(file).use { output -> input.copyTo(output) }
         } ?: return null

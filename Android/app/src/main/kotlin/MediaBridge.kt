@@ -280,13 +280,18 @@ object MediaBridge {
     }
 
     /** Версия сборки для экрана настроек: versionName (build) из манифеста. */
+    @Suppress("DEPRECATION")
     @JvmStatic
     fun appVersion(): String {
         val ctx = context ?: return ""
         return try {
             val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
             val name = info.versionName ?: ""
-            val code = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+            val code = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                info.longVersionCode
+            } else {
+                info.versionCode.toLong()
+            }
             "$name ($code)"
         } catch (e: Exception) {
             ""
