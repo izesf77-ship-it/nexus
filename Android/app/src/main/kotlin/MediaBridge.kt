@@ -1,0 +1,384 @@
+package nexus.android
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.net.Uri
+import java.io.File
+import java.io.FileOutputStream
+
+/**
+ * Платформенная часть Android-клиента.
+ *
+ * Swift в Fuse-режиме компилируется в нативный код и не может импортировать
+ * классы Java/Kotlin (`import android.graphics.Bitmap` не существует как
+ * модуль). Поэтому всё, что требует android.*, живёт здесь, в Kotlin, а Swift
+ * зовёт эти функции через AnyDynamicObject.
+ *
+ * Границы специально простые: строки, числа и Boolean. Байты через границу не
+ * ходят — картинка читается из файла и пишется в файл, потому что JVM-массив
+ * байт в Swift не превращается без моста.
+ *
+ * Асинхронные результаты (галерея, запись кружка) складываются в events и
+ * забираются методом takeEvent(): Swift опрашивает его, пока экран активен.
+ * Это надёжнее, чем onNewIntent: активность возвращается в уже запущенное
+ * приложение, и никакой широковещательный канал для этого не нужен.
+ */
+object MediaBridge {
+    private var context: Context? = null
+    private var recorder: MediaRecorder? = null
+    private var player: MediaPlayer? = null
+    private var events: MutableList<String> = mutableListOf()
+
+    /** Вызывается из MainActivity.onCreate: без контекста не запустить ни
+     *  галерею, ни камеру. */
+    @JvmStatic
+    fun attach(ctx: Context) {
+        context = ctx.applicationContext
+    }
+
+    // ---------------------------------------------------------------- images
+
+    @JvmStatic
+    fun imageWidth(path: String): Int = decode(path, null)?.width ?: 0
+
+    @JvmStatic
+    fun imageHeight(path: String): Int = decode(path, null)?.height ?: 0
+
+    /** Уменьшает по длинной стороне и перекодирует в JPEG. */
+    @JvmStatic
+    fun resizeJpeg(src: String, dst: String, maxDim: Int, quality: Int): Boolean {
+        val bitmap = decode(src, maxDim) ?: return false
+        val scaled = scale(bitmap, maxDim)
+        return writeJpeg(scaled, dst, quality)
+    }
+
+    /** Миниатюра, которая обязана влезть в лимит MLS-конверта. */
+    @JvmStatic
+    fun thumbnailJpeg(src: String, dst: String, maxDim: Int, maxBytes: Int): Boolean {
+        val bitmap = decode(src, maxDim) ?: return false
+        val scaled = scale(bitmap, maxDim)
+        var quality = 82
+        while (quality >= 30) {
+            val bytes = compress(scaled, quality) ?: return false
+            if (bytes.size <= maxBytes || quality == 30) {
+                return writeBytes(bytes, dst)
+            }
+            quality -= 8
+        }
+        return false
+    }
+
+    /** Квадрат для стикера: центр, обрезка, ровные стороны. */
+    @JvmStatic
+    fun squareJpeg(src: String, dst: String, side: Int, quality: Int): Boolean {
+        val bitmap = decode(src, null) ?: return false
+        val edge = minOf(bitmap.width, bitmap.height)
+        if (edge <= 0) return false
+        val x = (bitmap.width - edge) / 2
+        val y = (bitmap.height - edge) / 2
+        val cropped = Bitmap.createBitmap(bitmap, x, y, edge, edge)
+        val scaled = Bitmap.createScaledBitmap(cropped, side, side, true)
+        return writeJpeg(scaled, dst, quality)
+    }
+
+    // ----------------------------------------------------------------- video
+
+    @JvmStatic
+    fun videoWidth(path: String): Int = videoMeta(path, MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+
+    @JvmStatic
+    fun videoHeight(path: String): Int = videoMeta(path, MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+
+    @JvmStatic
+    fun videoRotation(path: String): Int = videoMeta(path, MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+
+    @JvmStatic
+    fun videoDuration(path: String): Double {
+        val ms = videoMeta(path, MediaMetadataRetriever.METADATA_KEY_DURATION)
+        return ms / 1000.0
+    }
+
+    /** Кадр из начала ролика, повёрнутый по метаданным и приведённый к
+     *  квадрату (кружок) или к длинной стороне maxDim. */
+    @JvmStatic
+    fun videoThumbnail(src: String, dst: String, maxDim: Int, square: Boolean): Boolean {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(src)
+            val frame = retriever.getFrameAtTime(0) ?: return false
+            val rotation = videoMeta(src, MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+            val upright = rotate(frame, rotation)
+            val prepared = if (square) cropSquare(upright, maxDim) else scale(upright, maxDim)
+            writeJpeg(prepared, dst, 82)
+        } catch (e: Exception) {
+            false
+        } finally {
+            try { retriever.release() } catch (e: Exception) { }
+        }
+    }
+
+    @JvmStatic
+    fun openVideoNoteRecorder(path: String) {
+        val intent = Intent().apply {
+            setClassName(packageName(), "nexus.android.VideoNoteRecordActivity")
+            putExtra("path", path)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        start(intent)
+    }
+
+    @JvmStatic
+    fun openVideoPlayer(path: String, round: Boolean) {
+        val intent = Intent().apply {
+            setClassName(packageName(), "nexus.android.VideoNotePlayerActivity")
+            putExtra("path", path)
+            putExtra("round", round)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        start(intent)
+    }
+
+    // ----------------------------------------------------------------- voice
+
+    @JvmStatic
+    fun startVoice(path: String): Boolean {
+        cancelVoice()
+        val media = MediaRecorder()
+        return try {
+            media.setAudioSource(MediaRecorder.AudioSource.MIC)
+            media.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            media.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            media.setAudioChannels(1)
+            media.setAudioSamplingRate(44100)
+            media.setAudioEncodingBitRate(64000)
+            media.setOutputFile(path)
+            media.prepare()
+            media.start()
+            recorder = media
+            true
+        } catch (e: Exception) {
+            try { media.release() } catch (ignored: Exception) { }
+            false
+        }
+    }
+
+    /** Пик амплитуды с прошлого вызова, 0..32767. Swift рисует по нему волну. */
+    @JvmStatic
+    fun voiceAmplitude(): Int = try {
+        recorder?.maxAmplitude ?: 0
+    } catch (e: Exception) {
+        0
+    }
+
+    @JvmStatic
+    fun stopVoice(): Boolean {
+        val media = recorder ?: return false
+        recorder = null
+        return try {
+            media.stop()
+            media.release()
+            true
+        } catch (e: Exception) {
+            // Кодек не успел отдать кадр — файла нет, и это не ошибка экрана.
+            try { media.reset() } catch (ignored: Exception) { }
+            try { media.release() } catch (ignored: Exception) { }
+            false
+        }
+    }
+
+    @JvmStatic
+    fun cancelVoice() {
+        val media = recorder ?: return
+        recorder = null
+        try { media.reset() } catch (e: Exception) { }
+        try { media.release() } catch (e: Exception) { }
+    }
+
+    @JvmStatic
+    fun startVoicePlayback(path: String): Boolean {
+        stopVoicePlayback()
+        val media = MediaPlayer()
+        return try {
+            media.setDataSource(path)
+            media.prepare()
+            media.start()
+            player = media
+            true
+        } catch (e: Exception) {
+            try { media.release() } catch (ignored: Exception) { }
+            false
+        }
+    }
+
+    @JvmStatic
+    fun voicePositionMs(): Long = try { player?.currentPosition?.toLong() ?: 0L } catch (e: Exception) { 0L }
+
+    @JvmStatic
+    fun voiceDurationMs(): Long = try { player?.duration?.toLong() ?: 0L } catch (e: Exception) { 0L }
+
+    @JvmStatic
+    fun voiceIsPlaying(): Boolean = try { player?.isPlaying ?: false } catch (e: Exception) { false }
+
+    @JvmStatic
+    fun seekVoice(ms: Long) {
+        try { player?.seekTo(ms.toInt()) } catch (e: Exception) { }
+    }
+
+    @JvmStatic
+    fun stopVoicePlayback() {
+        val media = player ?: return
+        player = null
+        try { media.stop() } catch (e: Exception) { }
+        try { media.release() } catch (e: Exception) { }
+    }
+
+    // ---------------------------------------------------------------- picker
+
+    /** Открывает системную галерею. Результат придёт событием kind=picked. */
+    @JvmStatic
+    fun pickImage() {
+        val intent = Intent().apply {
+            setClassName(packageName(), "nexus.android.MediaPickActivity")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        start(intent)
+    }
+
+    // ---------------------------------------------------------------- events
+
+    /** Забирает накопившиеся события одним JSON-массивом. Пустая строка —
+     *  событий нет. */
+    @JvmStatic
+    fun takeEvents(): String {
+        if (events.isEmpty()) return ""
+        val copy = events.joinToString(prefix = "[", postfix = "]", separator = ",")
+        events.clear()
+        return copy
+    }
+
+    @JvmStatic
+    fun postPicked(path: String) {
+        events.add("{\"kind\":\"picked\",\"path\":${quote(path)}}")
+    }
+
+    @JvmStatic
+    fun postVideoNote(path: String, duration: Double) {
+        events.add("{\"kind\":\"videoNote\",\"path\":${quote(path)},\"duration\":$duration}")
+    }
+
+    @JvmStatic
+    fun postVideoError(message: String) {
+        events.add("{\"kind\":\"videoError\",\"message\":${quote(message)}}")
+    }
+
+    // --------------------------------------------------------------- private
+
+    private fun packageName(): String = context?.packageName ?: "com.nexus.messenger.android"
+
+    private fun start(intent: Intent) {
+        try {
+            context?.startActivity(intent)
+        } catch (e: Exception) {
+            postVideoError("Не удалось открыть экран: ${e.message}")
+        }
+    }
+
+    private fun quote(value: String): String {
+        val escaped = value
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("\n", "\\n")
+        return "\"$escaped\""
+    }
+
+    private fun decode(path: String, maxDim: Int?): Bitmap? = try {
+        val options = BitmapFactory.Options()
+        if (maxDim != null && maxDim > 0) {
+            options.inJustDecodeBounds = true
+            BitmapFactory.decodeFile(path, options)
+            options.inSampleSize = sampleSize(options.outWidth, options.outHeight, maxDim)
+            options.inJustDecodeBounds = false
+        }
+        BitmapFactory.decodeFile(path, options)
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Степень двойки, при которой картинка ещё не меньше maxDim: так
+     *  декодер читает вчетверо меньше пикселей и не падает по памяти. */
+    private fun sampleSize(width: Int, height: Int, maxDim: Int): Int {
+        var sample = 1
+        var w = width
+        var h = height
+        while (w / 2 >= maxDim && h / 2 >= maxDim) {
+            w /= 2
+            h /= 2
+            sample *= 2
+        }
+        return sample
+    }
+
+    private fun scale(source: Bitmap, maxDim: Int): Bitmap {
+        val longest = maxOf(source.width, source.height)
+        if (maxDim <= 0 || longest <= maxDim) return source
+        val ratio = maxDim.toDouble() / longest
+        val width = maxOf(1, (source.width * ratio).toInt())
+        val height = maxOf(1, (source.height * ratio).toInt())
+        return Bitmap.createScaledBitmap(source, width, height, true)
+    }
+
+    private fun cropSquare(source: Bitmap, side: Int): Bitmap {
+        val edge = minOf(source.width, source.height)
+        if (edge <= 0) return source
+        val x = (source.width - edge) / 2
+        val y = (source.height - edge) / 2
+        val cropped = Bitmap.createBitmap(source, x, y, edge, edge)
+        val target = if (side > 0) minOf(side, edge) else edge
+        return Bitmap.createScaledBitmap(cropped, target, target, true)
+    }
+
+    private fun rotate(source: Bitmap, degrees: Int): Bitmap {
+        if (degrees % 360 == 0) return source
+        val matrix = Matrix().apply { postRotate(degrees.toFloat()) }
+        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+    }
+
+    private fun compress(bitmap: Bitmap, quality: Int): ByteArray? = try {
+        val out = java.io.ByteArrayOutputStream()
+        if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) out.toByteArray() else null
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun writeJpeg(bitmap: Bitmap, path: String, quality: Int): Boolean {
+        val bytes = compress(bitmap, quality) ?: return false
+        return writeBytes(bytes, path)
+    }
+
+    private fun writeBytes(bytes: ByteArray, path: String): Boolean = try {
+        val file = File(path)
+        file.parentFile?.mkdirs()
+        FileOutputStream(file).use { it.write(bytes) }
+        true
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun videoMeta(path: String, key: Int): Int {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(path)
+            retriever.extractMetadata(key)?.toIntOrNull() ?: 0
+        } catch (e: Exception) {
+            0
+        } finally {
+            try { retriever.release() } catch (e: Exception) { }
+        }
+    }
+}

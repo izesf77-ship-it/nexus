@@ -7,19 +7,15 @@
 //  m4a, что пишет iOS через AVAudioRecorder, поэтому голосовое с iPhone
 //  открывается на Android и наоборот.
 //
-//  Файл платформенный: на iOS-проходе сборки Android-таргета (Skip вытаскивает
-//  метаданные) типы всё равно должны существовать, поэтому у них есть пустые
-//  ветки.
+//  Сами MediaRecorder и MediaPlayer живут в Kotlin (`MediaBridge`): нативный
+//  Swift не может импортировать android.media. Здесь остаётся то, что должно
+//  быть в Swift, — таймер, волна, состояние экрана.
 //
 
 import Foundation
 import SwiftUI
 import Observation
-
-#if os(Android)
-import android.media.MediaRecorder
-import android.media.MediaPlayer
-#endif
+import NexusCore
 
 @Observable
 final class AndroidVoiceRecorder {
@@ -28,7 +24,6 @@ final class AndroidVoiceRecorder {
     private(set) var level: Double = 0
     private(set) var error: String?
 
-    private var recorder: Any?
     private var file: URL?
     private var waveform: [Int] = []
     private var ticker: Task<Void, Never>?
@@ -44,23 +39,10 @@ final class AndroidVoiceRecorder {
             return
         }
         let url = AndroidMediaStore.shared.outboxURL(name: "voice.m4a")
-        let media = MediaRecorder()
-        do {
-            media.setAudioSource(MediaRecorder.AudioSource.MIC)
-            media.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            media.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            media.setAudioChannels(1)
-            media.setAudioSamplingRate(44100)
-            media.setAudioEncodingBitRate(64000)
-            media.setOutputFile(url.path)
-            media.prepare()
-            media.start()
-        } catch {
-            media.release()
-            self.error = "Микрофон занят другим приложением"
+        guard AndroidBridge.startVoice(url.path) else {
+            error = "Микрофон занят другим приложением"
             return
         }
-        recorder = media
         file = url
         waveform = []
         elapsed = 0
@@ -69,9 +51,8 @@ final class AndroidVoiceRecorder {
         ticker = Task { [weak self] in
             while let self, self.isRecording {
                 try? await Task.sleep(nanoseconds: 100_000_000)
-                guard let media = self.recorder as? MediaRecorder else { break }
                 self.elapsed += 0.1
-                let amplitude = max(0, Int(media.maxAmplitude))
+                let amplitude = max(0, AndroidBridge.voiceAmplitude())
                 // Шкала Android — до 32767; логарифм делает тихую речь
                 // видимой, а крик не превращает в сплошной столб.
                 let normalized = min(1.0, log10(Double(amplitude) + 1) / 4.0)
@@ -90,39 +71,28 @@ final class AndroidVoiceRecorder {
     /// Останавливает запись и возвращает файл. nil — если писать было нечего.
     func stop() async -> (url: URL, duration: Double, waveform: [Int])? {
         #if os(Android)
-        guard isRecording, let media = recorder as? MediaRecorder, let file else {
+        guard isRecording, let file else {
             cancel()
             return nil
         }
         ticker?.cancel()
         ticker = nil
         isRecording = false
-        // MediaRecorder.stop() бросает исключение, если запись короче
-        // полусекунды. Такое нажатие — не ошибка пользователя, поэтому
-        // короткий файл просто выбрасываем, не доводя до stop().
+        // Слишком короткое нажатие — не ошибка пользователя: файл просто
+        // выбрасываем, не доводя до stop().
         guard elapsed >= 0.7 else {
-            media.reset()
-            media.release()
-            recorder = nil
+            AndroidBridge.cancelVoice()
             self.file = nil
             try? FileManager.default.removeItem(at: file)
             return nil
         }
-        // stop() бросает RuntimeException, если кодек не успел отдать
-        // первый кадр. Это не повод ронять экран чата: запись просто
-        // выбрасываем, как и слишком короткую.
-        do {
-            media.stop()
-        } catch {
-            media.reset()
-            media.release()
-            recorder = nil
+        // stop() возвращает false, если кодек не успел отдать первый кадр.
+        // Это не повод ронять экран чата: запись выбрасываем.
+        guard AndroidBridge.stopVoice() else {
             self.file = nil
             try? FileManager.default.removeItem(at: file)
             return nil
         }
-        media.release()
-        recorder = nil
         self.file = nil
         let duration = elapsed
         let bars = Self.compact(waveform)
@@ -136,13 +106,9 @@ final class AndroidVoiceRecorder {
         ticker?.cancel()
         ticker = nil
         #if os(Android)
-        if let media = recorder as? MediaRecorder {
-            media.reset()
-            media.release()
-        }
+        AndroidBridge.cancelVoice()
         if let file { try? FileManager.default.removeItem(at: file) }
         #endif
-        recorder = nil
         file = nil
         isRecording = false
         elapsed = 0
@@ -182,7 +148,6 @@ final class AndroidVoicePlayer {
     private(set) var playingId: String?
     private(set) var progress: Double = 0
 
-    private var player: Any?
     private var ticker: Task<Void, Never>?
 
     func isPlaying(_ id: String) -> Bool { playingId == id }
@@ -194,26 +159,16 @@ final class AndroidVoicePlayer {
         }
         stop()
         #if os(Android)
-        let player = MediaPlayer()
-        do {
-            player.setDataSource(url.path)
-            player.prepare()
-            player.start()
-        } catch {
-            player.release()
-            return
-        }
-        self.player = player
+        guard AndroidBridge.startVoicePlayback(url.path) else { return }
         playingId = media.mediaId
         progress = 0
-        let duration = max(Double(player.duration) / 1000.0, 0.1)
         ticker = Task { [weak self] in
             while let self, self.playingId == media.mediaId {
                 try? await Task.sleep(nanoseconds: 100_000_000)
-                guard let player = self.player as? MediaPlayer else { break }
-                let position = Double(player.currentPosition) / 1000.0
+                let duration = max(AndroidBridge.voiceDuration(), 0.1)
+                let position = AndroidBridge.voicePosition()
                 self.progress = min(1, position / duration)
-                if !player.isPlaying {
+                if !AndroidBridge.voiceIsPlaying() {
                     self.stop()
                     break
                 }
@@ -226,12 +181,8 @@ final class AndroidVoicePlayer {
         ticker?.cancel()
         ticker = nil
         #if os(Android)
-        if let player = player as? MediaPlayer {
-            player.stop()
-            player.release()
-        }
+        AndroidBridge.stopVoicePlayback()
         #endif
-        player = nil
         playingId = nil
         progress = 0
     }

@@ -2,49 +2,41 @@
 //  AndroidPhotoPicker.swift
 //  NexusAndroid
 //
-//  Системный выбор изображения. SkipUI не даёт PhotosPicker, поэтому здесь
-//  тонкая обёртка над ActivityResultRegistry: тот же контракт GetContent,
-//  который использует любое Android-приложение, без разрешений на галерею —
-//  пользователь сам выбирает файл, и приложение получает только его.
+//  Системный выбор изображения. SkipUI не даёт PhotosPicker, поэтому галерею
+//  открывает отдельная Kotlin-активность (`MediaPickActivity`) с контрактом
+//  GetContent: разрешения на галерею не нужно, приложение получает только
+//  выбранный файл.
 //
-//  Регистрация идёт через реестр активити, а не через
-//  `registerForActivityResult`: последний обязан вызываться до onStart, а
-//  экран чата открывается позже. Реестр допускает регистрацию в любой момент.
+//  Результат приходит не колбэком JVM, а событием в MediaBridge, которое
+//  Swift забирает опросом. Иначе никак: активность возвращается в уже
+//  запущенный процесс, а объекта Activity, к которому можно привязать
+//  колбэк, у нативного Swift нет.
 //
 
 import Foundation
-import SwiftUI
-
-#if os(Android)
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
-import androidx.activity.result.ActivityResultRegistry
-import androidx.activity.result.contract.ActivityResultContracts
-#endif
 
 enum AndroidPhotoPicker {
     /// Открывает галерею и отдаёт байты выбранного изображения. Колбэк
     /// вызывается один раз; отмена не вызывает ничего.
     static func pickImage(onPicked: @escaping (Data) -> Void) {
         #if os(Android)
-        guard let activity = UIApplication.shared.androidActivity else { return }
-        let key = "nexus.pick.image.\(UUID().uuidString)"
-        let contract = ActivityResultContracts.GetContent()
-        let registry: ActivityResultRegistry = activity.activityResultRegistry
-        let launcher = registry.register(key, contract) { (uri: Uri?) in
-            guard let uri else { return }
-            guard let stream = activity.contentResolver.openInputStream(uri) else { return }
-            let bitmap = BitmapFactory.decodeStream(stream)
-            stream.close()
-            guard let bitmap else { return }
-            // Сразу перекодируем в JPEG: галерея может отдать PNG, WebP или
-            // HEIC, а дескриптор обещает получателю image/jpeg.
-            let out = java.io.ByteArrayOutputStream()
-            guard bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out) else { return }
-            onPicked(Data(platformValue: out.toByteArray()))
+        AndroidBridge.pickImage()
+        AndroidBridge.pollEvents(seconds: 300) { events in
+            guard let picked = events.first(where: { $0.kind == "picked" }), let path = picked.path else {
+                return false
+            }
+            // Чтение файла — не на главном потоке: снимок с камеры бывает
+            // на десяток мегабайт, а экран чата в этот момент уже виден.
+            Task {
+                let data = await Task.detached(priority: .userInitiated) {
+                    try? Data(contentsOf: URL(fileURLWithPath: path))
+                }.value
+                try? FileManager.default.removeItem(atPath: path)
+                guard let data else { return }
+                await MainActor.run { onPicked(data) }
+            }
+            return true
         }
-        launcher.launch("image/*")
         #endif
     }
 }

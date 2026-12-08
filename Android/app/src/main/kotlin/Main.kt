@@ -56,6 +56,9 @@ open class MainActivity: AppCompatActivity {
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         logger.info("starting activity")
+        // Мост к android.* живёт в Kotlin: контекст нужен, чтобы открыть
+        // галерею и экраны записи из нативного Swift.
+        MediaBridge.attach(this)
         UIApplication.launch(this)
         enableEdgeToEdge()
 

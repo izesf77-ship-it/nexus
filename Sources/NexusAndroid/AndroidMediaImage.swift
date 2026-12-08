@@ -4,21 +4,21 @@
 //
 //  Картинки на Android: декодирование, уменьшение, миниатюры и квадратная
 //  обрезка. Формат NXMF общий с iOS (`Core/MediaCipher.swift`), а вот рисование
-//  платформенное: на Apple — UIGraphicsImageRenderer, здесь — android.graphics
-//  Bitmap. Поэтому файл лежит в Android-таргете, а не в NexusCore.
+//  платформенное — и оно живёт в Kotlin (`MediaBridge`), потому что нативный
+//  Swift не может импортировать android.graphics.Bitmap.
 //
-//  Показ изображения не требует Bitmap: SkipUI принимает `UIImage(data:)`,
-//  который на Android рисует Compose. Bitmap нужен только там, где картинку
-//  надо именно пересчитать — миниатюра в 24 КиБ и квадрат для стикера.
+//  Через границу Swift↔Kotlin ходят только пути к файлам: JVM-массив байт не
+//  превращается в Data без моста. Поэтому каждая операция — это «положи байты
+//  во временный файл, попроси Kotlin пересчитать, прочитай результат».
+//
+//  Показ изображения не требует ничего из этого: SkipUI принимает
+//  `UIImage(data:)`, который на Android рисует Compose. Пересчёт нужен только
+//  для миниатюры в 24 КиБ, квадрата для стикера и честных размеров в
+//  дескрипторе.
 //
 
 import Foundation
 import SwiftUI
-
-#if os(Android)
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-#endif
 
 enum NXImageTools {
     /// Картинка для `Image(uiImage:)`. На обеих платформах SkipUI умеет
@@ -28,112 +28,85 @@ enum NXImageTools {
         return Image(uiImage: decoded)
     }
 
-    #if os(Android)
-    static func bitmap(from data: Data) -> Bitmap? {
-        let bytes = data.platformValue
-        guard bytes.size > 0 else { return nil }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-    }
-
-    static func jpeg(_ bitmap: Bitmap, quality: Int) -> Data? {
-        let stream = java.io.ByteArrayOutputStream()
-        let ok = bitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)
-        guard ok else { return nil }
-        return Data(platformValue: stream.toByteArray())
-    }
-
     static func dimensions(of data: Data) -> (width: Int, height: Int)? {
-        guard let bitmap = bitmap(from: data) else { return nil }
-        return (Int(bitmap.width), Int(bitmap.height))
+        #if os(Android)
+        guard let source = temporary(data, name: "size.bin") else { return nil }
+        defer { try? FileManager.default.removeItem(at: source) }
+        return AndroidBridge.imageSize(source.path)
+        #else
+        guard let image = UIImage(data: data) else { return nil }
+        return (Int(image.size.width), Int(image.size.height))
+        #endif
     }
 
-    /// Пропорциональное уменьшение по длинной стороне. `null` вместо апскейла:
-    /// растягивать маленькую картинку нельзя, она станет мылом.
-    static func scaled(_ source: Bitmap, maxDimension: Int) -> Bitmap {
-        let width = Int(source.width)
-        let height = Int(source.height)
-        let longest = max(width, height)
-        guard longest > maxDimension, longest > 0 else { return source }
-        let ratio = Double(maxDimension) / Double(longest)
-        let targetWidth = max(1, Int((Double(width) * ratio).rounded()))
-        let targetHeight = max(1, Int((Double(height) * ratio).rounded()))
-        return Bitmap.createScaledBitmap(source, targetWidth, targetHeight, true)
-    }
-
-    /// Квадрат по центру: стикер не должен сплющиваться.
-    static func square(_ source: Bitmap, side: Int) -> Bitmap {
-        let width = Int(source.width)
-        let height = Int(source.height)
-        let edge = min(width, height)
-        guard edge > 0 else { return source }
-        let x = (width - edge) / 2
-        let y = (height - edge) / 2
-        let cropped = Bitmap.createBitmap(source, x, y, edge, edge)
-        return Bitmap.createScaledBitmap(cropped, side, side, true)
-    }
-
-    /// Поворот кадра по метаданным ролика. MediaMetadataRetriever отдаёт
-    /// картинку в ориентации матрицы, а не экрана, поэтому вертикальное
-    /// видео без этого поворота приезжает в чат лежащим на боку.
-    static func rotated(_ source: Bitmap, degrees: Int) -> Bitmap {
-        let normalized = ((degrees % 360) + 360) % 360
-        guard normalized != 0 else { return source }
-        let matrix = android.graphics.Matrix()
-        matrix.postRotate(Float(normalized))
-        return Bitmap.createBitmap(source, 0, 0,
-                                   Int(source.width), Int(source.height),
-                                   matrix, true)
-    }
-
-    /// Миниатюра, которая обязана влезть в один MLS-конверт. Как и на iOS,
-    /// сначала уменьшаем сторону, потом роняем качество, и берём первый
-    /// вариант, который уложился в лимит.
+    /// Миниатюра, которая обязана влезть в один MLS-конверт. Kotlin сам
+    /// понижает качество, пока файл не уложится в лимит.
     static func thumbnail(from data: Data, maxDimension: Int, limit: Int) -> Data? {
-        guard let source = bitmap(from: data) else { return nil }
-        var dimension = maxDimension
-        var best: Data?
-        for _ in 0..<3 {
-            let resized = scaled(source, maxDimension: dimension)
-            for quality in [70, 55, 40, 28] {
-                guard let encoded = jpeg(resized, quality: quality) else { continue }
-                if best == nil || encoded.count < (best?.count ?? .max) { best = encoded }
-                if encoded.count <= limit { return encoded }
-            }
-            dimension = Int(Double(dimension) * 0.72)
-        }
-        return best
+        #if os(Android)
+        guard let source = temporary(data, name: "thumb-in.bin") else { return nil }
+        defer { try? FileManager.default.removeItem(at: source) }
+        let destination = temporaryURL(name: "thumb-out.jpg")
+        defer { try? FileManager.default.removeItem(at: destination) }
+        guard AndroidBridge.thumbnailJpeg(source.path, destination.path,
+                                          maxDimension: maxDimension, limit: limit) else { return nil }
+        return try? Data(contentsOf: destination)
+        #else
+        guard let image = UIImage(data: data) else { return nil }
+        return image.jpegData(compressionQuality: 0.7)
+        #endif
     }
 
     static func squareJPEG(from data: Data, side: Int, quality: Int) -> Data? {
-        guard let source = bitmap(from: data) else { return nil }
-        return jpeg(square(source, side: side), quality: quality)
+        #if os(Android)
+        guard let source = temporary(data, name: "square-in.bin") else { return nil }
+        defer { try? FileManager.default.removeItem(at: source) }
+        let destination = temporaryURL(name: "square-out.jpg")
+        defer { try? FileManager.default.removeItem(at: destination) }
+        guard AndroidBridge.squareJpeg(source.path, destination.path,
+                                       side: side, quality: quality) else { return nil }
+        return try? Data(contentsOf: destination)
+        #else
+        guard let image = UIImage(data: data) else { return nil }
+        return image.jpegData(compressionQuality: CGFloat(quality) / 100)
+        #endif
     }
 
     /// Полноразмерный JPEG: галерея может отдать PNG, WebP или HEIC, а
     /// дескриптор обещает получателю `image/jpeg`. Перекодирование заодно
     /// снимает EXIF с координатами — в чужой чат он ехать не должен.
     static func fullJPEG(from data: Data, maxDimension: Int) -> Data? {
-        guard let source = bitmap(from: data) else { return nil }
-        return jpeg(scaled(source, maxDimension: maxDimension), quality: 88)
-    }
-    #else
-    // Ветка нужна только для iOS-прохода сборки Android-таргета, когда Skip
-    // вытаскивает метаданные. На устройстве она не исполняется.
-    static func dimensions(of data: Data) -> (width: Int, height: Int)? {
+        #if os(Android)
+        guard let source = temporary(data, name: "full-in.bin") else { return nil }
+        defer { try? FileManager.default.removeItem(at: source) }
+        let destination = temporaryURL(name: "full-out.jpg")
+        defer { try? FileManager.default.removeItem(at: destination) }
+        guard AndroidBridge.resizeJpeg(source.path, destination.path,
+                                       maxDimension: maxDimension, quality: 88) else { return nil }
+        return try? Data(contentsOf: destination)
+        #else
         guard let image = UIImage(data: data) else { return nil }
-        return (Int(image.size.width), Int(image.size.height))
+        return image.jpegData(compressionQuality: 0.88)
+        #endif
     }
 
-    static func thumbnail(from data: Data, maxDimension: Int, limit: Int) -> Data? {
-        nil
+    #if os(Android)
+    // MARK: - Временные файлы
+
+    private static func temporaryURL(name: String) -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nexus-image", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory.appendingPathComponent("\(UUID().uuidString)-\(name)")
     }
 
-    static func squareJPEG(from data: Data, side: Int, quality: Int) -> Data? {
-        nil
-    }
-
-    static func fullJPEG(from data: Data, maxDimension: Int) -> Data? {
-        nil
+    private static func temporary(_ data: Data, name: String) -> URL? {
+        let url = temporaryURL(name: name)
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
     }
     #endif
 }

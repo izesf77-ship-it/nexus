@@ -66,6 +66,13 @@
             android:screenOrientation="portrait"
             android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
 
+        <!-- Галерея: системный выбор одного изображения. Результат уходит
+             событием в MediaBridge, поэтому setResult не нужен. -->
+        <activity
+            android:name=".MediaPickActivity"
+            android:exported="false"
+            android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
+
         <!-- Плеер видео и кружков: TextureView + MediaPlayer. -->
         <activity
             android:name=".VideoNotePlayerActivity"

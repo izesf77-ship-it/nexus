@@ -343,7 +343,6 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         handler.removeCallbacks(ticker)
         recording?.stop()
         outputFile?.delete()
-        setResult(RESULT_CANCELED)
         finish()
     }
 
@@ -367,17 +366,16 @@ class VideoNoteRecordActivity : AppCompatActivity() {
             return
         }
         val duration = event.recordingStats.recordedDurationNanos / 1_000_000_000.0
-        val result = Intent()
-            .putExtra("path", file.absolutePath)
-            .putExtra("duration", duration)
-        setResult(RESULT_OK, result)
+        // Результат уходит не через setResult: у нативного Swift нет объекта
+        // Activity, который его получит. Кладём событие в MediaBridge, и
+        // Swift забирает его, как только приложение снова на экране.
+        MediaBridge.postVideoNote(file.absolutePath, duration)
         finish()
     }
 
     private fun fail(message: String) {
         outputFile?.delete()
-        val result = Intent().putExtra("error", message)
-        setResult(RESULT_CANCELED, result)
+        MediaBridge.postVideoError(message)
         finish()
     }
 

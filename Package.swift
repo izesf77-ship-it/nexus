@@ -27,7 +27,11 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/skiptools/skip.git", from: "1.9.21"),
-        .package(url: "https://github.com/skiptools/skip-fuse-ui.git", from: "1.0.0")
+        .package(url: "https://github.com/skiptools/skip-fuse-ui.git", from: "1.0.0"),
+        // AnyDynamicObject: единственный способ позвать android.* из нативного
+        // Swift. SkipFuseUI реэкспортирует его, но прямая зависимость делает
+        // намерение явным и не ломается, если реэкспорт уберут.
+        .package(url: "https://github.com/skiptools/skip-fuse.git", from: "1.0.3")
     ],
     targets: [
         // Shared, platform-neutral layer: the REST client, the wire models, the
@@ -64,7 +68,8 @@ let package = Package(
         .target(name: "NexusAndroid", dependencies: [
             "NexusCore",
             "NexusCryptoBridge",
-            .product(name: "SkipFuseUI", package: "skip-fuse-ui")
+            .product(name: "SkipFuseUI", package: "skip-fuse-ui"),
+            .product(name: "SkipFuse", package: "skip-fuse")
         ], resources: [.process("Resources")],
            swiftSettings: [
             .swiftLanguageMode(.v5),

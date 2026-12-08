@@ -1,0 +1,269 @@
+//
+//  AndroidBridge.swift
+//  NexusAndroid
+//
+//  Мост к платформенной части Android.
+//
+//  Swift в Fuse-режиме компилируется в нативный код: `import android.graphics`
+//  там не существует, потому что это не модуль Swift, а пакет Java. Поэтому
+//  всё, что требует android.*, живёт в Kotlin (`Android/app/src/main/kotlin/
+//  MediaBridge.kt`), а здесь — тонкая обёртка через AnyDynamicObject.
+//
+//  Вызовы AnyDynamicObject не проверяются компилятором: имя метода и тип
+//  результата знает только рантайм. Чтобы ошибка не разъехалась по экранам,
+//  все они собраны в этом файле, по одному месту на операцию.
+//
+
+import Foundation
+#if os(Android)
+import SkipFuse
+#endif
+
+/// Событие из Kotlin: выбранное фото, записанный кружок, ошибка записи.
+struct AndroidMediaEvent {
+    let kind: String
+    let path: String?
+    let duration: Double?
+    let message: String?
+}
+
+enum AndroidBridge {
+    #if os(Android)
+    /// Статические методы `object MediaBridge`. Создаётся один раз: сам объект
+    /// в JVM всё равно один, а лишние обёртки только мусорят.
+    private static let media: AnyDynamicObject? =
+        try? AnyDynamicObject(forStaticsOfClassName: "nexus.android.MediaBridge")
+    #endif
+
+    // MARK: - Картинки
+
+    static func imageSize(_ path: String) -> (width: Int, height: Int)? {
+        #if os(Android)
+        guard let media else { return nil }
+        let width: Int? = try? media.imageWidth(path)
+        let height: Int? = try? media.imageHeight(path)
+        guard let width, let height, width > 0, height > 0 else { return nil }
+        return (width, height)
+        #else
+        return nil
+        #endif
+    }
+
+    static func resizeJpeg(_ source: String, _ destination: String, maxDimension: Int, quality: Int) -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let ok: Bool? = try? media.resizeJpeg(source, destination, maxDimension, quality)
+        return ok ?? false
+        #else
+        return false
+        #endif
+    }
+
+    static func thumbnailJpeg(_ source: String, _ destination: String, maxDimension: Int, limit: Int) -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let ok: Bool? = try? media.thumbnailJpeg(source, destination, maxDimension, limit)
+        return ok ?? false
+        #else
+        return false
+        #endif
+    }
+
+    static func squareJpeg(_ source: String, _ destination: String, side: Int, quality: Int) -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let ok: Bool? = try? media.squareJpeg(source, destination, side, quality)
+        return ok ?? false
+        #else
+        return false
+        #endif
+    }
+
+    // MARK: - Видео
+
+    static func videoSize(_ path: String) -> (width: Int, height: Int, rotation: Int) {
+        #if os(Android)
+        guard let media else { return (0, 0, 0) }
+        let width: Int? = try? media.videoWidth(path)
+        let height: Int? = try? media.videoHeight(path)
+        let rotation: Int? = try? media.videoRotation(path)
+        return (width ?? 0, height ?? 0, rotation ?? 0)
+        #else
+        return (0, 0, 0)
+        #endif
+    }
+
+    static func videoDuration(_ path: String) -> Double {
+        #if os(Android)
+        guard let media else { return 0 }
+        let seconds: Double? = try? media.videoDuration(path)
+        return seconds ?? 0
+        #else
+        return 0
+        #endif
+    }
+
+    static func videoThumbnail(_ source: String, _ destination: String, maxDimension: Int, square: Bool) -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let ok: Bool? = try? media.videoThumbnail(source, destination, maxDimension, square)
+        return ok ?? false
+        #else
+        return false
+        #endif
+    }
+
+    static func openVideoPlayer(_ path: String, round: Bool) {
+        #if os(Android)
+        guard let media else { return }
+        let _: Any? = try? media.openVideoPlayer(path, round)
+        #endif
+    }
+
+    static func openVideoNoteRecorder(_ path: String) {
+        #if os(Android)
+        guard let media else { return }
+        let _: Any? = try? media.openVideoNoteRecorder(path)
+        #endif
+    }
+
+    // MARK: - Голос
+
+    static func startVoice(_ path: String) -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let ok: Bool? = try? media.startVoice(path)
+        return ok ?? false
+        #else
+        return false
+        #endif
+    }
+
+    static func voiceAmplitude() -> Int {
+        #if os(Android)
+        guard let media else { return 0 }
+        let value: Int? = try? media.voiceAmplitude()
+        return value ?? 0
+        #else
+        return 0
+        #endif
+    }
+
+    static func stopVoice() -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let ok: Bool? = try? media.stopVoice()
+        return ok ?? false
+        #else
+        return false
+        #endif
+    }
+
+    static func cancelVoice() {
+        #if os(Android)
+        guard let media else { return }
+        let _: Any? = try? media.cancelVoice()
+        #endif
+    }
+
+    static func startVoicePlayback(_ path: String) -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let ok: Bool? = try? media.startVoicePlayback(path)
+        return ok ?? false
+        #else
+        return false
+        #endif
+    }
+
+    static func voicePosition() -> Double {
+        #if os(Android)
+        guard let media else { return 0 }
+        let ms: Int64? = try? media.voicePositionMs()
+        return Double(ms ?? 0) / 1000
+        #else
+        return 0
+        #endif
+    }
+
+    static func voiceDuration() -> Double {
+        #if os(Android)
+        guard let media else { return 0 }
+        let ms: Int64? = try? media.voiceDurationMs()
+        return Double(ms ?? 0) / 1000
+        #else
+        return 0
+        #endif
+    }
+
+    static func voiceIsPlaying() -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let playing: Bool? = try? media.voiceIsPlaying()
+        return playing ?? false
+        #else
+        return false
+        #endif
+    }
+
+    static func seekVoice(_ seconds: Double) {
+        #if os(Android)
+        guard let media else { return }
+        let _: Any? = try? media.seekVoice(Int64(seconds * 1000))
+        #endif
+    }
+
+    static func stopVoicePlayback() {
+        #if os(Android)
+        guard let media else { return }
+        let _: Any? = try? media.stopVoicePlayback()
+        #endif
+    }
+
+    // MARK: - Галерея
+
+    static func pickImage() {
+        #if os(Android)
+        guard let media else { return }
+        let _: Any? = try? media.pickImage()
+        #endif
+    }
+
+    // MARK: - События
+
+    /// Забирает накопившиеся события. Пустой массив — ничего не произошло.
+    static func drainEvents() -> [AndroidMediaEvent] {
+        #if os(Android)
+        guard let media else { return [] }
+        let raw: String? = try? media.takeEvents()
+        guard let raw, !raw.isEmpty, let data = raw.data(using: .utf8) else { return [] }
+        guard let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        return list.map { item in
+            AndroidMediaEvent(
+                kind: item["kind"] as? String ?? "",
+                path: item["path"] as? String,
+                duration: item["duration"] as? Double,
+                message: item["message"] as? String
+            )
+        }
+        #else
+        return []
+        #endif
+    }
+
+    /// Опрашивает события, пока `handler` не вернёт true или не выйдет время.
+    /// Опрос, а не колбэк: галерея и камера — отдельные активности, и вернуть
+    /// управление в Swift можно только через уже запущенный процесс.
+    static func pollEvents(seconds: Double, handler: @escaping ([AndroidMediaEvent]) -> Bool) {
+        #if os(Android)
+        Task { @MainActor in
+            let deadline = Date().addingTimeInterval(seconds)
+            while Date() < deadline {
+                let events = drainEvents()
+                if !events.isEmpty, handler(events) { return }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+        }
+        #endif
+    }
+}
