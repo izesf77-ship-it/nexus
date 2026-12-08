@@ -133,7 +133,6 @@ struct NXVoiceBubbleView: View {
             Text(Self.duration(media.duration ?? 0))
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(mine ? p.bubbleOutText.opacity(0.75) : p.textTertiary)
-                .monospacedDigit()
         }
         .frame(width: 214, alignment: .leading)
     }
@@ -207,7 +206,6 @@ struct NXVideoThumbView: View {
                             Text(NXVoiceBubbleView.duration(duration))
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(.white)
-                                .monospacedDigit()
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
                                 .background(.black.opacity(0.45), in: Capsule())

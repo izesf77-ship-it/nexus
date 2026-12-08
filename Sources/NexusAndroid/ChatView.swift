@@ -447,7 +447,6 @@ struct ChatView: View {
             Text(NXVoiceBubbleView.duration(recorder.elapsed))
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(p.text)
-                .monospacedDigit()
 
             HStack(alignment: .center, spacing: 2) {
                 ForEach(0..<24) { index in

@@ -566,7 +566,6 @@ struct FeedVideoPoster: View {
                         Spacer()
                         Text(duration)
                             .font(.system(size: 11, weight: .semibold))
-                            .monospacedDigit()
                             .foregroundStyle(Color.white)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 3)
