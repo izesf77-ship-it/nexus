@@ -28,6 +28,7 @@ struct NexusApp: App {
 enum NXError: LocalizedError {
     case crypto
     case mls(String)
+    case network(String)
 
     var errorDescription: String? {
         switch self {
@@ -35,6 +36,8 @@ enum NXError: LocalizedError {
             return "Не удалось зашифровать сообщение"
         case .mls(let detail):
             return "Шифрование недоступно: \(detail)"
+        case .network(let detail):
+            return "Нет связи с сервером: \(detail)"
         }
     }
 }
@@ -68,6 +71,9 @@ final class AppSession: ObservableObject {
     @Published private(set) var isLoadingChats = false
     @Published private(set) var isWorking = false
     @Published var error: String?
+    /// Сеть недоступна, но сессия и кэш живы. Это состояние показывается
+    /// тонкой плашкой, а не модальной ошибкой при каждом запуске.
+    @Published var isOffline = false
     @Published var recoveryPresentation: RecoveryPresentation?
     /// Что сервер знает про escrow. nil — ещё не спрашивали или нет сети.
     @Published private(set) var recoveryEscrow: APIClient.RecoveryStatus?
@@ -141,7 +147,8 @@ final class AppSession: ObservableObject {
         }
 
         do {
-            let pair = try await api.refresh(refreshToken: refresh)
+            let pair = try await refreshWithRetry(refresh)
+            isOffline = false
             await apply(pair)
             await loadProfile()
             await refreshChats()
@@ -157,17 +164,36 @@ final class AppSession: ObservableObject {
             phase = .signedOut
         } catch {
             // Сеть недоступна. Токен остаётся: он ещё может быть валиден.
+            // При наличии кэша не показываем модальную ошибку: приложение
+            // открывается в сохранённой переписке и повторяет refresh само.
             restoreCachedShell()
+            isOffline = true
             if let profile = CachedProfile.load() {
                 me = profile
                 applyChats(cache.cachedChats())
                 phase = .signedIn
-                self.error = "Нет связи с сервером. Показана сохранённая переписка."
             } else {
                 phase = .signedOut
-                self.error = "Нет связи с сервером. Войдите, когда появится сеть."
             }
         }
+    }
+
+    /// Первый refresh после запуска часто попадает в момент, когда сеть ещё
+    /// не поднялась. Три попытки с короткой паузой убирают ложное «нет связи».
+    private func refreshWithRetry(_ token: String) async throws -> TokenPair {
+        var lastError: Error = NXError.network("таймаут")
+        for attempt in 0..<3 {
+            do {
+                return try await api.refresh(refreshToken: token)
+            } catch is SessionExpiredError {
+                throw SessionExpiredError()
+            } catch {
+                lastError = error
+                let delay = UInt64(300_000_000) * UInt64(attempt + 1)
+                try? await Task.sleep(nanoseconds: delay)
+            }
+        }
+        throw lastError
     }
 
     private func restoreCachedShell() {
@@ -210,7 +236,7 @@ final class AppSession: ObservableObject {
         }
         await openSystemChat()
         await refreshRestrictions()
-        await publishKeyPackageIfNeeded()
+        await replenishKeyPackages()
     }
 
     /// Официальный канал есть у каждого аккаунта, включая созданные до его
@@ -225,21 +251,25 @@ final class AppSession: ObservableObject {
         }
     }
 
-    /// Публикуем KeyPackage только когда на сервере нет ни одного годного.
-    /// Сервер не делает upsert, поэтому публикация на каждом запуске
-    /// превращалась в бесконечный ряд мёртвых записей.
-    private func publishKeyPackageIfNeeded() async {
+    /// Публикуем пул KeyPackage, а не одну штуку: сервер выдаёт их по одному
+    /// и помечает использованный. Когда запас заканчивался, следующий диалог
+    /// падал с «устройство собеседника не готово», хотя приложение работало.
+    private func replenishKeyPackages() async {
         guard let crypto else { return }
         let available = (try? await api.keyPackageStatus()) ?? 0
-        guard available == 0 else { return }
-        guard let keyPackage = crypto.keyPackage() else {
-            NexusLog.error("key_package: \(CryptoBridge.lastError())")
-            return
-        }
-        do {
-            try await api.uploadKeyPackage(keyPackage)
-        } catch {
-            NexusLog.error("keypackage upload: \(error.localizedDescription)")
+        let target = 5
+        guard available < target else { return }
+        for _ in available..<target {
+            guard let keyPackage = crypto.keyPackage() else {
+                NexusLog.error("key_package: \(CryptoBridge.lastError())")
+                return
+            }
+            do {
+                try await api.uploadKeyPackage(keyPackage)
+            } catch {
+                NexusLog.error("keypackage upload: \(error.localizedDescription)")
+                return
+            }
         }
     }
 
@@ -1128,7 +1158,7 @@ final class AppSession: ObservableObject {
             let plaintext = try JSONEncoder().encode(payload)
             guard let crypto,
                   let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: plaintext) else {
-                throw NXError.crypto
+                throw NXError.mls(CryptoBridge.lastError())
             }
             let result = try await api.sendEnvelope(chatId: chat.id,
                                                     clientMsgId: clientMsgId,
@@ -1163,7 +1193,7 @@ final class AppSession: ObservableObject {
             let plaintext = try JSONEncoder().encode(payload)
             guard let crypto,
                   let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: plaintext) else {
-                throw NXError.crypto
+                throw NXError.mls(CryptoBridge.lastError())
             }
             let updated = try await api.editMessage(chatId: chat.id,
                                                     messageId: message.id,
@@ -1545,7 +1575,7 @@ final class AppSession: ObservableObject {
             let data = try JSONEncoder().encode(payload)
             guard let crypto,
                   let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: data) else {
-                throw NXError.crypto
+                throw NXError.mls(CryptoBridge.lastError())
             }
             let result = try await api.sendEnvelope(
                 chatId: chat.id,

@@ -305,7 +305,7 @@ struct DevicesView: View {
 // MARK: - Поддержка
 
 struct SupportCenterView: View {
-    private let issuesURL = URL(string: "https://github.com/izesf77-ship-it/nexus/issues")
+    private let supportURL = URL(string: "mailto:support@zoomix-one.ru?subject=NEXUS%20support")
 
     var body: some View {
         ScrollView {
@@ -324,12 +324,11 @@ struct SupportCenterView: View {
 
                         NXDivider(leading: 60)
 
-                        if let issuesURL {
-                            Link(destination: issuesURL) {
-                                NXRow(icon: "exclamationmark.bubble",
-                                      title: "Сообщить о проблеме",
-                                      subtitle: "Откроет GitHub Issues проекта",
-                                      showsChevron: true)
+                        if let supportURL {
+                            Link(destination: supportURL) {
+                                NXRow(icon: "envelope",
+                                      title: "Написать в поддержку",
+                                      subtitle: "Ответит живой сотрудник")
                             }
                         }
                     }
@@ -551,7 +550,7 @@ struct PrivacyView: View {
                 block("Ваши права",
                       "Аккаунт можно удалить вместе со всеми сообщениями. Пока удаление доступно через поддержку — отдельный экран появится позже.")
                 block("Контакты",
-                      "По вопросам данных: GitHub Issues проекта NEXUS.")
+                      "По вопросам данных и аккаунта: support@zoomix-one.ru.")
             }
             .padding(NXMetric.screenPadding)
             .padding(.bottom, 24)

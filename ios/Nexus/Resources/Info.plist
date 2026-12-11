@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="UTF-8"?>
+<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -18,7 +18,7 @@
   <key>NexusBuildChannel</key><string>$(NEXUS_CHANNEL)</string>
   <key>NexusBuildConfiguration</key><string>$(NEXUS_CONFIGURATION)</string>
   <key>NexusUIFingerprint</key><string>$(NEXUS_UI_FINGERPRINT)</string>
-  <key>NEXUS_API_URL</key><string>https://api.nexus.chat</string>
+  <key>NEXUS_API_URL</key><string>https://nexus.valhalla.zoomix-one.ru</string>
   <key>NSFaceIDUsageDescription</key><string>Face ID защищает ключи NEXUS.</string>
   <key>NSCameraUsageDescription</key><string>Камера нужна для фото, видео, видеосообщений и QR-проверки устройств.</string>
   <key>NSMicrophoneUsageDescription</key><string>Микрофон нужен для голосовых сообщений и видеосообщений.</string>

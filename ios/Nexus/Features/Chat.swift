@@ -57,6 +57,7 @@ struct DialogueView: View {
     @State private var forwardTarget: ChatMessage?
     @State private var deleteTarget: ChatMessage?
     @State private var showStickers = false
+    @State private var showEmoji = false
     @State private var showGroupInfo = false
     @State private var members: [String: APIChatMember] = [:]
     @FocusState private var inputFocused: Bool
@@ -75,6 +76,25 @@ struct DialogueView: View {
             VStack(spacing: 0) {
                 header
                 transcript
+                if showEmoji {
+                    EmojiPanel { emoji in
+                        draft += emoji
+                        Haptics.tap()
+                    } onClose: {
+                        showEmoji = false
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if showAttachments {
+                    AttachmentPanel(
+                        onPhotos: { showAttachments = false; showPhotoPicker = true },
+                        onCamera: { showAttachments = false; showCamera = true },
+                        onFile: { showAttachments = false; showFiles = true },
+                        onVideoNote: { showAttachments = false; showVideoNote = true },
+                        onStickers: { showAttachments = false; showStickers = true }
+                    )
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
                 composer
             }
         }
@@ -156,14 +176,6 @@ struct DialogueView: View {
             guard case .success(let urls) = result else { return }
             let drafts = urls.compactMap { MediaImport.document(from: $0) }
             sendDrafts(drafts)
-        }
-        .confirmationDialog("Прикрепить", isPresented: $showAttachments, titleVisibility: .visible) {
-            Button("Фото или видео") { showPhotoPicker = true }
-            Button("Камера") { showCamera = true }
-            Button("Документ") { showFiles = true }
-            Button("Видеосообщение") { showVideoNote = true }
-            Button("Стикеры") { showStickers = true }
-            Button("Отмена", role: .cancel) {}
         }
         .task {
             draft = Drafts.text(for: chat.id)
@@ -549,7 +561,10 @@ struct DialogueView: View {
         HStack(alignment: .bottom, spacing: 8) {
             Button {
                 inputFocused = false
-                showAttachments = true
+                withAnimation(NXMotion.enabled(NXMotion.quick)) {
+                    showEmoji = false
+                    showAttachments.toggle()
+                }
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 17, weight: .medium))
@@ -572,16 +587,18 @@ struct DialogueView: View {
 
                 Button {
                     inputFocused = false
-                    showStickers = true
+                    withAnimation(NXMotion.enabled(NXMotion.quick)) {
+                        showEmoji.toggle()
+                    }
                 } label: {
-                    Image(systemName: "face.smiling")
+                    Image(systemName: showEmoji ? "keyboard" : "face.smiling")
                         .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(NXColor.textSecondary)
+                        .foregroundStyle(showEmoji ? NXColor.accent : NXColor.textSecondary)
                         .frame(width: 30, height: 34)
                 }
                 .buttonStyle(.plain)
                 .padding(.bottom, 3)
-                .accessibilityLabel("Стикеры")
+                .accessibilityLabel(showEmoji ? "Клавиатура" : "Эмодзи")
 
                 if canSend {
                     Button(action: send) {

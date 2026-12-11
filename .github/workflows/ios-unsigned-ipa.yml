@@ -215,7 +215,7 @@ jobs:
             --commit "$(git rev-parse HEAD)" \
             --bundle-id "$BUNDLE_ID" \
             --display-name "$DISPLAY_NAME" \
-            --api-url "${API_URL:-https://api.nexus.chat}"
+            --api-url "${API_URL:-https://nexus.valhalla.zoomix-one.ru}"
 
           set -a
           . ios/Generated/build-info.env

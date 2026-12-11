@@ -183,12 +183,12 @@ struct NXTheme: Codable, Identifiable, Hashable {
         summary: "Фирменная тема: нейтральные поверхности и индиго-акцент.",
         category: .minimal,
         light: NXThemeTone(background: 0xF6F6F9, surface: 0xFFFFFF, accent: 0x4E5AF2,
-                           bubbleIn: 0xFFFFFF, bubbleOut: 0x4E5AF2, bubbleOutEnd: 0x6C4FF0,
+                           bubbleIn: 0xFFFFFF, bubbleOut: 0xE1FFC7, bubbleOutEnd: 0xE1FFC7,
                            text: 0x0C0E13),
         dark: NXThemeTone(background: 0x090B0F, surface: 0x14171E, accent: 0x8E96FF,
-                          bubbleIn: 0x1B1F28, bubbleOut: 0x5A66FF, bubbleOutEnd: 0x7B6BFF,
+                          bubbleIn: 0x212121, bubbleOut: 0x766AC8, bubbleOutEnd: 0x766AC8,
                           text: 0xF5F6F9),
-        bubble: NXThemeBubble(radius: 20, gradient: true, glass: false, opacity: 1),
+        bubble: NXThemeBubble(radius: 15, gradient: false, glass: false, opacity: 1),
         typeface: .system,
         wallpaper: "nexus"
     )

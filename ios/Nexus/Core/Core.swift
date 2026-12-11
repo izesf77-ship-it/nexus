@@ -21,8 +21,10 @@ struct AppConfig {
                 return AppConfig(baseURL: url)
             }
         }
-        // The literal fallback is a fixed, valid HTTPS endpoint.
-        return AppConfig(baseURL: URL(string: "https://api.nexus.chat")!)
+        // The literal fallback points at the live NEXUS stand. It must be a
+        // resolvable HTTPS endpoint: api.nexus.chat is not delegated yet and
+        // made a fresh install look "offline" before the first request.
+        return AppConfig(baseURL: URL(string: "https://nexus.valhalla.zoomix-one.ru")!)
     }
 }
 

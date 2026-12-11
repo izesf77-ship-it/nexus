@@ -312,14 +312,56 @@ struct BubbleTail: Shape {
     }
 }
 
+/// Пузырь с независимыми радиусами углов: внутри цепочки сторона
+/// отправителя прижимается к 6 pt, как в Telegram.
+struct NXBubbleShape: Shape {
+    var topLeft: CGFloat
+    var topRight: CGFloat
+    var bottomLeft: CGFloat
+    var bottomRight: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let limit = min(rect.width, rect.height) / 2
+        let tl = min(topLeft, limit)
+        let tr = min(topRight, limit)
+        let bl = min(bottomLeft, limit)
+        let br = min(bottomRight, limit)
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX + tl, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX - tr, y: rect.minY))
+        p.addArc(center: CGPoint(x: rect.maxX - tr, y: rect.minY + tr),
+                 radius: tr, startAngle: .degrees(-90), endAngle: .degrees(0), clockwise: false)
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - br))
+        p.addArc(center: CGPoint(x: rect.maxX - br, y: rect.maxY - br),
+                 radius: br, startAngle: .degrees(0), endAngle: .degrees(90), clockwise: false)
+        p.addLine(to: CGPoint(x: rect.minX + bl, y: rect.maxY))
+        p.addArc(center: CGPoint(x: rect.minX + bl, y: rect.maxY - bl),
+                 radius: bl, startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + tl))
+        p.addArc(center: CGPoint(x: rect.minX + tl, y: rect.minY + tl),
+                 radius: tl, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
+        p.closeSubpath()
+        return p
+    }
+}
+
 struct BubbleBackground: View {
     var isOutgoing: Bool
     var isFirstInGroup: Bool
     var isLastInGroup: Bool
 
     var body: some View {
-        let r = NXMetric.bubbleRadius
-        let shape = RoundedRectangle(cornerRadius: r, style: .continuous)
+        let big = NXMetric.bubbleRadius
+        let small: CGFloat = 6
+        var tl = big, tr = big, bl = big, br = big
+        if isOutgoing {
+            if !isFirstInGroup { tr = small }
+            if !isLastInGroup { br = small }
+        } else {
+            if !isFirstInGroup { tl = small }
+            if !isLastInGroup { bl = small }
+        }
+        let shape = NXBubbleShape(topLeft: tl, topRight: tr, bottomLeft: bl, bottomRight: br)
 
         ZStack {
             if isOutgoing {
@@ -331,8 +373,6 @@ struct BubbleBackground: View {
                     shape.fill(NXColor.bubbleOut)
                 }
             } else if NXColor.bubbleGlass {
-                // Стеклянная тема: материал просвечивает фоном чата, а
-                // тонкая подложка не даёт тексту потеряться на светлом фото.
                 shape.fill(.ultraThinMaterial)
                 shape.fill(NXColor.bubbleIn.opacity(NXColor.bubbleOpacity * 0.42))
             } else {
@@ -345,10 +385,10 @@ struct BubbleBackground: View {
                              lineWidth: 1)
             }
         }
-        .shadow(color: isOutgoing ? NXColor.bubbleOut.opacity(0.18) : NXColor.bubbleShadow,
-                radius: isOutgoing ? 7 : 2,
+        .shadow(color: isOutgoing ? NXColor.bubbleOut.opacity(NXColor.bubbleGradient ? 0.18 : 0) : NXColor.bubbleShadow,
+                radius: isOutgoing && NXColor.bubbleGradient ? 7 : 1,
                 x: 0,
-                y: isOutgoing ? 3 : 1)
+                y: isOutgoing && NXColor.bubbleGradient ? 3 : 1)
     }
 }
 
