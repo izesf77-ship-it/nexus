@@ -14,6 +14,7 @@ struct ChatsTab: View {
     @EnvironmentObject private var session: AppSession
 
     @State private var query = ""
+    @State private var people: [APIUser] = []
     @State private var showNewChat = false
     @State private var showNewGroup = false
     @State private var showNewChannel = false
@@ -121,6 +122,19 @@ struct ChatsTab: View {
                 }
                 consumePendingChat()
             }
+            .task(id: query) {
+                let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard value.count >= 3 else {
+                    people = []
+                    return
+                }
+                // Debounce: иначе поиск уходит на сервер на каждую букву.
+                try? await Task.sleep(nanoseconds: 280_000_000)
+                guard !Task.isCancelled else { return }
+                let found = await session.searchUsers(value)
+                guard !Task.isCancelled else { return }
+                people = found.filter { $0.id != session.userId }
+            }
             .onChange(of: session.pendingChat?.id) { _, _ in
                 consumePendingChat()
             }
@@ -210,7 +224,7 @@ struct ChatsTab: View {
                 }
                 .padding(.bottom, 60)
             }
-        } else if filtered.isEmpty {
+        } else if filtered.isEmpty && people.isEmpty {
             NXEmptyState(icon: "magnifyingglass",
                          title: "Ничего не найдено",
                          message: "Попробуйте другое имя или username.")
@@ -222,6 +236,44 @@ struct ChatsTab: View {
 
     private var list: some View {
         List {
+            if !people.isEmpty {
+                Section("Люди") {
+                    ForEach(people) { user in
+                        Button {
+                            Task {
+                                if let chat = await session.startChat(with: user) {
+                                    pendingChat = chat
+                                    openChat = true
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Circle()
+                                    .fill(NXColor.accentSoft)
+                                    .frame(width: 40, height: 40)
+                                    .overlay {
+                                        Text(String(user.displayName.prefix(1)))
+                                            .font(.system(size: 16, weight: .semibold))
+                                            .foregroundStyle(NXColor.accent)
+                                    }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(user.displayName)
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(NXColor.text)
+                                    Text("@\(user.username)")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(NXColor.textSecondary)
+                                }
+                                Spacer()
+                                Image(systemName: "bubble.left")
+                                    .foregroundStyle(NXColor.accent)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
             Section {
                 ForEach(filtered) { item in
                     ChatRow(item: item,
