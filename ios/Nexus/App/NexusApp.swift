@@ -5,6 +5,7 @@ import UIKit
 struct NexusApp: App {
     @StateObject private var session = AppSession()
     @ObservedObject private var appearance = NXAppearance.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -13,6 +14,10 @@ struct NexusApp: App {
                 .environmentObject(appearance)
                 .tint(NXColor.accent)
                 .preferredColorScheme(preferredScheme)
+                .onChange(of: scenePhase) { _, phase in
+                    guard phase == .active else { return }
+                    Task { await session.sceneBecameActive() }
+                }
         }
     }
 
@@ -249,6 +254,13 @@ final class AppSession: ObservableObject {
         } catch {
             NexusLog.error("system chat: \(error.localizedDescription)")
         }
+    }
+
+    /// Возврат из фона — лучший момент добрать KeyPackage: приложение уже
+    /// авторизовано, сеть поднялась, а собеседник мог израсходовать запас.
+    func sceneBecameActive() async {
+        guard phase == .signedIn else { return }
+        await replenishKeyPackages()
     }
 
     /// Публикуем пул KeyPackage, а не одну штуку: сервер выдаёт их по одному
