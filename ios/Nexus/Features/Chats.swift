@@ -24,6 +24,7 @@ struct ChatsTab: View {
     @State private var pendingChat: APIChat?
     @State private var openChat = false
     @State private var profileItem: ChatItem?
+    @State private var previewItem: ChatItem?
 
     private var filtered: [ChatItem] {
         let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,6 +65,14 @@ struct ChatsTab: View {
                                 fallbackUsername: item.peerUsername ?? "",
                                 official: item.official,
                                 fallbackVerified: item.verified) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        open(item)
+                    }
+                }
+            }
+            .sheet(item: $previewItem) { item in
+                ChatPreviewSheet(item: item) {
+                    previewItem = nil
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                         open(item)
                     }
@@ -279,6 +288,25 @@ struct ChatsTab: View {
                     ChatRow(item: item,
                             onOpen: { open(item) },
                             onProfile: { profileItem = item })
+                    .contextMenu {
+                        Button {
+                            previewItem = item
+                        } label: {
+                            Label("Предпросмотр", systemImage: "eye")
+                        }
+                        Button {
+                            open(item)
+                        } label: {
+                            Label("Открыть", systemImage: "bubble.left")
+                        }
+                        if !item.official {
+                            Button {
+                                profileItem = item
+                            } label: {
+                                Label("Профиль", systemImage: "person.crop.circle")
+                            }
+                        }
+                    }
                     .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
                     .listRowBackground(NXColor.card)
                     .listRowSeparatorTint(NXColor.hairline)
