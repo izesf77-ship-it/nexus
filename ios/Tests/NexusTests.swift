@@ -1,4 +1,4 @@
-﻿import XCTest
+import XCTest
 import SwiftUI
 import UIKit
 @testable import Nexus
@@ -217,10 +217,11 @@ final class NexusTests: XCTestCase {
         // этот список: тогда «О приложении» и скриншоты разойдутся с кодом.
         assertColor(NXColor.bg, light: 0xF6F6F9, dark: 0x090B0F)
         assertColor(NXColor.card, light: 0xFFFFFF, dark: 0x14171E)
-        assertColor(NXColor.bubbleOut, light: 0x4E5AF2, dark: 0x5A66FF)
+        assertColor(NXColor.bubbleOut, light: 0xE1FFC7, dark: 0x766AC8)
+        assertColor(NXColor.bubbleIn, light: 0xFFFFFF, dark: 0x212121)
         assertColor(NXColor.accent, light: 0x4E5AF2, dark: 0x8E96FF)
         assertColor(NXColor.text, light: 0x0C0E13, dark: 0xF5F6F9)
-        XCTAssertEqual(NXMetric.bubbleRadius, 20, accuracy: 0.01)
+        XCTAssertEqual(NXMetric.bubbleRadius, 15, accuracy: 0.01)
     }
 
     // MARK: - Темы
