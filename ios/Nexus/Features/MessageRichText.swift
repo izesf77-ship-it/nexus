@@ -8,17 +8,21 @@ struct NXMessageText: View {
     let text: String
     let isOutgoing: Bool
 
+    /// Цвета пузырей текущего чата. Без индивидуальных цветов это токены
+    /// темы, то есть прежнее поведение.
+    @Environment(\.nxBubbleStyle) private var bubbleStyle
+
     var body: some View {
         Group {
             if let parsed {
                 Text(parsed)
-                    .tint(isOutgoing ? NXColor.bubbleOutText : NXColor.accent)
+                    .tint(isOutgoing ? bubbleStyle.outgoingText : bubbleStyle.incomingAccent)
             } else {
                 Text(text)
             }
         }
         .font(NXFont.message)
-        .foregroundStyle(isOutgoing ? NXColor.bubbleOutText : NXColor.text)
+        .foregroundStyle(isOutgoing ? bubbleStyle.outgoingText : bubbleStyle.incomingText)
         .fixedSize(horizontal: false, vertical: true)
     }
 

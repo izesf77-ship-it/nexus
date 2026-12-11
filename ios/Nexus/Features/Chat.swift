@@ -68,6 +68,42 @@ struct DialogueView: View {
     private var liveChat: APIChat { session.chatModels[chat.id] ?? chat }
     private var canSend: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var background: NXChatBackgroundConfig { backgrounds.config(for: chat.id) }
+    /// Цвета пузырей этого чата. Пока человек не выбрал свои в оформлении,
+    /// это ровно цвета темы — прежнее поведение.
+    private var bubbleStyle: NXBubbleStyle { background.bubbleStyle }
+
+    /// «Печатает…» для открытого диалога. Событие эфемерное, поэтому запись
+    /// проверяется по сроку ещё и здесь: задача в сессии может не успеть
+    /// погасить её, пока приложение было в фоне.
+    private var activeTyping: NXTyping? {
+        guard chat.type != "group" else { return nil }
+        guard let typing = session.typing[chat.id], typing.expiresAt > Date() else {
+            return nil
+        }
+        return typing
+    }
+
+    private var peerPresence: NXPresence? {
+        guard chat.type != "group", let peer = chat.peer else { return nil }
+        return session.presence[peer.id]
+    }
+
+    /// Строка под именем собеседника: «печатает…», «в сети» или «был(а) …».
+    /// nil — сервер ничего не подтвердил, и тогда остаётся строка про
+    /// шифрование: рисовать «в сети» из отсутствия данных нельзя.
+    private var presenceLine: (text: String, color: Color, dot: Bool)? {
+        if let typing = activeTyping {
+            return (typing.label, NXColor.accent, false)
+        }
+        guard let presence = peerPresence else { return nil }
+        if presence.isOnlineNow() {
+            return ("в сети", NXColor.online, true)
+        }
+        if let label = presence.lastSeenLabel {
+            return (label, NXColor.textSecondary, false)
+        }
+        return nil
+    }
 
     var body: some View {
         ZStack {
@@ -108,7 +144,8 @@ struct DialogueView: View {
                             fallbackName: chat.displayTitle,
                             fallbackUsername: chat.peer?.username ?? "",
                             official: false,
-                            fallbackVerified: chat.peer?.verified ?? false)
+                            fallbackVerified: chat.peer?.verified ?? false,
+                            mediaChat: chat)
         }
         .sheet(isPresented: $showGallery) {
             MediaGalleryView(chat: chat)
@@ -174,6 +211,9 @@ struct DialogueView: View {
                       allowedContentTypes: [.data],
                       allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
+            // Files — всегда документ: байты, имя, расширение и MIME файла
+            // сохраняются как есть. Изображения и видео идут только через
+            // PhotosPicker и становятся .photo/.video, а не подделкой.
             let drafts = urls.compactMap { MediaImport.document(from: $0) }
             sendDrafts(drafts)
         }
@@ -181,6 +221,11 @@ struct DialogueView: View {
             draft = Drafts.text(for: chat.id)
             await session.loadMessages(for: chat)
             isLoading = false
+            // Присутствие — только для диалога: в группе под именем стоит
+            // число участников, а не статус одного человека.
+            if chat.type != "group", let peer = chat.peer {
+                await session.loadPresence(for: peer.id)
+            }
             if chat.type == "group" {
                 await session.prepareGroup(chat)
                 await reloadMembers()
@@ -301,12 +346,24 @@ struct DialogueView: View {
                     }
                 }
                 HStack(spacing: 4) {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 8, weight: .bold))
-                    Text(chat.type == "group"
-                         ? "\(chat.memberCount ?? 1) участников"
-                         : "сквозное шифрование")
-                        .font(.system(size: 10.5))
+                    if let live = presenceLine {
+                        if live.dot {
+                            Circle()
+                                .fill(live.color)
+                                .frame(width: 6, height: 6)
+                        }
+                        Text(live.text)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(live.color)
+                            .lineLimit(1)
+                    } else {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 8, weight: .bold))
+                        Text(chat.type == "group"
+                             ? "\(chat.memberCount ?? 1) участников"
+                             : "сквозное шифрование")
+                            .font(.system(size: 10.5))
+                    }
                 }
                 .foregroundStyle(NXColor.textSecondary)
             }
@@ -348,6 +405,9 @@ struct DialogueView: View {
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
         }
+        // Пузыри, текст, цитаты и реакции читают цвета отсюда: один источник
+        // для всего содержимого ленты, без протаскивания конфига в каждый View.
+        .environment(\.nxBubbleStyle, bubbleStyle)
     }
 
     private func messageRow(_ message: ChatMessage, at index: Int, proxy: ScrollViewProxy) -> some View {
@@ -785,6 +845,8 @@ struct DialogueView: View {
 
 struct MessageRow: View {
     @EnvironmentObject private var session: AppSession
+    /// Цвета пузырей чата; по умолчанию — цвета темы.
+    @Environment(\.nxBubbleStyle) private var bubbleStyle
 
     let message: ChatMessage
     /// Сообщение, на которое это отвечает. nil — цель не загружена или ответа нет.
@@ -848,7 +910,8 @@ struct MessageRow: View {
                     HStack(spacing: 3) {
                         Label("Переслано · \(from)", systemImage: "arrowshape.turn.up.right")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.accent)
+                            .foregroundStyle(isOutgoing ? bubbleStyle.outgoingMeta
+                                                        : bubbleStyle.incomingAccent)
                             .lineLimit(1)
                         if message.forwardedVerified == true {
                             NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 10.5),
@@ -922,7 +985,11 @@ struct MessageRow: View {
                 // Стикер — не сообщение в рамке: пузырь вокруг него превращает
                 // картинку в фото с подписью.
                 if !message.isSticker && message.media?.kind != .videoNote {
-                    BubbleBackground(isOutgoing: isOutgoing, isFirstInGroup: isFirst, isLastInGroup: isLast)
+                    BubbleBackground(isOutgoing: isOutgoing,
+                                     isFirstInGroup: isFirst,
+                                     isLastInGroup: isLast,
+                                     outgoingHex: bubbleStyle.outgoingHex,
+                                     incomingHex: bubbleStyle.incomingHex)
                 }
             }
             // maxWidth задаётся ПОСЛЕ фона: иначе frame растягивал прозрачную
@@ -1064,14 +1131,15 @@ struct MessageRow: View {
         } label: {
             HStack(spacing: 6) {
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(isOutgoing ? NXColor.bubbleOutMeta : NXColor.accent)
+                    .fill(isOutgoing ? bubbleStyle.outgoingMeta : bubbleStyle.incomingAccent)
                     .frame(width: 2.5)
 
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 3) {
                         Text(quotedAuthor)
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.accent)
+                            .foregroundStyle(isOutgoing ? bubbleStyle.outgoingMeta
+                                                        : bubbleStyle.incomingAccent)
                             .lineLimit(1)
                         if quotedAuthorVerified {
                             NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 10.5),
@@ -1080,7 +1148,8 @@ struct MessageRow: View {
                     }
                     Text(quotedText)
                         .font(.system(size: 11))
-                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.textSecondary)
+                        .foregroundStyle(isOutgoing ? bubbleStyle.outgoingMeta
+                                                    : bubbleStyle.incomingMeta)
                         .lineLimit(2)
                 }
 
@@ -1089,11 +1158,21 @@ struct MessageRow: View {
             .padding(.vertical, 4)
             .padding(.horizontal, 6)
             .background(
-                (isOutgoing ? Color.white.opacity(0.10) : NXColor.field.opacity(0.8)),
+                quotedBackground,
                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
             )
         }
         .buttonStyle(.plain)
+    }
+
+    /// Подложка цитаты: на своём цвете пузыря она выводится из читаемого
+    /// текста, а не из светлой темы — иначе пропала бы на тёмной заливке.
+    private var quotedBackground: Color {
+        if isOutgoing {
+            return Color.white.opacity(0.10)
+        }
+        guard bubbleStyle.incomingHex != nil else { return NXColor.field.opacity(0.8) }
+        return bubbleStyle.incomingText.opacity(0.08)
     }
 
     private var reactionRow: some View {
@@ -1112,19 +1191,45 @@ struct MessageRow: View {
                                 .monospacedDigit()
                         }
                     }
-                    .foregroundStyle(chip.me ? NXColor.accent : NXColor.textSecondary)
+                    .foregroundStyle(reactionForeground(chip))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
-                    .background(chip.me ? NXColor.accentSoft : NXColor.field, in: Capsule())
+                    .background(reactionBackground(chip), in: Capsule())
                     .overlay {
-                        Capsule().stroke(chip.me ? NXColor.accent.opacity(0.35) : NXColor.hairline,
-                                         lineWidth: 1)
+                        Capsule().stroke(reactionBorder(chip), lineWidth: 1)
                     }
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(.top, 1)
+    }
+
+    /// Реакции живут внутри пузыря, поэтому при своём цвете они выводятся из
+    /// цвета его текста. На цветах темы выглядят ровно как раньше.
+    private func reactionForeground(_ chip: APIReaction) -> Color {
+        guard bubbleStyle.hasOverrides else {
+            return chip.me ? NXColor.accent : NXColor.textSecondary
+        }
+        if isOutgoing {
+            return chip.me ? bubbleStyle.outgoingText : bubbleStyle.outgoingMeta
+        }
+        return chip.me ? bubbleStyle.incomingAccent : bubbleStyle.incomingMeta
+    }
+
+    private func reactionBackground(_ chip: APIReaction) -> Color {
+        guard bubbleStyle.hasOverrides else {
+            return chip.me ? NXColor.accentSoft : NXColor.field
+        }
+        let base = isOutgoing ? bubbleStyle.outgoingText : bubbleStyle.incomingText
+        return base.opacity(chip.me ? 0.16 : 0.09)
+    }
+
+    private func reactionBorder(_ chip: APIReaction) -> Color {
+        guard bubbleStyle.hasOverrides else {
+            return chip.me ? NXColor.accent.opacity(0.35) : NXColor.hairline
+        }
+        return reactionForeground(chip).opacity(0.35)
     }
 
     private var meta: some View {
@@ -1138,7 +1243,7 @@ struct MessageRow: View {
             statusIcon
         }
         .font(.system(size: 10.5, weight: .regular))
-        .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.textTertiary)
+        .foregroundStyle(isOutgoing ? bubbleStyle.outgoingMeta : bubbleStyle.incomingTertiary)
         .padding(.bottom, 1)
     }
 
@@ -1163,9 +1268,12 @@ struct MessageRow: View {
                     .font(.system(size: 9, weight: .semibold))
             case .sent:
                 if message.seq > 0, message.seq <= peerReadSeq {
-                    doubleCheck(color: NXColor.accentSolid)
+                    // Цвет «прочитано» при своём цвете пузыря берётся из
+                    // читаемого текста, а не из акцента темы: на произвольной
+                    // заливке акцент может слиться с фоном.
+                    doubleCheck(color: bubbleStyle.outgoingStatus)
                 } else if message.seq > 0, message.seq <= peerDeliveredSeq {
-                    doubleCheck(color: NXColor.bubbleOutMeta)
+                    doubleCheck(color: bubbleStyle.outgoingMeta)
                 } else {
                     // Одна галочка: сервер принял. Вторая появится только по
                     // подтверждению устройства собеседника.
@@ -1282,7 +1390,38 @@ struct ChatBackgroundSheet: View {
                         }
                     }
 
-                    Text("Фотография остаётся на этом устройстве и не отправляется собеседнику.")
+                    VStack(alignment: .leading, spacing: 12) {
+                        NXSectionHeader(title: "Цвета сообщений")
+
+                        Text("Только для этого чата. Пока цвет не выбран, пузыри окрашены темой.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(NXColor.textTertiary)
+                            .lineSpacing(2)
+
+                        bubbleColorRow(title: "Исходящие",
+                                       incoming: false,
+                                       selection: $config.outgoingHex,
+                                       presets: NXBubbleColors.outgoing)
+                        bubbleColorRow(title: "Входящие",
+                                       incoming: true,
+                                       selection: $config.incomingHex,
+                                       presets: NXBubbleColors.incoming)
+
+                        if config.outgoingHex != nil || config.incomingHex != nil {
+                            Button {
+                                config.outgoingHex = nil
+                                config.incomingHex = nil
+                                Haptics.tap()
+                            } label: {
+                                Label("Вернуть цвета темы", systemImage: "arrow.counterclockwise")
+                                    .font(NXFont.caption)
+                                    .foregroundStyle(NXColor.accent)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Text("Фотография и цвета остаются на этом устройстве и не отправляются собеседнику.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(NXColor.textTertiary)
                         .lineSpacing(2)
@@ -1418,6 +1557,93 @@ struct ChatBackgroundSheet: View {
             Slider(value: value, in: range)
                 .tint(NXColor.accent)
         }
+    }
+
+    // MARK: - Цвета пузырей
+
+    private func bubbleColorRow(title: String,
+                                incoming: Bool,
+                                selection: Binding<UInt32?>,
+                                presets: [NXBubbleColorPreset]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title)
+                    .font(NXFont.captionMedium)
+                    .foregroundStyle(NXColor.textSecondary)
+                Spacer()
+                Text(selection.wrappedValue == nil ? "Тема" : "Свой цвет")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(NXColor.textTertiary)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    colorSwatch(title: "Тема",
+                                hex: nil,
+                                incoming: incoming,
+                                selected: selection.wrappedValue == nil) {
+                        selection.wrappedValue = nil
+                        Haptics.tap()
+                    }
+                    ForEach(presets) { preset in
+                        colorSwatch(title: preset.title,
+                                    hex: preset.hex,
+                                    incoming: incoming,
+                                    selected: selection.wrappedValue == preset.hex) {
+                            selection.wrappedValue = preset.hex
+                            Haptics.tap()
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    private func colorSwatch(title: String,
+                             hex: UInt32?,
+                             incoming: Bool,
+                             selected: Bool,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(swatchFill(hex: hex, incoming: incoming))
+                        .frame(width: 46, height: 46)
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .stroke(selected ? NXColor.accent : NXColor.separator,
+                                lineWidth: selected ? 2.5 : 1)
+                        .frame(width: 46, height: 46)
+                    if selected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(swatchCheckColor(hex: hex))
+                    }
+                }
+                Text(title)
+                    .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? NXColor.accent : NXColor.textSecondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: 56)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(incoming ? "Входящие" : "Исходящие"): \(title)")
+    }
+
+    private func swatchFill(hex: UInt32?, incoming: Bool) -> AnyShapeStyle {
+        if let hex { return AnyShapeStyle(Color(hex: hex)) }
+        // «Тема» показывает ровно ту заливку, которая получится в пузырях.
+        let themed = NXBubbleStyle.theme
+        return incoming ? themed.incomingFill : themed.outgoingFill
+    }
+
+    private func swatchCheckColor(hex: UInt32?) -> Color {
+        // Галочка на выбранном цвете читается по той же математике, что и
+        // текст в пузыре; на «Теме» — вторичный цвет темы.
+        guard let hex else { return NXColor.textSecondary }
+        return Color(hex: NXColorMath.readableText(on: hex))
     }
 
     @MainActor

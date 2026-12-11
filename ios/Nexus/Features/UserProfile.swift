@@ -25,6 +25,10 @@ struct UserProfileView: View {
     /// Для человека из списка чатов: открыть переписку. У официального
     /// канала кнопки нет — в него нельзя написать.
     var onMessage: (() -> Void)?
+    /// Чат, из которого открыт профиль. Если задан, в профиле появляется
+    /// переход к вложениям именно этой переписки: «Медиа и файлы» — свойство
+    /// чата, а не глобального профиля человека.
+    var mediaChat: APIChat? = nil
 
     @State private var user: APIUser?
     @State private var showVerification = false
@@ -32,6 +36,7 @@ struct UserProfileView: View {
     @State private var blocked = false
     @State private var showBlockConfirm = false
     @State private var showReport = false
+    @State private var showMedia = false
     @State private var notice: String?
     @State private var photoViewer: PhotoViewerSource?
 
@@ -123,6 +128,11 @@ struct UserProfileView: View {
             }
             .fullScreenCover(item: $photoViewer) { source in
                 PhotoViewer(source: source)
+            }
+            .sheet(isPresented: $showMedia) {
+                if let mediaChat {
+                    MediaGalleryView(chat: mediaChat)
+                }
             }
         }
     }
@@ -239,6 +249,25 @@ struct UserProfileView: View {
                     Label("Написать сообщение", systemImage: "bubble.left.and.bubble.right")
                 }
                 .buttonStyle(NXPrimaryButtonStyle())
+            }
+
+            if mediaChat != nil {
+                Button {
+                    Haptics.tap()
+                    showMedia = true
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "photo.on.rectangle.angled")
+                        Text("Медиа и файлы")
+                    }
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(NXColor.accent)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 46)
+                    .background(NXColor.accentSoft,
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
             }
 
             if !isOfficial, resolvedID != nil {

@@ -12,6 +12,35 @@ import UIKit
 
 // MARK: - Пресеты
 
+/// Готовый цвет для пузырей конкретного чата. Пресеты подобраны так, чтобы
+/// NXColorMath.readableText давал на них читаемый текст в обеих темах:
+/// контраст считается, а не угадывается.
+struct NXBubbleColorPreset: Identifiable, Hashable, Sendable {
+    let id: String
+    let title: String
+    let hex: UInt32
+}
+
+enum NXBubbleColors {
+    static let outgoing: [NXBubbleColorPreset] = [
+        .init(id: "indigo", title: "Индиго", hex: 0x4F46E5),
+        .init(id: "ocean", title: "Океан", hex: 0x0B72CC),
+        .init(id: "emerald", title: "Изумруд", hex: 0x0F8F66),
+        .init(id: "plum", title: "Слива", hex: 0x6D4AE0),
+        .init(id: "graphite", title: "Графит", hex: 0x3E4652),
+        .init(id: "sand", title: "Песок", hex: 0xE8D9B5),
+    ]
+
+    static let incoming: [NXBubbleColorPreset] = [
+        .init(id: "snow", title: "Снег", hex: 0xFFFFFF),
+        .init(id: "steel", title: "Сталь", hex: 0xE7EDF6),
+        .init(id: "warm", title: "Тёплый", hex: 0xF6EFE3),
+        .init(id: "night", title: "Ночной", hex: 0x222833),
+        .init(id: "deep", title: "Глубокий", hex: 0x18202C),
+        .init(id: "sage", title: "Шалфей", hex: 0xE3EFE6),
+    ]
+}
+
 // MARK: - Конфигурация
 
 struct NXChatBackgroundConfig: Codable, Equatable {
@@ -22,18 +51,29 @@ struct NXChatBackgroundConfig: Codable, Equatable {
     var offsetX: Double
     var offsetY: Double
     var dim: Double
+    /// Индивидуальные цвета пузырей этого чата. nil — цвета темы, то есть
+    /// поведение по умолчанию. Значения UInt32 (0xRRGGBB), а не строки:
+    /// контраст текста считается по яркости, а не подбирается на глаз.
+    var outgoingHex: UInt32?
+    var incomingHex: UInt32?
 
     static let `default` = NXChatBackgroundConfig(presetID: "nexus",
                                                   customFile: nil,
                                                   scale: 1,
                                                   offsetX: 0,
                                                   offsetY: 0,
-                                                  dim: 0)
+                                                  dim: 0,
+                                                  outgoingHex: nil,
+                                                  incomingHex: nil)
 
     var usesPhoto: Bool { customFile != nil }
 
     var preset: NXChatBackgroundPreset {
         NXChatBackgroundPreset.preset(id: presetID) ?? NXChatBackgroundPreset.all[0]
+    }
+
+    var bubbleStyle: NXBubbleStyle {
+        NXBubbleStyle(outgoingHex: outgoingHex, incomingHex: incomingHex)
     }
 }
 
@@ -309,6 +349,10 @@ struct NXChatBackgroundPreview: View {
     var photo: UIImage?
     var height: CGFloat = 190
 
+    /// Те же цвета, что получат настоящие пузыри этого чата: предпросмотр
+    /// обязан показывать результат, а не дефолт темы.
+    private var style: NXBubbleStyle { config.bubbleStyle }
+
     var body: some View {
         ZStack {
             NXChatBackdrop(config: config, photo: photo)
@@ -316,20 +360,22 @@ struct NXChatBackgroundPreview: View {
                 HStack {
                     Text("Привет! Как дела?")
                         .font(.system(size: 13))
-                        .foregroundStyle(NXColor.text)
+                        .foregroundStyle(style.incomingText)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
-                        .background(NXColor.bubbleIn, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .background(style.incomingFill,
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     Spacer(minLength: 40)
                 }
                 HStack {
                     Spacer(minLength: 40)
                     Text("Всё хорошо, шифруемся")
                         .font(.system(size: 13))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(style.outgoingText)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
-                        .background(NXColor.accentGradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .background(style.outgoingFill,
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
             .padding(14)

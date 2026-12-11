@@ -62,9 +62,15 @@ type Server struct {
 	cfg      Config
 	delivery *delivery.Engine
 	hub      *delivery.Hub
-	blobs    BlobStore
-	limits   *attemptLimiter
-	argon    *argonGate
+	// presence is process-local by design: online means "has a live socket on
+	// this process", and the database only holds last_seen_at / privacy.
+	presence *PresenceHub
+	// mlsCommitSlots bounds concurrent serialized MLS commit sends; see
+	// mls_commit.go.
+	mlsCommitSlots chan struct{}
+	blobs          BlobStore
+	limits         *attemptLimiter
+	argon          *argonGate
 
 	mail        email.Provider
 	mailStatus  email.Status
@@ -109,26 +115,28 @@ func NewServer(pool *pgxpool.Pool, sessions *session.Service, cfg Config,
 		cfg.GeoIP = geoip.None{}
 	}
 	return &Server{
-		pool:        pool,
-		sessions:    sessions,
-		cfg:         cfg,
-		delivery:    eng,
-		hub:         hub,
-		blobs:       blobs,
-		limits:      newAttemptLimiter(limits),
-		argon:       newArgonGate(limits.ArgonParallel),
-		mail:        cfg.Email,
-		mailStatus:  cfg.EmailStatus,
-		otpPepper:   cfg.OTPPepper,
-		abuse:       abuse.New(pool),
-		trust:       trust.New(pool, cfg.Policy),
-		policy:      cfg.Policy,
-		captcha:     cfg.Captcha,
-		attestation: cfg.Attestation,
-		adminToken:  cfg.AdminToken,
-		geo:         cfg.GeoIP,
-		syncMail:    cfg.SyncMail,
-		mailCh:      make(chan email.Message, 64),
+		pool:           pool,
+		sessions:       sessions,
+		cfg:            cfg,
+		delivery:       eng,
+		hub:            hub,
+		presence:       NewPresenceHub(),
+		mlsCommitSlots: make(chan struct{}, mlsCommitSlotsFor(pool.Config().MaxConns)),
+		blobs:          blobs,
+		limits:         newAttemptLimiter(limits),
+		argon:          newArgonGate(limits.ArgonParallel),
+		mail:           cfg.Email,
+		mailStatus:     cfg.EmailStatus,
+		otpPepper:      cfg.OTPPepper,
+		abuse:          abuse.New(pool),
+		trust:          trust.New(pool, cfg.Policy),
+		policy:         cfg.Policy,
+		captcha:        cfg.Captcha,
+		attestation:    cfg.Attestation,
+		adminToken:     cfg.AdminToken,
+		geo:            cfg.GeoIP,
+		syncMail:       cfg.SyncMail,
+		mailCh:         make(chan email.Message, 64),
 	}
 }
 

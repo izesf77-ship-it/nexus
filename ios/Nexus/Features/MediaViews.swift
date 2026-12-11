@@ -340,6 +340,7 @@ struct MediaContent: View {
 struct VoiceBubble: View {
     @EnvironmentObject private var session: AppSession
     @ObservedObject private var player = NXVoicePlayer.shared
+    @Environment(\.nxBubbleStyle) private var bubbleStyle
 
     let media: NXMedia
     let isOutgoing: Bool
@@ -348,8 +349,19 @@ struct VoiceBubble: View {
     @State private var failed = false
 
     private var active: Bool { player.currentId == media.mediaId }
-    private var tint: Color { isOutgoing ? NXColor.bubbleOutText : NXColor.accent }
-    private var dim: Color { isOutgoing ? NXColor.bubbleOutText.opacity(0.32) : NXColor.textTertiary.opacity(0.35) }
+    private var tint: Color {
+        isOutgoing ? bubbleStyle.outgoingText : bubbleStyle.incomingAccent
+    }
+    /// Незаполненная часть волны: на своём цвете пузыря она выводится из
+    /// цвета текста, на теме — прежний приглушённый токен.
+    private var dim: Color {
+        if isOutgoing { return bubbleStyle.outgoingText.opacity(0.32) }
+        guard bubbleStyle.incomingHex != nil else { return NXColor.textTertiary.opacity(0.35) }
+        return bubbleStyle.incomingText.opacity(0.28)
+    }
+    private var durationColor: Color {
+        isOutgoing ? bubbleStyle.outgoingMeta : bubbleStyle.incomingMeta
+    }
     private var bars: [Int] {
         if let waveform = media.waveform, !waveform.isEmpty { return waveform }
         return Array(repeating: 14, count: 40)
@@ -392,7 +404,7 @@ struct VoiceBubble: View {
                 HStack(spacing: 8) {
                     Text(MediaFormat.duration(media.duration))
                         .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.textSecondary)
+                        .foregroundStyle(durationColor)
                     if active {
                         Button {
                             player.cycleRate()
@@ -446,6 +458,7 @@ struct VoiceBubble: View {
 
 struct DocumentBubble: View {
     @EnvironmentObject private var session: AppSession
+    @Environment(\.nxBubbleStyle) private var bubbleStyle
 
     let media: NXMedia
     let isOutgoing: Bool
@@ -453,37 +466,43 @@ struct DocumentBubble: View {
 
     @State private var loading = false
 
+    private var accentTint: Color {
+        isOutgoing ? bubbleStyle.outgoingText : bubbleStyle.incomingAccent
+    }
+
     var body: some View {
         Button(action: open) {
             HStack(spacing: 10) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill((isOutgoing ? NXColor.bubbleOutText : NXColor.accent).opacity(0.13))
+                        .fill(accentTint.opacity(0.13))
                         .frame(width: 40, height: 40)
                     Image(systemName: MediaFormat.icon(for: media))
                         .font(.system(size: 17, weight: .regular))
-                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutText : NXColor.accent)
+                        .foregroundStyle(accentTint)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(media.name)
                         .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutText : NXColor.text)
+                        .foregroundStyle(isOutgoing ? bubbleStyle.outgoingText
+                                                    : bubbleStyle.incomingText)
                         .lineLimit(1)
                     Text(MediaFormat.bytes(media.size))
                         .font(.system(size: 10.5))
-                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.textSecondary)
+                        .foregroundStyle(isOutgoing ? bubbleStyle.outgoingMeta
+                                                    : bubbleStyle.incomingMeta)
                 }
 
                 Spacer(minLength: 6)
 
                 if loading {
-                    ProgressView().scaleEffect(0.7)
-                        .tint(isOutgoing ? NXColor.bubbleOutText : NXColor.accent)
+                    ProgressView().scaleEffect(0.7).tint(accentTint)
                 } else {
                     Image(systemName: "arrow.down.circle")
                         .font(.system(size: 17, weight: .regular))
-                        .foregroundStyle(isOutgoing ? NXColor.bubbleOutMeta : NXColor.textSecondary)
+                        .foregroundStyle(isOutgoing ? bubbleStyle.outgoingMeta
+                                                    : bubbleStyle.incomingMeta)
                 }
             }
             .frame(width: 230)
@@ -879,77 +898,143 @@ enum MediaSave {
 
 // MARK: - Галерея чата
 
+/// Ссылка, найденная в тексте переписки. Ссылки не приходят вложениями: они
+/// живут внутри расшифрованных сообщений, поэтому раздел «Ссылки» собирается
+/// из тех же данных, что и лента, — без отдельного запроса к серверу.
+struct NXChatLink: Identifiable, Equatable, Sendable {
+    let url: URL
+    let date: Date
+
+    var id: String { url.absoluteString }
+
+    var display: String {
+        if let host = url.host {
+            let path = url.path == "/" ? "" : url.path
+            return host + path
+        }
+        return url.absoluteString
+    }
+}
+
+/// Вынимает ссылки из текстов сообщений. Новые сверху, без повторов: одна и
+/// та же ссылка из разных сообщений не должна занимать список дважды.
+enum NXChatLinkExtractor {
+    static func links(in messages: [ChatMessage]) -> [NXChatLink] {
+        // Регулярка создаётся на вызов, а не лежит в static let: NSRegularExpression
+        // не Sendable, и общий экземпляр в Swift 6 стал бы гонкой.
+        guard let regex = try? NSRegularExpression(
+            pattern: #"https?://[^\s<>"']+"#,
+            options: [.caseInsensitive]) else { return [] }
+        var seen = Set<String>()
+        var result: [NXChatLink] = []
+        for message in messages.reversed() {
+            guard !message.isDeleted, !message.text.isEmpty else { continue }
+            let text = message.text
+            let range = NSRange(text.startIndex..., in: text)
+            for match in regex.matches(in: text, options: [], range: range).reversed() {
+                guard let matchRange = Range(match.range, in: text) else { continue }
+                let raw = String(text[matchRange])
+                guard let url = URL(string: raw),
+                      let scheme = url.scheme?.lowercased(),
+                      scheme == "http" || scheme == "https" else { continue }
+                guard seen.insert(url.absoluteString).inserted else { continue }
+                result.append(NXChatLink(url: url, date: message.createdAt))
+            }
+        }
+        return result
+    }
+}
+
+/// Экран «Медиа и файлы»: всё, чем обменивались в этом чате. Источник — уже
+/// загруженные и расшифрованные сообщения; отдельный запрос к серверу не
+/// нужен и не делает вид, что галерея знает больше ленты.
 struct MediaGalleryView: View {
     @EnvironmentObject private var session: AppSession
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @ObservedObject private var player = NXVoicePlayer.shared
 
     let chat: APIChat
 
-    @State private var filter: Filter = .all
     @State private var viewer: MediaViewerItem?
 
-    enum Filter: String, CaseIterable, Identifiable {
-        case all = "Все"
-        case photo = "Фото"
-        case video = "Видео"
-        case files = "Файлы"
-        var id: String { rawValue }
+    private var messages: [ChatMessage] { session.messages[chat.id] ?? [] }
+
+    private func media(_ kind: NXMediaKind) -> [NXMedia] {
+        messages
+            .filter { !$0.isDeleted }
+            .compactMap(\.media)
+            .filter { $0.kind == kind }
     }
 
-    private var items: [NXMedia] {
-        let all = (session.messages[chat.id] ?? []).compactMap(\.media)
-        switch filter {
-        case .all: return all
-        case .photo: return all.filter { $0.kind == .photo }
-        case .video: return all.filter { $0.kind == .video || $0.kind == .videoNote }
-        case .files: return all.filter { $0.kind == .document || $0.kind == .audio }
-        }
+    private var photos: [NXMedia] { media(.photo) }
+    private var videos: [NXMedia] { media(.video) }
+    private var videoNotes: [NXMedia] { media(.videoNote) }
+    private var documents: [NXMedia] { media(.document) }
+    private var audio: [NXMedia] { media(.audio) }
+    private var voice: [NXMedia] { media(.voice) }
+    private var links: [NXChatLink] { NXChatLinkExtractor.links(in: messages) }
+
+    private var isEmpty: Bool {
+        photos.isEmpty && videos.isEmpty && videoNotes.isEmpty
+            && documents.isEmpty && audio.isEmpty && voice.isEmpty && links.isEmpty
     }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                if items.isEmpty {
-                    VStack(spacing: 10) {
-                        Image(systemName: "photo.on.rectangle.angled")
-                            .font(.system(size: 30, weight: .light))
-                            .foregroundStyle(NXColor.textSecondary)
-                        Text("Здесь появятся фото, видео и файлы из этого чата")
-                            .font(NXFont.caption)
-                            .foregroundStyle(NXColor.textSecondary)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: 240)
-                    }
-                    .padding(.top, 90)
+            Group {
+                if isEmpty {
+                    // Навигация и заголовок остаются на месте: пустой экран —
+                    // это состояние раздела, а не повод закрыть его.
+                    NXEmptyState(icon: "photo.on.rectangle.angled",
+                                 title: "Пока пусто",
+                                 message: "Фотографии, видео, файлы, голосовые и ссылки из этой переписки появятся здесь. Текст и стикеры остаются в чате.")
                 } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 3)], spacing: 3) {
-                        ForEach(items) { media in
-                            Button {
-                                viewer = MediaViewerItem.item(for: media)
-                            } label: {
-                                tile(media)
+                    GeometryReader { geo in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 22) {
+                                Text("Вложения из этой переписки")
+                                    .font(NXFont.caption)
+                                    .foregroundStyle(NXColor.textTertiary)
+                                    .padding(.horizontal, 4)
+
+                                if !photos.isEmpty {
+                                    visualSection(title: "Фото", items: photos, geo: geo)
+                                }
+                                if !videos.isEmpty {
+                                    visualSection(title: "Видео", items: videos, geo: geo)
+                                }
+                                if !videoNotes.isEmpty {
+                                    videoNoteSection(geo: geo)
+                                }
+                                if !documents.isEmpty {
+                                    fileSection(documents)
+                                }
+                                if !audio.isEmpty {
+                                    audioSection(audio)
+                                }
+                                if !voice.isEmpty {
+                                    voiceSection(voice)
+                                }
+                                if !links.isEmpty {
+                                    linkSection(links)
+                                }
                             }
-                            .buttonStyle(.plain)
+                            .padding(.horizontal, NXMetric.screenPadding)
+                            .padding(.top, 10)
+                            .padding(.bottom, 30)
                         }
+                        .scrollIndicators(.hidden)
                     }
-                    .padding(3)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(NXColor.bg)
-            .navigationTitle("Медиа")
+            .navigationTitle("Медиа и файлы")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть") { dismiss() }
-                }
-                ToolbarItem(placement: .principal) {
-                    Picker("Фильтр", selection: $filter) {
-                        ForEach(Filter.allCases) { item in
-                            Text(item.rawValue).tag(item)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 250)
                 }
             }
         }
@@ -958,35 +1043,281 @@ struct MediaGalleryView: View {
         }
     }
 
-    private func tile(_ media: NXMedia) -> some View {
+    // MARK: Сетка
+
+    /// Ширина ячейки адаптируется к экрану, но колонок всегда три — по
+    /// требованию компоновки, а не по минимуму adaptive, который на iPhone
+    /// рисует четыре колонки.
+    private func gridSide(_ geo: GeometryProxy) -> CGFloat {
+        let available = geo.size.width - NXMetric.screenPadding * 2
+        return max(72, (available - 6) / 3)
+    }
+
+    private func sectionHeader(_ title: String, count: Int) -> some View {
+        HStack(spacing: 6) {
+            NXSectionHeader(title: title)
+            Text("\(count)")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(NXColor.textTertiary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(NXColor.field, in: Capsule())
+            Spacer()
+        }
+    }
+
+    private func visualSection(title: String, items: [NXMedia], geo: GeometryProxy) -> some View {
+        let side = gridSide(geo)
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionHeader(title, count: items.count)
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 3), count: 3),
+                      spacing: 3) {
+                ForEach(items) { media in
+                    Button {
+                        viewer = MediaViewerItem.item(for: media)
+                    } label: {
+                        visualTile(media, side: side)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(media.kind.title)
+                }
+            }
+        }
+    }
+
+    private func visualTile(_ media: NXMedia, side: CGFloat) -> some View {
         ZStack {
-            if let image = media.thumbnailImage, media.kind != .document, media.kind != .audio {
+            NXColor.cardAlt
+            if let image = media.thumbnailImage {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
-                NXColor.cardAlt
-                VStack(spacing: 6) {
-                    Image(systemName: MediaFormat.icon(for: media))
-                        .font(.system(size: 24, weight: .light))
-                        .foregroundStyle(NXColor.textSecondary)
-                    if media.kind == .document || media.kind == .audio {
-                        Text(media.name)
-                            .font(.system(size: 9))
-                            .foregroundStyle(NXColor.textSecondary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 5)
-                    }
-                }
+                Image(systemName: media.kind.symbol)
+                    .font(.system(size: 22, weight: .light))
+                    .foregroundStyle(NXColor.textSecondary)
             }
 
             if media.kind == .video || media.kind == .videoNote {
-                Image(systemName: "play.circle.fill")
-                    .font(.system(size: 24))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .shadow(radius: 3)
+                ZStack {
+                    Circle().fill(.black.opacity(0.42)).frame(width: 30, height: 30)
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .offset(x: 1)
+                }
+            }
+
+            if media.kind == .video, let duration = media.duration, duration > 0 {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Text(MediaFormat.duration(duration))
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(.black.opacity(0.46), in: Capsule())
+                    }
+                }
+                .padding(5)
             }
         }
-        .frame(width: 104, height: 104)
-        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .frame(width: side, height: side)
+        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .contentShape(Rectangle())
+    }
+
+    /// Кружки видеосообщений — без прямоугольной подложки: они и в чате
+    /// круглые, и в галерее не должны превращаться в плитку.
+    private func videoNoteSection(geo: GeometryProxy) -> some View {
+        let side = gridSide(geo)
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("Видеосообщения", count: videoNotes.count)
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 8), count: 3),
+                      spacing: 8) {
+                ForEach(videoNotes) { media in
+                    Button {
+                        viewer = .videoNote(media)
+                    } label: {
+                        ZStack {
+                            if let image = media.thumbnailImage {
+                                Image(uiImage: image).resizable().scaledToFill()
+                            } else {
+                                Circle().fill(NXColor.cardAlt)
+                                Image(systemName: "video.circle")
+                                    .font(.system(size: 22, weight: .light))
+                                    .foregroundStyle(NXColor.textSecondary)
+                            }
+                            Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+                            ZStack {
+                                Circle().fill(.black.opacity(0.32)).frame(width: 30, height: 30)
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .offset(x: 1)
+                            }
+                        }
+                        .frame(width: side, height: side)
+                        .clipShape(Circle())
+                        .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Видеосообщение")
+                }
+            }
+        }
+    }
+
+    // MARK: Списки
+
+    private func rows<Content: View>(_ items: [NXMedia],
+                                     @ViewBuilder row: @escaping (NXMedia) -> Content) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { pair in
+                row(pair.element)
+                if pair.offset < items.count - 1 {
+                    rowDivider
+                }
+            }
+        }
+        .background(NXColor.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var rowDivider: some View {
+        Rectangle()
+            .fill(NXColor.hairline)
+            .frame(height: 0.6)
+            .padding(.leading, 64)
+    }
+
+    private func fileSection(_ items: [NXMedia]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("Файлы", count: items.count)
+            rows(items) { media in
+                Button {
+                    viewer = .document(media)
+                } label: {
+                    rowContent(icon: MediaFormat.icon(for: media),
+                               title: media.name,
+                               subtitle: "\(MediaFormat.bytes(media.size)) · \(NXDate.listStamp(date(for: media)))")
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func audioSection(_ items: [NXMedia]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("Аудио", count: items.count)
+            rows(items) { media in
+                Button {
+                    viewer = .document(media)
+                } label: {
+                    rowContent(icon: "music.note",
+                               title: media.name,
+                               subtitle: "\(MediaFormat.bytes(media.size)) · \(NXDate.listStamp(date(for: media)))")
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func voiceSection(_ items: [NXMedia]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("Голосовые", count: items.count)
+            rows(items) { media in
+                let active = player.currentId == media.mediaId
+                Button {
+                    playVoice(media)
+                } label: {
+                    rowContent(icon: active && player.isPlaying ? "pause.fill" : "waveform",
+                               title: "Голосовое сообщение",
+                               subtitle: "\(MediaFormat.duration(media.duration)) · \(NXDate.listStamp(date(for: media)))",
+                               trailing: active && player.isPlaying ? "pause.circle.fill" : "play.circle")
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func linkSection(_ items: [NXChatLink]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("Ссылки", count: items.count)
+            VStack(spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { pair in
+                    Button {
+                        openURL(pair.element.url)
+                        Haptics.tap()
+                    } label: {
+                        rowContent(icon: "link",
+                                   title: pair.element.display,
+                                   subtitle: NXDate.listStamp(pair.element.date),
+                                   trailing: "arrow.up.right")
+                    }
+                    .buttonStyle(.plain)
+                    if pair.offset < items.count - 1 {
+                        rowDivider
+                    }
+                }
+            }
+            .background(NXColor.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    private func rowContent(icon: String,
+                            title: String,
+                            subtitle: String,
+                            trailing: String = "arrow.down.circle") -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .regular))
+                .foregroundStyle(NXColor.accent)
+                .frame(width: 40, height: 40)
+                .background(NXColor.accentSoft,
+                            in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(NXColor.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(NXColor.textSecondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            Image(systemName: trailing)
+                .font(.system(size: 19, weight: .regular))
+                .foregroundStyle(NXColor.textTertiary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
+    }
+
+    /// Дата сообщения, к которому прикреплён файл. nil не бывает: вложение
+    /// всегда приходит сообщением, но запасной вариант — сегодня.
+    private func date(for media: NXMedia) -> Date {
+        messages.last { $0.media?.mediaId == media.mediaId }?.createdAt ?? Date()
+    }
+
+    private func playVoice(_ media: NXMedia) {
+        if let url = MediaStore.shared.cachedFile(for: media) {
+            player.toggle(media: media, url: url)
+            return
+        }
+        Task {
+            do {
+                let url = try await MediaStore.shared.file(for: media)
+                player.toggle(media: media, url: url)
+            } catch {
+                session.error = error.localizedDescription
+            }
+        }
     }
 }

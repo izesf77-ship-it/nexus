@@ -345,10 +345,103 @@ struct NXBubbleShape: Shape {
     }
 }
 
+// MARK: - Цвета пузырей
+
+/// Цвета пузырей конкретного чата. Отличаются от токенов темы только когда
+/// человек выбрал индивидуальные цвета в оформлении переписки; nil — ровно
+/// прежнее поведение (тема, градиент, стекло, прозрачность).
+struct NXBubbleStyle: Equatable, Sendable {
+    var outgoingHex: UInt32?
+    var incomingHex: UInt32?
+
+    init(outgoingHex: UInt32? = nil, incomingHex: UInt32? = nil) {
+        self.outgoingHex = outgoingHex
+        self.incomingHex = incomingHex
+    }
+
+    static let theme = NXBubbleStyle()
+
+    var hasOverrides: Bool { outgoingHex != nil || incomingHex != nil }
+
+    /// Текст исходящего пузыря. При своём цвете читаемость считается по
+    /// яркости заливки: белый текст на светлом пузыре был бы невидим, а
+    /// тёмный на индиго — нечитаем. Это тот же NXColorMath.readableText,
+    /// которым тема решает задачу для акцентов.
+    var outgoingText: Color {
+        guard let outgoingHex else { return NXColor.bubbleOutText }
+        return Color(hex: NXColorMath.readableText(on: outgoingHex))
+    }
+
+    /// Время и подписи внутри исходящего пузыря.
+    var outgoingMeta: Color {
+        outgoingHex == nil ? NXColor.bubbleOutMeta : outgoingText.opacity(0.72)
+    }
+
+    /// Галочка «прочитано» при своём цвете: акцент темы на произвольной
+    /// заливке может оказаться нечитаемым.
+    var outgoingStatus: Color {
+        outgoingHex == nil ? NXColor.accentSolid : outgoingText
+    }
+
+    /// Текст входящего пузыря. Входящие никогда не используют цвет
+    /// исходящих — только собственный цвет или токены темы.
+    var incomingText: Color {
+        guard let incomingHex else { return NXColor.text }
+        return Color(hex: NXColorMath.readableText(on: incomingHex))
+    }
+
+    var incomingMeta: Color {
+        incomingHex == nil ? NXColor.textSecondary : incomingText.opacity(0.72)
+    }
+
+    var incomingTertiary: Color {
+        incomingHex == nil ? NXColor.textTertiary : incomingText.opacity(0.56)
+    }
+
+    /// Акцентная подпись (автор цитаты, «Переслано») во входящем пузыре.
+    var incomingAccent: Color {
+        incomingHex == nil ? NXColor.accent : incomingText.opacity(0.92)
+    }
+
+    /// Заливка пузыря. Для своего цвета — ровно выбранный цвет, без градиента
+    /// и стекла: текст должен читаться на том цвете, который человек выбрал.
+    var outgoingFill: AnyShapeStyle {
+        if let outgoingHex { return AnyShapeStyle(Color(hex: outgoingHex)) }
+        if NXColor.bubbleGradient {
+            return AnyShapeStyle(LinearGradient(colors: [NXColor.bubbleOut, NXColor.bubbleOutEnd],
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing))
+        }
+        return AnyShapeStyle(NXColor.bubbleOut)
+    }
+
+    var incomingFill: AnyShapeStyle {
+        if let incomingHex { return AnyShapeStyle(Color(hex: incomingHex)) }
+        return AnyShapeStyle(NXColor.bubbleIn)
+    }
+}
+
+private struct NXBubbleStyleKey: EnvironmentKey {
+    static let defaultValue = NXBubbleStyle.theme
+}
+
+extension EnvironmentValues {
+    /// Цвета пузырей текущего чата. Диалог выставляет их из оформления
+    /// переписки; остальные экраны остаются на цветах темы.
+    var nxBubbleStyle: NXBubbleStyle {
+        get { self[NXBubbleStyleKey.self] }
+        set { self[NXBubbleStyleKey.self] = newValue }
+    }
+}
+
 struct BubbleBackground: View {
     var isOutgoing: Bool
     var isFirstInGroup: Bool
     var isLastInGroup: Bool
+    /// Индивидуальные цвета чата из оформления переписки. nil — цвета темы,
+    /// то есть прежнее поведение без изменений.
+    var outgoingHex: UInt32? = nil
+    var incomingHex: UInt32? = nil
 
     var body: some View {
         let big = NXMetric.bubbleRadius
@@ -361,13 +454,20 @@ struct BubbleBackground: View {
 
         ZStack {
             if isOutgoing {
-                if NXColor.bubbleGradient {
+                if let outgoingHex {
+                    shape.fill(Color(hex: outgoingHex))
+                } else if NXColor.bubbleGradient {
                     shape.fill(LinearGradient(colors: [NXColor.bubbleOut, NXColor.bubbleOutEnd],
                                               startPoint: .topLeading,
                                               endPoint: .bottomTrailing))
                 } else {
                     shape.fill(NXColor.bubbleOut)
                 }
+            } else if let incomingHex {
+                // Входящий пузырь с собственным цветом: заливка ровно та,
+                // что выбрана, — без стекла и прозрачности, иначе расчёт
+                // контраста текста был бы неверным.
+                shape.fill(Color(hex: incomingHex))
             } else if NXColor.bubbleGlass {
                 shape.fill(.ultraThinMaterial)
                 shape.fill(NXColor.bubbleIn.opacity(NXColor.bubbleOpacity * 0.42))
@@ -377,14 +477,41 @@ struct BubbleBackground: View {
         }
         .overlay {
             if !isOutgoing {
-                shape.stroke(NXColor.bubbleGlass ? Color.white.opacity(0.22) : NXColor.hairline,
-                             lineWidth: 1)
+                shape.stroke(incomingBorderColor, lineWidth: 1)
             }
         }
-        .shadow(color: isOutgoing ? NXColor.bubbleOut.opacity(NXColor.bubbleGradient ? 0.18 : 0) : NXColor.bubbleShadow,
-                radius: isOutgoing && NXColor.bubbleGradient ? 7 : 1,
-                x: 0,
-                y: isOutgoing && NXColor.bubbleGradient ? 3 : 1)
+        .shadow(color: shadowColor, radius: shadowRadius, x: 0, y: shadowY)
+    }
+
+    /// Рамка входящего пузыря: при своём цвете она выводится из читаемого
+    /// текста, чтобы не исчезнуть на тёмной или светлой заливке.
+    private var incomingBorderColor: Color {
+        guard let incomingHex else {
+            return NXColor.bubbleGlass ? Color.white.opacity(0.22) : NXColor.hairline
+        }
+        return Color(hex: NXColorMath.readableText(on: incomingHex)).opacity(0.12)
+    }
+
+    private var shadowColor: Color {
+        if isOutgoing {
+            if let outgoingHex { return Color(hex: outgoingHex).opacity(0.18) }
+            return NXColor.bubbleOut.opacity(NXColor.bubbleGradient ? 0.18 : 0)
+        }
+        return NXColor.bubbleShadow
+    }
+
+    private var shadowRadius: CGFloat {
+        if isOutgoing {
+            return (outgoingHex != nil || NXColor.bubbleGradient) ? 7 : 1
+        }
+        return 1
+    }
+
+    private var shadowY: CGFloat {
+        if isOutgoing {
+            return (outgoingHex != nil || NXColor.bubbleGradient) ? 3 : 1
+        }
+        return 1
     }
 }
 

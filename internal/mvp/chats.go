@@ -516,12 +516,27 @@ func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request, c session.C
 			}
 		}
 	}
-	res, err := s.delivery.Send(ctx, delivery.Claims{UserID: c.UserID, DeviceID: c.DeviceID},
-		chatID, delivery.SendRequest{ClientMsgID: req.ClientMsgID, Type: req.Type, Payload: req.Payload, ReplyTo: req.ReplyTo})
+	sendClaims := delivery.Claims{UserID: c.UserID, DeviceID: c.DeviceID}
+	sendReq := delivery.SendRequest{ClientMsgID: req.ClientMsgID, Type: req.Type, Payload: req.Payload, ReplyTo: req.ReplyTo}
+	var res delivery.SendResult
+	if req.Type == "mls_commit" {
+		// A commit mutates group state for everybody at once. Serialize commits
+		// per chat so the server gives them one order instead of letting two
+		// same-epoch commits interleave; the payload stays opaque and E2EE is
+		// untouched. See mls_commit.go for the exact guarantees.
+		res, err = s.sendMLSCommitSerialized(ctx, sendClaims, chatID, sendReq)
+	} else {
+		res, err = s.delivery.Send(ctx, sendClaims, chatID, sendReq)
+	}
 	if err != nil {
 		switch {
 		case err == delivery.ErrForbidden:
 			writeError(w, http.StatusForbidden, "forbidden", "not a member")
+		case err == errMLSCommitConflict:
+			// The commit was not applied at all. Retrying with the same
+			// client_msg_id is safe and idempotent.
+			writeError(w, http.StatusConflict, "mls_commit_conflict",
+				"another commit for this chat is being applied; retry with the same client_msg_id")
 		case err == delivery.ErrValidation:
 			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		default:

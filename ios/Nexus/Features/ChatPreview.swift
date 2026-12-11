@@ -6,12 +6,19 @@ import SwiftUI
 struct ChatPreviewSheet: View {
     @EnvironmentObject private var session: AppSession
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var backgrounds = ChatBackgroundStore.shared
 
     let item: ChatItem
     let onOpen: () -> Void
 
     private var messages: [ChatMessage] {
         Array((session.messages[item.id] ?? []).suffix(20))
+    }
+
+    /// Цвета пузырей этого чата: предпросмотр обязан выглядеть так же, как
+    /// сама переписка, иначе после выбора своего цвета он врёт.
+    private var style: NXBubbleStyle {
+        backgrounds.config(for: item.id).bubbleStyle
     }
 
     var body: some View {
@@ -32,17 +39,17 @@ struct ChatPreviewSheet: View {
                                         Text(message.previewText)
                                             .font(.system(size: 14))
                                             .foregroundStyle(message.senderId == session.userId
-                                                             ? NXColor.bubbleOutText : NXColor.text)
+                                                             ? style.outgoingText : style.incomingText)
                                         Text(NXDate.timeString(message.createdAt))
                                             .font(.system(size: 9.5))
-                                            .foregroundStyle(NXColor.textTertiary)
+                                            .foregroundStyle(message.senderId == session.userId
+                                                             ? style.outgoingMeta : style.incomingTertiary)
                                     }
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
                                     .background(
                                         message.senderId == session.userId
-                                        ? NXColor.bubbleOut
-                                        : NXColor.bubbleIn,
+                                        ? style.outgoingFill : style.incomingFill,
                                         in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                                     if message.senderId != session.userId { Spacer(minLength: 40) }
                                 }

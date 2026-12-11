@@ -91,6 +91,27 @@ final class AppSession: ObservableObject {
     @Published private(set) var restrictions: APIRestrictions?
     @Published private(set) var clientConfig: APIClientConfig?
 
+    /// Присутствие собеседников, подтверждённое сервером (REST или WebSocket).
+    /// Ключ — user_id. Эфемерные данные: в кэш не пишутся, после перезапуска
+    /// исчезают, и до первого подтверждения индикатора «в сети» нет.
+    @Published private(set) var presence: [String: NXPresence] = [:]
+    /// Кто печатает в чате. Ключ — chat_id; запись снимается по expires_at.
+    @Published private(set) var typing: [String: NXTyping] = [:]
+    /// Задачи, гасящие индикаторы по сроку: иначе экран не узнал бы, что
+    /// «печатает…» истекло, потому что новых событий может не быть.
+    private var typingExpiry: [String: Task<Void, Never>] = [:]
+    private var presenceExpiry: [String: Task<Void, Never>] = [:]
+    /// Какие профили уже запрошены, чтобы повторный вход в чат не долбил
+    /// сервер, пока ответ ещё в пути.
+    private var presenceFetches: Set<String> = []
+    /// Последние открытые диалоги. После переподключения эфемерного сокета их
+    /// присутствие перечитывается: сервер присылает только переходы, а не
+    /// текущее состояние.
+    private var presenceWatchlist: [String] = []
+    /// Жив ли сейчас эфемерный сокет присутствия. Пока он не подключён,
+    /// REST-ответ «онлайн» считается свежим ограниченное время.
+    private var presenceSocketConnected = false
+
     let api: APIClient
     private(set) var crypto: CryptoBridge?
     private(set) var identity: DeviceIdentity?
@@ -98,6 +119,8 @@ final class AppSession: ObservableObject {
     private let cache: ChatCache
     private let readMarkerPrefix = "readSent."
     private var realtime: RealtimeClient?
+    /// Эфемерный канал присутствия: presence/typing, без seq и без ACK.
+    private var presenceSocket: PresenceClient?
     /// Uploads run as tasks so the composer stays usable and the bubble can
     /// show progress. The key is the client message id, which is also the id of
     /// the pending bubble.
@@ -260,6 +283,9 @@ final class AppSession: ObservableObject {
     /// авторизовано, сеть поднялась, а собеседник мог израсходовать запас.
     func sceneBecameActive() async {
         guard phase == .signedIn else { return }
+        // Эфемерный сокет присутствия мог умереть во сне: receive() не узнает
+        // об этом, пока сеть не вернёт ошибку. Переподключаемся сразу.
+        presenceSocket?.reconnectNow()
         await replenishKeyPackages()
     }
 
@@ -749,6 +775,19 @@ final class AppSession: ObservableObject {
         AppearanceSync.shared.isSignedIn = false
         realtime?.stop()
         realtime = nil
+        presenceSocket?.stop()
+        presenceSocket = nil
+        // Присутствие и набор текста привязаны к активной сессии: после
+        // выхода они не должны пережить даже мгновение.
+        for task in typingExpiry.values { task.cancel() }
+        typingExpiry = [:]
+        for task in presenceExpiry.values { task.cancel() }
+        presenceExpiry = [:]
+        presenceFetches = []
+        presenceWatchlist = []
+        presenceSocketConnected = false
+        presence = [:]
+        typing = [:]
         await api.clearCredentials()
         try? KeychainStore.delete("refresh")
         CachedProfile.clear()
@@ -1290,7 +1329,12 @@ final class AppSession: ObservableObject {
                     draft = await MediaImport.video(from: file, name: media.name,
                                                     kind: media.kind == .videoNote ? .videoNote : .video)
                 case .document, .audio, .voice:
-                    draft = MediaImport.document(from: file)
+                    // Имя и MIME берём из вложения, а не из кэш-пути: на
+                    // диске файл лежит как <media_id>.<ext>, и без этого
+                    // получатель видел бы вместо названия идентификатор.
+                    draft = MediaImport.document(from: file,
+                                                 name: media.name,
+                                                 mime: media.mime)
                 }
                 if let draft {
                     await sendMedia([draft], caption: message.text, to: chat)
@@ -1997,9 +2041,216 @@ final class AppSession: ObservableObject {
             guard let self else { return }
             await self.applyRealtime(event)
         } onConnectionChange: { _ in }
+
+        // Присутствие и «печатает…» идут отдельным эфемерным сокетом: у них
+        // нет seq и подтверждений, в последовательный outbox-поток они не
+        // попадают. Ошибка этого канала не влияет на переписку — индикатор
+        // под именем просто не появится.
+        let presence = PresenceClient(api: api)
+        presenceSocket = presence
+        presence.start { [weak self] frame in
+            guard let self else { return }
+            await self.applyPresenceFrame(frame)
+        } onTyping: { [weak self] frame in
+            guard let self else { return }
+            await self.applyTypingFrame(frame)
+        } onConnectionChange: { [weak self] connected in
+            guard let self else { return }
+            Task { await self.handlePresenceConnection(connected) }
+        }
+    }
+
+    /// Эфемерный сокет пропал — статусы под именами больше не подтверждены.
+    /// Сокет поднялся снова — текущее состояние собеседников неизвестно:
+    /// сервер присылает только переходы, поэтому перечитываем открытые
+    /// диалоги через REST, а не ждём события, которого может не быть.
+    private func handlePresenceConnection(_ connected: Bool) async {
+        presenceSocketConnected = connected
+        guard connected else {
+            for task in presenceExpiry.values { task.cancel() }
+            presenceExpiry = [:]
+            presence = [:]
+            return
+        }
+        // Не больше последних двадцати открытых диалогов: переподключение не
+        // должно превращаться в веер запросов на весь список чатов.
+        for userID in Array(presenceWatchlist.suffix(20)).reversed() {
+            await loadPresence(for: userID)
+        }
+    }
+
+    private func rememberPresenceWatch(_ userID: String) {
+        presenceWatchlist.removeAll { $0 == userID }
+        presenceWatchlist.append(userID)
+        if presenceWatchlist.count > 30 {
+            presenceWatchlist.removeFirst(presenceWatchlist.count - 30)
+        }
+    }
+
+    // MARK: - Присутствие и набор текста
+
+    /// Один запрос присутствия при открытии диалога. Ошибка намеренно не
+    /// показывается: «неизвестно» — это отсутствие индикатора под именем,
+    /// а не офлайн и не повод для модального алерта.
+    func loadPresence(for userID: String) async {
+        guard !userID.isEmpty else { return }
+        rememberPresenceWatch(userID)
+        guard presenceFetches.insert(userID).inserted else { return }
+        defer { presenceFetches.remove(userID) }
+        do {
+            let response = try await api.userPresence(userID: userID)
+            applyPresence(response, userID: userID)
+        } catch {
+            // 404 / настройки приватности / нет сети: индикатора не будет.
+        }
+    }
+
+    private func applyPresence(_ response: APIPresence, userID: String) {
+        // online — переносимый алиас статуса; текущий сервер присылает status.
+        let status = response.online.map { $0 ? "online" : "offline" } ?? response.status
+        // Без живого эфемерного сокета переход «вышел из сети» может до нас
+        // не дойти, поэтому REST-подтверждение онлайна живёт ограниченное
+        // время. С подключённым сокетом статус подтверждается событиями.
+        let serverDeadline = DateParsing.date(from: response.expiresAt)
+        let deadline = serverDeadline
+            ?? (presenceSocketConnected ? nil : Date().addingTimeInterval(60))
+        recordPresence(userID: userID,
+                       status: status,
+                       lastSeenAt: response.lastSeenAt,
+                       coarse: response.coarse,
+                       deadline: deadline)
+    }
+
+    /// Кадр отдельного сокета присутствия. Приходит уже отфильтрованным
+    /// сервером по настройкам приватности собеседника.
+    private func applyPresenceFrame(_ frame: PresenceFrame) async {
+        guard let userID = frame.userId else { return }
+        recordPresence(userID: userID,
+                       status: frame.status,
+                       lastSeenAt: frame.lastSeenAt,
+                       coarse: frame.lastSeenCoarse,
+                       deadline: DateParsing.date(from: frame.expiresAt))
+    }
+
+    /// Presence из последовательного потока. Текущий сервер выносит presence
+    /// в отдельный канал, но декодирование сохранено как совместимость:
+    /// другая реализация может мультиплексировать кадры в outbox.
+    private func applyPresenceEvent(_ event: RealtimePresence) {
+        recordPresence(userID: event.userId,
+                       status: event.status,
+                       lastSeenAt: event.lastSeenAt,
+                       coarse: event.coarse,
+                       deadline: DateParsing.date(from: event.expiresAt))
+    }
+
+    /// Общее ядро присутствия: REST-ответ, кадр эфемерного сокета и (на
+    /// случай другой реализации) событие outbox сходятся в одну точку.
+    private func recordPresence(userID: String,
+                                status: String?,
+                                lastSeenAt: String?,
+                                coarse: String?,
+                                deadline: Date?) {
+        guard !userID.isEmpty else { return }
+        let normalized = status?.lowercased()
+        // «В сети» — только по явному online/active. Отсутствие статуса
+        // означает «неизвестно», а не офлайн.
+        let online = normalized == "online" || normalized == "active"
+        presence[userID] = NXPresence(online: online,
+                                      lastSeenAt: DateParsing.date(from: lastSeenAt),
+                                      coarse: coarse,
+                                      expiresAt: deadline,
+                                      receivedAt: Date())
+        schedulePresenceExpiry(userID: userID, deadline: deadline)
+    }
+
+    private func applyTypingFrame(_ frame: PresenceFrame) async {
+        guard let userID = frame.userId else { return }
+        recordTyping(userID: userID,
+                     chatID: frame.chatId,
+                     kind: frame.kind ?? "",
+                     expiresAt: frame.expiresAt)
+    }
+
+    private func applyTypingEvent(_ event: RealtimeTyping, chatId: String?) {
+        recordTyping(userID: event.userId,
+                     chatID: event.chatId ?? chatId,
+                     kind: event.isVoiceAction ? "voice" : "text",
+                     expiresAt: event.expiresAt)
+    }
+
+    /// Общее ядро «печатает…». Запись живёт по expires_at (или ~6 секунд без
+    /// срока) и снимается задачей, чтобы индикатор не залип.
+    private func recordTyping(userID: String,
+                              chatID: String?,
+                              kind: String,
+                              expiresAt: String?) {
+        guard let chatID, !chatID.isEmpty, !userID.isEmpty else { return }
+        // Своё «печатает» не показываем: индикатор адресован собеседнику.
+        guard userID != userId else { return }
+        let voice = kind.lowercased() == "voice"
+        let deadline = DateParsing.date(from: expiresAt) ?? Date().addingTimeInterval(6)
+        guard deadline > Date() else {
+            typing.removeValue(forKey: chatID)
+            typingExpiry.removeValue(forKey: chatID)?.cancel()
+            return
+        }
+        typing[chatID] = NXTyping(userID: userID, voice: voice, expiresAt: deadline)
+        scheduleTypingExpiry(chatID: chatID, deadline: deadline)
+    }
+
+    private func scheduleTypingExpiry(chatID: String, deadline: Date) {
+        typingExpiry[chatID]?.cancel()
+        typingExpiry[chatID] = Task { [weak self] in
+            let delay = max(0.1, deadline.timeIntervalSinceNow + 0.05)
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            // Снимаем только истёкшее событие: более новое «печатает…» не
+            // должно быть погашено задачей от предыдущего.
+            if let current = self.typing[chatID], current.expiresAt <= Date() {
+                self.typing.removeValue(forKey: chatID)
+                self.typingExpiry[chatID] = nil
+            }
+        }
+    }
+
+    private func schedulePresenceExpiry(userID: String, deadline: Date?) {
+        presenceExpiry[userID]?.cancel()
+        presenceExpiry[userID] = nil
+        guard let deadline else { return }
+        presenceExpiry[userID] = Task { [weak self] in
+            let delay = max(0.1, deadline.timeIntervalSinceNow + 0.05)
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            guard let current = self.presence[userID],
+                  let currentDeadline = current.expiresAt,
+                  currentDeadline <= Date() else { return }
+            // Онлайн протух, но время последнего визита остаётся полезной
+            // подписью под именем.
+            self.presence[userID] = NXPresence(online: false,
+                                               lastSeenAt: current.lastSeenAt,
+                                               coarse: current.coarse,
+                                               expiresAt: nil,
+                                               receivedAt: current.receivedAt)
+            self.presenceExpiry[userID] = nil
+        }
     }
 
     private func applyRealtime(_ event: RealtimeEvent) async {
+        // Присутствие и «печатает…» — эфемерные события шапки. У presence
+        // может не быть chat_id, поэтому обрабатываем их до общего guard:
+        // иначе событие молча терялось бы. Текущий сервер выносит их в
+        // отдельный сокет (см. PresenceClient), это совместимость.
+        if event.type == "presence" || event.type == "presence.changed",
+           let presence = event.presence {
+            applyPresenceEvent(presence)
+            return
+        }
+
+        if event.type == "typing", let typing = event.typing {
+            applyTypingEvent(typing, chatId: event.chatId)
+            return
+        }
+
         guard let chatId = event.chatId else { return }
 
         // Служебные события подтверждений: у них другая форма payload, и в

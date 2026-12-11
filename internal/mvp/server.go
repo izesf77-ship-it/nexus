@@ -56,6 +56,11 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /v1/users/search", s.auth(s.SearchUsers))
 	mux.HandleFunc("GET /v1/lookup/username/{username}", s.LookupUsername)
 	mux.HandleFunc("GET /v1/users/{id}", s.auth(s.GetUser))
+	// Presence is filtered server-side by the target's privacy setting and
+	// per-person exceptions; the client never receives a field it may not see.
+	mux.HandleFunc("GET /v1/users/{id}/presence", s.auth(s.GetUserPresence))
+	mux.HandleFunc("GET /v1/privacy/presence", s.auth(s.GetPresencePrivacy))
+	mux.HandleFunc("PUT /v1/privacy/presence", s.auth(s.PutPresencePrivacy))
 	mux.HandleFunc("GET /v1/me/appearance", s.auth(s.GetAppearance))
 	mux.HandleFunc("PUT /v1/me/appearance", s.auth(s.PutAppearance))
 
@@ -76,6 +81,10 @@ func (s *Server) Routes() http.Handler {
 	// Ticket-authenticated WebSocket upgrade: the access token never appears in
 	// a URL, and the ticket is burned on first use.
 	mux.HandleFunc("GET /v1/ws", s.WS)
+	// Ephemeral presence/typing socket. Separate from the sequenced outbox
+	// stream: these frames have no seq, are never stored and expire on their
+	// own. Same single-use ticket authentication.
+	mux.HandleFunc("GET /v1/ws/presence", s.PresenceWS)
 
 	// chats / messages
 	mux.HandleFunc("POST /v1/chats/direct", s.auth(s.CreateDirectChat))

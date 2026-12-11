@@ -277,6 +277,7 @@ struct GroupInfoView: View {
     @State private var roster: [APIChatMember] = []
     @State private var loading = true
     @State private var showAdd = false
+    @State private var showMedia = false
     @State private var renaming = false
     @State private var draftTitle = ""
     @State private var confirmLeave = false
@@ -318,6 +319,9 @@ struct GroupInfoView: View {
                 AddMemberView(chat: chat, existing: Set(roster.map(\.userId))) { userId in
                     await add(userId)
                 }
+            }
+            .sheet(isPresented: $showMedia) {
+                MediaGalleryView(chat: liveChat)
             }
             .alert("Название группы", isPresented: $renaming) {
                 TextField("Название", text: $draftTitle)
@@ -408,6 +412,14 @@ struct GroupInfoView: View {
             } label: {
                 actionRow(icon: "arrow.clockwise", title: "Обновить список",
                           tint: NXColor.textSecondary)
+            }
+            .buttonStyle(.plain)
+            Divider().overlay(NXColor.hairline).padding(.leading, 52)
+            Button {
+                showMedia = true
+            } label: {
+                actionRow(icon: "photo.on.rectangle.angled", title: "Медиа и файлы",
+                          tint: NXColor.accent)
             }
             .buttonStyle(.plain)
         }

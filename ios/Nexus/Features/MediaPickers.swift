@@ -106,14 +106,47 @@ enum MediaImport {
                             thumbnail: thumb)
     }
 
-    static func document(from source: URL) -> NXMediaDraft? {
+    /// Документ из Files. Байты копируются как есть: это файл, а не картинка,
+    /// поэтому никакой перекодировки, обрезки и «нормализации» типа. Имя по
+    /// умолчанию — оригинальное (с расширением), MIME определяется по типу
+    /// файла, а не по догадке. Необязательные `name`/`mime` нужны пересылке:
+    /// в кэше MediaStore файл лежит как `<media_id>.<ext>`, и оригинальное имя
+    /// сохраняется только в самом вложении.
+    static func document(from source: URL, name: String? = nil, mime: String? = nil) -> NXMediaDraft? {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        let name = source.lastPathComponent.isEmpty ? "Документ" : source.lastPathComponent
-        guard let copied = try? MediaOutbox.copy(from: source, name: name) else { return nil }
-        let mime = UTType(filenameExtension: source.pathExtension)?.preferredMIMEType
-            ?? "application/octet-stream"
-        return NXMediaDraft(kind: .document, name: name, mime: mime, localURL: copied)
+
+        let original = source.lastPathComponent
+        let provided = name.flatMap { $0.isEmpty ? nil : $0 } ?? original
+        // Только последний компонент: путь из пикера не должен попасть в имя
+        // файла, который увидит получатель.
+        var finalName = (provided as NSString).lastPathComponent
+        if finalName.isEmpty { finalName = "Документ" }
+        // Расширение — часть имени: без него получатель потеряет тип файла.
+        if (finalName as NSString).pathExtension.isEmpty, !source.pathExtension.isEmpty {
+            finalName += "." + source.pathExtension
+        }
+
+        guard let copied = try? MediaOutbox.copy(from: source, name: finalName) else { return nil }
+        let resolvedMime = mime.flatMap { $0.isEmpty ? nil : $0 } ?? mimeType(for: source)
+        return NXMediaDraft(kind: .document, name: finalName, mime: resolvedMime, localURL: copied)
+    }
+
+    /// MIME по содержимому файла, а не только по расширению: Files может
+    /// отдать файл без расширения или с неверным, но UTType из resource values
+    /// всё равно знает тип. Последний запасной вариант — octet-stream:
+    /// выдавать документ за изображение нельзя ни при каких условиях.
+    static func mimeType(for url: URL) -> String {
+        if let values = try? url.resourceValues(forKeys: [.contentTypeKey]),
+           let type = values.contentType,
+           let mime = type.preferredMIMEType {
+            return mime
+        }
+        if let type = UTType(filenameExtension: url.pathExtension),
+           let mime = type.preferredMIMEType {
+            return mime
+        }
+        return "application/octet-stream"
     }
 
     static func stamp() -> String {

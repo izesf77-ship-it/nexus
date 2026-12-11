@@ -235,3 +235,89 @@ enum DateParsing {
         return String(string[..<keepEnd]) + String(string[end...])
     }
 }
+
+// MARK: - Присутствие
+
+/// Подтверждённое присутствие собеседника. Собирается только из ответа
+/// `GET /v1/users/{id}/presence` или события WebSocket; клиент не выводит
+/// «в сети» из активности локальной переписки и не пишет присутствие в кэш.
+struct NXPresence: Equatable, Sendable {
+    let online: Bool
+    let lastSeenAt: Date?
+    /// Огрублённое время визита (`сегодня`, `недавно`), если точное сервер
+    /// скрыл настройками приватности.
+    let coarse: String?
+    /// Когда сервер перестаёт подтверждать статус. nil — событие без срока,
+    /// оно действует до следующего события или конца сессии.
+    let expiresAt: Date?
+    let receivedAt: Date
+
+    /// Онлайн живёт ровно столько, сколько сервер его подтвердил. Истёкший
+    /// срок — это «статус неизвестен», поэтому индикатор просто исчезает.
+    func isOnlineNow(_ now: Date = Date()) -> Bool {
+        guard online else { return false }
+        guard let expiresAt else { return true }
+        return expiresAt > now
+    }
+
+    /// «был(а) в 14:32», «был(а) вчера в 14:32», «был(а) недавно».
+    /// nil — сервер не разрешил показывать время: тогда под именем остаётся
+    /// строка про шифрование, а не выдуманное «был(а) давно».
+    var lastSeenLabel: String? {
+        if let lastSeenAt {
+            return "был(а) " + Self.stamp(for: lastSeenAt)
+        }
+        guard let coarse else { return nil }
+        switch coarse.lowercased() {
+        case "recently", "just_now", "just-now":
+            return "был(а) недавно"
+        case "today":
+            return "был(а) сегодня"
+        case "yesterday":
+            return "был(а) вчера"
+        case "this_week", "this-week", "week":
+            return "был(а) на этой неделе"
+        case "this_month", "this-month", "month":
+            return "был(а) в этом месяце"
+        case "long_ago", "long-ago":
+            return "был(а) давно"
+        default:
+            // Неизвестный токен сервера не переводим наугад: это был бы
+            // придуманный факт, а не данные с сервера.
+            return nil
+        }
+    }
+
+    private static func stamp(for date: Date) -> String {
+        let calendar = Calendar.current
+        let time = formatted(date, "HH:mm")
+        if calendar.isDateInToday(date) { return "в \(time)" }
+        if calendar.isDateInYesterday(date) { return "вчера в \(time)" }
+        if calendar.isDate(date, equalTo: Date(), toGranularity: .year) {
+            return "\(formatted(date, "d MMMM")) в \(time)"
+        }
+        return formatted(date, "d MMMM yyyy")
+    }
+
+    /// Форматтер создаётся на вызов, а не лежит в статической переменной:
+    /// DateFormatter не Sendable, и общий статический экземпляр в Swift 6
+    /// стал бы гонкой. Форматирование подписи в шапке стоит микросекунды.
+    private static func formatted(_ date: Date, _ format: String) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.dateFormat = format
+        return formatter.string(from: date)
+    }
+}
+
+/// Кто сейчас печатает в чате. Запись снимается по expires_at (или примерно
+/// через шесть секунд, если сервер не прислал срок), поэтому «печатает…» не
+/// может залипнуть навсегда.
+struct NXTyping: Equatable, Sendable {
+    let userID: String
+    /// true — собеседник записывает голосовое, false — набирает текст.
+    let voice: Bool
+    let expiresAt: Date
+
+    var label: String { voice ? "записывает голосовое…" : "печатает…" }
+}

@@ -99,6 +99,55 @@ struct APIDevice: Codable, Identifiable {
     var isRevoked: Bool { revokedAt != nil }
 }
 
+/// Ответ `GET /v1/users/{id}/presence`. Все поля необязательны: приватность
+/// может скрыть и статус, и время последнего визита. nil — это «неизвестно»,
+/// а не «офлайн»: клиент не имеет права дорисовывать «в сети» из отсутствия
+/// данных и не должен считать скрытое присутствие офлайном.
+struct APIPresence: Decodable {
+    let status: String?
+    let online: Bool?
+    let lastSeenAt: String?
+    /// Огрублённое время визита (сервер: recently/today/week/long_ago), когда
+    /// точное скрыто настройками приватности.
+    let coarse: String?
+    let expiresAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case status, online, coarse, state, presence
+        case lastSeenAt = "last_seen_at"
+        case lastSeenCoarse = "last_seen_coarse"
+        case lastSeen = "last_seen"
+        case expiresAt = "expires_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        // Сервер может ответить и голым объектом, и обёрткой {"presence": …}.
+        // Оба вида встречаются в API (`appearance` устроен так же), поэтому
+        // разбираем оба, а не падаем на одном из них.
+        let root = try decoder.container(keyedBy: CodingKeys.self)
+        let c: KeyedDecodingContainer<CodingKeys>
+        if root.contains(.presence) {
+            c = try root.nestedContainer(keyedBy: CodingKeys.self, forKey: .presence)
+        } else {
+            c = root
+        }
+        online = try c.decodeIfPresent(Bool.self, forKey: .online)
+        // PROTOCOL.md называет поле `state`; текущий контракт — `status`.
+        let rawStatus = try c.decodeIfPresent(String.self, forKey: .status)
+        let rawState = try c.decodeIfPresent(String.self, forKey: .state)
+        status = rawStatus ?? rawState
+        let rawLastSeen = try c.decodeIfPresent(String.self, forKey: .lastSeenAt)
+        let rawLastSeenLegacy = try c.decodeIfPresent(String.self, forKey: .lastSeen)
+        lastSeenAt = rawLastSeen ?? rawLastSeenLegacy
+        // Текущий сервер отдаёт огрублённое время как last_seen_coarse;
+        // `coarse` оставлен как переносимый алиас для других платформ.
+        let rawCoarse = try c.decodeIfPresent(String.self, forKey: .lastSeenCoarse)
+        let rawCoarseAlias = try c.decodeIfPresent(String.self, forKey: .coarse)
+        coarse = rawCoarse ?? rawCoarseAlias
+        expiresAt = try c.decodeIfPresent(String.self, forKey: .expiresAt)
+    }
+}
+
 struct DevicePayload: Codable {
     let deviceId: String
     let publicKey: String
@@ -1043,6 +1092,14 @@ actor APIClient {
         try await request("GET", "/v1/users/\(id)", body: Optional<Empty>.none)
     }
 
+    /// Присутствие человека для шапки диалога. Что именно показывать, решает
+    /// сервер: настройки приватности могут скрыть статус и время визита,
+    /// поэтому все поля ответа допускают nil. Ошибка запроса — это «нет
+    /// данных», вызывающая сторона не рисует индикатор и не показывает алерт.
+    func userPresence(userID: String) async throws -> APIPresence {
+        try await request("GET", "/v1/users/\(userID)/presence", body: Optional<Empty>.none)
+    }
+
     func lookup(username: String) async throws -> APIUser {
         let encoded = username.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? username
         return try await request("GET", "/v1/lookup/username/\(encoded)",
@@ -1397,6 +1454,19 @@ actor APIClient {
             URLQueryItem(name: "ticket", value: ticket),
             URLQueryItem(name: "since_seq", value: String(sinceSeq))
         ]
+        return components.url
+    }
+
+    /// Адрес эфемерного сокета присутствия (`/v1/ws/presence`). Это отдельный
+    /// от последовательного outbox-потока канал: у presence/typing нет seq,
+    /// они не сохраняются и не подтверждаются, а тикет — тот же одноразовый.
+    func presenceWebSocketURL(ticket: String) -> URL? {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        components.scheme = components.scheme == "https" ? "wss" : "ws"
+        components.path = "/v1/ws/presence"
+        components.queryItems = [URLQueryItem(name: "ticket", value: ticket)]
         return components.url
     }
 
