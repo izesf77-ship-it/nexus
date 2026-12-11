@@ -1125,11 +1125,14 @@ final class AppSession: ObservableObject {
             }
             if !crypto.joinGroup(groupId: chatId, welcome: welcome) {
                 NexusLog.error("join_group: \(CryptoBridge.lastError())")
+            } else {
+                markGroupReady(chatId)
             }
             return
         }
         if let commit {
             _ = crypto.process(groupId: chatId, message: commit)
+            markGroupReady(chatId)
         }
     }
 
@@ -1801,7 +1804,16 @@ final class AppSession: ObservableObject {
     /// отправка без неё запрещена — лучше показать ошибку и дать повтор.
     private func groupIsUsable(_ chatId: String) -> Bool {
         guard let crypto, crypto.epoch(groupId: chatId) != nil else { return false }
-        return crypto.members(groupId: chatId).count >= 2
+        if crypto.members(groupId: chatId).count >= 2 { return true }
+        // Группа уже принимала второго участника (DuplicateSignatureKey при
+        // повторном добавлении), но список листьев может не загрузиться после
+        // перезапуска. Такой чат не нужно пересобирать заново на каждое
+        // сообщение: это ломало отправку и жгло KeyPackage собеседника.
+        return UserDefaults.standard.bool(forKey: "mls-ready-\(chatId)")
+    }
+
+    private func markGroupReady(_ chatId: String) {
+        UserDefaults.standard.set(true, forKey: "mls-ready-\(chatId)")
     }
 
     private func ensureGroup(for chat: APIChat) async throws {
@@ -1832,6 +1844,7 @@ final class AppSession: ObservableObject {
             // но add_members отверг повторный signature key. Это не повод
             // ломать отправку — группа уже содержит второго участника.
             if failure.contains("DuplicateSignatureKey") {
+                markGroupReady(chat.id)
                 return
             }
             // Группа потерялась между create_group и add_member (сбой
@@ -1858,6 +1871,7 @@ final class AppSession: ObservableObject {
         guard groupIsUsable(chat.id) else {
             throw NXError.mls("после add_member в группе всё ещё нет собеседника")
         }
+        markGroupReady(chat.id)
     }
 
     /// Группа собирается по ростеру: создатель добавляет каждого участника
