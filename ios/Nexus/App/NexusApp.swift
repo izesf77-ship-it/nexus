@@ -1858,6 +1858,10 @@ final class AppSession: ObservableObject {
             }
         }
 
+        guard let addition = addition else {
+            throw NXError.mls("add_member: \(CryptoBridge.lastError())")
+        }
+
         // Сервер принимает только MLS-типы, поэтому commit и welcome едут
         // одним конвертом: commit — участникам, welcome — новому устройству.
         _ = try await api.sendEnvelope(
