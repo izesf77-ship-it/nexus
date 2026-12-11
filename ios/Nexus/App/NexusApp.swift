@@ -1140,14 +1140,14 @@ final class AppSession: ObservableObject {
 
     func send(_ text: String, to chat: APIChat,
               replyTo: String? = nil, forwardedFrom: String? = nil,
-              forwardedVerified: Bool? = nil) async {
+              forwardedVerified: Bool? = nil, reusingId: String? = nil) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
         // client_msg_id — колонка типа uuid. Строка вида "local-<uuid>"
         // отвергается Postgres, поэтому локальный идентификатор и ключ
         // идемпотентности — один и тот же валидный UUID.
-        let clientMsgId = UUID().uuidString.lowercased()
+        let clientMsgId = reusingId ?? UUID().uuidString.lowercased()
         let pending = ChatMessage(id: clientMsgId,
                                   chatId: chat.id,
                                   seq: 0,
@@ -1780,7 +1780,11 @@ final class AppSession: ObservableObject {
             return
         }
         messages[chat.id]?.removeAll { $0.id == message.id }
-        await send(message.text, to: chat)
+        await send(message.text, to: chat,
+                   replyTo: message.replyTo,
+                   forwardedFrom: message.forwardedFrom,
+                   forwardedVerified: message.forwardedVerified,
+                   reusingId: message.id)
     }
 
     private func update(_ id: String, in chatId: String, _ transform: (inout ChatMessage) -> Void) {
@@ -1816,7 +1820,28 @@ final class AppSession: ObservableObject {
         UserDefaults.standard.set(true, forKey: "mls-ready-\(chatId)")
     }
 
+    /// Одна установка MLS-группы на чат. Параллельные отправки (текст + фото,
+    /// повтор после ошибки) иначе одновременно вызывают create_group и
+    /// add_member: второй Commit получает DuplicateSignatureKey, а сообщение
+    /// помечается ошибкой, хотя группа уже собрана.
+    private var groupSetupTasks: [String: Task<Void, Error>] = [:]
+
     private func ensureGroup(for chat: APIChat) async throws {
+        if groupIsUsable(chat.id) { return }
+        if let running = groupSetupTasks[chat.id] {
+            try await running.value
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            try await self.establishGroup(for: chat)
+        }
+        groupSetupTasks[chat.id] = task
+        defer { groupSetupTasks[chat.id] = nil }
+        try await task.value
+    }
+
+    private func establishGroup(for chat: APIChat) async throws {
         guard let crypto else { throw NXError.mls("криптоядро недоступно") }
         if chat.type == "group" {
             try await ensureGroupRoster(chat)

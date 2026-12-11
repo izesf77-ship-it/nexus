@@ -921,7 +921,7 @@ struct MessageRow: View {
             .background {
                 // Стикер — не сообщение в рамке: пузырь вокруг него превращает
                 // картинку в фото с подписью.
-                if !message.isSticker {
+                if !message.isSticker && message.media?.kind != .videoNote {
                     BubbleBackground(isOutgoing: isOutgoing, isFirstInGroup: isFirst, isLastInGroup: isLast)
                 }
             }
