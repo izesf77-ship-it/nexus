@@ -1126,13 +1126,13 @@ final class AppSession: ObservableObject {
             if !crypto.joinGroup(groupId: chatId, welcome: welcome) {
                 NexusLog.error("join_group: \(CryptoBridge.lastError())")
             } else {
-                markGroupReady(chatId)
+                rememberPeerFromMembers(chatId)
             }
             return
         }
         if let commit {
             _ = crypto.process(groupId: chatId, message: commit)
-            markGroupReady(chatId)
+            rememberPeerFromMembers(chatId)
         }
     }
 
@@ -1803,21 +1803,31 @@ final class AppSession: ObservableObject {
         chats.insert(item, at: 0)
     }
 
-    /// Группа считается готовой только если в ней есть собеседник.
-    /// Группа из одного участника шифрует сообщения в никуда, поэтому
-    /// отправка без неё запрещена — лучше показать ошибку и дать повтор.
+    /// Готовность группы доказывается фактическим ростером: в ней должны
+    /// быть наше устройство и конкретное устройство собеседника, полученное
+    /// из KeyPackage. Один UserDefaults-флаг ничего не доказывает.
+    private func peerDeviceKey(_ chatId: String) -> String { "mls-peer-device-\(chatId)" }
+
     private func groupIsUsable(_ chatId: String) -> Bool {
-        guard let crypto, crypto.epoch(groupId: chatId) != nil else { return false }
-        if crypto.members(groupId: chatId).count >= 2 { return true }
-        // Группа уже принимала второго участника (DuplicateSignatureKey при
-        // повторном добавлении), но список листьев может не загрузиться после
-        // перезапуска. Такой чат не нужно пересобирать заново на каждое
-        // сообщение: это ломало отправку и жгло KeyPackage собеседника.
-        return UserDefaults.standard.bool(forKey: "mls-ready-\(chatId)")
+        guard let crypto,
+              let own = identity?.deviceId,
+              crypto.epoch(groupId: chatId) != nil,
+              let peer = UserDefaults.standard.string(forKey: peerDeviceKey(chatId))
+        else { return false }
+        let members = crypto.members(groupId: chatId)
+        return members.contains(own) && members.contains(peer)
     }
 
-    private func markGroupReady(_ chatId: String) {
-        UserDefaults.standard.set(true, forKey: "mls-ready-\(chatId)")
+    private func rememberPeerDevice(_ chatId: String, _ deviceId: String) {
+        UserDefaults.standard.set(deviceId, forKey: peerDeviceKey(chatId))
+    }
+
+    /// После Welcome состав уже известен: запоминаем второе устройство,
+    /// чтобы следующая отправка не пыталась добавить его повторно.
+    private func rememberPeerFromMembers(_ chatId: String) {
+        guard let crypto, let own = identity?.deviceId else { return }
+        let others = crypto.members(groupId: chatId).filter { $0 != own }
+        if let peer = others.first { rememberPeerDevice(chatId, peer) }
     }
 
     /// Одна установка MLS-группы на чат. Параллельные отправки (текст + фото,
@@ -1861,22 +1871,29 @@ final class AppSession: ObservableObject {
         guard let peerId = chat.peer?.id else {
             throw NXError.mls("у диалога нет собеседника")
         }
-        let keyPackage = try await api.keyPackage(userId: peerId)
-        var addition = crypto.addMember(groupId: chat.id, keyPackage: keyPackage)
+        let keyPackage = try await api.keyPackageWithDevice(userId: peerId)
+        var addition = crypto.addMember(groupId: chat.id, keyPackage: keyPackage.package)
         if addition == nil {
             let failure = CryptoBridge.lastError()
-            // Собеседник уже в локальной группе: сервер выдал KeyPackage,
-            // но add_members отверг повторный signature key. Это не повод
-            // ломать отправку — группа уже содержит второго участника.
+            let roster = crypto.members(groupId: chat.id)
+            // DuplicateSignatureKey сам по себе ничего не доказывает. Верим
+            // только ростеру: нужное устройство собеседника действительно
+            // присутствует, и наше устройство тоже.
             if failure.contains("DuplicateSignatureKey") {
-                markGroupReady(chat.id)
+                guard let own = identity?.deviceId,
+                      roster.contains(keyPackage.deviceId),
+                      roster.contains(own)
+                else {
+                    throw NXError.mls("MLS: собеседник \(keyPackage.deviceId) не подтверждён в группе (участники: \(roster.joined(separator: ", ")))")
+                }
+                rememberPeerDevice(chat.id, keyPackage.deviceId)
                 return
             }
             // Группа потерялась между create_group и add_member (сбой
             // записи состояния). Пробуем пересоздать и добавить ещё раз.
             if failure.contains("unknown group") {
                 _ = crypto.createGroup(chat.id)
-                addition = crypto.addMember(groupId: chat.id, keyPackage: keyPackage)
+                addition = crypto.addMember(groupId: chat.id, keyPackage: keyPackage.package)
             }
             guard addition != nil else {
                 throw NXError.mls("add_member: \(CryptoBridge.lastError())")
@@ -1886,6 +1903,14 @@ final class AppSession: ObservableObject {
         guard let addition = addition else {
             throw NXError.mls("add_member: \(CryptoBridge.lastError())")
         }
+
+        guard let own = identity?.deviceId,
+              crypto.members(groupId: chat.id).contains(keyPackage.deviceId),
+              crypto.members(groupId: chat.id).contains(own)
+        else {
+            throw NXError.mls("MLS: после add_member устройство \(keyPackage.deviceId) отсутствует в ростере")
+        }
+        rememberPeerDevice(chat.id, keyPackage.deviceId)
 
         // Сервер принимает только MLS-типы, поэтому commit и welcome едут
         // одним конвертом: commit — участникам, welcome — новому устройству.
@@ -1900,7 +1925,6 @@ final class AppSession: ObservableObject {
         guard groupIsUsable(chat.id) else {
             throw NXError.mls("после add_member в группе всё ещё нет собеседника")
         }
-        markGroupReady(chat.id)
     }
 
     /// Группа собирается по ростеру: создатель добавляет каждого участника

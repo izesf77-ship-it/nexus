@@ -195,6 +195,27 @@ fn corrupted_application_message_is_rejected() {
 }
 
 #[test]
+fn duplicate_add_is_rejected_without_advancing_epoch_or_roster() {
+    let mut n = network();
+    let epoch_before = epoch(&mut n.a1);
+    let roster_before = n.a1.members(GID).unwrap().len();
+
+    // B1 already has a leaf. A fresh KeyPackage still carries the same
+    // signature key, so MLS must reject the second Add rather than silently
+    // issuing two leaves for one device.
+    let kp = n.b1.key_package().unwrap();
+    let err = n.a1.add_member(GID, &kp).unwrap_err();
+    let text = format!("{err:?}");
+    assert!(text.contains("DuplicateSignatureKey"), "unexpected error: {text}");
+
+    // A failed Add must not advance the epoch or mutate the roster.
+    assert_eq!(epoch(&mut n.a1), epoch_before);
+    assert_eq!(n.a1.members(GID).unwrap().len(), roster_before);
+    let msg = n.a1.encrypt(GID, b"after duplicate").unwrap();
+    assert_eq!(app(&mut n.b1, &msg), b"after duplicate");
+}
+
+#[test]
 fn corrupted_key_package_is_rejected() {
     let mut n = network();
     let mut d1 = Client::new(b"device-d1").unwrap();
