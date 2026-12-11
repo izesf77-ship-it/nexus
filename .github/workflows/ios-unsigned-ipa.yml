@@ -56,8 +56,14 @@ jobs:
       - name: Verify Xcode 27
         run: |
           set -euo pipefail
-          xcodebuild -version
-          MAJOR=$(xcodebuild -version | head -1 | awk '{print $2}' | cut -d. -f1)
+          # Capture the whole output first: piping `xcodebuild -version` into
+          # `head` kills it with SIGPIPE (Xcode 27 exits 134) and the check
+          # fails before a single line is compiled.
+          XCODE_VERSION_OUTPUT="$(xcodebuild -version)"
+          printf '%s\n' "$XCODE_VERSION_OUTPUT"
+          FIRST_LINE="${XCODE_VERSION_OUTPUT%%$'\n'*}"
+          MAJOR="${FIRST_LINE#Xcode }"
+          MAJOR="${MAJOR%%.*}"
           echo "Detected Xcode major: $MAJOR"
           if [ "$MAJOR" != "27" ]; then
             echo "::error::Xcode 27 is required, found $MAJOR. Failing instead of silently switching."
