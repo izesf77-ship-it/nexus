@@ -353,14 +353,10 @@ struct BubbleBackground: View {
     var body: some View {
         let big = NXMetric.bubbleRadius
         let small: CGFloat = 6
-        var tl = big, tr = big, bl = big, br = big
-        if isOutgoing {
-            if !isFirstInGroup { tr = small }
-            if !isLastInGroup { br = small }
-        } else {
-            if !isFirstInGroup { tl = small }
-            if !isLastInGroup { bl = small }
-        }
+        let tl = (!isOutgoing && !isFirstInGroup) ? small : big
+        let tr = (isOutgoing && !isFirstInGroup) ? small : big
+        let bl = (!isOutgoing && !isLastInGroup) ? small : big
+        let br = (isOutgoing && !isLastInGroup) ? small : big
         let shape = NXBubbleShape(topLeft: tl, topRight: tr, bottomLeft: bl, bottomRight: br)
 
         ZStack {
