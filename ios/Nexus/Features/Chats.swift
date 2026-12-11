@@ -16,6 +16,7 @@ struct ChatsTab: View {
     @State private var query = ""
     @State private var showNewChat = false
     @State private var showNewGroup = false
+    @State private var showNewChannel = false
     @State private var showCreateMenu = false
     @State private var deleteTarget: ChatItem?
     @State private var showContacts = false
@@ -89,9 +90,13 @@ struct ChatsTab: View {
                     }
                 }
             }
+            .sheet(isPresented: $showNewChannel) {
+                FeedChannelCreateSheet()
+            }
             .confirmationDialog("Создать", isPresented: $showCreateMenu, titleVisibility: .visible) {
                 Button("Новый чат") { showNewChat = true }
                 Button("Новая группа") { showNewGroup = true }
+                Button("Новый канал") { showNewChannel = true }
                 Button("Отмена", role: .cancel) {}
             }
             .confirmationDialog("Удалить чат?",

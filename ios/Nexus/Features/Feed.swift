@@ -20,6 +20,7 @@ struct FeedTab: View {
 
     @State private var showComposer = false
     @State private var showSearch = false
+    @State private var showChannelCreate = false
     @State private var showInterests = false
     @State private var showBookmarks = false
     @State private var selectedPost: FeedPost?
@@ -55,6 +56,9 @@ struct FeedTab: View {
         .sheet(isPresented: $showSearch) {
             FeedSearchView(store: store)
         }
+        .sheet(isPresented: $showChannelCreate) {
+            FeedChannelCreateSheet()
+        }
         .sheet(isPresented: $showBookmarks) {
             FeedBookmarksView(store: store)
         }
@@ -85,6 +89,7 @@ struct FeedTab: View {
             Spacer()
             iconButton("magnifyingglass") { showSearch = true }
             iconButton("bookmark") { showBookmarks = true }
+            iconButton("megaphone") { showChannelCreate = true }
             Button {
                 Haptics.tap()
                 showComposer = true

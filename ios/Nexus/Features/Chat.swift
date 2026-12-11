@@ -887,10 +887,7 @@ struct MessageRow: View {
 
                 if !message.text.isEmpty {
                     HStack(alignment: .bottom, spacing: 7) {
-                        Text(message.text)
-                            .font(NXFont.message)
-                            .foregroundStyle(isOutgoing ? NXColor.bubbleOutText : NXColor.text)
-                            .fixedSize(horizontal: false, vertical: true)
+                        NXMessageText(text: message.text, isOutgoing: isOutgoing)
 
                         meta
                     }
