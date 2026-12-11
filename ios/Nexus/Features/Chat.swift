@@ -904,20 +904,20 @@ struct MessageRow: View {
 
                 if message.status == .failed {
                     Button(action: onRetry) {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 3) {
                             Image(systemName: "arrow.clockwise")
-                            Text("Не отправлено · повторить")
+                            Text("Повторить")
                         }
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(NXColor.danger)
                     }
                     .buttonStyle(.plain)
+                    .padding(.top, 1)
                 }
             }
             .padding(message.isSticker
                      ? EdgeInsets(top: 2, leading: 2, bottom: 2, trailing: 2)
-                     : EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 11))
-            .frame(maxWidth: NXMetric.bubbleMaxWidth, alignment: .leading)
+                     : EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
             .background {
                 // Стикер — не сообщение в рамке: пузырь вокруг него превращает
                 // картинку в фото с подписью.
@@ -925,6 +925,11 @@ struct MessageRow: View {
                     BubbleBackground(isOutgoing: isOutgoing, isFirstInGroup: isFirst, isLastInGroup: isLast)
                 }
             }
+            // maxWidth задаётся ПОСЛЕ фона: иначе frame растягивал прозрачную
+            // область до 320 pt и фон красил её целиком — короткое «F»
+            // превращалось в пузырь на пол-экрана.
+            .frame(maxWidth: NXMetric.bubbleMaxWidth,
+                   alignment: isOutgoing ? .trailing : .leading)
             .contextMenu {
                 Button {
                     onReact("❤️")

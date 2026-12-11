@@ -225,8 +225,7 @@ struct MediaContent: View {
                         .resizable()
                         .scaledToFill()
                 } else {
-                    LinearGradient(colors: [NXColor.accentSoft, NXColor.cardAlt],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    NXColor.cardAlt
                     Image(systemName: media.kind.symbol)
                         .font(.system(size: 30, weight: .light))
                         .foregroundStyle(NXColor.textSecondary)
@@ -234,7 +233,7 @@ struct MediaContent: View {
 
                 if media.kind == .video || media.kind == .videoNote {
                     ZStack {
-                        Circle().fill(.black.opacity(0.42)).frame(width: 46, height: 46)
+                        Circle().fill(.black.opacity(0.45)).frame(width: 38, height: 38)
                         Image(systemName: "play.fill")
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(.white)
@@ -318,10 +317,10 @@ struct MediaContent: View {
 
     static func size(for media: NXMedia) -> CGSize {
         if media.kind == .videoNote {
-            return CGSize(width: 196, height: 196)
+            return CGSize(width: 170, height: 170)
         }
-        let maxWidth: CGFloat = 258
-        let maxHeight: CGFloat = 330
+        let maxWidth: CGFloat = 230
+        let maxHeight: CGFloat = 300
         var width = maxWidth
         var height = width / media.aspectRatio
         if height > maxHeight {

@@ -1825,8 +1825,24 @@ final class AppSession: ObservableObject {
             throw NXError.mls("у диалога нет собеседника")
         }
         let keyPackage = try await api.keyPackage(userId: peerId)
-        guard let addition = crypto.addMember(groupId: chat.id, keyPackage: keyPackage) else {
-            throw NXError.mls("add_member: \(CryptoBridge.lastError())")
+        var addition = crypto.addMember(groupId: chat.id, keyPackage: keyPackage)
+        if addition == nil {
+            let failure = CryptoBridge.lastError()
+            // Собеседник уже в локальной группе: сервер выдал KeyPackage,
+            // но add_members отверг повторный signature key. Это не повод
+            // ломать отправку — группа уже содержит второго участника.
+            if failure.contains("DuplicateSignatureKey") {
+                return
+            }
+            // Группа потерялась между create_group и add_member (сбой
+            // записи состояния). Пробуем пересоздать и добавить ещё раз.
+            if failure.contains("unknown group") {
+                _ = crypto.createGroup(chat.id)
+                addition = crypto.addMember(groupId: chat.id, keyPackage: keyPackage)
+            }
+            guard addition != nil else {
+                throw NXError.mls("add_member: \(CryptoBridge.lastError())")
+            }
         }
 
         // Сервер принимает только MLS-типы, поэтому commit и welcome едут
