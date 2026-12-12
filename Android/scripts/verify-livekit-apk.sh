@@ -49,7 +49,7 @@ echo "ok abi: arm64-v8a only"
 # --- dex classes ------------------------------------------------------------
 found_livekit=0
 for dex in $(unzip -Z1 "$APK" | grep -E '^classes[0-9]*\.dex$'); do
-    if unzip -p "$APK" "$dex" | strings | grep -q 'io/livekit/android/LiveKit'; then
+    if unzip -p "$APK" "$dex" | grep -a -q 'io/livekit/android/LiveKit'; then
         found_livekit=1
         echo "ok dex: io/livekit/android/LiveKit in $dex"
         break
