@@ -222,6 +222,22 @@ final class CryptoBridge {
         return epoch
     }
 
+    /// 32-byte call media key derived from this MLS group's exporter secret.
+    /// The key never leaves the process; callers must pass it straight to the
+    /// LiveKit KeyProvider and zero it afterwards.
+    func exportCallKey(groupId: String, callId: String) -> Data? {
+        guard let handle else { return nil }
+        let gid = Array(groupId.utf8)
+        let cid = Array(callId.utf8)
+        var out = NexusBuf(ptr: nil, len: 0)
+        var epoch: UInt64 = 0
+        let rc = nexus_export_call_key(handle, gid, gid.count, cid, cid.count,
+                                       nil, &out, &epoch)
+        guard rc == 0, let ptr = out.ptr, out.len == 32 else { return nil }
+        defer { nexus_secure_buf_free(out) }
+        return Data(bytes: ptr, count: out.len)
+    }
+
     /// Identities of the current group members. Used to verify that a group is
     /// actually usable before encrypting anything into it — an MLS group with
     /// only ourselves produces ciphertext nobody else can read.

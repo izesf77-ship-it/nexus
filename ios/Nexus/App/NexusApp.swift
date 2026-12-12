@@ -227,7 +227,7 @@ final class AppSession: ObservableObject {
             startRealtime()
             // Звонки подключаются к уже готовой сессии: до этого кнопки
             // звонка честно отвечают, что сессия не готова.
-            NXCallService.shared.attach(api: api, me: me)
+            NXCallService.shared.attach(api: api, me: me, e2eeKeyProvider: { [weak self] call in self?.crypto?.exportCallKey(groupId: call.chatId, callId: call.id) })
             Task { await AppearanceSync.shared.pull() }
         } catch is SessionExpiredError {
             // Сервер отказал: токен отозван или истёк. Это единственный случай,
@@ -245,7 +245,7 @@ final class AppSession: ObservableObject {
                 me = profile
                 applyChats(cache.cachedChats())
                 phase = .signedIn
-                NXCallService.shared.attach(api: api, me: profile)
+                NXCallService.shared.attach(api: api, me: profile, e2eeKeyProvider: { [weak self] call in self?.crypto?.exportCallKey(groupId: call.chatId, callId: call.id) })
             } else {
                 phase = .signedOut
             }

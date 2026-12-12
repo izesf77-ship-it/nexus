@@ -122,7 +122,7 @@ final class NXCallService: ObservableObject {
     private var me: APIUser?
     private let mediaFactory: @MainActor () -> NXLiveKitCallClient
     /// Ключ E2EE запрашивается в момент connect; в состоянии звонка его нет.
-    private let e2eeKeyProvider: NXCallE2EEKeyProvider
+    private var e2eeKeyProvider: NXCallE2EEKeyProvider
     private var media: NXLiveKitCallClient?
     private var callKitReported = false
 
@@ -181,9 +181,10 @@ final class NXCallService: ObservableObject {
 
     /// Вызывается после входа: даёт сервису API-клиент и включает VoIP-push.
     /// Пока сессия не подключена, кнопки звонка честно отвечают ошибкой.
-    func attach(api: APIClient, me: APIUser?) {
+    func attach(api: APIClient, me: APIUser?, e2eeKeyProvider: NXCallE2EEKeyProvider? = nil) {
         self.transport = NXCallAPITransport(api: api)
         self.me = me
+        if let e2eeKeyProvider { self.e2eeKeyProvider = e2eeKeyProvider }
         NXVoIPPushManager.shared.start(api: api)
     }
 
@@ -911,7 +912,13 @@ final class NXCallService: ObservableObject {
         }
         let videoEnabled = current.kind == .video
         let token = livekit.token
-        let e2eeKey = e2eeKeyProvider(call)
+        // Fail closed: an unencrypted media call is not an acceptable
+        // fallback. Until the call layer supplies the MLS-derived key, the
+        // user sees an explicit error instead of a silent DTLS-only call.
+        guard let e2eeKey = e2eeKeyProvider(call), !e2eeKey.isEmpty else {
+            mediaFailure("E2EE-ключ звонка недоступен. Незашифрованный звонок запрещён.")
+            return
+        }
         // Медиаканал не может висеть «Соединяем…» вечно: сервер согласился,
         // но connect не завершился — это тоже провал, и о нём надо сказать,
         // а не держать человека перед вечным спиннером.
@@ -925,7 +932,7 @@ final class NXCallService: ObservableObject {
             guard let self, let client else { return }
             // Локальная копия ключа живёт только до конца connect и стирается
             // после: ни в NXCallSession, ни в логах ключа нет.
-            var key = e2eeKey ?? Data()
+            var key = e2eeKey
             defer {
                 if !key.isEmpty { key.resetBytes(in: 0..<key.count) }
             }
@@ -933,7 +940,7 @@ final class NXCallService: ObservableObject {
                 try await client.connect(url: url,
                                          token: token,
                                          videoEnabled: videoEnabled,
-                                         e2eeKey: key.isEmpty ? nil : key)
+                                         e2eeKey: key)
             } catch {
                 guard self.media === client else { return }
                 self.mediaFailure(error.localizedDescription)
