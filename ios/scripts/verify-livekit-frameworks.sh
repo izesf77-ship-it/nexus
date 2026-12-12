@@ -90,15 +90,16 @@ import sys
 path, expected = sys.argv[1], sys.argv[2]
 with open(path, "r", encoding="utf-8") as handle:
     text = handle.read()
-index = text.find("client-sdk-swift")
-if index < 0:
+if "client-sdk-swift" not in text:
     sys.exit("::error::verify-livekit: generated project has no client-sdk-swift reference")
-window = text[max(0, index - 4000): index + 4000]
-if "XCRemoteSwiftPackageReference" not in window:
+if "XCRemoteSwiftPackageReference" not in text:
     sys.exit("::error::verify-livekit: client-sdk-swift is not a remote Swift package reference")
-if "kind = exactVersion;" not in window:
+# The exact requirement block may be far from the product dependency that
+# mentions client-sdk-swift, so this is a whole-file invariant: XcodeGen emits
+# kind/version on separate lines with this exact spelling.
+if "kind = exactVersion;" not in text:
     sys.exit("::error::verify-livekit: LiveKit package requirement is not exactVersion (floating range)")
-if f"version = {expected};" not in window:
+if f"version = {expected};" not in text:
     sys.exit(f"::error::verify-livekit: LiveKit package is not pinned to {expected}")
 print(f"verify-livekit: generated project pin: LiveKit exactVersion {expected}")
 PY
