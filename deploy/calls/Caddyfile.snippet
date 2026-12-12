@@ -1,38 +1,82 @@
-# Caddy snippet for NEXUS calls. Append the chosen block INSIDE the existing
-# {$NEXUS_DOMAIN} site block of deploy/docker/Caddyfile, then reload Caddy:
+# Caddy route for NEXUS calls (LiveKit signalling).
 #
-#   docker compose --env-file /opt/nexus/.env -f deploy/docker/compose.prod.yml \
-#     exec caddy caddy reload --config /etc/caddy/Caddyfile
+# The block below is ALREADY INSERTED in deploy/docker/Caddyfile (inside the
+# {$NEXUS_DOMAIN} site block, AFTER the /v1 API handle and BEFORE the catch-all
+# static `handle`). This file is the reviewable, copy-paste form of that change
+# plus the exact reload/rollback commands; it is not deployed on its own.
 #
-# This is a configuration change to the existing ingress, not a new container;
-# it can be added and rolled back independently of the media plane.
+# Why a path on the existing host: the VPS has no wildcard/subdomain DNS for
+# calls yet (see docs/calls/VPS_AUDIT.md), and the backend hands the client the
+# exact URL in `livekit.url`, so no client build needs a new host.
 #
-# Why a path on the existing host (Option A): the VPS has no wildcard/subdomain
-# DNS for calls yet (see docs/calls/VPS_AUDIT.md), and the backend hands the
-# client the exact URL in `livekit.url`, so no client build needs a new host.
-#
-# IMPORTANT (backend .env): with Option A the API must be configured with
+# Backend .env with this option:
 #   NEXUS_LIVEKIT_URL=wss://nexus.valhalla.zoomix-one.ru/livekit
-# With Option B it is wss://livekit.nexus.valhalla.zoomix-one.ru and no path.
-
-# --- Option A: existing host, /livekit path (recommended now) ---------------
 #
-# handle_path strips the /livekit prefix. LiveKit then sees the standard /rtc
-# endpoint, and the mobile SDK connects to wss://<domain>/livekit/rtc.
-# The transport timeouts are disabled for the same reason as /v1/ws: the
-# signalling socket is long-lived and must not be cut by the proxy.
+# How the SDKs build the socket URL from that value:
+#   iOS LiveKit SDK appends /rtc to the path      -> wss://<domain>/livekit/rtc
+#   Android LiveKit SDK does "$url/rtc"           -> wss://<domain>/livekit/rtc
+# handle_path strips the /livekit prefix, so LiveKit receives the standard
+# /rtc, /rtc/validate and /twirp/... paths it expects.
 #
-# Place this block BEFORE the catch-all static `handle { ... }`.
-handle_path /livekit/* {
-	reverse_proxy livekit:7880 {
-		transport http {
-			read_timeout 0
-			write_timeout 0
-		}
-	}
-}
-
-# --- Option B: dedicated subdomain (only after DNS for it exists) ----------
+# --- The inserted block (deploy/docker/Caddyfile) ---------------------------
+#
+# 	# Calls media plane: LiveKit signalling over the same TLS certificate.
+# 	# handle_path removes the /livekit prefix before proxying, so the mobile
+# 	# SDKs connect to wss://<domain>/livekit/rtc. Must stay before the
+# 	# catch-all static handle below. The upstream hostname is resolved inside
+# 	# the docker network, so this route can be applied before the media plane
+# 	# exists (requests just fail until it starts).
+# 	handle_path /livekit/* {
+# 		reverse_proxy livekit:7880 {
+# 			transport http {
+# 				read_timeout 0
+# 				write_timeout 0
+# 			}
+# 		}
+# 	}
+#
+# --- Apply / roll back without restarting Caddy -----------------------------
+#
+# ALWAYS pipe the file into `caddy reload --config -`, do not let it read
+# /etc/caddy/Caddyfile inside the container: the Caddyfile is a single-file
+# bind mount, and `git checkout` replaces it by rename, so the container can
+# keep seeing the OLD inode (stale file) until it is recreated. Reading the
+# config from stdin applies the file from the host checkout regardless.
+#
+# Validate first (prints "Valid configuration"; a bad config does not touch the
+# running instance):
+#   cd /opt/nexus/repo
+#   docker compose --env-file /opt/nexus/.env -f deploy/docker/compose.prod.yml \
+#     exec -T caddy caddy validate --config - --adapter caddyfile \
+#     < deploy/docker/Caddyfile
+#
+# Apply (atomic: on a parse error the old config keeps running):
+#   docker compose --env-file /opt/nexus/.env -f deploy/docker/compose.prod.yml \
+#     exec -T caddy caddy reload --config - --adapter caddyfile \
+#     < deploy/docker/Caddyfile
+#
+# Verify:
+#   curl -sS -o /dev/null -w '%{http_code}\n' https://nexus.valhalla.zoomix-one.ru/livekit/
+#   # 200 when the media plane is up; an error/404 only for this path while it
+#   # is not. /v1/* and the site are unaffected either way.
+#
+# Roll back: reload the config Caddy was running before the change (the
+# runbook's Phase 0 saves it as JSON from Caddy's own autosave), no restart:
+#   docker compose --env-file /opt/nexus/.env -f deploy/docker/compose.prod.yml \
+#     exec -T caddy caddy reload --config - \
+#     < /var/backups/nexus/calls-deploy-<TS>/caddy-autosave.before.json
+# Text fallback if that snapshot is missing:
+#   ... exec -T caddy caddy reload --config - --adapter caddyfile \
+#     < /var/backups/nexus/calls-deploy-<TS>/Caddyfile
+#
+# Only if `caddy reload --config -` is unsupported (Caddy < 2.7; this host runs
+# caddy:2-alpine, so it is supported) fall back to recreating just Caddy:
+#   docker compose --env-file /opt/nexus/.env -f deploy/docker/compose.prod.yml \
+#     up -d --no-deps --force-recreate caddy
+# That is a ~2 s listener blip; TLS certificates live in the caddy_data volume
+# and are not re-issued. Do not do it "just in case": a reload is enough.
+#
+# --- Option B: dedicated subdomain (only after DNS for it exists) -----------
 #
 # livekit.{$NEXUS_DOMAIN} {
 # 	reverse_proxy livekit:7880 {
@@ -51,3 +95,7 @@ handle_path /livekit/* {
 # 		format console
 # 	}
 # }
+#
+# IMPORTANT: switching to Option B changes BOTH the Caddy block and the backend
+# `NEXUS_LIVEKIT_URL` (to wss://livekit.<domain>, no path) in the same deploy;
+# clients read the URL from the API, so no app rebuild is needed.

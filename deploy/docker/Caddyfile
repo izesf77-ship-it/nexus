@@ -23,6 +23,34 @@
 		}
 	}
 
+	# Calls media plane (LiveKit SFU). handle_path strips the /livekit prefix,
+	# so the mobile SDKs connect to wss://<domain>/livekit/rtc and LiveKit
+	# receives the standard /rtc, /rtc/validate and /twirp/... paths it
+	# expects. This route must stay BEFORE the catch-all static `handle`
+	# below, and it deliberately lives on the same host/certificate because
+	# there is no calls./livekit. DNS record yet.
+	#
+	# The upstream hostname is resolved inside the docker network, so this
+	# block is valid even while the media plane is down (only /livekit/*
+	# fails until `nexus-calls` starts). Keep it in sync with
+	# deploy/calls/Caddyfile.snippet.
+	#
+	# Apply/roll back by piping the file into the running Caddy — never by
+	# making it read the bind-mounted /etc/caddy/Caddyfile, which can point at
+	# a stale inode after `git checkout`:
+	#   docker compose -f deploy/docker/compose.prod.yml \
+	#     exec -T caddy caddy reload --config - --adapter caddyfile \
+	#     < deploy/docker/Caddyfile
+	handle_path /livekit/* {
+		reverse_proxy livekit:7880 {
+			# Long-lived signalling sockets: do not cut them at the proxy.
+			transport http {
+				read_timeout 0
+				write_timeout 0
+			}
+		}
+	}
+
 	# Ссылки-приглашения: /u/<username> отдаёт одну страницу, имя читает JS.
 	# Такой адрес выглядит как t.me/name и не требует отдельного файла на
 	# каждого пользователя.

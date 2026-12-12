@@ -1,23 +1,33 @@
-# LiveKit SFU configuration for NEXUS 1:1 calls.
+# LiveKit SFU configuration for NEXUS 1:1 calls (server v1.13.9).
 #
 # This file describes a SINGLE-NODE media server and nothing else:
-#   - no recording plugin and no egress/ingress services: media is forwarded
-#     in memory and is never written to disk;
+#   - no recording, no egress and no ingress: media is forwarded in memory and
+#     is never written to disk or to object storage;
 #   - no Redis: a single node does not need it;
 #   - no webhooks: the NEXUS backend learns about call state from its own
-#     signalling, not from LiveKit callbacks.
+#     signalling, not from LiveKit callbacks;
+#   - no TURN/TLS: it needs a dedicated certificate/domain and a 443/5349
+#     listener, which this host does not have. Embedded TURN/UDP is enabled
+#     instead.
 #
-# API keys are NOT stored here. The container gets them from the
-# LIVEKIT_KEYS environment variable in docker-compose.yml, which is built from
+# API keys are NOT stored here. The container gets them from the LIVEKIT_KEYS
+# environment variable in docker-compose.yml, which is built from
 # NEXUS_LIVEKIT_API_KEY / NEXUS_LIVEKIT_API_SECRET in /opt/nexus/.env.
 #
-# Generate a key pair once:
-#   docker run --rm livekit/livekit-server generate-keys
+# Generate a key pair once with the SAME pinned image (see
+# docs/calls/DEPLOYMENT.md §1):
+#   docker run --rm livekit/livekit-server:v1.13.9 generate-keys
 #
-# See README.md for ports, firewall and capacity.
+# Validate this file without starting the server (strict YAML parse + port
+# summary; expected output is in docs/calls/DEPLOYMENT.md §8):
+#   docker run --rm -e LIVEKIT_CONFIG="$(cat deploy/calls/livekit.yaml)" \
+#     livekit/livekit-server:v1.13.9 ports
+# Fields accidentally added here (egress, recording, ingress, ...) are rejected
+# by LiveKit's strict config parsing, so a typo cannot be silently ignored.
 
 # Signalling / HTTP API. Reachable only inside the docker network: the public
-# path is Caddy -> livekit:7880 (see Caddyfile.snippet).
+# path is Caddy -> livekit:7880 (see deploy/calls/Caddyfile.snippet and the
+# `handle_path /livekit/*` block in deploy/docker/Caddyfile).
 port: 7880
 bind_addresses:
   - "0.0.0.0"
@@ -44,23 +54,38 @@ rtc:
   # ICE over TCP fallback for clients whose UDP is blocked. Must be published
   # raw; it cannot sit behind TLS or a load balancer.
   tcp_port: 7881
-  # WebRTC UDP media. Each 1:1 call uses a handful of ports from this range.
+  # WebRTC UDP media. These ports are a deliberate NARROW subset of the
+  # documented 50000-60000 range and are published 1:1 in docker-compose.yml:
+  # Docker starts one userland-proxy process per published port, so publishing
+  # the full 10k range on this 2 vCPU / 3.9 GB host would exhaust RAM. Each
+  # participant of a 1:1 call uses about two ICE/UDP ports, so 40 ports cover
+  # ~10 concurrent calls — far above what this host can encode/forward safely
+  # (see the capacity table in docs/calls/DEPLOYMENT.md §2).
   port_range_start: 50000
-  port_range_end: 60000
+  port_range_end: 50039
   # The server runs in a bridge network behind published ports, so it must ask
   # STUN what its public address is: the container's own address (172.x) is
-  # useless to clients. If discovery ever advertises the wrong address, set
-  # use_external_ip: false and node_ip: <public IPv4> here instead.
+  # useless to clients. If the host's NAT does not allow the self-ping used to
+  # verify the discovered address, add `skip_external_ip_validation: true`
+  # under rtc: first. If discovery itself fails ("could not determine node ip"),
+  # set use_external_ip: false and node_ip: 85.198.71.15 here instead, then
+  # restart only nexus-calls.
   use_external_ip: true
 
 turn:
   # Embedded TURN/UDP. It doubles as a STUN server and is the fallback for
   # networks that block direct UDP but allow TURN. No TURN/TLS: that needs a
-  # dedicated certificate and a 443 listener, which is out of scope for alpha.
+  # dedicated certificate and a 443/5349 listener, which is out of scope for
+  # the alpha.
   enabled: true
   udp_port: 3478
-  # Relay half of the local-call path (client A <-> LiveKit <-> client B) is
-  # only used when a client is behind a symmetric NAT.
+  # TURN relay sockets. The TURN server advertises <public-ip>:<relay-port> to
+  # the client, so these ports MUST be published 1:1 in docker-compose.yml and
+  # be inside the open firewall range — otherwise allocation succeeds but the
+  # relayed media silently never arrives. 15 ports with a per-user cap of 4
+  # cover several concurrently relayed participants.
+  relay_range_start: 50040
+  relay_range_end: 50054
   per_user_relay_allocation_limit: 4
 
 # Free memory is the scarce resource on this host: the container is capped at
@@ -69,7 +94,11 @@ logging:
   level: info
   json: true
 
-# No prometheus port by default: metrics would need a scrape endpoint on the
-# host and this deployment has no monitoring yet. Uncomment if one is added.
-#prometheus:
-#  port: 6789
+# Deliberately absent / disabled (do not add without a security review):
+#   egress: / ingress:                -> recording / stream pull would need extra
+#                                        CPU, disk and a second service
+#   redis:                            -> single node, no distributed rooms
+#   webhook:                          -> the backend does not consume LiveKit events
+#   prometheus: / debug_handler_port: -> no monitoring stack yet, and they must
+#                                        not be reachable from the internet
+#   turn.tls_port / turn.cert_file:   -> no certificate/domain for TURN/TLS

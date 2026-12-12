@@ -73,6 +73,16 @@ services:
       NEXUS_OTP_PEPPER: ${NEXUS_OTP_PEPPER:-}
       NEXUS_ADMIN_TOKEN: ${NEXUS_ADMIN_TOKEN:-}
       NEXUS_POLICY_FILE: ${NEXUS_POLICY_FILE:-}
+      # Calls media plane (LiveKit). These three values only ENABLE call
+      # tokens; they are not credentials for this container's own auth. Empty
+      # values keep the fail-closed behaviour: every call attempt answers
+      # 503 livekit_unavailable instead of minting a token no SFU accepts.
+      # The SAME key/secret are configured on LiveKit (deploy/calls); the URL
+      # is what the mobile client dials (wss://<domain>/livekit, see
+      # deploy/calls/Caddyfile.snippet). Docs: docs/calls/DEPLOYMENT.md §1.
+      NEXUS_LIVEKIT_API_KEY: ${NEXUS_LIVEKIT_API_KEY:-}
+      NEXUS_LIVEKIT_API_SECRET: ${NEXUS_LIVEKIT_API_SECRET:-}
+      NEXUS_LIVEKIT_URL: ${NEXUS_LIVEKIT_URL:-}
     volumes:
       - blobs:/data/blobs
     expose:

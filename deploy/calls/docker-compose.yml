@@ -1,58 +1,83 @@
-# NEXUS calls media plane: one LiveKit SFU, deployed as a SEPARATE compose
-# project so the existing `nexus` stack (postgres/api/caddy) is never touched
-# or restarted by it.
+# NEXUS calls media plane: exactly ONE LiveKit SFU container, deployed as a
+# SEPARATE compose project (`nexus-calls`) so the existing `nexus` stack
+# (postgres / api / caddy) is never recreated, restarted or reconfigured by it.
 #
-# It joins the existing docker network (`nexus_default` by default) so the
+# The container joins the existing docker network (`nexus_default`) so the
 # already-running Caddy can proxy wss://<domain>/livekit to livekit:7880.
 # Nothing else on that network is modified.
 #
-# Start / update:
-#   docker compose --env-file /opt/nexus/.env \
-#     -f /opt/nexus/repo/deploy/calls/docker-compose.yml up -d
+# Start / update the media plane:
+#   cd /opt/nexus/repo
+#   docker compose --env-file /opt/nexus/.env -f deploy/calls/docker-compose.yml up -d
 #
-# Stop (media only; calls in flight end, the API keeps running):
-#   docker compose --env-file /opt/nexus/.env \
-#     -f /opt/nexus/repo/deploy/calls/docker-compose.yml down
+# Stop only the media plane (in-flight calls end; the API keeps running and
+# answers 503 livekit_unavailable only if its keys are removed — stopping this
+# project alone does not restart anything from the `nexus` project):
+#   docker compose --env-file /opt/nexus/.env -f deploy/calls/docker-compose.yml down
+#
+# Full operator procedure, verification and rollback: docs/calls/DEPLOYMENT.md.
 #
 # Required in /opt/nexus/.env (mode 0600, never committed):
 #   NEXUS_LIVEKIT_API_KEY=<from `livekit-server generate-keys`>
-#   NEXUS_LIVEKIT_API_SECRET=<from `livekit-server generate-keys`>
-# The SAME pair must be in the api container's environment, because the API is
-# what signs the access tokens.
-#
-# Optional:
-#   NEXUS_DOCKER_NETWORK   existing docker network name (default nexus_default)
-#   LIVEKIT_IMAGE          pinned image override (default livekit/livekit-server:v1.13.9)
-#   RTC_PORT_START/RTC_PORT_END must stay in sync with livekit.yaml, only change
-#   both files together.
+#   NEXUS_LIVEKIT_API_SECRET=<same secret>
+# The SAME pair must be forwarded to the api container, because the API signs
+# the access tokens and LiveKit verifies them (see deploy/docker/compose.prod.yml).
 
 name: nexus-calls
 
 services:
   livekit:
-    image: ${LIVEKIT_IMAGE:-livekit/livekit-server:v1.13.9}
-    # The image has no shell (distroless), so config is passed as arguments and
-    # there is no container healthcheck: verify from the host over HTTP.
+    # PINNED: tag + multi-arch index digest published by Docker Hub for
+    # v1.13.9 on 2026-10-07 (verified 2026-12-12). A republished/moved tag or a
+    # tampered image makes `docker pull` fail instead of silently deploying a
+    # different binary. Upgrade = review the new release, replace BOTH the tag
+    # and the digest here.
+    image: livekit/livekit-server:v1.13.9@sha256:d0c04791bf63ca8dcea123571827d56ba9504bd57c8d5de60ee03b5408cc3154
+    # The image is Alpine-based and its ENTRYPOINT is /livekit-server, so the
+    # binary is invoked directly with the config path as arguments.
     command: ["--config", "/etc/livekit/livekit.yaml"]
     environment:
-      # LiveKit accepts the key pairs in the documented LIVEKIT_KEYS form.
-      # Format: "<key>: <secret>". Compose fails fast if a value is missing.
+      # LiveKit reads key pairs from LIVEKIT_KEYS in the documented
+      # "<key>: <secret>" form (one space after the colon). Compose :? guards
+      # abort `up` if either value is missing — a half-configured media server
+      # cannot start silently.
       LIVEKIT_KEYS: "${NEXUS_LIVEKIT_API_KEY:?NEXUS_LIVEKIT_API_KEY is required}: ${NEXUS_LIVEKIT_API_SECRET:?NEXUS_LIVEKIT_API_SECRET is required}"
     volumes:
+      # Read-only config. There is deliberately NO data volume: the SFU keeps
+      # media in memory and this deployment has no recording/egress/ingress, so
+      # nothing is ever written to disk (logs are capped by Docker below).
       - ./livekit.yaml:/etc/livekit/livekit.yaml:ro
+    # Explicit network alias: Caddy proxies to `livekit:7880` by name inside
+    # `nexus_default` (Compose also sets the service-name alias; making it
+    # explicit keeps the Caddy upstream and this file coupled on purpose).
     networks:
-      - nexus
+      nexus:
+        aliases:
+          - livekit
     ports:
       # Media and ICE must be reachable directly; they never go through Caddy.
+      #
+      # WHY THE UDP RANGES ARE NARROW (not the full 50000-60000):
+      # Docker's default userland proxy starts ONE docker-proxy process per
+      # published port. Publishing 10 001 UDP ports on a 2 vCPU / 3.9 GB host
+      # would spawn ~10k processes and exhaust RAM before the first call. The
+      # media ports are therefore a small, deliberate subset, still inside the
+      # documented 50000-60000 range that the firewall opens:
+      - "50000-50039:50000-50039/udp"   # RTC ICE/UDP (40 ports)
+      - "50040-50054:50040-50054/udp"   # embedded TURN relay (15 ports)
       - "7881:7881/tcp"                 # ICE over TCP fallback
-      - "50000-60000:50000-60000/udp"   # WebRTC media
       - "3478:3478/udp"                 # TURN/UDP + STUN (embedded)
-      # 7880 is deliberately NOT published: Caddy reaches livekit:7880 inside
-      # the docker network over TLS, and exposing plain HTTP would bypass it.
-    # Resource ceiling for a 2 vCPU / 3.8 GB host that also runs PostgreSQL,
-    # the Go API and Caddy. 1 vCPU / 1.5 GB is the hard cap; the rest of the
-    # host stays available so chat, auth and the API keep their latency. See
-    # README.md "Capacity" for the measured/expected call count.
+      # 7880 is deliberately NOT published: Caddy reaches livekit:7880 over
+      # the docker network and terminates TLS; plain HTTP signalling must never
+      # be directly reachable from the internet.
+      #
+      # These numbers MUST match livekit.yaml (rtc.port_range_* and
+      # turn.relay_range_*) and the UFW rule 50000-60000/udp. If you need more
+      # media capacity, widen both files and the published range together, and
+      # re-read the docker-proxy warning in docs/calls/DEPLOYMENT.md §16.
+    # Resource ceiling for a 2 vCPU / 3.9 GB host that also runs PostgreSQL,
+    # the Go API and Caddy. 1 vCPU / 1.5 GB is a hard cap; the rest of the
+    # host stays available so chat, auth and the API keep their latency.
     deploy:
       resources:
         limits:
@@ -65,10 +90,23 @@ services:
       nofile:
         soft: 65536
         hard: 65536
+    # LiveKit's GET / health endpoint answers 200 "OK" once the node has
+    # published its first stats (it answers 406 "Not Ready" for a few seconds
+    # after start). The Alpine base image ships busybox wget/grep, so this
+    # needs no extra tooling. The host `curl .../livekit/` check in
+    # docs/calls/DEPLOYMENT.md is still the authoritative health probe.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:7880/ | grep -q '^OK$'"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
     restart: unless-stopped
     stop_grace_period: 20s
     security_opt:
       - no-new-privileges:true
+    # Bounded logs: the host disk is not a monitoring sink. 10 MB x 3 per
+    # container, rotated by the docker json-file driver.
     logging:
       driver: json-file
       options:
@@ -76,6 +114,9 @@ services:
         max-file: "3"
 
 networks:
+  # The network created by the existing `nexus` compose project
+  # (deploy/docker/compose.prod.yml, project name `nexus`). It must already
+  # exist; `external: true` guarantees this project never creates or deletes it.
   nexus:
     external: true
-    name: ${NEXUS_DOCKER_NETWORK:-nexus_default}
+    name: nexus_default
