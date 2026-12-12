@@ -5,23 +5,28 @@
 //  Мост к Android-части звонков: официальный LiveKit Android SDK.
 //
 //  Swift в Fuse-режиме компилируется нативно и не может импортировать Kotlin
-//  и android.view.*. Вся работа с Room, микрофоном, камерой и
-//  SurfaceViewRenderer живёт в Kotlin (`LiveKitBridge`, `LiveKitCallSession`,
-//  `LiveKitCallActivity`), а здесь — тонкая обёртка через AnyDynamicObject:
-//  те же статические методы, что уже используются для MediaBridge.
+//  и android.view.*. Вся работа с Room, микрофоном, камерой, E2EE frame
+//  cryptor'ом и SurfaceViewRenderer живёт в Kotlin (`LiveKitBridge`,
+//  `LiveKitCallSession`, `LiveKitE2EE`, `LiveKitCallActivity`), а здесь —
+//  тонкая обёртка через AnyDynamicObject: те же статические методы, что уже
+//  используются для MediaBridge.
 //
 //  Экран звонка — отдельная Android Activity, потому что SwiftUI в Fuse не
 //  умеет встраивать Android View (так же, как у кружков). Swift:
-//    1. берёт url/token из `livekit` в ответе API (`APICallLiveKit`);
-//    2. зовёт AndroidLiveKit.launchCall(...);
-//    3. опрашивает AndroidLiveKit.drainEvents()/pollEvents(...), пока экран
-//       звонка открыт, и показывает состояние/ошибку в SwiftUI.
+//    1. берёт url/token из `livekit` в ответе API (`APICallLiveKit`), call_id —
+//       из `APICall.id`, а E2EE-ключ — из MLS-exporter'а
+//       (`CryptoBridge.exportCallKey(groupId:callId:)`, общий NexusCore);
+//    2. зовёт AndroidLiveKit.launchCall(...); без 32-байтного ключа запуск
+//       возвращает false — незашифрованный fallback запрещён и на этом уровне;
+//    3. пока экран открыт, забирает события `drainEvents()`/`pollEvents(...)`
+//       и передаёт их в состояние звонка (`AndroidLiveKitCallClient`).
 //
 //  Никакой локальной HTTP-обвязки нет: обмен — статические вызовы и JSON
 //  строки, как у MediaBridge.
 //
 
 import Foundation
+import NexusCore
 #if os(Android)
 import SkipFuse
 #endif
@@ -30,23 +35,28 @@ import SkipFuse
 /// них заполнены.
 struct AndroidLiveKitEvent {
     /// state | error | microphone | camera | cameraSwitched | speaker |
-    /// participants | remoteVideo | speaking | ended
+    /// participants | remoteVideo | speaking | e2ee | ended
     let type: String
     /// idle | connecting | connected | reconnecting | disconnected
     var state: String?
-    /// user | remote | error | permission | connect | activity_closed | ...
+    /// user | remote | error | permission | connect | activity_closed |
+    /// e2ee | e2ee_key_missing | bad_args | ...
     var reason: String?
     var message: String?
     var enabled: Bool?
     /// Для cameraSwitched: true — фронтальная камера.
     var front: Bool?
     /// Для remoteVideo: появилось/пропало удалённое видео.
+    /// Для e2ee: true — SDK подтвердил шифрование (E2EEState.OK), false — потерял.
     var active: Bool?
     var participant: String?
     /// Для participants: сколько удалённых участников в комнате.
     var remote: Int?
     /// Для speaking: кто говорит.
     var identities: [String]?
+    /// Серверный id звонка, к которому относится событие. Пусто — событие
+    /// уровня запуска (ошибка аргументов до открытия экрана).
+    var callID: String?
 }
 
 enum AndroidLiveKit {
@@ -84,31 +94,103 @@ enum AndroidLiveKit {
 
     // MARK: - Жизненный цикл
 
-    /// Открывает полноэкранный Android-экран звонка.
+    /// Открывает полноэкранный Android-экран звонка с настоящим LiveKit Room.
+    ///
+    /// Fail closed: без `callID` и без 32-байтного E2EE-ключа возвращает false
+    /// и ставит в очередь `error` + `ended` — Kotlin-слой не создаст комнату
+    /// без E2EE. Второго пути «позвонить без ключа» нет.
+    ///
     /// - Parameters:
     ///   - url: `livekit.url` из ответа API (`wss://…/livekit`).
     ///   - token: `livekit.token` — короткоживущий JWT.
+    ///   - callID: `APICall.id` — серверный id звонка (к нему привязан ключ).
     ///   - video: видеозвонок (камера и удалённое видео).
     ///   - microphone: включить микрофон сразу после подключения.
     ///   - camera: включить камеру сразу (имеет смысл только при video).
     ///   - displayName: имя собеседника для заголовка экрана.
-    /// - Returns: false — запустить нельзя (нет контекста, пустой url/token,
-    ///   звонок уже идёт, LiveKit не в APK).
+    ///   - e2eeKeyBase64URL: MLS-ключ звонка в Base64URL без padding
+    ///     (32 байта; см. `launchCall(..., e2eeKey: Data?)`).
+    /// - Returns: false — запустить нельзя (нет контекста, пустые
+    ///   url/token/callID, нет/битый E2EE-ключ, звонок уже идёт, LiveKit не в APK).
     static func launchCall(
         url: String,
         token: String,
+        callID: String,
         video: Bool,
         microphone: Bool,
         camera: Bool,
-        displayName: String
+        displayName: String,
+        e2eeKeyBase64URL: String
     ) -> Bool {
         #if os(Android)
         guard let bridge else { return false }
-        let ok: Bool? = try? bridge.launchCall(url, token, video, microphone, camera, displayName)
+        let ok: Bool? = try? bridge.launchCall(
+            url,
+            token,
+            callID,
+            video,
+            microphone,
+            camera,
+            displayName,
+            e2eeKeyBase64URL
+        )
         return ok ?? false
         #else
         return false
         #endif
+    }
+
+    /// То же, что `launchCall(...e2eeKeyBase64URL:)`, но принимает сырые 32
+    /// байта MLS-ключа и сам кодирует их в Base64URL (ASCII-транспорт через
+    /// AnyDynamicObject/Intent). `nil`/не 32 байта — fail closed: false без
+    /// попытки открыть экран. Ключ не логируется.
+    static func launchCall(
+        url: String,
+        token: String,
+        callID: String,
+        video: Bool,
+        microphone: Bool,
+        camera: Bool,
+        displayName: String,
+        e2eeKey: Data?
+    ) -> Bool {
+        guard let e2eeKey, e2eeKey.count == AndroidLiveKitE2EE.keyBytes else { return false }
+        var copy = e2eeKey
+        defer { copy.resetBytes(in: 0..<copy.count) }
+        let encoded = AndroidLiveKitE2EE.base64URL(copy)
+        return launchCall(
+            url: url,
+            token: token,
+            callID: callID,
+            video: video,
+            microphone: microphone,
+            camera: camera,
+            displayName: displayName,
+            e2eeKeyBase64URL: encoded
+        )
+    }
+
+    /// Единственная точка, где параметры берутся из серверного ответа:
+    /// `url`/`token` — из `APICallLiveKit`, `callID` — из `APICall.id`.
+    /// Ключ — из MLS-слоя (не из API: сервер его не видит).
+    static func launchCall(
+        livekit: APICallLiveKit,
+        callID: String,
+        kind: APICallKind,
+        displayName: String,
+        e2eeKey: Data?
+    ) -> Bool {
+        guard livekit.isUsable else { return false }
+        return launchCall(
+            url: livekit.url,
+            token: livekit.token,
+            callID: callID,
+            video: kind == .video,
+            microphone: true,
+            camera: kind == .video,
+            displayName: displayName,
+            e2eeKey: e2eeKey
+        )
     }
 
     /// Завершает звонок, если он идёт.
@@ -164,6 +246,29 @@ enum AndroidLiveKit {
         #endif
     }
 
+    /// Ротация E2EE-ключа живого звонка (смена MLS-эпохи / reconnect после
+    /// commit'а): новый Base64URL-ключ ставится в тот же frame cryptor, Room не
+    /// пересоздаётся. false — ключ не принят: вызывающий call flow обязан
+    /// завершить звонок (fail closed), продолжать со старым ключом нельзя.
+    static func setE2EEKey(e2eeKeyBase64URL: String) -> Bool {
+        #if os(Android)
+        guard let bridge else { return false }
+        let ok: Bool? = try? bridge.setE2EEKey(e2eeKeyBase64URL)
+        return ok ?? false
+        #else
+        return false
+        #endif
+    }
+
+    /// То же по сырым 32 байтам: кодирует в Base64URL (транспорт) и затирает
+    /// локальную копию. nil/не 32 байта — false, ключ не передаётся.
+    static func setE2EEKey(_ key: Data?) -> Bool {
+        guard let key, key.count == AndroidLiveKitE2EE.keyBytes else { return false }
+        var copy = key
+        defer { copy.resetBytes(in: 0..<copy.count) }
+        return setE2EEKey(e2eeKeyBase64URL: AndroidLiveKitE2EE.base64URL(copy))
+    }
+
     static func isMicrophoneEnabled() -> Bool {
         #if os(Android)
         guard let bridge else { return false }
@@ -186,11 +291,22 @@ enum AndroidLiveKit {
 
     static func isSpeakerEnabled() -> Bool {
         #if os(Android)
-        guard let bridge else { return false }
+        guard let bridge else { return true }
         let value: Bool? = try? bridge.isSpeakerEnabled()
         return value ?? true
         #else
         return true
+        #endif
+    }
+
+    /// true только после E2EEState.OK от SDK. «Ключ передан» ≠ «E2EE работает».
+    static func isE2EEActive() -> Bool {
+        #if os(Android)
+        guard let bridge else { return false }
+        let value: Bool? = try? bridge.isE2EEActive()
+        return value ?? false
+        #else
+        return false
         #endif
     }
 
@@ -247,7 +363,8 @@ enum AndroidLiveKit {
                 active: item["active"] as? Bool,
                 participant: item["participant"] as? String,
                 remote: item["remote"] as? Int,
-                identities: item["identities"] as? [String]
+                identities: item["identities"] as? [String],
+                callID: item["callID"] as? String
             )
         }
         #else
@@ -270,5 +387,23 @@ enum AndroidLiveKit {
             }
         }
         #endif
+    }
+}
+
+/// Кодирование E2EE-ключа для транспорта Swift → Kotlin.
+///
+/// Контракт (совпадает с `LiveKitE2EE.kt` и iOS-адаптером LiveKit SDK):
+///  - ключ — сырые 32 байта MLS-exporter'а; кодируется в Base64URL без padding
+///    только чтобы безопасно пройти через AnyDynamicObject и Intent extras;
+///  - в LiveKit SDK обеих платформ попадают одни и те же 32 байта;
+///  - ключ не логируется, не попадает в UI и строковые описания.
+enum AndroidLiveKitE2EE {
+    static let keyBytes = 32
+
+    static func base64URL(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
     }
 }

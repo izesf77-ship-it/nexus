@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 #
 # Проверяет, что Android-APK действительно содержит LiveKit Android SDK,
-# WebRTC/FFI native-библиотеки и нужные разрешения, и что arm64-сборка не
-# разъехалась на другие ABI.
+# WebRTC/FFI native-библиотеки, E2EE-классы frame cryptor и нужные разрешения,
+# что arm64-сборка не разъехалась на другие ABI, и что исходный контракт
+# звонка (Swift-фасад -> Kotlin bridge -> E2EE Room) не потерял ключ/call_id/
+# fail-closed поведение при следующих правках.
 #
 # Использование:
 #   bash Android/scripts/verify-livekit-apk.sh path/to/app-release.apk
 #
-# Ожидаемое место вызова — шаг "Verify APK" в .github/workflows/android-apk.yml
-# (после того как найден APK_PATH):
+# Ожидаемое место вызова — шаг "Verify LiveKit media packaging" в
+# .github/workflows/android-apk.yml (после того как найден APK_PATH):
 #   bash Android/scripts/verify-livekit-apk.sh "$APK_PATH"
 #
 set -euo pipefail
@@ -85,6 +87,93 @@ if [[ -x "$AAPT2" ]]; then
     rm -f "$MANIFEST_DUMP"
 else
     echo "warn: aapt2 not found (ANDROID_HOME/build-tools); permission/manifest checks skipped"
+fi
+
+# --- E2EE classes: без них звонок обязан не начинаться ----------------------
+# Fail closed требует не только нашего кода, но и настоящего frame cryptor в
+# APK: если io.livekit:livekit-android потерял e2ee-классы, приложение не должно
+# «тихо» звонить без шифрования.
+found_e2ee=0
+for dex in $(unzip -Z1 "$APK" | grep -E '^classes[0-9]*\.dex$'); do
+    if unzip -p "$APK" "$dex" | grep -a -q 'io/livekit/android/e2ee/BaseKeyProvider'; then
+        found_e2ee=1
+        echo "ok dex: io/livekit/android/e2ee/BaseKeyProvider in $dex"
+        break
+    fi
+done
+[[ "$found_e2ee" == 1 ]] || fail "LiveKit E2EE classes are missing from APK dex: calls must fail closed instead of connecting without E2EE"
+
+# --- source wiring: Swift facade -> Kotlin bridge -> E2EE Room --------------
+# Эти проверки ловят рассинхрон контракта раньше устройства: имя параметра,
+# потерянный call_id или «plaintext fallback» видны прямо в исходниках.
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+KOTLIN_DIR="$REPO_ROOT/Android/app/src/main/kotlin"
+SWIFT_DIR="$REPO_ROOT/Sources/NexusAndroid"
+
+require_source() {
+    local file="$1" pattern="$2" what="$3"
+    [[ -f "$file" ]] || fail "wiring: missing file $file ($what)"
+    grep -qF -- "$pattern" "$file" || fail "wiring: $what (pattern '$pattern' not found in ${file#$REPO_ROOT/})"
+    echo "ok wiring: $what"
+}
+
+require_source "$SWIFT_DIR/AndroidLiveKit.swift" 'e2eeKeyBase64URL' "Swift facade passes the E2EE key to Kotlin"
+require_source "$SWIFT_DIR/AndroidLiveKit.swift" 'e2eeKey: Data?' "Swift facade accepts raw-key convenience"
+require_source "$SWIFT_DIR/AndroidLiveKit.swift" 'callID' "Swift facade passes the server call id"
+require_source "$SWIFT_DIR/AndroidLiveKit.swift" 'isE2EEActive()' "Swift facade exposes verified E2EE state"
+require_source "$SWIFT_DIR/AndroidLiveKit.swift" 'setE2EEKey(e2eeKeyBase64URL:' "Swift facade forwards MLS key rotation"
+require_source "$SWIFT_DIR/AndroidLiveKitCallClient.swift" 'rotateE2EEKey' "media client forwards MLS key rotation"
+require_source "$SWIFT_DIR/AndroidLiveKitCallClient.swift" 'AndroidLiveKit.launchCall(' "call client launches the real Android call Activity"
+require_source "$SWIFT_DIR/AndroidLiveKitCallClient.swift" 'AndroidLiveKitCallError.e2eeKeyMissing' "media client fails closed without an E2EE key"
+require_source "$SWIFT_DIR/AndroidLiveKitCallClient.swift" 'onCallEnded' "media client reflects room end back to the call flow"
+require_source "$SWIFT_DIR/AndroidLiveKitCallClient.swift" 'onStateChange' "media client reflects room state back to the call flow"
+
+require_source "$KOTLIN_DIR/LiveKitBridge.kt" 'e2eeKeyBase64URL' "Kotlin bridge accepts the E2EE key"
+require_source "$KOTLIN_DIR/LiveKitBridge.kt" 'postEnded("e2ee_key_missing"' "missing E2EE key ends the call"
+require_source "$KOTLIN_DIR/LiveKitBridge.kt" 'EXTRA_E2EE_KEY' "bridge forwards the key to the call Activity"
+require_source "$KOTLIN_DIR/LiveKitBridge.kt" 'EXTRA_CALL_ID' "bridge forwards the call id to the call Activity"
+require_source "$KOTLIN_DIR/LiveKitBridge.kt" 'postE2EE' "bridge emits E2EE state events"
+require_source "$KOTLIN_DIR/LiveKitBridge.kt" 'setE2EEKey' "bridge exposes live E2EE key rotation"
+require_source "$KOTLIN_DIR/LiveKitCallSession.kt" 'setE2EEKey' "session installs a rotated key into the live frame cryptor"
+require_source "$KOTLIN_DIR/LiveKitBridge.kt" 'updateSnapshot' "bridge keeps a state snapshot for Swift"
+
+require_source "$KOTLIN_DIR/LiveKitE2EE.kt" 'FrameCryptorKeyProvider' "raw call key is installed into the WebRTC key provider"
+require_source "$KOTLIN_DIR/LiveKitE2EE.kt" 'KeyProviderKeySize.BITS_128' "key size matches the pinned iOS SDK default"
+require_source "$KOTLIN_DIR/LiveKitE2EE.kt" 'zeroize' "call key is wiped after handoff"
+
+require_source "$KOTLIN_DIR/LiveKitCallSession.kt" 'RoomOptions(e2eeOptions = e2eeOptions)' "Room is created with E2EE options"
+require_source "$KOTLIN_DIR/LiveKitCallSession.kt" 'TrackE2EEStateEvent' "SDK E2EE state is observed"
+require_source "$KOTLIN_DIR/LiveKitCallSession.kt" 'RoomEvent.Reconnecting' "reconnect state is reflected"
+require_source "$KOTLIN_DIR/LiveKitCallSession.kt" 'postRemoteVideo' "remote video tracks are reflected"
+require_source "$KOTLIN_DIR/LiveKitCallSession.kt" 'syncStateToBridge' "lifecycle state sync hook exists"
+require_source "$KOTLIN_DIR/LiveKitCallSession.kt" 'postEnded' "terminal ended event is emitted"
+require_source "$KOTLIN_DIR/LiveKitCallActivity.kt" 'EXTRA_E2EE_KEY' "call Activity validates the E2EE key (adb path too)"
+require_source "$KOTLIN_DIR/LiveKitCallActivity.kt" '"e2ee_key_missing"' "call Activity fails closed without a key"
+require_source "$KOTLIN_DIR/LiveKitCallActivity.kt" 'onStart' "call Activity syncs state on resume"
+
+# Plaintext fallback is forbidden: every Room creation must be paired with
+# E2EE options in the same file. (One create, at least one E2EE RoomOptions.)
+CREATES="$(grep -cF 'LiveKit.create(' "$KOTLIN_DIR/LiveKitCallSession.kt" || true)"
+E2EE_ROOMS="$(grep -cF 'RoomOptions(e2eeOptions' "$KOTLIN_DIR/LiveKitCallSession.kt" || true)"
+[[ "$CREATES" -ge 1 ]] || fail "wiring: no LiveKit.create() call found in LiveKitCallSession.kt"
+[[ "$E2EE_ROOMS" -ge "$CREATES" ]] || fail "plaintext fallback: $CREATES LiveKit.create() call(s) but only $E2EE_ROOMS E2EE RoomOptions"
+if grep -qF 'LiveKit.create(ctx)' "$KOTLIN_DIR/LiveKitCallSession.kt"; then
+    fail "plaintext fallback: LiveKit.create(ctx) without RoomOptions/E2EE found"
+fi
+echo "ok wiring: Room creation always carries E2EE options"
+
+# The call key must never be printed/logged.
+if grep -nE 'print\([^)]*e2eeKey|Log\.[a-z]+\([^)]*e2eeKey|println\([^)]*e2eeKey' \
+        "$SWIFT_DIR"/*.swift "$KOTLIN_DIR"/*.kt >/dev/null 2>&1; then
+    fail "E2EE key material may be logged (see matches above)"
+fi
+echo "ok wiring: E2EE key is not logged"
+
+# Blocker documentation guard: the shared NXCallService call flow is NOT part of
+# the Android target yet (see Android/LIVEKIT.md §10). If Package.swift starts
+# compiling it, the wiring above must be revisited instead of silently drifting.
+if grep -q 'Features/Calls' "$REPO_ROOT/Package.swift"; then
+    echo "warn: Features/Calls is now in Package.swift — revisit Android/LIVEKIT.md §10 and the call-flow wiring"
 fi
 
 echo "LiveKit packaging: OK ($APK)"

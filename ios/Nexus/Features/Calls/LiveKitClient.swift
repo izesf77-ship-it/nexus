@@ -61,9 +61,11 @@ protocol NXLiveKitCallClient: AnyObject {
     var onRemoteVideoChanged: (@MainActor () -> Void)? { get set }
     /// Локальное превью изменилось (камера включена/повёрнута).
     var onLocalVideoChanged: (@MainActor () -> Void)? { get set }
-    /// Прикладное E2EE подтверждено/потеряно. true выставляется только после
-    /// E2EEState.ok от SDK, а не по факту «ключ передали».
-    var onE2EEStateChange: (@MainActor (Bool) -> Void)? { get set }
+    /// Подтверждение прикладного E2EE от SDK. `.active` выставляется только
+    /// после E2EEState.ok, `.failed` — когда SDK прямо сказал, что шифрование
+    /// трека не работает. Сервис звонка обязан прекратить такой звонок:
+    /// «наверное, зашифровано» — не E2EE.
+    var onE2EEStateChange: (@MainActor (NXCallE2EEState) -> Void)? { get set }
     /// Шифрует ли SDK медиа на уровне приложения прямо сейчас.
     var isE2EEActive: Bool { get }
 
@@ -75,9 +77,6 @@ protocol NXLiveKitCallClient: AnyObject {
     func setMicrophone(enabled: Bool) async throws
     func setCamera(enabled: Bool) async throws
     func flipCamera() async throws
-    /// Маршрут звука: динамик или наушники/разговорный. Требует живого
-    /// аудиосеанса, поэтому вызывается только после connect.
-    func setSpeaker(enabled: Bool) async throws
 
     func remoteVideoView() -> AnyView?
     func localVideoView() -> AnyView?
@@ -98,7 +97,7 @@ final class NXUnavailableLiveKitClient: NXLiveKitCallClient {
     var onStateChange: (@MainActor (NXCallMediaState) -> Void)?
     var onRemoteVideoChanged: (@MainActor () -> Void)?
     var onLocalVideoChanged: (@MainActor () -> Void)?
-    var onE2EEStateChange: (@MainActor (Bool) -> Void)?
+    var onE2EEStateChange: (@MainActor (NXCallE2EEState) -> Void)?
 
     var isE2EEActive: Bool { false }
 
@@ -118,10 +117,6 @@ final class NXUnavailableLiveKitClient: NXLiveKitCallClient {
     }
 
     func flipCamera() async throws {
-        throw NXCallMediaError.unavailable(Self.reason)
-    }
-
-    func setSpeaker(enabled: Bool) async throws {
         throw NXCallMediaError.unavailable(Self.reason)
     }
 
@@ -159,6 +154,48 @@ enum NXLiveKitClientFactory {
         return LiveKitSDK.version
         #else
         return nil
+        #endif
+    }
+}
+
+/// Мост «LiveKit ↔ CallKit» для аудио. Пока SDK управляет AVAudioSession сам,
+/// он активирует её раньше окна CallKit, и звук звонка ломается. Поэтому
+/// аудиосессией владеет NXCallAudioSession, а SDK переводится в ручной режим:
+///    * `isAutomaticConfigurationEnabled = false` — категорию задаём мы;
+///    * `setEngineAvailability(.none)` на подготовке, `.default` — только в
+///      provider(_:didActivate:), `.none` — в provider(_:didDeactivate:).
+/// API проверены по исходникам LiveKit 2.21.0: AudioManager.shared,
+/// AudioManager.shared.audioSession, AudioEngineAvailability.default/.none;
+/// setEngineAvailability — throwing.
+@MainActor
+enum NXCallAudioEngineBridge {
+    /// Вызывается до первого connect/LiveKit-комнаты. Идемпотентно.
+    static func prepareForApplicationManagedSession() {
+        #if canImport(LiveKit)
+        AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
+        #endif
+    }
+
+    /// Разрешение аудиодвижку работать. Включается только внутри окна
+    /// CallKit (или при ручной активации сессии без системного экрана).
+    static func setEngineAvailable(_ available: Bool) {
+        #if canImport(LiveKit)
+        do {
+            try AudioManager.shared.setEngineAvailability(available ? .default : .none)
+        } catch {
+            // Причина в лог, без ключей/токенов: звук не поднялся — это увидит
+            // и человек (через сервис звонка), и CI-лог.
+            NXCallMediaLog.error("engine availability \(available ? "default" : "none"): \(error.localizedDescription)")
+        }
+        #endif
+    }
+
+    /// Предпочтение динамика внутри SDK. Сам маршрут выставляет
+    /// NXCallAudioSession через overrideOutputAudioPort, но флаг держим
+    /// согласованным: SDK использует его при выборе конфигурации аудиосессии.
+    static func setSpeakerPreferred(_ preferred: Bool) {
+        #if canImport(LiveKit)
+        AudioManager.shared.isSpeakerOutputPreferred = preferred
         #endif
     }
 }
@@ -212,7 +249,7 @@ final class NXLiveKitNativeClient: NSObject, NXLiveKitCallClient {
     var onStateChange: (@MainActor (NXCallMediaState) -> Void)?
     var onRemoteVideoChanged: (@MainActor () -> Void)?
     var onLocalVideoChanged: (@MainActor () -> Void)?
-    var onE2EEStateChange: (@MainActor (Bool) -> Void)?
+    var onE2EEStateChange: (@MainActor (NXCallE2EEState) -> Void)?
 
     private let box = NXLiveKitTrackBox()
     private var room: Room?
@@ -236,6 +273,11 @@ final class NXLiveKitNativeClient: NSObject, NXLiveKitCallClient {
 
     func connect(url: URL, token: String, videoEnabled: Bool, e2eeKey: Data?) async throws {
         guard room == nil else { return }
+        // Медиа поднимается только после того, как NXCallAudioSession
+        // перевела SDK в ручной режим и CallKit активировал аудиосессию.
+        // Повторный вызов идемпотентен; страхует от сборки, где сервис не
+        // успел вызвать prepareForCall до connect.
+        NXCallAudioEngineBridge.prepareForApplicationManagedSession()
         onStateChange?(.connecting)
 
         // Пустой ключ — это не E2EE, а ошибка конфигурации: молча уйти в
@@ -269,10 +311,9 @@ final class NXLiveKitNativeClient: NSObject, NXLiveKitCallClient {
             onStateChange?(.failed(reason))
             throw NXCallMediaError.failed(reason)
         }
-        // Маршрут по умолчанию совпадает с UI: видеозвонок — динамик,
-        // аудиозвонок — разговорный динамик (receiver). Дальше человек
-        // переключает его setSpeaker().
-        AudioManager.shared.isSpeakerOutputPreferred = videoEnabled
+        // Маршрут по умолчанию (динамик для видео, разговорный динамик для
+        // аудио) выставляет NXCallAudioSession в окне CallKit: SDK в ручном
+        // режиме AVAudioSession сам маршрут больше не выбирает.
         if videoEnabled {
             do {
                 try await room.localParticipant.setCamera(
@@ -329,7 +370,7 @@ final class NXLiveKitNativeClient: NSObject, NXLiveKitCallClient {
         box.localTrack = nil
         onRemoteVideoChanged?()
         onLocalVideoChanged?()
-        onE2EEStateChange?(false)
+        onE2EEStateChange?(.inactive)
     }
 
     func setMicrophone(enabled: Bool) async throws {
@@ -371,16 +412,6 @@ final class NXLiveKitNativeClient: NSObject, NXLiveKitCallClient {
             throw NXCallMediaError.failed("Не удалось повернуть камеру: \(error.localizedDescription)")
         }
         await refreshLocalVideo()
-    }
-
-    func setSpeaker(enabled: Bool) async throws {
-        // SDK сам управляет AVAudioSession и маршрутом вывода: это переключает
-        // playAndRecord-receiver/speaker без ручного overrideOutputAudioPort.
-        AudioManager.shared.isSpeakerOutputPreferred = enabled
-        // Best effort для случая, когда аудиосеансом владеет CallKit и SDK не
-        // переконфигурирует его сам. Ошибка override не отменяет переключение
-        // выше — поэтому не бросаем.
-        try? AVAudioSession.sharedInstance().overrideOutputAudioPort(enabled ? .speaker : .none)
     }
 
     func remoteVideoView() -> AnyView? {
@@ -532,15 +563,19 @@ extension NXLiveKitNativeClient: RoomDelegate {
             Task { @MainActor [weak self] in
                 guard let self, room === self.room, !self.e2eeActive else { return }
                 self.e2eeActive = true
-                self.onE2EEStateChange?(true)
+                self.onE2EEStateChange?(.active)
             }
         case .missing_key, .encryption_failed, .decryption_failed:
             // Только имя состояния: ни ключа, ни key material в лог не попадает.
             NXCallMediaLog.error("e2ee state: \(state.toString())")
+            let reason = state.toString()
             Task { @MainActor [weak self] in
                 guard let self, room === self.room else { return }
                 self.e2eeActive = false
-                self.onE2EEStateChange?(false)
+                // Пока трек ни разу не подтверждался, SDK может присылать
+                // промежуточные состояния при публикации: сервис сам отличит
+                // «ещё не подтверждено» от «шифрование сломалось».
+                self.onE2EEStateChange?(.failed(reason))
             }
         default:
             break

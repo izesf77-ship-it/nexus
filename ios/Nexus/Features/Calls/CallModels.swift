@@ -150,6 +150,58 @@ enum NXCallMediaState: Equatable {
     }
 }
 
+// MARK: - Аудио
+
+/// Подтверждение прикладного E2EE от SDK. `active` выставляется только после
+/// `E2EEState.ok`, а не по факту «ключ передали»: передача ключа ещё не
+/// доказывает, что трек реально шифруется.
+enum NXCallE2EEState: Equatable {
+    case inactive
+    case active
+    case failed(String)
+}
+
+/// Фактический маршрут звука звонка. CallKit и AVAudioSession меняют маршрут
+/// сами (подключилась Bluetooth-гарнитура, вынули наушники, включился
+/// автомобильный комплект), поэтому UI показывает факт, а не последнюю
+/// нажатую кнопку.
+enum NXCallAudioRoute: String, Equatable {
+    case receiver
+    case speaker
+    case bluetooth
+    case headphones
+    case carAudio
+    case unknown
+
+    /// Внешнее устройство вывода, а не динамики устройства.
+    var isExternal: Bool {
+        self == .bluetooth || self == .headphones || self == .carAudio
+    }
+
+    var isSpeaker: Bool { self == .speaker }
+
+    /// Подпись для кнопки маршрута. Никаких «Динамик» по умолчанию: пока
+    /// сессия не активирована, маршрут неизвестен и честно называется «Звук».
+    var shortTitle: String {
+        switch self {
+        case .receiver: return "Телефон"
+        case .speaker: return "Динамик"
+        case .bluetooth: return "Bluetooth"
+        case .headphones: return "Наушники"
+        case .carAudio: return "Авто"
+        case .unknown: return "Звук"
+        }
+    }
+}
+
+/// Прерывание аудиосессии системой: входящий GSM-звонок, будильник, Siri.
+/// `ended(shouldResume: false)` означает, что система не разрешила вернуть
+/// звук, и делать вид, что разговор продолжается, нельзя.
+enum NXCallAudioInterruption: Equatable {
+    case began
+    case ended(shouldResume: Bool)
+}
+
 // MARK: - Ошибка
 
 struct NXCallFailure: Equatable {
@@ -198,6 +250,12 @@ struct NXCallSession: Identifiable, Equatable {
     /// Прикладное E2EE реально подтверждено SDK (E2EEState.ok), а не просто
     /// «ключ передали». UI не имеет права писать «E2EE», пока это false.
     var isE2EE: Bool
+    /// Фактический маршрут звука. Не выводится из isSpeakerOn: Bluetooth и
+    /// наушники — тоже «не динамик», но это разные устройства.
+    var audioRoute: NXCallAudioRoute
+    /// Аудио приостановлено системой (прерывание). Микрофон в этот момент
+    /// выключен, и UI обязан это показать, а не рисовать обычный звонок.
+    var isAudioInterrupted: Bool
 
     /// Пояснение, которое не является ошибкой: например, медиа недоступно,
     /// но карточку звонка уже закрыли.
@@ -223,6 +281,8 @@ struct NXCallSession: Identifiable, Equatable {
         self.isCameraOn = kind == .video
         self.isFrontCamera = true
         self.isE2EE = false
+        self.audioRoute = kind == .video ? .speaker : .receiver
+        self.isAudioInterrupted = false
     }
 
     /// Длительность разговора. nil — медиа ещё не подключилось, и показывать

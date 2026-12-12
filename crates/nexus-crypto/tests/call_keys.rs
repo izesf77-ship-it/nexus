@@ -285,6 +285,66 @@ fn unauthorized_client_cannot_derive_key() {
 }
 
 #[test]
+fn member_of_another_mls_group_cannot_derive_call_key() {
+    // A device that is a legitimate member of *another* MLS group (another chat)
+    // is not a participant of this call: the exporter secret is per group, so
+    // the call key does not exist for it.
+    let (mut a, _b) = pair();
+    let mut stranger = Client::new(b"device-x1").unwrap();
+    let mut stranger_peer = Client::new(b"device-y1").unwrap();
+    stranger.create_group(GID_2).unwrap();
+    let add = stranger
+        .add_member(GID_2, &stranger_peer.key_package().unwrap())
+        .unwrap();
+    stranger_peer.join_group(GID_2, &add.welcome).unwrap();
+
+    let err = stranger.export_call_key(GID, CALL, None).unwrap_err();
+    assert!(
+        matches!(err, Error::UnknownGroup),
+        "unexpected error: {err:?}"
+    );
+    // Nor can it verify the real group's envelope: it has no matching state.
+    let env = a.call_key_envelope(GID, CALL, None).unwrap();
+    assert!(stranger.accept_call_key_envelope(GID, CALL, &env).is_err());
+}
+
+#[test]
+fn forked_roster_at_the_same_epoch_is_rejected() {
+    // Two devices can be at the same *epoch number* for the same group id but
+    // with a different member set (forked/lost state). Epoch agreement alone is
+    // not enough: the roster digest in the envelope must match the receiver's
+    // own roster, otherwise a key would be accepted for a group state the peer
+    // is not actually in.
+    let mut a = Client::new(b"device-a1").unwrap();
+    let mut b = Client::new(b"device-b1").unwrap();
+    a.create_group(GID).unwrap();
+    let add = a.add_member(GID, &b.key_package().unwrap()).unwrap();
+    b.join_group(GID, &add.welcome).unwrap();
+
+    let mut forked = Client::new(b"device-f1").unwrap();
+    let mut fork_peer = Client::new(b"device-f2").unwrap();
+    forked.create_group(GID).unwrap();
+    let add2 = forked
+        .add_member(GID, &fork_peer.key_package().unwrap())
+        .unwrap();
+    fork_peer.join_group(GID, &add2.welcome).unwrap();
+    assert_eq!(forked.epoch(GID).unwrap(), a.epoch(GID).unwrap());
+
+    let envelope = a.call_key_envelope(GID, CALL, None).unwrap();
+    let err = forked
+        .accept_call_key_envelope(GID, CALL, &envelope)
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::CallKeyEnvelopeMismatch),
+        "unexpected error: {err:?}"
+    );
+    // The fork derives an internally consistent key, but a different one.
+    let fork_key = forked.export_call_key(GID, CALL, None).unwrap();
+    let real_key = b.export_call_key(GID, CALL, None).unwrap();
+    assert_ne!(fork_key.key_bytes(), real_key.key_bytes());
+}
+
+#[test]
 fn removed_device_cannot_derive_current_epoch_key() {
     let mut a = Client::new(b"device-a1").unwrap();
     let mut b = Client::new(b"device-b1").unwrap();
@@ -464,6 +524,32 @@ fn retired_call_key_cannot_be_reused() {
 }
 
 #[test]
+fn retire_before_derivation_fails_closed() {
+    let (mut a, mut b) = pair();
+    // A terminal state can arrive before the first derivation (reject, cancel,
+    // timeout, signalling failure). Retiring must tombstone the call id itself:
+    // otherwise a retried setup for the same call id could still get a key, and
+    // one E2EE key would outlive its call.
+    a.retire_call_key(CALL).unwrap();
+    assert!(matches!(
+        a.export_call_key(GID, CALL, None),
+        Err(Error::CallKeyAlreadyUsed)
+    ));
+    assert!(matches!(
+        a.call_key_envelope(GID, CALL, None),
+        Err(Error::CallKeyAlreadyUsed)
+    ));
+    // Even a valid envelope derived by the peer does not reopen the call.
+    let envelope = b.call_key_envelope(GID, CALL, None).unwrap();
+    assert!(matches!(
+        a.accept_call_key_envelope(GID, CALL, &envelope),
+        Err(Error::CallKeyAlreadyUsed)
+    ));
+    // Another call id on the same group is unaffected.
+    a.export_call_key(GID, b"call-next", None).unwrap();
+}
+
+#[test]
 fn key_survives_app_restart_and_reconnect_rederives_it() {
     let dir = tmpdir();
     let path = dir.path().join("a.state");
@@ -492,7 +578,142 @@ fn key_survives_app_restart_and_reconnect_rederives_it() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. C ABI: the exact call sequence the iOS/Android hosts must run.
+// 6. No key material outside the device: logs, persistent state, MLS wire and
+//    backend/DB/signalling metadata (see docs/calls/E2EE.md §2.3, §5.8, §6.5).
+// ---------------------------------------------------------------------------
+
+/// Byte-substring search: raw key bytes are checked, not only their hex/base64
+/// renderings.
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
+/// base64url without padding. The SDKs consume the raw 32 key bytes on both
+/// platforms; base64url is only the Swift→Kotlin transport encoding
+/// (docs/calls/E2EE.md §7.2). The test uses it to prove that no rendering of
+/// the key (raw, hex or transport string) leaks.
+fn base64url_nopad(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHABET[((n >> 18) & 63) as usize] as char);
+        out.push(ALPHABET[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(ALPHABET[((n >> 6) & 63) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(ALPHABET[(n & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+#[test]
+fn call_key_never_reaches_logs_state_or_backend_metadata() {
+    // Persistent client: the only device-side store the key could end up in.
+    let dir = tmpdir();
+    let path = dir.path().join("a.state");
+    let storage_key = [5u8; 32];
+    let mut a = Client::create(b"device-a1", &path, &storage_key).unwrap();
+    let mut b = Client::new(b"device-b1").unwrap();
+    a.create_group(GID).unwrap();
+    let add = a.add_member(GID, &b.key_package().unwrap()).unwrap();
+    b.join_group(GID, &add.welcome).unwrap();
+
+    let key = a.export_call_key(GID, CALL, None).unwrap();
+    let raw = *key.key_bytes();
+    let hex_key = hex::encode(raw);
+    let b64_key = base64url_nopad(&raw);
+    assert_eq!(b64_key.len(), 43, "base64url(no padding) of 32 bytes");
+
+    // (1) Logs: the strings the core hands to a logger are `Debug` output and
+    // error messages. `Debug` is redacted, and no rendering carries the key.
+    let debug = format!("{key:?}");
+    assert!(debug.contains("redacted"), "{debug}");
+    assert!(!contains(debug.as_bytes(), &raw));
+    assert!(!debug.contains(&hex_key));
+    assert!(!debug.contains(&b64_key));
+    drop(key);
+
+    // (2) Persistent MLS state: the call-key registry is memory-only, so even
+    // after a derivation the encrypted state file holds no copy of the key.
+    let state = std::fs::read(&path).unwrap();
+    assert!(
+        !contains(&state, &raw),
+        "raw call key persisted in MLS state"
+    );
+    assert!(
+        !contains(&state, hex_key.as_bytes()),
+        "hex call key persisted in MLS state"
+    );
+    assert!(
+        !contains(&state, b64_key.as_bytes()),
+        "base64url call key persisted in MLS state"
+    );
+
+    // (3) The network: the envelope only ever travels inside MLS ciphertext, so
+    // neither the key nor the envelope magic is visible on the wire.
+    let envelope = a.call_key_envelope(GID, CALL, None).unwrap();
+    assert_eq!(&envelope[..4], b"NXEK");
+    let wire = a.encrypt(GID, &envelope).unwrap();
+    assert!(!contains(&wire, &raw));
+    assert!(!contains(&wire, b"NXEK"));
+    assert!(!contains(&wire, &envelope));
+    let delivered = match b.process(GID, &wire).unwrap() {
+        Processed::Application(plaintext) => plaintext,
+        other => panic!("expected application, got {other:?}"),
+    };
+    assert_eq!(delivered, envelope);
+    b.accept_call_key_envelope(GID, CALL, &delivered).unwrap();
+
+    // (4) Error strings: what the hosts log on failure are metadata only and
+    // must not embed the derived key or its common renderings.
+    let mut tampered = envelope.clone();
+    tampered[envelope.len() - 64] ^= 0x01;
+    let err = b
+        .accept_call_key_envelope(GID, CALL, &tampered)
+        .unwrap_err();
+    let message = err.to_string();
+    assert!(!contains(message.as_bytes(), &raw));
+    assert!(!message.contains(&hex_key));
+    assert!(!message.contains(&b64_key));
+
+    // (5) Backend records and signalling: mirrors `mvp.Call` and the
+    // `liveKitSession` struct the calls backend persists/returns
+    // (`internal/mvp/calls.go`, `internal/mvp/call_tokens.go`) plus the
+    // `calls.go` field set (`call_id`, `chat_id`, `kind`, `status`,
+    // `started_at`, `livekit{url,token,room,identity,expires_at}` ...). The
+    // media key is not among them — no server path carries it.
+    let row = serde_json::json!({
+        "call_id": std::str::from_utf8(CALL).unwrap(),
+        "chat_id": std::str::from_utf8(GID).unwrap(),
+        "initiator_id": "user-a",
+        "kind": "audio",
+        "status": "active",
+        "started_at": "2026-01-01T00:00:00Z",
+        "livekit": {
+            "url": "wss://livekit.example.test/livekit",
+            "token": "eyJhbGciOiJIUzI1NiJ9.fake.jwt",
+            "room": std::str::from_utf8(CALL).unwrap(),
+            "identity": "device-a1",
+            "expires_at": "2026-01-01T00:10:00Z"
+        }
+    });
+    let metadata = serde_json::to_vec(&row).unwrap();
+    assert!(!contains(&metadata, &raw));
+    assert!(!contains(&metadata, hex_key.as_bytes()));
+    assert!(!contains(&metadata, b64_key.as_bytes()));
+}
+
+// ---------------------------------------------------------------------------
+// 7. C ABI: the exact call sequence the iOS/Android hosts must run.
 // ---------------------------------------------------------------------------
 
 mod ffi_flow {
@@ -731,6 +952,166 @@ mod ffi_flow {
         unsafe {
             nexus_client_free(a);
             nexus_client_free(b);
+        }
+    }
+
+    /// Two ABI clients that are both members of `GID` (what the hosts do during
+    /// enrollment). Epoch numbers are not asserted here; the call-key tests
+    /// exercise those through the C ABI separately.
+    fn enrolled_pair() -> (*mut NexusClient, *mut NexusClient) {
+        let a = new_client(b"device-a1");
+        let b = new_client(b"device-b1");
+        assert_eq!(create_group(a, GID), 0);
+        let mut kp = empty_buf();
+        assert_eq!(
+            unsafe { nexus_key_package(b, &mut kp) },
+            0,
+            "key_package: {}",
+            last_error()
+        );
+        let kp_bytes = take_buf(kp);
+        let mut add_json = empty_buf();
+        assert_eq!(
+            unsafe {
+                nexus_add_member(
+                    a,
+                    GID.as_ptr(),
+                    GID.len(),
+                    kp_bytes.as_ptr(),
+                    kp_bytes.len(),
+                    &mut add_json,
+                )
+            },
+            0,
+            "add_member: {}",
+            last_error()
+        );
+        let add: serde_json::Value = serde_json::from_slice(&take_buf(add_json)).unwrap();
+        let welcome = add["welcome"]
+            .as_array()
+            .expect("welcome array")
+            .iter()
+            .map(|v| v.as_u64().unwrap() as u8)
+            .collect::<Vec<u8>>();
+        let mut join_epoch = 0u64;
+        assert_eq!(
+            unsafe {
+                nexus_join_group(
+                    b,
+                    GID.as_ptr(),
+                    GID.len(),
+                    welcome.as_ptr(),
+                    welcome.len(),
+                    &mut join_epoch,
+                )
+            },
+            0,
+            "join_group: {}",
+            last_error()
+        );
+        (a, b)
+    }
+
+    /// The ABI must fail closed for every negative case the mobile hosts can
+    /// hit, and must never write a key into an output buffer on error.
+    #[test]
+    fn ffi_negative_paths_fail_closed() {
+        // (1) A device that never joined has no exporter and gets no key.
+        let outsider = new_client(b"device-evil");
+        let err = export_key(outsider, GID, CALL, None).unwrap_err();
+        assert!(err.contains("unknown group"), "{err}");
+
+        // (2) A null handle is rejected, not dereferenced (host bugs are fatal).
+        let mut out = empty_buf();
+        let rc = unsafe {
+            nexus_export_call_key(
+                std::ptr::null_mut(),
+                GID.as_ptr(),
+                GID.len(),
+                CALL.as_ptr(),
+                CALL.len(),
+                std::ptr::null(),
+                &mut out,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, 1);
+        assert!(last_error().contains("null client"), "{}", last_error());
+        assert!(out.ptr.is_null());
+
+        // (3) A tampered envelope (wrong embedded key) is refused with an
+        // explicit confirmation error and no key is written.
+        let (a, b) = enrolled_pair();
+        let mut env = empty_buf();
+        assert_eq!(
+            unsafe {
+                nexus_call_key_envelope(
+                    a,
+                    GID.as_ptr(),
+                    GID.len(),
+                    CALL.as_ptr(),
+                    CALL.len(),
+                    std::ptr::null(),
+                    &mut env,
+                )
+            },
+            0,
+            "call_key_envelope: {}",
+            last_error()
+        );
+        let envelope = take_buf(env);
+        let mut tampered = envelope.clone();
+        let key_offset = tampered.len() - 64;
+        tampered[key_offset] ^= 0x01;
+        let mut key_out = empty_buf();
+        let rc = unsafe {
+            nexus_accept_call_key_envelope(
+                b,
+                GID.as_ptr(),
+                GID.len(),
+                CALL.as_ptr(),
+                CALL.len(),
+                tampered.as_ptr(),
+                tampered.len(),
+                &mut key_out,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, 1);
+        assert!(last_error().contains("confirmation"), "{}", last_error());
+        assert!(key_out.ptr.is_null(), "no key may be written on failure");
+
+        // (4) The same envelope is refused by a device outside the group.
+        let mut outsider_key = empty_buf();
+        let rc = unsafe {
+            nexus_accept_call_key_envelope(
+                outsider,
+                GID.as_ptr(),
+                GID.len(),
+                CALL.as_ptr(),
+                CALL.len(),
+                envelope.as_ptr(),
+                envelope.len(),
+                &mut outsider_key,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, 1);
+        assert!(last_error().contains("unknown group"), "{}", last_error());
+        assert!(outsider_key.ptr.is_null());
+
+        // (5) Retiring a call before its first derivation still blocks it.
+        assert_eq!(
+            unsafe { nexus_retire_call_key(a, b"call-early".as_ptr(), b"call-early".len()) },
+            0
+        );
+        let err = export_key(a, GID, b"call-early", None).unwrap_err();
+        assert!(err.contains("already used"), "{err}");
+
+        unsafe {
+            nexus_client_free(a);
+            nexus_client_free(b);
+            nexus_client_free(outsider);
         }
     }
 }

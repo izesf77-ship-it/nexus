@@ -84,16 +84,42 @@ class LiveKitCallActivity : AppCompatActivity(), LiveKitCallSession.Listener {
         buildInterface()
 
         LiveKitCallSession.listener = this
+        val callID = intent.getStringExtra(EXTRA_CALL_ID) ?: ""
+        val e2eeKey = LiveKitE2EE.decodeKey(intent.getStringExtra(EXTRA_E2EE_KEY) ?: "")
+        if (intent.getStringExtra(EXTRA_URL).isNullOrBlank() ||
+            intent.getStringExtra(EXTRA_TOKEN).isNullOrBlank()
+        ) {
+            LiveKitE2EE.zeroize(e2eeKey)
+            LiveKitCallSession.fail("bad_args", "Не переданы url/token LiveKit")
+            return
+        }
+        if (!LiveKitE2EE.validateCallID(callID)) {
+            LiveKitE2EE.zeroize(e2eeKey)
+            LiveKitCallSession.fail("bad_args", "Не передан call_id звонка")
+            return
+        }
+        // Fail closed и для debug/adb-запуска, который минует LiveKitBridge:
+        // экран с пустым/битым ключом не имеет права создавать комнату.
+        // Без ключа звонок не начинается, а не «начинается без E2EE».
+        if (e2eeKey == null || !LiveKitE2EE.isUsableKey(e2eeKey)) {
+            LiveKitCallSession.fail(
+                "e2ee_key_missing",
+                "E2EE-ключ звонка недоступен: незашифрованный звонок запрещён",
+            )
+            return
+        }
         LiveKitCallSession.configure(
             this,
             sessionScope,
             LiveKitCallSession.Config(
                 url = intent.getStringExtra(EXTRA_URL) ?: "",
                 token = intent.getStringExtra(EXTRA_TOKEN) ?: "",
+                callID = callID,
                 video = videoCall,
                 microphone = intent.getBooleanExtra(EXTRA_MICROPHONE, true),
                 camera = intent.getBooleanExtra(EXTRA_CAMERA, true),
                 displayName = intent.getStringExtra(EXTRA_DISPLAY_NAME) ?: "",
+                e2eeKey = e2eeKey,
             ),
         )
         LiveKitCallSession.attachRenderers(remoteRenderer, localRenderer)
@@ -106,13 +132,20 @@ class LiveKitCallActivity : AppCompatActivity(), LiveKitCallSession.Listener {
             }
         })
 
-        if (intent.getStringExtra(EXTRA_URL).isNullOrBlank() ||
-            intent.getStringExtra(EXTRA_TOKEN).isNullOrBlank()
-        ) {
-            LiveKitCallSession.fail("bad_args", "Не переданы url/token LiveKit")
-            return
-        }
         requestNeededPermissions()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Activity возвращается из фона (или создана заново): переотправляем
+        // текущее состояние, иначе Swift-адаптер, который опрашивает события,
+        // пропустит переходы, случившиеся пока его UI был на паузе.
+        LiveKitCallSession.syncStateToBridge()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!finishing) updateControls()
     }
 
     override fun onDestroy() {
@@ -263,12 +296,20 @@ class LiveKitCallActivity : AppCompatActivity(), LiveKitCallSession.Listener {
 
     private fun updateControls() {
         val state = LiveKitBridge.roomState()
-        statusView.text = when (state) {
+        val e2ee = LiveKitBridge.isE2EEActive()
+        val base = when (state) {
             "connecting" -> "Соединяем…"
             "connected" -> if (videoCall) "Видеозвонок" else "Аудиозвонок"
             "reconnecting" -> "Переподключение…"
             "disconnected" -> "Завершено"
             else -> "Подготовка…"
+        }
+        // «E2EE» показываем только после подтверждения SDK (E2EEState.OK);
+        // до этого честное «шифруем…»/«E2EE не подтверждён».
+        statusView.text = when {
+            e2ee -> "$base · E2EE"
+            state == "connected" -> "$base · E2EE не подтверждён"
+            else -> base
         }
         val mic = LiveKitBridge.isMicrophoneEnabled()
         micButton.text = if (mic) "Мик" else "Мик✕"
@@ -323,6 +364,8 @@ class LiveKitCallActivity : AppCompatActivity(), LiveKitCallSession.Listener {
     companion object {
         const val EXTRA_URL = "nexus.livekit.url"
         const val EXTRA_TOKEN = "nexus.livekit.token"
+        const val EXTRA_CALL_ID = "nexus.livekit.callID"
+        const val EXTRA_E2EE_KEY = "nexus.livekit.e2eeKey"
         const val EXTRA_VIDEO = "nexus.livekit.video"
         const val EXTRA_MICROPHONE = "nexus.livekit.microphone"
         const val EXTRA_CAMERA = "nexus.livekit.camera"

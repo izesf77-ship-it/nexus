@@ -6,6 +6,10 @@ import android.view.View
 import com.twilio.audioswitch.AudioDevice
 import io.livekit.android.ConnectOptions
 import io.livekit.android.LiveKit
+import io.livekit.android.RoomOptions
+import io.livekit.android.e2ee.E2EEOptions
+import io.livekit.android.e2ee.E2EEState
+import io.livekit.android.e2ee.KeyProvider
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.renderer.SurfaceViewRenderer
 import io.livekit.android.room.Room
@@ -23,6 +27,15 @@ import kotlinx.coroutines.launch
 /**
  * Одна живая LiveKit-комната на процесс: подключение, публикация микрофона и
  * камеры, рендер удалённого видео, маршрут звука и события для Swift.
+ *
+ * E2EE обязателен: комната создаётся только с `RoomOptions(e2eeOptions = …)`
+ * из [LiveKitE2EE] и 32-байтным MLS-ключом звонка. Нет ключа — комната не
+ * создаётся, звонок завершается с reason `e2ee_key_missing`. SDK подтверждает
+ * шифрование событием `RoomEvent.TrackE2EEStateEvent(E2EEState.OK)`; только
+ * после этого в событие `e2ee` уходит active=true. Ошибка E2EE
+ * (`MISSING_KEY`/`ENCRYPTION_FAILED`/`DECRYPTION_FAILED`/`INTERNAL_ERROR`)
+ * завершает звонок: продолжать в plaintext или отдавать нерасшифровываемое
+ * медиа нельзя (docs/calls/E2EE.md §2.3, §7.2).
  *
  * Владелец объекта — [LiveKitCallActivity]; Swift трогает его только через
  * статические методы [LiveKitBridge]. Комната живёт в Activity, а не в
@@ -46,11 +59,27 @@ object LiveKitCallSession {
     data class Config(
         val url: String,
         val token: String,
+        /** Серверный id звонка: к нему привязан MLS-ключ, он же фильтр событий. */
+        val callID: String,
         val video: Boolean,
         val microphone: Boolean,
         val camera: Boolean,
         val displayName: String,
-    )
+        /**
+         * 32 сырых байта MLS-ключа, уже декодированные из Base64URL.
+         * Затираются сразу после передачи в LiveKit SDK ([connect]).
+         */
+        val e2eeKey: ByteArray,
+    ) {
+        /**
+         * data class по умолчанию печатает все поля, включая ключ и LiveKit
+         * JWT. Переопределяем: значения не должны попасть ни в один лог.
+         */
+        override fun toString(): String =
+            "Config(url=$url, token=<redacted>, callID=$callID, video=$video, " +
+                "microphone=$microphone, camera=$camera, displayName=$displayName, " +
+                "e2eeKey=<redacted>)"
+    }
 
     @Volatile
     var listener: Listener? = null
@@ -84,9 +113,36 @@ object LiveKitCallSession {
     @Volatile
     private var frontCamera: Boolean = true
 
+    /**
+     * true только после E2EEState.OK от SDK. Ключ в SDK и «шифрование
+     * работает» — разные вещи: UI обязан ждать подтверждения.
+     */
+    @Volatile
+    private var e2eeActive: Boolean = false
+
+    /**
+     * Короткое окно после смены MLS-ключа ([setE2EEKey]): кадры старой эпохи
+     * ещё в полёте, их DECRYPTION_FAILED — ожидаемый разрыв, а не повод рвать
+     * звонок. Сбрасывается на E2EEState.OK. Вне ротации любая ошибка
+     * расшифровки по-прежнему терминальна (fail closed).
+     */
+    @Volatile
+    private var e2eeRotationGrace: Boolean = false
+
+    /**
+     * Shared-key провайдер живёт столько же, сколько звонок: RoomOptions держит
+     * его сам, но явная ссылка делает владение ключом видимым и обнуляемым в
+     * [finishSession].
+     */
+    private var e2eeKeyProvider: KeyProvider? = null
+
     /** Конфиг последнего экрана — Activity читает имя собеседника для заголовка. */
     val displayName: String
         get() = config?.displayName ?: ""
+
+    /** Серверный id текущего звонка ("" — звонок ещё не сконфигурирован). */
+    val callID: String
+        get() = config?.callID ?: ""
 
     val isVideoCall: Boolean
         get() = config?.video == true
@@ -100,10 +156,13 @@ object LiveKitCallSession {
         cameraEnabled = false
         speakerEnabled = true
         frontCamera = true
+        e2eeActive = false
+        e2eeRotationGrace = false
+        e2eeKeyProvider = null
         connectStarted = false
         started.set(true)
-        LiveKitBridge.updateSnapshot("idle", true, false, false, true, 0)
-        LiveKitBridge.postState("idle")
+        LiveKitBridge.updateSnapshot("idle", true, false, false, true, false, 0)
+        LiveKitBridge.postState("idle", callID = config.callID)
     }
 
     /** Рендереры созданы в иерархии View — передаём их сессии. */
@@ -116,6 +175,10 @@ object LiveKitCallSession {
     /**
      * Создаёт Room и подключается. Вызывается после того, как пользователь
      * выдал RECORD_AUDIO/CAMERA. Повторный вызов игнорируется.
+     *
+     * Fail closed: без MLS-ключа комната не создаётся вообще
+     * ([LiveKitE2EE.buildOptions] == null) — «поднять без E2EE и потом
+     * включить» здесь невозможно by construction.
      */
     fun connect() {
         if (!started.get() || connectStarted) return
@@ -127,10 +190,31 @@ object LiveKitCallSession {
             fail("no_context", "Android-контекст недоступен")
             return
         }
+        if (!LiveKitE2EE.isUsableKey(cfg.e2eeKey)) {
+            fail("e2ee_key_missing", "E2EE-ключ звонка не передан: звонок невозможен")
+            return
+        }
+        val e2eeOptions: E2EEOptions = try {
+            LiveKitE2EE.buildOptions(cfg.e2eeKey)
+        } catch (e: Throwable) {
+            Log.e(TAG, "E2EE setup failed", e)
+            null
+        } ?: run {
+            fail("e2ee_key_missing", "E2EE-ключ звонка не принят LiveKit SDK: звонок невозможен")
+            return
+        }
+        // Ключ уже в frame cryptor; в Kotlin-памяти и в Config он больше не
+        // нужен. Затираем, чтобы он не жил дольше connect.
+        LiveKitE2EE.zeroize(cfg.e2eeKey)
+        e2eeKeyProvider = e2eeOptions.keyProvider
         val created = try {
-            LiveKit.create(ctx)
+            LiveKit.create(
+                ctx,
+                RoomOptions(e2eeOptions = e2eeOptions),
+            )
         } catch (e: Throwable) {
             Log.e(TAG, "LiveKit.create failed", e)
+            e2eeKeyProvider = null
             fail("sdk_init", "LiveKit Android SDK не инициализировался: ${e.message}")
             return
         }
@@ -161,14 +245,14 @@ object LiveKitCallSession {
                 val ok = current.localParticipant.setMicrophoneEnabled(enabled)
                 if (ok) {
                     microphoneEnabled = enabled
-                    LiveKitBridge.postFlag("microphone", enabled)
+                    LiveKitBridge.postFlag("microphone", enabled, callID)
                     notifyState("connected")
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 Log.w(TAG, "setMicrophoneEnabled($enabled) failed", e)
-                LiveKitBridge.postError("Микрофон: ${e.message ?: e.javaClass.simpleName}")
+                LiveKitBridge.postError("Микрофон: ${e.message ?: e.javaClass.simpleName}", callID)
             }
         }
         return true
@@ -182,7 +266,7 @@ object LiveKitCallSession {
                 val ok = current.localParticipant.setCameraEnabled(enabled)
                 if (ok) {
                     cameraEnabled = enabled
-                    LiveKitBridge.postFlag("camera", enabled)
+                    LiveKitBridge.postFlag("camera", enabled, callID)
                     if (enabled) attachLocalPreview(current) else releaseLocalPreview()
                     notifyState("connected")
                 }
@@ -190,7 +274,7 @@ object LiveKitCallSession {
                 throw e
             } catch (e: Throwable) {
                 Log.w(TAG, "setCameraEnabled($enabled) failed", e)
-                LiveKitBridge.postError("Камера: ${e.message ?: e.javaClass.simpleName}")
+                LiveKitBridge.postError("Камера: ${e.message ?: e.javaClass.simpleName}", callID)
             }
         }
         return true
@@ -204,19 +288,19 @@ object LiveKitCallSession {
                 val track = current.localParticipant
                     .getTrackPublication(Track.Source.CAMERA)?.track as? LocalVideoTrack
                 if (track == null) {
-                    LiveKitBridge.postError("Камера выключена")
+                    LiveKitBridge.postError("Камера выключена", callID)
                     return@launch
                 }
                 frontCamera = !frontCamera
                 track.switchCamera(position = if (frontCamera) CameraPosition.FRONT else CameraPosition.BACK)
                 localRenderer?.setMirror(frontCamera)
-                LiveKitBridge.postCameraSwitched(frontCamera)
+                LiveKitBridge.postCameraSwitched(frontCamera, callID)
                 notifyState("connected")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 Log.w(TAG, "switchCamera failed", e)
-                LiveKitBridge.postError("Переключение камеры: ${e.message ?: e.javaClass.simpleName}")
+                LiveKitBridge.postError("Переключение камеры: ${e.message ?: e.javaClass.simpleName}", callID)
             }
         }
         return true
@@ -226,8 +310,43 @@ object LiveKitCallSession {
         if (!started.get()) return false
         speakerEnabled = enabled
         applySpeakerRoute(enabled)
-        LiveKitBridge.postFlag("speaker", enabled)
+        LiveKitBridge.postFlag("speaker", enabled, callID)
         notifyState("connected")
+        return true
+    }
+
+    /**
+     * Ротация E2EE-ключа живого звонка (сменилась MLS-эпоха либо reconnect
+     * после commit'а). Пересоздавать Room не нужно: новый ключ ставится в тот
+     * же frame cryptor (key index 0, v1). false — ключ не принят/комната не
+     * живёт; вызывающий call flow обязан завершить звонок, а не продолжать без
+     * нового ключа (fail closed).
+     *
+     * На короткое время после смены в полёте остаются кадры старой эпохи: их
+     * DECRYPTION_FAILED не считается терминальным ([e2eeRotationGrace]),
+     * первое E2EEState.OK снимает окно.
+     */
+    fun setE2EEKey(e2eeKeyBase64URL: String): Boolean {
+        val provider = e2eeKeyProvider ?: return false
+        val raw = LiveKitE2EE.decodeKey(e2eeKeyBase64URL) ?: run {
+            LiveKitBridge.postError("E2EE-ключ новой эпохи не декодируется", callID)
+            return false
+        }
+        val material = raw.copyOf()
+        val installed = try {
+            provider.rtcKeyProvider.setSharedKey(LiveKitE2EE.KEY_INDEX, material)
+        } catch (e: Throwable) {
+            Log.w(TAG, "setE2EEKey failed", e)
+            false
+        } finally {
+            material.fill(0)
+            LiveKitE2EE.zeroize(raw)
+        }
+        if (!installed) {
+            LiveKitBridge.postError("LiveKit SDK не принял E2EE-ключ новой эпохи", callID)
+            return false
+        }
+        e2eeRotationGrace = true
         return true
     }
 
@@ -250,7 +369,7 @@ object LiveKitCallSession {
 
     /** Отказ в разрешениях/ошибка до подключения: закрываем экран с причиной. */
     fun fail(reason: String, message: String?) {
-        LiveKitBridge.postError(message ?: reason)
+        LiveKitBridge.postError(message ?: reason, callID)
         finishSession(reason, message)
     }
 
@@ -271,19 +390,19 @@ object LiveKitCallSession {
                 val micOk = current.localParticipant.setMicrophoneEnabled(true)
                 if (micOk) {
                     microphoneEnabled = true
-                    LiveKitBridge.postFlag("microphone", true)
+                    LiveKitBridge.postFlag("microphone", true, callID)
                 } else {
-                    LiveKitBridge.postError("Не удалось включить микрофон")
+                    LiveKitBridge.postError("Не удалось включить микрофон", callID)
                 }
             }
             if (cfg.video && cfg.camera) {
                 val cameraOk = current.localParticipant.setCameraEnabled(true)
                 if (cameraOk) {
                     cameraEnabled = true
-                    LiveKitBridge.postFlag("camera", true)
+                    LiveKitBridge.postFlag("camera", true, callID)
                     attachLocalPreview(current)
                 } else {
-                    LiveKitBridge.postError("Не удалось включить камеру")
+                    LiveKitBridge.postError("Не удалось включить камеру", callID)
                 }
             }
             notifyState("connected", force = true)
@@ -307,11 +426,11 @@ object LiveKitCallSession {
                 finishSession(reason, event.error?.message)
             }
             is RoomEvent.ParticipantConnected -> {
-                LiveKitBridge.postParticipants(room?.remoteParticipants?.size ?: 0)
+                LiveKitBridge.postParticipants(room?.remoteParticipants?.size ?: 0, callID)
                 listener?.onSessionChanged()
             }
             is RoomEvent.ParticipantDisconnected -> {
-                LiveKitBridge.postParticipants(room?.remoteParticipants?.size ?: 0)
+                LiveKitBridge.postParticipants(room?.remoteParticipants?.size ?: 0, callID)
                 listener?.onSessionChanged()
             }
             is RoomEvent.TrackSubscribed -> {
@@ -324,11 +443,55 @@ object LiveKitCallSession {
             }
             is RoomEvent.ActiveSpeakersChanged -> {
                 val identities = event.speakers.mapNotNull { it.identity?.value }
-                LiveKitBridge.postSpeaking(identities)
+                LiveKitBridge.postSpeaking(identities, callID)
             }
+            is RoomEvent.TrackE2EEStateEvent -> applyE2EEState(event.state)
             is RoomEvent.FailedToConnect -> {
                 val error = event.error
                 finishSession("error", "Не удалось подключиться: ${error.message ?: error.javaClass.simpleName}")
+            }
+            else -> Unit
+        }
+    }
+
+    /**
+     * E2EE-подтверждение от frame cryptor. OK — первый живой признак, что
+     * медиа реально шифруется; ошибки терминальны (fail closed): после
+     * MISSING_KEY/ENCRYPTION_FAILED/DECRYPTION_FAILED участник либо не может
+     * расшифровать собеседника, либо отправляет plaintext — продолжать нельзя.
+     *
+     * Исключение — окно сразу после смены MLS-ключа ([setE2EEKey]): там
+     * DECRYPTION_FAILED означает лишь кадр старой эпохи, ещё летевший в сети.
+     * Такое событие снимает «E2EE подтверждён» (честно для UI), но не рвёт
+     * звонок; первое E2EEState.OK закрывает окно.
+     */
+    private fun applyE2EEState(state: E2EEState) {
+        when (state) {
+            E2EEState.OK -> {
+                e2eeRotationGrace = false
+                if (e2eeActive) return
+                e2eeActive = true
+                LiveKitBridge.postE2EE(true, callID)
+                notifyState("connected", force = true)
+            }
+            E2EEState.DECRYPTION_FAILED -> {
+                if (e2eeRotationGrace) {
+                    // Кадры предыдущей эпохи: ждём новый OK, звонок не рвём.
+                    e2eeActive = false
+                    LiveKitBridge.postE2EE(false, callID)
+                    return
+                }
+                e2eeActive = false
+                LiveKitBridge.postE2EE(false, callID)
+                finishSession("e2ee", "E2EE не активен (decryption_failed): звонок завершён")
+            }
+            E2EEState.MISSING_KEY,
+            E2EEState.ENCRYPTION_FAILED,
+            E2EEState.INTERNAL_ERROR,
+            -> {
+                e2eeActive = false
+                LiveKitBridge.postE2EE(false, callID)
+                finishSession("e2ee", "E2EE не активен (${state.name.lowercase()}): звонок завершён")
             }
             else -> Unit
         }
@@ -355,7 +518,7 @@ object LiveKitCallSession {
         }
         remoteVideoTrack = track
         val name = participant.name ?: participant.identity?.value
-        LiveKitBridge.postRemoteVideo(true, name)
+        LiveKitBridge.postRemoteVideo(true, name, callID)
         listener?.onSessionChanged()
     }
 
@@ -364,7 +527,7 @@ object LiveKitCallSession {
         if (track != null && current !== track) return
         remoteRenderer?.let { renderer -> runCatching { current.removeRenderer(renderer) } }
         remoteVideoTrack = null
-        LiveKitBridge.postRemoteVideo(false, null)
+        LiveKitBridge.postRemoteVideo(false, null, callID)
         listener?.onSessionChanged()
     }
 
@@ -412,20 +575,33 @@ object LiveKitCallSession {
     private fun notifyState(next: String, force: Boolean = false) {
         val previous = LiveKitBridge.roomState()
         val active = started.get() && next != "disconnected" && next != "idle"
-        if (force || previous != next) LiveKitBridge.postState(next)
+        if (force || previous != next) LiveKitBridge.postState(next, callID = callID)
         LiveKitBridge.updateSnapshot(
             next,
             active,
             microphoneEnabled,
             cameraEnabled,
             speakerEnabled,
+            e2eeActive,
             room?.remoteParticipants?.size ?: 0,
         )
         listener?.onSessionChanged()
     }
 
+    /**
+     * Переотправляет текущее состояние в очередь событий: Activity зовёт это из
+     * onStart после возврата из фона, чтобы Swift-адаптер (опрос) не пропустил
+     * переход, пока его UI был на паузе.
+     */
+    fun syncStateToBridge() {
+        if (!started.get()) return
+        LiveKitBridge.postState(LiveKitBridge.roomState(), callID = callID)
+        LiveKitBridge.postE2EE(LiveKitBridge.isE2EEActive(), callID)
+    }
+
     private fun finishSession(reason: String, message: String?) {
         if (!ending.compareAndSet(false, true)) return
+        val endedCallID = callID
         try {
             eventJob?.cancel()
             eventJob = null
@@ -445,14 +621,19 @@ object LiveKitCallSession {
                     Log.w(TAG, "release failed", e)
                 }
             }
+            // Ключ больше не нужен: провайдер отпускаем, Config-копию затираем.
+            e2eeKeyProvider = null
+            e2eeActive = false
+            e2eeRotationGrace = false
+            config?.let { LiveKitE2EE.zeroize(it.e2eeKey) }
             started.set(false)
             connectStarted = false
             config = null
             scope = null
             appContext = null
-            LiveKitBridge.updateSnapshot("disconnected", false, false, false, speakerEnabled, 0)
-            LiveKitBridge.postState("disconnected", reason, message)
-            LiveKitBridge.postEnded(reason, message)
+            LiveKitBridge.updateSnapshot("disconnected", false, false, false, speakerEnabled, false, 0)
+            LiveKitBridge.postState("disconnected", reason, message, endedCallID)
+            LiveKitBridge.postEnded(reason, message, endedCallID)
             listener?.onSessionEnded(reason)
         } finally {
             ending.set(false)

@@ -40,7 +40,7 @@
 //! from the (persisted) MLS epoch, which only works while it is still a member
 //! of the same epoch. A removed device stays removed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hkdf::Hkdf;
 use openmls::prelude::MlsGroup;
@@ -198,6 +198,13 @@ pub(crate) struct CallKeyRegistry {
     /// Keyed by `(group_id, call_id)`: a call is scoped to one MLS group.
     calls: HashMap<(Vec<u8>, Vec<u8>), CallState>,
     fingerprints: HashMap<[u8; 32], (Vec<u8>, Vec<u8>, u64)>,
+    /// Calls retired before any key was ever derived. The call lifecycle allows
+    /// a host to retire a call *before* the first derivation (fast reject,
+    /// cancel, timeout, signalling failure). Without this tombstone such a call
+    /// would leave no state in [`Self::calls`] and a later export would be
+    /// allowed: a terminal call could then get an E2EE key. Keep the tombstone
+    /// for the process lifetime (keys are per process anyway).
+    retired_calls: HashSet<Vec<u8>>,
 }
 
 struct CallState {
@@ -213,6 +220,9 @@ impl CallKeyRegistry {
 
     /// Fails when this call's key has already been used (call ended/retired).
     fn ensure_usable(&self, call_id: &[u8], group_id: &[u8]) -> Result<(), Error> {
+        if self.retired_calls.contains(call_id) {
+            return Err(Error::CallKeyAlreadyUsed);
+        }
         if self
             .calls
             .get(&Self::state_key(group_id, call_id))
@@ -274,16 +284,15 @@ impl CallKeyRegistry {
     }
 
     /// Marks every record for `call_id` as used. Later exports/accepts fail with
-    /// [`Error::CallKeyAlreadyUsed`]. Idempotent.
-    fn retire(&mut self, call_id: &[u8]) -> bool {
-        let mut found = false;
+    /// [`Error::CallKeyAlreadyUsed`]. Idempotent. Works even when the call never
+    /// had a key derived in this process (terminal state before setup).
+    fn retire(&mut self, call_id: &[u8]) {
+        self.retired_calls.insert(call_id.to_vec());
         for ((_group, call), state) in self.calls.iter_mut() {
             if call.as_slice() == call_id {
                 state.retired = true;
-                found = true;
             }
         }
-        found
     }
 }
 
@@ -400,13 +409,6 @@ fn push_u16(out: &mut Vec<u8>, value: usize) -> Result<(), Error> {
 }
 
 fn encode_envelope(derived: &Derived, group_id: &[u8], call_id: &[u8]) -> Result<Vec<u8>, Error> {
-    let confirmation = key_confirmation(
-        &derived.key,
-        group_id,
-        call_id,
-        derived.epoch,
-        &derived.roster_digest,
-    );
     let mut out = Vec::with_capacity(ENVELOPE_FIXED_LEN + group_id.len() + call_id.len());
     out.extend_from_slice(&ENVELOPE_MAGIC);
     out.push(ENVELOPE_VERSION);
@@ -418,7 +420,17 @@ fn encode_envelope(derived: &Derived, group_id: &[u8], call_id: &[u8]) -> Result
     out.extend_from_slice(call_id);
     out.extend_from_slice(&derived.roster_digest);
     out.extend_from_slice(&derived.key);
+    // Only after every fallible step: derive the tag, append it, then wipe the
+    // local copy (the envelope is the only owner from here on).
+    let mut confirmation = key_confirmation(
+        &derived.key,
+        group_id,
+        call_id,
+        derived.epoch,
+        &derived.roster_digest,
+    );
     out.extend_from_slice(&confirmation);
+    confirmation.zeroize();
     Ok(out)
 }
 
@@ -473,13 +485,26 @@ fn decode_envelope(bytes: &[u8]) -> Result<Envelope, Error> {
     let call_id = take(bytes, &mut pos, call_len)?.to_vec();
     let mut roster_digest = [0u8; 32];
     roster_digest.copy_from_slice(take(bytes, &mut pos, 32)?);
+    // From here on `key` and `confirmation` hold secret material. Every error
+    // path below (including a malformed/trailing-byte envelope) must wipe them
+    // before returning: a failed decode is attacker controlled, so leaving the
+    // bytes on the stack/heap would be exactly what key hygiene forbids.
     let mut key = [0u8; CALL_KEY_LEN];
-    key.copy_from_slice(take(bytes, &mut pos, CALL_KEY_LEN)?);
     let mut confirmation = [0u8; 32];
-    confirmation.copy_from_slice(take(bytes, &mut pos, 32)?);
+    let Ok(key_slice) = take(bytes, &mut pos, CALL_KEY_LEN) else {
+        return Err(Error::CallKeyEnvelopeMalformed);
+    };
+    key.copy_from_slice(key_slice);
+    let Ok(conf_slice) = take(bytes, &mut pos, 32) else {
+        key.zeroize();
+        return Err(Error::CallKeyEnvelopeMalformed);
+    };
+    confirmation.copy_from_slice(conf_slice);
     if pos != bytes.len() {
         // Trailing bytes: refuse rather than silently accept a newer/extended
         // format under the v1 version number.
+        key.zeroize();
+        confirmation.zeroize();
         return Err(Error::CallKeyEnvelopeMalformed);
     }
     Ok(Envelope {
@@ -789,6 +814,53 @@ mod tests {
             registry.ensure_usable(b"call", b"group"),
             Err(Error::CallKeyAlreadyUsed)
         ));
+        // A terminal call retired twice (retry/duplicate callback) stays
+        // retired; the tombstone is per call id, not per group.
+        registry.retire(b"call");
+        assert!(matches!(
+            registry.ensure_usable(b"call", b"other-group"),
+            Err(Error::CallKeyAlreadyUsed)
+        ));
+    }
+
+    #[test]
+    fn registry_retire_before_any_derivation_blocks_later_use() {
+        // Hosts may observe a terminal call state (reject/cancel/timeout) before
+        // the first call-key derivation. That must not leave the call re-usable:
+        // one E2EE key never outlives its call.
+        let mut registry = CallKeyRegistry::default();
+        registry.retire(b"call-early");
+        assert!(matches!(
+            registry.ensure_usable(b"call-early", b"group"),
+            Err(Error::CallKeyAlreadyUsed)
+        ));
+        // A different call is unaffected.
+        assert!(registry.ensure_usable(b"call-other", b"group").is_ok());
+    }
+
+    #[test]
+    fn context_and_confirmation_match_frozen_cross_platform_vectors() {
+        // These are PROTOCOL constants: every device that derives a call key
+        // from the same MLS epoch must produce exactly these bytes (both mobile
+        // platforms call this crate through the C ABI, so a divergence here is
+        // a version-skew bug). Changing the encoding is a key-schedule break:
+        // bump ENVELOPE_VERSION and ship both client layers together.
+        let gid = b"chat-01J8Z9K3M4N5P6Q7R8S9T0V1W2";
+        let cid = b"call-01J9C4LL000000000000000000";
+        let epoch = 7u64;
+        let roster: [u8; 32] = core::array::from_fn(|i| i as u8);
+        let context = context_bytes(gid, cid, epoch, &roster);
+        assert_eq!(
+            hex::encode(&context),
+            "6e657875732d63616c6c2d6b65792d636f6e746578742d76310000001f636861742d30314a385a394b334d344e3550365137523853395430563157320000001f63616c6c2d30314a3943344c4c3030303030303030303030303030303030300000000000000007000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        );
+        assert_eq!(context.len(), 135);
+        let key = [0x11u8; 32];
+        let confirmation = key_confirmation(&key, gid, cid, epoch, &roster);
+        assert_eq!(
+            hex::encode(confirmation),
+            "59667f74bc64e47211821101b781e1db052eadba3eea5543de64b761657f3a76",
+        );
     }
 
     #[test]

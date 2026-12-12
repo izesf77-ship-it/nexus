@@ -222,21 +222,239 @@ final class CryptoBridge {
         return epoch
     }
 
-    /// 32-byte call media key derived from this MLS group's exporter secret.
-    /// The key never leaves the process; callers must pass it straight to the
-    /// LiveKit KeyProvider and zero it afterwards.
-    func exportCallKey(groupId: String, callId: String) -> Data? {
-        guard let handle else { return nil }
+    // MARK: - Per-call E2EE media keys (MLS exporter)
+    //
+    // Only the Rust core derives call keys; Swift never reimplements the KDF.
+    // The contract (docs/calls/E2EE.md):
+    //   1. exportCallKeyMaterial — derive locally before connecting media;
+    //   2. callKeyEnvelope       — send the confirmation as the plaintext of an
+    //                              MLS application message (never over REST/WS);
+    //   3. acceptCallKeyEnvelope — verify the peer's envelope (fail closed);
+    //   4. retireCallKey         — terminal call state, never derive again.
+    //
+    // Fail-closed rule: every failure throws NXCallKeyError. There is no
+    // `nil`/empty-key "keep going" path — the call layer must end the call
+    // instead of publishing unencrypted media.
+
+    /// Derives the per-call media key from the current MLS epoch without the
+    /// peer's confirmation. `expectedEpoch` pins the MLS epoch that was
+    /// confirmed when the call was set up; an epoch mismatch rotates/fails
+    /// instead of silently using another key (docs/calls/E2EE.md §3.7, §5.5).
+    func exportCallKeyMaterial(groupId: String, callId: String,
+                               expectedEpoch: UInt64?) throws -> NXCallKeyMaterial {
+        guard let handle else { throw NXCallKeyError.core("Криптоядро не открыто") }
         let gid = Array(groupId.utf8)
         let cid = Array(callId.utf8)
         var out = NexusBuf(ptr: nil, len: 0)
         var epoch: UInt64 = 0
-        let rc = nexus_export_call_key(handle, gid, gid.count, cid, cid.count,
+        let rc: Int32
+        if var expected = expectedEpoch {
+            rc = nexus_export_call_key(handle, gid, gid.count, cid, cid.count,
+                                       &expected, &out, &epoch)
+        } else {
+            rc = nexus_export_call_key(handle, gid, gid.count, cid, cid.count,
                                        nil, &out, &epoch)
-        guard rc == 0, let ptr = out.ptr, out.len == 32 else { return nil }
+        }
+        guard rc == 0 else {
+            throw NXCallKeyError.classify(CryptoBridge.lastError())
+        }
+        return try CryptoBridge.takeCallKey(out, epoch: epoch, callId: callId)
+    }
+
+    /// Builds the v1 `NXEK` call-key envelope. The returned bytes MUST be sent
+    /// as the plaintext of an MLS application message (`encrypt`), exactly like
+    /// a chat payload, and the caller must let them go after sending: do not
+    /// log, persist or put them in UI state. Failure throws (no partial state).
+    func callKeyEnvelope(groupId: String, callId: String,
+                         expectedEpoch: UInt64?) throws -> Data {
+        guard let handle else { throw NXCallKeyError.core("Криптоядро не открыто") }
+        let gid = Array(groupId.utf8)
+        let cid = Array(callId.utf8)
+        var out = NexusBuf(ptr: nil, len: 0)
+        let rc: Int32
+        if var expected = expectedEpoch {
+            rc = nexus_call_key_envelope(handle, gid, gid.count, cid, cid.count,
+                                         &expected, &out)
+        } else {
+            rc = nexus_call_key_envelope(handle, gid, gid.count, cid, cid.count,
+                                         nil, &out)
+        }
+        guard rc == 0 else {
+            throw NXCallKeyError.classify(CryptoBridge.lastError())
+        }
         defer { nexus_secure_buf_free(out) }
+        guard let ptr = out.ptr, out.len > 0 else {
+            throw NXCallKeyError.core("call key: пустой конверт")
+        }
         return Data(bytes: ptr, count: out.len)
     }
+
+    /// Verifies a peer's envelope received as MLS application-message plaintext
+    /// and returns the locally derived key. The embedded key is never adopted:
+    /// epoch, roster digest, key bytes and confirmation tag must all match this
+    /// device's own derivation, otherwise the call fails closed.
+    func acceptCallKeyEnvelope(groupId: String, callId: String,
+                               envelope: Data) throws -> NXCallKeyMaterial {
+        guard let handle else { throw NXCallKeyError.core("Криптоядро не открыто") }
+        let gid = Array(groupId.utf8)
+        let cid = Array(callId.utf8)
+        var out = NexusBuf(ptr: nil, len: 0)
+        var epoch: UInt64 = 0
+        let rc = envelope.withUnsafeBytes { env in
+            nexus_accept_call_key_envelope(handle, gid, gid.count, cid, cid.count,
+                                           env.bindMemory(to: UInt8.self).baseAddress,
+                                           envelope.count, &out, &epoch)
+        }
+        guard rc == 0 else {
+            throw NXCallKeyError.classify(CryptoBridge.lastError())
+        }
+        return try CryptoBridge.takeCallKey(out, epoch: epoch, callId: callId)
+    }
+
+    /// Marks the call as used on every terminal transition (hangup/reject/
+    /// cancel/timeout/failed). Idempotent; afterwards deriving or accepting a
+    /// key for this `call_id` is an error. Works even when the key was never
+    /// derived in this process.
+    func retireCallKey(callId: String) throws {
+        guard let handle else { throw NXCallKeyError.core("Криптоядро не открыто") }
+        let cid = Array(callId.utf8)
+        guard nexus_retire_call_key(handle, cid, cid.count) == 0 else {
+            throw NXCallKeyError.classify(CryptoBridge.lastError())
+        }
+    }
+
+    /// Compatibility accessor used by `NXCallService`/`NexusApp` today: the raw
+    /// 32-byte MLS key for the current epoch as `Data?`. Prefer
+    /// `exportCallKeyMaterial` (epoch binding, throws, zeroizable). The
+    /// returned `Data` is a copy the caller must zero (see CallService).
+    func exportCallKey(groupId: String, callId: String) -> Data? {
+        guard let key = try? exportCallKeyMaterial(groupId: groupId, callId: callId,
+                                                   expectedEpoch: nil) else { return nil }
+        return key.copyRawKeyAndZeroize()
+    }
+
+    /// Epoch-pinned variant of the compatibility accessor.
+    func exportCallKey(groupId: String, callId: String,
+                       expectedEpoch: UInt64?) -> Data? {
+        guard let key = try? exportCallKeyMaterial(groupId: groupId, callId: callId,
+                                                   expectedEpoch: expectedEpoch) else { return nil }
+        return key.copyRawKeyAndZeroize()
+    }
+
+    // MARK: - Android key transport (base64url)
+
+    /// Android transport encoding of the per-call key for the Kotlin bridge
+    /// (`AndroidLiveKit.launchCall(e2eeKeyBase64URL:)` → `LiveKitBridge.launchCall`
+    /// → `LiveKitE2EE`). The **SDK material is always the raw 32 bytes** on both
+    /// platforms (iOS `BaseKeyProvider.setKey(keyData:)`); Android's stock
+    /// `BaseKeyProvider.setSharedKey` only takes a `String` and would UTF-8 it
+    /// into the frame cryptor, so the Kotlin bridge decodes this base64url (no
+    /// padding) string back into raw bytes and installs them via
+    /// `provider.rtcKeyProvider.setSharedKey`. The string is key material: hand
+    /// it over immediately and never log/store it (a Swift `String` cannot be
+    /// zeroized).
+    func exportCallKeyBase64URL(groupId: String, callId: String) -> String? {
+        guard let key = try? exportCallKeyMaterial(groupId: groupId, callId: callId,
+                                                   expectedEpoch: nil) else { return nil }
+        return key.base64URLKeyString
+    }
+
+    /// Epoch-pinned transport string (rotation/reconnect path).
+    func exportCallKeyBase64URL(groupId: String, callId: String,
+                                expectedEpoch: UInt64?) -> String? {
+        guard let key = try? exportCallKeyMaterial(groupId: groupId, callId: callId,
+                                                   expectedEpoch: expectedEpoch) else { return nil }
+        return key.base64URLKeyString
+    }
+
+    /// Verified peer envelope as the Android transport string (receiving side of
+    /// the handshake). Same raw-32-bytes contract once the Kotlin bridge decodes
+    /// it.
+    func acceptCallKeyEnvelopeBase64URL(groupId: String, callId: String,
+                                        envelope: Data) -> String? {
+        guard let key = try? acceptCallKeyEnvelope(groupId: groupId, callId: callId,
+                                                   envelope: envelope) else { return nil }
+        return key.base64URLKeyString
+    }
+
+    /// Copies a 32-byte FFI key buffer into an owned material object and wipes
+    /// the C buffer zeroized (`nexus_secure_buf_free`), including on length
+    /// errors.
+    private static func takeCallKey(_ out: NexusBuf, epoch: UInt64,
+                                    callId: String) throws -> NXCallKeyMaterial {
+        defer { nexus_secure_buf_free(out) }
+        guard out.ptr != nil, out.len == 32 else {
+            throw NXCallKeyError.core("call key: FFI вернул \(out.len) байт вместо 32")
+        }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        if let source = out.ptr {
+            bytes.withUnsafeMutableBytes { destination in
+                if let base = destination.baseAddress {
+                    base.copyMemory(from: UnsafeRawPointer(source), byteCount: 32)
+                }
+            }
+        }
+        return NXCallKeyMaterial(rawKey: bytes, epoch: epoch, callId: callId)
+    }
+
+    /// Recognises and parses the header of a call-key control envelope among
+    /// MLS application-message plaintexts. The chat/message path MUST route
+    /// these to the call layer and never append them to history or render them
+    /// (docs/calls/E2EE.md §5.1). `nil` means "not a call envelope / malformed".
+    static func parseCallKeyEnvelope(_ plaintext: Data) -> NXCallKeyEnvelope? {
+        guard plaintext.count >= 18 else { return nil }
+        return plaintext.withUnsafeBytes { raw -> NXCallKeyEnvelope? in
+            guard raw.count >= 18,
+                  raw[0] == UInt8(ascii: "N"), raw[1] == UInt8(ascii: "X"),
+                  raw[2] == UInt8(ascii: "E"), raw[3] == UInt8(ascii: "K"),
+                  raw[4] == CryptoBridge.callKeyEnvelopeVersion,
+                  raw[5] == CryptoBridge.callKeyEnvelopeKind else { return nil }
+            let epoch = (6..<14).reduce(UInt64(0)) { ($0 << 8) | UInt64(raw[$1]) }
+            let groupLength = (Int(raw[14]) << 8) | Int(raw[15])
+            let callLength = (Int(raw[16]) << 8) | Int(raw[17])
+            guard groupLength > 0,
+                  groupLength <= CryptoBridge.maxCallKeyGroupIdLength,
+                  callLength > 0,
+                  callLength <= CryptoBridge.maxCallKeyCallIdLength else { return nil }
+            // 18 header + ids + roster(32) + key(32) + confirmation(32).
+            let total = 18 + groupLength + callLength + 96
+            guard raw.count == total else { return nil }
+            let groupStart = 18
+            let callStart = groupStart + groupLength
+            let groupId = String(decoding: raw[groupStart..<callStart], as: UTF8.self)
+            let callId = String(decoding: raw[callStart..<(callStart + callLength)],
+                                as: UTF8.self)
+            return NXCallKeyEnvelope(groupId: groupId, callId: callId, epoch: epoch)
+        }
+    }
+
+    /// `true` when an MLS application plaintext is a call-key control message
+    /// and therefore not a chat message.
+    static func isCallKeyEnvelope(_ plaintext: Data) -> Bool {
+        parseCallKeyEnvelope(plaintext) != nil
+    }
+
+    /// Transport encoding of the per-call key: base64url with no padding of the
+    /// raw 32 bytes. Key material itself is the raw 32 bytes on both platforms
+    /// (iOS `setKey(keyData:)`, Android `rtcKeyProvider.setSharedKey`); base64url
+    /// exists only because the Swift→Kotlin bridge carries strings
+    /// (AnyDynamicObject/Intent extras) and cannot transport arbitrary binary
+    /// safely. Never confuse the two: passing this string's UTF-8 bytes to a
+    /// stock `BaseKeyProvider.setSharedKey` would give the SDK 43 wrong bytes on
+    /// Android and break interop (docs/calls/E2EE.md §7.2).
+    static func base64URLNoPadding(_ bytes: [UInt8]) -> String {
+        let base64 = Data(bytes).base64EncodedString()
+        return base64
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    // Envelope v1 constants (docs/calls/E2EE.md §4.1).
+    static let callKeyEnvelopeVersion: UInt8 = 1
+    static let callKeyEnvelopeKind: UInt8 = 1
+    static let maxCallKeyGroupIdLength = 1024
+    static let maxCallKeyCallIdLength = 128
 
     /// Identities of the current group members. Used to verify that a group is
     /// actually usable before encrypting anything into it — an MLS group with
@@ -364,7 +582,198 @@ final class CryptoBridge {
         try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(deviceId).state"))
         keys.delete("mlsStorageKey")
     }
+
+    /// Wipes mutable `Data` that holds key material (Swift has no zeroize on
+    /// release). Call it immediately after the platform SDK copied the key.
+    static func zeroize(_ data: inout Data) {
+        data.resetBytes(in: 0..<data.count)
+    }
 }
+
+// MARK: - Per-call E2EE key types
+
+/// Failure classes of the call-key FFI. Every case maps 1:1 to a Rust error in
+/// `crates/nexus-crypto/src/lib.rs`; anything unrecognised is `.core` and must
+/// be treated as fatal for an E2EE call — never as "start media without E2EE".
+enum NXCallKeyError: LocalizedError, Equatable {
+    /// The device has no MLS state for the chat group (`unknown group`).
+    case groupUnavailable
+    /// The direct-chat group has fewer than two confirmed members.
+    case noConfirmedPeer
+    /// This device was removed (or is mid-commit) — no exporter for the epoch.
+    case inactiveMember
+    /// Group/call id out of bounds or empty.
+    case invalidIdentifier
+    /// The MLS epoch changed under the call (stale epoch / rotation needed).
+    case epochMismatch(expected: UInt64, current: UInt64)
+    /// The call key was retired (call ended) or the epoch was superseded.
+    case alreadyUsed
+    /// Envelope magic/version/kind or length is malformed.
+    case envelopeMalformed
+    /// Envelope is for another call/group/epoch/roster (fork/replay).
+    case envelopeMismatch
+    /// The embedded key/tag does not match the locally derived key.
+    case confirmationFailed
+    /// One derived key was used for two different calls (internal invariant).
+    case keyReused
+    /// Anything else the core reported. Fatal for an E2EE call.
+    case core(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .groupUnavailable:
+            return "MLS-группа чата недоступна на этом устройстве"
+        case .noConfirmedPeer:
+            return "В MLS-группе ещё нет подтверждённого собеседника"
+        case .inactiveMember:
+            return "Устройство больше не участник текущей эпохи MLS"
+        case .invalidIdentifier:
+            return "Некорректный идентификатор звонка или группы"
+        case .epochMismatch(let expected, let current):
+            return "Эпоха MLS изменилась: ключ для эпохи \(expected), устройство на \(current)"
+        case .alreadyUsed:
+            return "Ключ звонка уже использован: звонок завершён"
+        case .envelopeMalformed:
+            return "Повреждённый конверт ключа звонка"
+        case .envelopeMismatch:
+            return "Конверт ключа не совпадает с этим звонком, группой, эпохой или составом"
+        case .confirmationFailed:
+            return "Подтверждение ключа не совпало: собеседник вывел другой ключ"
+        case .keyReused:
+            return "Один ключ попытались использовать для двух звонков"
+        case .core(let detail):
+            return "Ошибка криптоядра: \(detail)"
+        }
+    }
+
+    /// Maps the core's stable error strings onto the closed set above. The
+    /// strings come from `crates/nexus-crypto/src/lib.rs`; if they change, this
+    /// mapping changes with them. Unknown messages stay `.core` (fail closed).
+    static func classify(_ message: String) -> NXCallKeyError {
+        let lower = message.lowercased()
+        if lower.contains("unknown group") { return .groupUnavailable }
+        if lower.contains("no confirmed call peer") { return .noConfirmedPeer }
+        if lower.contains("no longer an active member") { return .inactiveMember }
+        if lower.contains("epoch mismatch") { return parseEpochMismatch(message) }
+        if lower.contains("already used for this call") { return .alreadyUsed }
+        if lower.contains("already used for another call") { return .keyReused }
+        if lower.contains("envelope is malformed") { return .envelopeMalformed }
+        if lower.contains("does not match this call, group, epoch or roster") {
+            return .envelopeMismatch
+        }
+        if lower.contains("confirmation failed") { return .confirmationFailed }
+        if lower.contains("call id must be") || lower.contains("group id must be") {
+            return .invalidIdentifier
+        }
+        return .core(message)
+    }
+
+    /// `call key: epoch mismatch: requested {expected}, group is at {current}`.
+    private static func parseEpochMismatch(_ message: String) -> NXCallKeyError {
+        func number(after marker: String) -> UInt64? {
+            guard let range = message.range(of: marker) else { return nil }
+            let digits = message[range.upperBound...].prefix(while: { $0.isNumber })
+            return UInt64(digits)
+        }
+        guard let expected = number(after: "requested "),
+              let current = number(after: "group is at ") else {
+            return .core(message)
+        }
+        return .epochMismatch(expected: expected, current: current)
+    }
+}
+
+/// A derived and verified 32-byte per-call media key plus the MLS epoch it is
+/// bound to. Owns the only copy the Swift layer keeps; `deinit` wipes it.
+///
+/// Do not print it (`CustomStringConvertible` is intentionally absent), do not
+/// persist it, do not put it in `NXCallSession`/`@Published` state, and do not
+/// copy it into long-lived objects. Hand `withRawKeyBytes` to the iOS
+/// LiveKit `KeyProvider` (`setKey(keyData:)`), and `base64URLKeyString` to the
+/// Android bridge as a transport encoding, then `zeroize()` as soon as the SDK
+/// has copied it.
+final class NXCallKeyMaterial {
+    private var storage: [UInt8]
+    /// MLS epoch this key was derived from. A newer epoch means a new key.
+    let epoch: UInt64
+    /// Opaque call id the key is bound to (not secret).
+    let callId: String
+    private(set) var isZeroized = false
+
+    init(rawKey: [UInt8], epoch: UInt64, callId: String) {
+        self.storage = rawKey
+        self.epoch = epoch
+        self.callId = callId
+    }
+
+    deinit { zeroize() }
+
+    var isAvailable: Bool { !isZeroized && storage.count == 32 }
+
+    /// Wipes the key bytes in place. Idempotent.
+    func zeroize() {
+        for index in storage.indices { storage[index] = 0 }
+        isZeroized = true
+    }
+
+    /// Read-only access to the raw 32 MLS key bytes: the exact material the iOS
+    /// LiveKit `KeyProvider` consumes (`setKey(keyData:)`, stored as provided).
+    /// The pointer is valid only for the duration of `body`; copy nothing out of
+    /// it except into the SDK.
+    func withRawKeyBytes<T>(_ body: (UnsafeRawBufferPointer) throws -> T) rethrows -> T {
+        try storage.withUnsafeBytes { try body($0) }
+    }
+
+    /// Android transport string: base64url (no padding) of the raw 32 bytes.
+    /// This is NOT what a KeyProvider consumes — the Kotlin bridge decodes it
+    /// back to the raw 32 bytes and installs them via
+    /// `provider.rtcKeyProvider.setSharedKey` (Android's stock
+    /// `setSharedKey(String)` would UTF-8 the string, i.e. wrong material).
+    /// A Swift `String` cannot be zeroized: hand it over and drop the reference
+    /// immediately; never log it.
+    var base64URLKeyString: String { CryptoBridge.base64URLNoPadding(storage) }
+
+    /// Copies the raw 32 bytes and wipes the material. The returned `Data` is
+    /// still secret: pass it to the SDK and zero it right after (see
+    /// `CryptoBridge.zeroize(_:)`).
+    func copyRawKeyAndZeroize() -> Data {
+        let copy = Data(storage)
+        zeroize()
+        return copy
+    }
+}
+
+/// Header of a v1 call-key control envelope (docs/calls/E2EE.md §4.1). It is
+/// used only to route/filter the control message; verification always happens
+/// in `acceptCallKeyEnvelope`, never here.
+struct NXCallKeyEnvelope: Equatable {
+    let groupId: String
+    let callId: String
+    let epoch: UInt64
+}
+
+/// Fail-closed call-key provider contract for the platform call layers.
+///
+/// A conforming provider NEVER returns `nil`/empty for an E2EE-enabled call:
+/// if the key cannot be derived or verified it throws `NXCallKeyError`, and the
+/// call layer must end the call (visible error) instead of connecting without
+/// E2EE. `CryptoBridge` is the real implementation; tests/mocks may implement
+/// it, but a mock must not be shipped as the production provider.
+///
+/// Android/Kotlin mirrors this contract in docs/calls/E2EE.md §7.2 because the
+/// Android media room lives in Kotlin; the Swift implementation is the only
+/// component that talks to the MLS core on both platforms.
+protocol NXCallKeyProviding: AnyObject {
+    func exportCallKeyMaterial(groupId: String, callId: String,
+                               expectedEpoch: UInt64?) throws -> NXCallKeyMaterial
+    func callKeyEnvelope(groupId: String, callId: String,
+                         expectedEpoch: UInt64?) throws -> Data
+    func acceptCallKeyEnvelope(groupId: String, callId: String,
+                               envelope: Data) throws -> NXCallKeyMaterial
+    func retireCallKey(callId: String) throws
+}
+
+extension CryptoBridge: NXCallKeyProviding {}
 
 extension Array where Element == UInt8 {
     var data: Data { Data(self) }

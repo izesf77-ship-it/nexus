@@ -512,8 +512,8 @@ private struct CallActiveAudioScreen: View {
                         calls.toggleMute()
                     }
 
-                    CallCircleControl(icon: speaker ? "speaker.wave.3.fill" : "speaker.slash.fill",
-                                      title: speaker ? "Динамик" : "Без динамика",
+                    CallCircleControl(icon: speakerIcon,
+                                      title: speakerTitle,
                                       tint: speaker ? NXColor.accent.opacity(0.22) : CallPalette.control,
                                       foreground: CallPalette.text,
                                       size: isPad ? 70 : 60,
@@ -543,7 +543,22 @@ private struct CallActiveAudioScreen: View {
     }
 
     private var muted: Bool { session?.isMuted ?? false }
-    private var speaker: Bool { session?.isSpeakerOn ?? false }
+    private var speaker: Bool { session?.audioRoute == .speaker }
+    private var route: NXCallAudioRoute { session?.audioRoute ?? .unknown }
+
+    /// Кнопка показывает фактический маршрут: Bluetooth/наушники — не
+    /// «выключенный динамик», а отдельное устройство вывода.
+    private var speakerIcon: String {
+        switch route {
+        case .speaker: return "speaker.wave.3.fill"
+        case .receiver: return "speaker.slash.fill"
+        case .bluetooth, .headphones: return "headphones"
+        case .carAudio: return "car.fill"
+        case .unknown: return "speaker.wave.2.fill"
+        }
+    }
+
+    private var speakerTitle: String { route.shortTitle }
 
     private var timerText: String {
         let seconds = session?.duration() ?? calls.elapsed

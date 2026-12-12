@@ -1,0 +1,14 @@
+[package]
+name = "nexus-call-keygen"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Test-only helper: derives a real MLS call key for the call harness"
+
+# Standalone package: the repository root is a cargo workspace whose members are
+# the product crates. An empty [workspace] table tells cargo this helper is its
+# own root, so it can live under scripts/ without editing the product workspace.
+[workspace]
+
+[dependencies]
+nexus-crypto = { path = "../../../crates/nexus-crypto" }

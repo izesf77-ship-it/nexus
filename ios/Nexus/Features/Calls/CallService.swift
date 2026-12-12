@@ -22,6 +22,9 @@
 import Combine
 import Foundation
 import SwiftUI
+#if canImport(UIKit) && os(iOS)
+import UIKit
+#endif
 
 // MARK: - Транспорт
 
@@ -124,7 +127,52 @@ final class NXCallService: ObservableObject {
     /// Ключ E2EE запрашивается в момент connect; в состоянии звонка его нет.
     private var e2eeKeyProvider: NXCallE2EEKeyProvider
     private var media: NXLiveKitCallClient?
+    /// CallKit и AVAudioSession — протоколы: тестовый сервис не трогает
+    /// системные фреймворки, а машина звонка остаётся проверяемой.
+    private let callKit: NXCallKitReporting
+    private let audio: NXCallAudioSessionDriving
+    /// Сколько ждать подтверждения E2EE от SDK, прежде чем считать звонок
+    /// неудавшимся. Вынесено в init ради тестов.
+    private let e2eeConfirmationTimeout: TimeInterval
+    /// Сколько ждать окна didActivate от CallKit. По документации Apple оно
+    /// приходит сразу после fulfill, но iOS 27 иногда не присылает его для
+    /// исходящего звонка — ждать вечно нельзя.
+    private let audioActivationTimeout: TimeInterval
+
+    /// Системный экран звонка реально запрошен и живёт до конца звонка.
+    /// Не выставляется, если CallKit недоступен: тогда медиа поднимается с
+    /// ручной активацией AVAudioSession, без выдуманного системного звонка.
     private var callKitReported = false
+    /// Этот звонок отчитан как исходящий (только ему можно reportConnected).
+    private var callKitOutgoing = false
+    /// reportOutgoingCall(connectedAt:) уже отправлен: не дублируем.
+    private var callKitConnectedReported = false
+    /// CXAnswerCallAction запрошен; ответ придёт системным делегатом.
+    private var awaitingSystemAnswer = false
+    /// Принять просили, пока accept уже летел: после ответа сервера сразу end.
+    private var endRequestedWhileAnswering = false
+    /// Медиа ждёт окна didActivate от CallKit: LiveKit-движку нельзя
+    /// включаться вне этого окна (см. CallAudioSession).
+    private var pendingMediaCall: APICall?
+    private var audioWaitTask: Task<Void, Never>?
+    /// Прикладной E2EE: ключ реально передан, ждём подтверждения SDK.
+    private var e2eeKeyConfigured = false
+    private var e2eeConfirmTask: Task<Void, Never>?
+    /// Аудио приостановлено системой: помним, каким был mute до прерывания,
+    /// чтобы вернуть именно предпочтение человека, а не «по умолчанию».
+    private var isAudioInterrupted = false
+    private var interruptedMutePreference: Bool?
+    private var muteChangeInFlight = false
+    private var lifecycleObservers: [NSObjectProtocol] = []
+    /// Ответ принят, но transport появится позже (приложение разбужено
+    /// VoIP-push раньше, чем восстановилась сессия).
+    private var pendingAcceptCallID: String?
+    /// Фоновое время под отчёт о входящем звонке, разбуженном VoIP-push.
+    /// Без него iOS может усыпить приложение до серверного таймаута, и
+    /// CallKit останется с «звонящим» экраном, который сервер уже закрыл.
+    #if canImport(UIKit) && os(iOS)
+    private var ringingBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    #endif
 
     private var ticker: Task<Void, Never>?
     private var watcher: Task<Void, Never>?
@@ -171,10 +219,26 @@ final class NXCallService: ObservableObject {
 
     init(transport: NXCallTransport? = nil,
          mediaFactory: @escaping @MainActor () -> NXLiveKitCallClient = { NXLiveKitClientFactory.make() },
-         e2eeKeyProvider: @escaping NXCallE2EEKeyProvider = { _ in nil }) {
+         e2eeKeyProvider: @escaping NXCallE2EEKeyProvider = { _ in nil },
+         callKit: NXCallKitReporting? = nil,
+         audio: NXCallAudioSessionDriving? = nil,
+         e2eeConfirmationTimeout: TimeInterval = 8,
+         audioActivationTimeout: TimeInterval = 3) {
         self.transport = transport
         self.mediaFactory = mediaFactory
         self.e2eeKeyProvider = e2eeKeyProvider
+        self.callKit = callKit ?? NXCallKitManager.shared
+        self.audio = audio ?? NXCallAudioSession.shared
+        self.e2eeConfirmationTimeout = e2eeConfirmationTimeout
+        self.audioActivationTimeout = audioActivationTimeout
+        // Маршрут и прерывания — события аудиосессии; сервис переводит их в
+        // состояние звонка (UI/таймер), но не владеет AVAudioSession.
+        self.audio.onRouteChange = { [weak self] route in
+            self?.handleAudioRouteChange(route)
+        }
+        self.audio.onInterruption = { [weak self] event in
+            self?.handleAudioInterruption(event)
+        }
     }
 
     // MARK: - Подключение к сессии
@@ -185,7 +249,18 @@ final class NXCallService: ObservableObject {
         self.transport = NXCallAPITransport(api: api)
         self.me = me
         if let e2eeKeyProvider { self.e2eeKeyProvider = e2eeKeyProvider }
+        installLifecycleObservers()
         NXVoIPPushManager.shared.start(api: api)
+        // VoIP-push мог разбудить приложение раньше, чем восстановилась
+        // сессия: досылаем отложенный ответ и догружаем имя собеседника.
+        if pendingAcceptCallID != nil {
+            pendingAcceptCallID = nil
+            acceptIncomingDirect()
+        }
+        if phase == .incoming, let callID = session?.callID,
+           session?.peer.isKnownName == false {
+            enrichIncoming(callID: callID)
+        }
     }
 
     /// Загружает историю звонков текущего аккаунта. `before` — эксклюзивный
@@ -221,12 +296,16 @@ final class NXCallService: ObservableObject {
             }
         }
         stopAllTimers()
+        endRingingBackgroundTask()
         if let client = takeMediaClient() {
             await client.disconnect()
         }
-        if callKitReported {
-            NXCallKitManager.shared.reportEnded(callID: session?.callID ?? "", reason: .remoteEnded)
+        if callKitReported, let callID = session?.callID, !callID.isEmpty {
+            callKit.reportEnded(callID: callID, reason: .remoteEnded)
         }
+        callKit.reset()
+        audio.deactivateForMedia()
+        removeLifecycleObservers()
         NXVoIPPushManager.shared.stop()
         history = []
         resetState()
@@ -262,10 +341,14 @@ final class NXCallService: ObservableObject {
         }
         handledInvites.removeAll()
         cancelRequested = false
+        // Аудиосессию готовим до отчёта CallKit: к моменту, когда система
+        // откроет окно didActivate, категория уже должна быть playAndRecord.
+        audio.prepareForCall(isVideo: kind == .video)
         session = NXCallSession(chatID: chatID,
                                 kind: kind,
                                 peer: NXCallPeer(chat: chat),
                                 isCaller: true)
+        updateSession { $0.audioRoute = self.audio.refreshRoute() }
         failure = nil
         retryTarget = .start
         elapsed = 0
@@ -293,10 +376,12 @@ final class NXCallService: ObservableObject {
             return
         }
         cancelRequested = false
+        audio.prepareForCall(isVideo: kind == .video)
         session = NXCallSession(chatID: nil,
                                 kind: kind,
                                 peer: NXCallPeer(user: user, fallbackName: "@" + user.username),
                                 isCaller: true)
+        updateSession { $0.audioRoute = self.audio.refreshRoute() }
         failure = nil
         retryTarget = .start
         elapsed = 0
@@ -374,10 +459,17 @@ final class NXCallService: ObservableObject {
             }
         }
         if !callKitReported, let current = session {
-            callKitReported = true
-            NXCallKitManager.shared.reportOutgoing(callID: call.id,
-                                                   peerName: current.peer.displayName,
-                                                   hasVideo: current.isVideo)
+            let reported = callKit.reportOutgoing(callID: call.id,
+                                                  peerName: current.peer.displayName,
+                                                  hasVideo: current.isVideo)
+            callKitReported = reported
+            callKitOutgoing = reported
+            if !reported {
+                // Системного экрана нет (нет права, симулятор, урезанная
+                // сборка): звонок идёт в приложении, аудиосессию активируем
+                // сами. Это не повод изображать системный звонок.
+                NXCallLog.info("callkit screen unavailable; call continues in app")
+            }
         }
         armRingTimeout(deadline: session?.ringExpiresAt ?? Date().addingTimeInterval(30))
         startWatcher()
@@ -394,10 +486,16 @@ final class NXCallService: ObservableObject {
     private func failStart(_ error: Error) {
         let message = NXCallText.message(for: error)
         stopAllTimers()
+        endRingingBackgroundTask()
         failure = NXCallFailure(title: "Не удалось позвонить", message: message, retryable: true)
         retryTarget = .start
         phase = .failed
         isWorking = false
+        pendingMediaCall = nil
+        callKitReported = false
+        callKitOutgoing = false
+        callKitConnectedReported = false
+        audio.deactivateForMedia()
         NXCallLog.error("call start: \(message)")
     }
 
@@ -451,10 +549,15 @@ final class NXCallService: ObservableObject {
         retryTarget = nil
         elapsed = 0
         phase = .incoming
-        callKitReported = true
-        NXCallKitManager.shared.reportIncoming(callID: call.id,
-                                              peerName: incoming.peer.displayName,
-                                              hasVideo: incoming.isVideo)
+        // Категория playAndRecord нужна до отчёта CallKit: на заблокированном
+        // экране без неё системный экран входящего звонка может не появиться.
+        beginRingingBackgroundTaskIfNeeded()
+        audio.prepareForCall(isVideo: incoming.isVideo)
+        updateSession { $0.audioRoute = self.audio.refreshRoute() }
+        callKitReported = callKit.reportIncoming(callID: call.id,
+                                                 peerName: incoming.peer.displayName,
+                                                 hasVideo: incoming.isVideo)
+        callKitOutgoing = false
         Haptics.tap()
         armRingTimeout(deadline: incoming.ringExpiresAt ?? Date().addingTimeInterval(30))
         if !incoming.peer.isKnownName {
@@ -486,10 +589,17 @@ final class NXCallService: ObservableObject {
         retryTarget = nil
         elapsed = 0
         phase = .incoming
-        callKitReported = true
+        // Пуш не несёт вид звонка: категорию готовим как аудиозвонок, а
+        // enrichIncoming уточнит её, если сервер скажет «video».
+        beginRingingBackgroundTaskIfNeeded()
+        audio.prepareForCall(isVideo: false)
+        updateSession { $0.audioRoute = self.audio.refreshRoute() }
         // CallKit обязан получить отчёт до completion VoIP-push, поэтому имя
         // нейтральное: имя собеседника придёт отдельным update.
-        NXCallKitManager.shared.reportIncoming(callID: callID, peerName: "NEXUS", hasVideo: false)
+        callKitReported = callKit.reportIncoming(callID: callID,
+                                                 peerName: "NEXUS",
+                                                 hasVideo: false)
+        callKitOutgoing = false
         Haptics.tap()
         armRingTimeout(deadline: Date().addingTimeInterval(30))
         enrichIncoming(callID: callID)
@@ -505,9 +615,15 @@ final class NXCallService: ObservableObject {
             guard self.phase == .incoming || self.phase == .connecting,
                   self.session?.callID == callID else { return }
             self.applyRemoteMeta(call)
-            if self.phase == .incoming, let current = self.session, current.peer.isKnownName {
-                NXCallKitManager.shared.updateIncoming(callID: callID,
-                                                       peerName: current.peer.displayName)
+            if self.phase == .incoming {
+                // Вид звонка из REST авторитетнее пуша: обновляем категорию
+                // аудиосессии до ответа, пока окно CallKit ещё закрыто.
+                self.audio.prepareForCall(isVideo: call.kind == .video)
+            }
+            if self.callKitReported, let current = self.session, current.peer.isKnownName {
+                self.callKit.updateIncoming(callID: callID,
+                                            peerName: current.peer.displayName,
+                                            hasVideo: current.isVideo)
             }
             if call.isTerminal {
                 self.applyRemoteTerminal(call, eventType: "call.end")
@@ -516,19 +632,41 @@ final class NXCallService: ObservableObject {
     }
 
     /// Принять входящий. Ответ сервера — единственное подтверждение; медиа
-    /// поднимается из выданного в ответе LiveKit-токена.
+    /// поднимается из выданного в ответе LiveKit-токена. Если звонок отчитан
+    /// в CallKit, ответ обязан пройти через CXAnswerCallAction: иначе
+    /// системный экран остался бы «звонящим», а аудиосессия — неактивной.
     func acceptIncoming() {
         guard let callID = session?.callID, !callID.isEmpty else { return }
         guard phase == .incoming || (phase == .failed && retryTarget == .accept) else { return }
-        guard !isWorking else { return }
+        guard !isWorking, !awaitingSystemAnswer else { return }
         retryTarget = .accept
+        if callKitReported, phase == .incoming {
+            awaitingSystemAnswer = true
+            callKit.requestAnswer(callID: callID)
+            return
+        }
+        acceptIncomingDirect()
+    }
+
+    /// Непосредственный accept на сервере. Вызывается либо напрямую (нет
+    /// системного экрана), либо из CXAnswerCallAction через systemAnswer.
+    private func acceptIncomingDirect() {
+        guard let callID = session?.callID, !callID.isEmpty else { return }
+        guard phase == .incoming || (phase == .failed && retryTarget == .accept) else { return }
+        guard !isWorking else { return }
+        guard let transport else {
+            // Приложение разбужено VoIP-push раньше, чем восстановилась
+            // сессия: accept не теряем, он уйдёт из attach.
+            pendingAcceptCallID = callID
+            updateSession { $0.notice = "Сессия ещё восстанавливается: ответим, как только будет готово." }
+            return
+        }
         isWorking = true
         Task { [weak self] in
             guard let self else { return }
             do {
-                let call = try await self.transport?.acceptCall(id: callID)
+                let call = try await transport.acceptCall(id: callID)
                 self.isWorking = false
-                guard let call else { return }
                 guard self.phase == .incoming || self.phase == .failed else { return }
                 self.applyAccepted(call)
             } catch {
@@ -554,24 +692,40 @@ final class NXCallService: ObservableObject {
         retryTarget = nil
         phase = .connecting
         stopRingTimer()
+        endRingingBackgroundTask()
+        if endRequestedWhileAnswering {
+            // Человек нажал «завершить» пока accept летел: завершаем сразу
+            // после подтверждения сервером, не оставляя висящий звонок.
+            endRequestedWhileAnswering = false
+            endActiveCall()
+            return
+        }
         connectMediaIfPossible(call)
     }
 
     private func failAccept(_ error: Error) {
         let message = NXCallText.message(for: error)
         stopAllTimers()
+        endRingingBackgroundTask()
         failure = NXCallFailure(title: "Не удалось ответить",
                                 message: message,
                                 retryable: true)
         retryTarget = .accept
         phase = .failed
         isWorking = false
+        awaitingSystemAnswer = false
+        endRequestedWhileAnswering = false
+        pendingAcceptCallID = nil
         // Системный экран уже считает звонок отвеченным (CXAnswerCallAction
         // fulfilled): если ответить не удалось, CallKit обязан узнать конец,
         // иначе на локскрине останется висеть «идущий» звонок.
         if callKitReported, let callID = session?.callID, !callID.isEmpty {
-            NXCallKitManager.shared.reportEnded(callID: callID, reason: .failed)
+            callKit.reportEnded(callID: callID, reason: .failed)
         }
+        callKitReported = false
+        callKitOutgoing = false
+        callKitConnectedReported = false
+        audio.deactivateForMedia()
         NXCallLog.error("call accept: \(message)")
     }
 
@@ -579,7 +733,13 @@ final class NXCallService: ObservableObject {
 
     func rejectIncoming() {
         guard phase == .incoming, let callID = session?.callID else { return }
-        guard !isWorking else { return }
+        if isWorking {
+            // accept уже в пути: отклонить запрос нельзя, но после
+            // подтверждения сервером звонок нужно сразу завершить.
+            endRequestedWhileAnswering = true
+            return
+        }
+        awaitingSystemAnswer = false
         isWorking = true
         Task { [weak self] in
             guard let self else { return }
@@ -676,9 +836,15 @@ final class NXCallService: ObservableObject {
         dismissTask?.cancel()
         dismissTask = nil
         stopAllTimers()
+        endRingingBackgroundTask()
         if let client = takeMediaClient() {
             Task { await client.disconnect() }
         }
+        if callKitReported, let callID = session?.callID, !callID.isEmpty {
+            // Защита от гонки: карточку закрыли, а отчёт о конце не ушёл.
+            callKit.reportEnded(callID: callID, reason: .remoteEnded)
+        }
+        audio.deactivateForMedia()
         resetState()
     }
 
@@ -687,6 +853,7 @@ final class NXCallService: ObservableObject {
         failure = NXCallFailure(title: title, message: message, retryable: false)
         retryTarget = nil
         phase = .failed
+        audio.deactivateForMedia()
     }
 
     private func finishEnded(status: String, reason: String?, local: Bool) {
@@ -698,16 +865,29 @@ final class NXCallService: ObservableObject {
             current.status = status
             current.endReason = reason
             current.endedAt = Date()
+            current.isAudioInterrupted = false
         }
         stopAllTimers()
+        endRingingBackgroundTask()
+        pendingMediaCall = nil
+        awaitingSystemAnswer = false
+        endRequestedWhileAnswering = false
+        pendingAcceptCallID = nil
+        interruptedMutePreference = nil
+        isAudioInterrupted = false
         if let client = takeMediaClient() {
             Task { await client.disconnect() }
         }
         if callKitReported, let callID = endedSession?.callID, !callID.isEmpty {
-            NXCallKitManager.shared.reportEnded(callID: callID,
-                                               reason: Self.callKitReason(status: status, reason: reason))
+            callKit.reportEnded(callID: callID,
+                                reason: Self.callKitReason(status: status, reason: reason))
         }
         callKitReported = false
+        callKitOutgoing = false
+        callKitConnectedReported = false
+        // Звук гасим сразу, не дожидаясь didDeactivate: иначе после конца
+        // звонка мог бы остаться работающий аудиодвижок.
+        audio.deactivateForMedia()
         retryTarget = nil
         failure = nil
         phase = .ended
@@ -831,10 +1011,15 @@ final class NXCallService: ObservableObject {
     private func remoteAnsweredElsewhere(_ call: APICall) {
         guard let callID = session?.callID, callID == call.id else { return }
         stopAllTimers()
+        endRingingBackgroundTask()
+        pendingMediaCall = nil
+        awaitingSystemAnswer = false
+        pendingAcceptCallID = nil
         if callKitReported {
-            NXCallKitManager.shared.reportEnded(callID: callID, reason: .remoteEnded)
+            callKit.reportEnded(callID: callID, reason: .remoteEnded)
             callKitReported = false
         }
+        audio.deactivateForMedia()
         resetState()
     }
 
@@ -888,27 +1073,87 @@ final class NXCallService: ObservableObject {
             mediaFailure("Сервер не выдал параметры LiveKit (url/token), медиаканал поднять нечем.")
             return
         }
-        guard let url = URL(string: livekit.url) else {
+        guard URL(string: livekit.url) != nil else {
             mediaFailure("Сервер вернул некорректный адрес LiveKit.")
             return
         }
+        guard media == nil, phase == .connecting else { return }
+        // Медиа поднимаем только внутри активного окна аудиосессии. CallKit
+        // активирует сессию сам после ответа/CXStartCallAction; без этого
+        // LiveKit не имеет права запускать аудиодвижок.
+        if callKitReported {
+            guard audio.isMediaAudioReady else {
+                if pendingMediaCall == nil {
+                    pendingMediaCall = call
+                    armAudioActivationWait()
+                }
+                return
+            }
+            startMediaConnection(call)
+        } else {
+            startMediaConnectionWithManualAudio(call)
+        }
+    }
+
+    /// Ждём окно didActivate разумное время. По документации Apple оно
+    /// приходит сразу после fulfill, но iOS 27 иногда не присылает его для
+    /// исходящего звонка — вечное «Соединяем…» недопустимо.
+    private func armAudioActivationWait() {
+        audioWaitTask?.cancel()
+        let timeout = max(0.1, audioActivationTimeout)
+        audioWaitTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.audioWaitTask = nil
+            // Система в прерывании: активировать сессию самим нельзя,
+            // дождёмся его окончания и повторим попытку.
+            if self.isAudioInterrupted {
+                self.armAudioActivationWait()
+                return
+            }
+            guard self.phase == .connecting, let call = self.pendingMediaCall else { return }
+            self.pendingMediaCall = nil
+            NXCallLog.error("callkit audio activation timed out; activating audio session manually")
+            self.startMediaConnectionWithManualAudio(call)
+        }
+    }
+
+    /// Резервный путь, когда системного экрана/окна CallKit нет: активируем
+    /// AVAudioSession сами. Ошибка активации — честный провал звонка.
+    private func startMediaConnectionWithManualAudio(_ call: APICall) {
+        do {
+            try audio.activateForMedia(isVideo: session?.isVideo == true)
+        } catch {
+            mediaFailure("Не удалось активировать аудиосеанс: \(error.localizedDescription)")
+            return
+        }
+        startMediaConnection(call)
+    }
+
+    private func startMediaConnection(_ call: APICall) {
+        guard let current = session, media == nil, phase == .connecting else { return }
+        guard let livekit = call.livekit ?? current.livekit, livekit.isUsable,
+              let url = URL(string: livekit.url) else { return }
         updateSession { $0.livekit = livekit; $0.media = .connecting }
         let client = mediaFactory()
         media = client
-        client.onStateChange = { [weak self] state in
-            self?.applyMediaState(state)
+        client.onStateChange = { [weak self, weak client] state in
+            guard let self, let client, self.media === client else { return }
+            self.applyMediaState(state)
         }
-        client.onRemoteVideoChanged = { [weak self] in
-            self?.videoRevision += 1
+        client.onRemoteVideoChanged = { [weak self, weak client] in
+            guard let self, let client, self.media === client else { return }
+            self.videoRevision += 1
         }
-        client.onLocalVideoChanged = { [weak self] in
-            self?.videoRevision += 1
+        client.onLocalVideoChanged = { [weak self, weak client] in
+            guard let self, let client, self.media === client else { return }
+            self.videoRevision += 1
         }
         // E2EE включается только если слой звонка реально передал ключ.
-        // Пока провайдер по умолчанию возвращает nil — медиа остаётся
-        // DTLS-SRTP, и UI так и говорит (session.isE2EE остаётся false).
-        client.onE2EEStateChange = { [weak self] active in
-            self?.updateSession { $0.isE2EE = active }
+        // Пока провайдер по умолчанию возвращает nil — медиа не поднимаем.
+        client.onE2EEStateChange = { [weak self, weak client] state in
+            guard let self, let client, self.media === client else { return }
+            self.applyE2EEState(state)
         }
         let videoEnabled = current.kind == .video
         let token = livekit.token
@@ -919,6 +1164,7 @@ final class NXCallService: ObservableObject {
             mediaFailure("E2EE-ключ звонка недоступен. Незашифрованный звонок запрещён.")
             return
         }
+        e2eeKeyConfigured = true
         // Медиаканал не может висеть «Соединяем…» вечно: сервер согласился,
         // но connect не завершился — это тоже провал, и о нём надо сказать,
         // а не держать человека перед вечным спиннером.
@@ -941,6 +1187,12 @@ final class NXCallService: ObservableObject {
                                          token: token,
                                          videoEnabled: videoEnabled,
                                          e2eeKey: key)
+                // Если человека заглушили (или система прервала звук) ещё до
+                // конца connect, микрофон не должен оказаться включённым:
+                // Native-клиент публикует его включённым сразу после connect.
+                if self.session?.isMuted == true {
+                    try? await client.setMicrophone(enabled: false)
+                }
             } catch {
                 guard self.media === client else { return }
                 self.mediaFailure(error.localizedDescription)
@@ -955,7 +1207,7 @@ final class NXCallService: ObservableObject {
         case .connected:
             mediaTimer?.cancel()
             mediaTimer = nil
-            if phase == .connecting { activate() }
+            if phase == .connecting { maybeActivateAfterMedia() }
         case .failed(let reason), .unavailable(let reason):
             mediaFailure(reason)
         case .pending, .connecting:
@@ -963,9 +1215,54 @@ final class NXCallService: ObservableObject {
         }
     }
 
+    /// Фаза active наступает после медиа И подтверждения E2EE. До этого
+    /// CallKit не получает «connected»: системный экран не должен показывать
+    /// разговор, которого ещё (или вообще) нет.
+    private func maybeActivateAfterMedia() {
+        guard phase == .connecting, session?.media.isConnected == true else { return }
+        if e2eeKeyConfigured, session?.isE2EE != true {
+            armE2EEConfirmationTimeout()
+            return
+        }
+        activate()
+    }
+
+    /// E2EE-ключ передан, но SDK ещё не подтвердил шифрование. Ждём не
+    /// бесконечно: неподтверждённый E2EE — это не звонок.
+    private func armE2EEConfirmationTimeout() {
+        guard e2eeConfirmTask == nil else { return }
+        let timeout = max(0.2, e2eeConfirmationTimeout)
+        e2eeConfirmTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.phase == .connecting else { return }
+            self.mediaFailure("E2EE-медиа не подтверждено SDK за \(Int(timeout.rounded())) с. Звонок завершён: выдавать неподтверждённое шифрование за разговор нельзя.")
+        }
+    }
+
+    private func applyE2EEState(_ state: NXCallE2EEState) {
+        switch state {
+        case .inactive:
+            updateSession { $0.isE2EE = false }
+        case .active:
+            updateSession { $0.isE2EE = true }
+            e2eeConfirmTask?.cancel()
+            e2eeConfirmTask = nil
+            if phase == .connecting, session?.media.isConnected == true {
+                activate()
+            }
+        case .failed(let reason):
+            updateSession { $0.isE2EE = false }
+            guard phase == .connecting || phase == .active else { return }
+            mediaFailure("E2EE-медиа не работает: \(reason). Незашифрованный звонок запрещён.")
+        }
+    }
+
     private func activate() {
-        guard phase == .connecting, let session else { return }
+        guard phase == .connecting, session != nil else { return }
+        e2eeConfirmTask?.cancel()
+        e2eeConfirmTask = nil
         phase = .active
+        let route = audio.refreshRoute()
         updateSession { current in
             current.status = "active"
             current.connectedAt = Date()
@@ -974,12 +1271,16 @@ final class NXCallService: ObservableObject {
             // это человек выбрал кнопкой «видеозвонок». Выключить он может
             // кнопкой камеры, и тогда состояние меняет адаптер.
             current.isCameraOn = current.isVideo
-            current.isSpeakerOn = current.isVideo
+            current.audioRoute = route
+            current.isSpeakerOn = route == .speaker
         }
         elapsed = 0
         startTicker()
-        if callKitReported, session.isCaller, let callID = session.callID {
-            NXCallKitManager.shared.reportConnected(callID: callID)
+        if callKitReported, callKitOutgoing, !callKitConnectedReported,
+           let callID = session?.callID {
+            // Строго после медиа и подтверждённого E2EE.
+            callKitConnectedReported = true
+            callKit.reportConnected(callID: callID)
         }
         Haptics.success()
     }
@@ -991,6 +1292,7 @@ final class NXCallService: ObservableObject {
         guard phase == .connecting || phase == .active else { return }
         let callID = session?.callID
         stopAllTimers()
+        endRingingBackgroundTask()
         phase = .failed
         failure = NXCallFailure(
             title: "Медиа недоступно",
@@ -999,10 +1301,18 @@ final class NXCallService: ObservableObject {
         )
         retryTarget = nil
         isWorking = false
+        pendingMediaCall = nil
+        pendingAcceptCallID = nil
+        awaitingSystemAnswer = false
+        endRequestedWhileAnswering = false
+        e2eeKeyConfigured = false
         if callKitReported, let callID, !callID.isEmpty {
-            NXCallKitManager.shared.reportEnded(callID: callID, reason: .failed)
+            callKit.reportEnded(callID: callID, reason: .failed)
         }
         callKitReported = false
+        callKitOutgoing = false
+        callKitConnectedReported = false
+        audio.deactivateForMedia()
         let client = takeMediaClient()
         Task { [weak self] in
             if let client { await client.disconnect() }
@@ -1030,33 +1340,88 @@ final class NXCallService: ObservableObject {
             updateSession { $0.notice = "Микрофон недоступен: медиаканал не подключён." }
             return
         }
+        guard !muteChangeInFlight else { return }
         let target = !session.isMuted
+        muteChangeInFlight = true
         Task { [weak self] in
+            guard let self else { return }
             do {
                 try await media.setMicrophone(enabled: !target)
-                self?.updateSession { $0.isMuted = target; $0.notice = nil }
+                self.muteChangeInFlight = false
+                self.updateSession { $0.isMuted = target; $0.notice = nil }
+                if self.isAudioInterrupted {
+                    // Человек сам переключил микрофон во время прерывания:
+                    // после него вернём именно это предпочтение.
+                    self.interruptedMutePreference = target
+                }
+                self.syncMuteToCallKit(target)
                 Haptics.tap()
             } catch {
-                self?.updateSession { $0.notice = "Не удалось переключить микрофон: \(error.localizedDescription)" }
+                self.muteChangeInFlight = false
+                self.updateSession { $0.notice = "Не удалось переключить микрофон: \(error.localizedDescription)" }
+            }
+        }
+    }
+
+    private func syncMuteToCallKit(_ muted: Bool) {
+        guard callKitReported, phase == .active,
+              let callID = session?.callID, !callID.isEmpty else { return }
+        callKit.syncMuted(callID: callID, muted: muted)
+    }
+
+    /// Действие mute с системного экрана. Completion отражает реальный
+    /// результат: CallKit-action нельзя fulfill, если микрофон не переключился.
+    func systemMute(callID: String, muted: Bool, completion: @escaping (Bool) -> Void) {
+        guard session?.callID == callID, phase == .active else {
+            completion(false)
+            return
+        }
+        guard let media, session?.media.isConnected == true else {
+            completion(false)
+            return
+        }
+        guard !muteChangeInFlight else {
+            completion(false)
+            return
+        }
+        guard (session?.isMuted ?? false) != muted else {
+            // Состояние уже такое (например, эхо нашего же mute) — повтор не
+            // нужен, но действие честно выполнено.
+            completion(true)
+            return
+        }
+        muteChangeInFlight = true
+        Task { [weak self] in
+            guard let self else {
+                completion(false)
+                return
+            }
+            do {
+                try await media.setMicrophone(enabled: !muted)
+                self.muteChangeInFlight = false
+                self.updateSession { $0.isMuted = muted; $0.notice = nil }
+                completion(true)
+            } catch {
+                self.muteChangeInFlight = false
+                self.updateSession { $0.notice = "Не удалось переключить микрофон: \(error.localizedDescription)" }
+                completion(false)
             }
         }
     }
 
     func toggleSpeaker() {
         guard phase == .active, let session else { return }
-        guard let media = media, session.media.isConnected else {
+        guard session.media.isConnected else {
             updateSession { $0.notice = "Маршрут звука недоступен: медиаканал не подключён." }
             return
         }
-        let target = !session.isSpeakerOn
-        Task { [weak self] in
-            do {
-                try await media.setSpeaker(enabled: target)
-                self?.updateSession { $0.isSpeakerOn = target; $0.notice = nil }
-                Haptics.tap()
-            } catch {
-                self?.updateSession { $0.notice = "Не удалось переключить звук: \(error.localizedDescription)" }
-            }
+        let target = !session.audioRoute.isSpeaker
+        do {
+            let route = try audio.setSpeaker(enabled: target)
+            handleAudioRouteChange(route)
+            Haptics.tap()
+        } catch {
+            updateSession { $0.notice = "Не удалось переключить звук: \(error.localizedDescription)" }
         }
     }
 
@@ -1113,13 +1478,45 @@ final class NXCallService: ObservableObject {
 
     // MARK: - CallKit
 
+    /// Системный экран ответил на звонок (lock screen / кнопка в CallKit UI).
     func systemAnswer(callID: String) {
+        guard session?.callID == callID else { return }
+        awaitingSystemAnswer = false
+        guard phase == .incoming else { return }
+        acceptIncomingDirect()
+    }
+
+    /// Системный ответ не удалось провести через CXAnswerCallAction: дальше
+    /// звонок живёт в приложении, аудиосессию активируем сами. Это не
+    /// «успешный CallKit-звонок»: системного экрана просто нет.
+    func systemAnswerRequestFailed(callID: String) {
         guard session?.callID == callID, phase == .incoming else { return }
-        acceptIncoming()
+        awaitingSystemAnswer = false
+        callKitReported = false
+        callKitOutgoing = false
+        NXCallLog.error("callkit answer failed; falling back to in-app accept")
+        acceptIncomingDirect()
+    }
+
+    /// Отчёт в CallKit не удался (нет права/симулятор/система отказала):
+    /// звонок продолжается внутри приложения с ручной активацией аудиосессии.
+    func systemCallKitReportUnavailable(callID: String) {
+        guard session?.callID == callID else { return }
+        callKitReported = false
+        callKitOutgoing = false
+        callKitConnectedReported = false
+        NXCallLog.error("callkit report unavailable; call continues in app")
+        guard phase == .connecting, let call = pendingMediaCall else { return }
+        pendingMediaCall = nil
+        audioWaitTask?.cancel()
+        audioWaitTask = nil
+        startMediaConnectionWithManualAudio(call)
     }
 
     func systemEnd(callID: String) {
         guard session?.callID == callID else { return }
+        awaitingSystemAnswer = false
+        pendingMediaCall = nil
         switch phase {
         case .incoming:
             rejectIncoming()
@@ -1134,33 +1531,176 @@ final class NXCallService: ObservableObject {
         }
     }
 
-    func systemMute(callID: String, muted: Bool) {
-        guard session?.callID == callID, phase == .active else { return }
-        guard (session?.isMuted ?? false) != muted else { return }
-        toggleMute()
-    }
-
     func systemProviderReset() {
-        if phase.isLive || phase == .incoming {
+        awaitingSystemAnswer = false
+        pendingMediaCall = nil
+        pendingAcceptCallID = nil
+        audio.deactivateForMedia()
+        if phase.isLive {
             finishEnded(status: "ended", reason: "hangup", local: true)
         }
     }
 
+    /// CallKit активировал аудиосессию: LiveKit-движок уже разрешён
+    /// (NXCallAudioSession.callKitDidActivate), теперь можно поднимать медиа.
     func systemAudioActivated() {
-        // Аудиосеанс поднял CallKit, а LiveKit SDK теперь влинкован и сам
-        // конфигурирует AVAudioSession при старте аудиотрека. Полная схема из
-        // README SDK (isAutomaticConfigurationEnabled = false +
-        // setEngineAvailability(.none/.default) в didActivate/didDeactivate)
-        // требует, чтобы и ответ из приложения шёл через CXAnswerCallAction —
-        // это отдельная задача (см. ios/CALLS.md, раздел про CallKit).
-        // Здесь фиксируется только факт активации: UI не выводит из него
-        // «звонок идёт», этим владеет серверное состояние.
         callKitAudioActive = true
+        audioWaitTask?.cancel()
+        audioWaitTask = nil
+        // Если система сама вернула звук после прерывания — восстанавливаем
+        // микрофон по предпочтению человека.
+        if interruptedMutePreference != nil {
+            isAudioInterrupted = false
+            restoreMicrophoneAfterSystemAudio()
+        }
+        guard let pending = pendingMediaCall else { return }
+        pendingMediaCall = nil
+        startMediaConnection(pending)
     }
 
+    /// CallKit забрал аудиосессию (прерывание, окончание, системный звонок).
     func systemAudioDeactivated() {
         callKitAudioActive = false
+        audioWaitTask?.cancel()
+        audioWaitTask = nil
+        guard phase.isLive else { return }
+        // Система забрала звук: не делаем вид, что разговор продолжается
+        // как обычно. Глушим микрофон и говорим об этом прямо.
+        suspendMicrophoneForSystemAudio(with: "Звук приостановлен системой.")
+        // Медиа ещё не подключилось и ждало окна CallKit: окно закрылось, но
+        // звонок жив — попробуем дождаться его или активировать сессию сами.
+        if pendingMediaCall != nil {
+            armAudioActivationWait()
+        }
     }
+
+    // MARK: - Аудиосессия: прерывания и маршрут
+
+    private func handleAudioRouteChange(_ route: NXCallAudioRoute) {
+        guard session != nil else { return }
+        updateSession { current in
+            current.audioRoute = route
+            current.isSpeakerOn = route == .speaker
+        }
+    }
+
+    private func handleAudioInterruption(_ event: NXCallAudioInterruption) {
+        guard phase == .active || phase == .connecting else { return }
+        switch event {
+        case .began:
+            guard !isAudioInterrupted else { return }
+            isAudioInterrupted = true
+            suspendMicrophoneForSystemAudio(with: "Звук приостановлен системой (прерывание).")
+        case .ended(let shouldResume):
+            guard isAudioInterrupted else { return }
+            isAudioInterrupted = false
+            if shouldResume {
+                restoreMicrophoneAfterSystemAudio()
+            } else {
+                updateSession { $0.notice = "Система не разрешила продолжить звук: микрофон остаётся выключенным." }
+            }
+        }
+    }
+
+    /// Микрофон выключаем, но запоминаем предпочтение человека: после
+    /// прерывания вернуть нужно именно его, а не «по умолчанию включён».
+    private func suspendMicrophoneForSystemAudio(with notice: String) {
+        guard phase == .active || phase == .connecting else { return }
+        if interruptedMutePreference == nil {
+            interruptedMutePreference = session?.isMuted ?? false
+        }
+        updateSession { $0.isMuted = true; $0.notice = notice }
+        guard let media, session?.media.isConnected == true else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await media.setMicrophone(enabled: false)
+            } catch {
+                self.updateSession { $0.notice = "Система приостановила звук, микрофон не выключился: \(error.localizedDescription)" }
+            }
+        }
+    }
+
+    private func restoreMicrophoneAfterSystemAudio() {
+        guard let preference = interruptedMutePreference else { return }
+        interruptedMutePreference = nil
+        updateSession { $0.isMuted = preference; $0.notice = nil }
+        guard let media, session?.media.isConnected == true else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await media.setMicrophone(enabled: !preference)
+            } catch {
+                self.updateSession { $0.notice = "Не удалось вернуть микрофон после прерывания: \(error.localizedDescription)" }
+            }
+        }
+    }
+
+    // MARK: - Фон и блокировка
+
+    /// Входящий звонок из VoIP-push обрабатывается, когда приложение в фоне.
+    /// Держим фоновое время, чтобы дождаться серверного конца/таймаута и
+    /// снять системный экран, а не оставить его висеть.
+    private func beginRingingBackgroundTaskIfNeeded() {
+        #if canImport(UIKit) && os(iOS)
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+              ringingBackgroundTask == .invalid,
+              UIApplication.shared.applicationState != .active else { return }
+        ringingBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "nexus.call.ring") { [weak self] in
+            Task { @MainActor in self?.endRingingBackgroundTask() }
+        }
+        #endif
+    }
+
+    private func endRingingBackgroundTask() {
+        #if canImport(UIKit) && os(iOS)
+        guard ringingBackgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(ringingBackgroundTask)
+        ringingBackgroundTask = .invalid
+        #endif
+    }
+
+    private func installLifecycleObservers() {
+        #if canImport(UIKit) && os(iOS)
+        guard lifecycleObservers.isEmpty else { return }
+        lifecycleObservers.append(NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.refreshCallOnForeground() }
+            })
+        #endif
+    }
+
+    private func removeLifecycleObservers() {
+        for observer in lifecycleObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        lifecycleObservers.removeAll()
+    }
+
+    /// Пока приложение было в фоне/на локскрине, WS-события могли потеряться
+    /// (сокет уснул). Возврат на экран не должен показывать звонок, который
+    /// сервер уже завершил, и не должен терять принятый. Источник истины —
+    /// только сервер.
+    private func refreshCallOnForeground() {
+        guard phase.isLive, let callID = session?.callID,
+              let transport, !isWorking else { return }
+        Task { [weak self] in
+            guard let self,
+                  let fresh = try? await transport.fetchCall(id: callID) else { return }
+            guard self.phase.isLive, self.session?.callID == callID else { return }
+            self.applyRemoteMeta(fresh)
+            if fresh.isTerminal {
+                self.applyRemoteTerminal(fresh, eventType: "call.end")
+                return
+            }
+            if fresh.isActive, self.phase == .outgoing || self.phase == .connecting {
+                self.handleRemoteAccepted(fresh)
+            }
+        }
+    }
+
 
     // MARK: - Вспомогательное
 
@@ -1224,6 +1764,10 @@ final class NXCallService: ObservableObject {
         watcher = nil
         mediaTimer?.cancel()
         mediaTimer = nil
+        e2eeConfirmTask?.cancel()
+        e2eeConfirmTask = nil
+        audioWaitTask?.cancel()
+        audioWaitTask = nil
         stopRingTimer()
         // dismissTask отдельно: карточку завершённого звонка он и закрывает.
     }
@@ -1236,6 +1780,22 @@ final class NXCallService: ObservableObject {
         isWorking = false
         elapsed = 0
         callKitReported = false
+        callKitOutgoing = false
+        callKitConnectedReported = false
+        awaitingSystemAnswer = false
+        endRequestedWhileAnswering = false
+        pendingAcceptCallID = nil
+        pendingMediaCall = nil
+        e2eeKeyConfigured = false
+        e2eeConfirmTask?.cancel()
+        e2eeConfirmTask = nil
+        audioWaitTask?.cancel()
+        audioWaitTask = nil
+        isAudioInterrupted = false
+        interruptedMutePreference = nil
+        muteChangeInFlight = false
+        callKitAudioActive = false
+        endRingingBackgroundTask()
         handledInvites.removeAll()
         cancelRequested = false
         media = nil

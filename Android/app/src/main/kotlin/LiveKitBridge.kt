@@ -18,15 +18,22 @@ import android.util.Log
  * никакого локального HTTP-сервера и никакой конвертации приложения в Skip Lite.
  *
  * Контракт с Swift (все методы — статические, без экземпляров):
- *  - launchCall(url, token, video, microphone, camera, displayName) -> Boolean
+ *  - launchCall(url, token, callID, video, microphone, camera, displayName,
+ *               e2eeKeyBase64URL) -> Boolean
  *  - endCall() -> Boolean
  *  - setMicrophoneEnabled(Boolean) / setCameraEnabled(Boolean) / switchCamera()
  *  - setSpeakerEnabled(Boolean)
- *  - isMicrophoneEnabled() / isCameraEnabled() / isSpeakerEnabled()
+ *  - isMicrophoneEnabled() / isCameraEnabled() / isSpeakerEnabled() / isE2EEActive()
  *  - roomState() -> "idle" | "connecting" | "connected" | "reconnecting" | "disconnected"
  *  - isCallActive() -> Boolean
  *  - takeEvents() -> JSON-массив событий (пустая строка — событий нет)
  *  - sdkVersion() -> прибитая версия io.livekit:livekit-android
+ *
+ * E2EE обязателен: `e2eeKeyBase64URL` — Base64URL(no padding) 32-байтного
+ * MLS-ключа звонка (docs/calls/E2EE.md), `callID` — серверный id звонка, к
+ * которому ключ привязан. Без ключа/без callID launchCall возвращает false и
+ * ставит в очередь `error` + `ended(reason=e2ee_key_missing|bad_args)`: откат
+ * в незашифрованную комнату запрещён, поэтому второго, «простого» пути нет.
  *
  * Почему события опросом, а не колбэком: Swift-замыкание нельзя передать в
  * Kotlin через AnyDynamicObject, а Callback-интерфейсы LiveKit живут в JVM.
@@ -65,6 +72,9 @@ object LiveKitBridge {
     @Volatile
     private var remoteParticipantCount: Int = 0
 
+    @Volatile
+    private var e2eeActive: Boolean = false
+
     /**
      * Вызывается из AndroidAppMain.onCreate: без application context нельзя
      * запустить Activity звонка из нативного Swift (там нет объекта Activity).
@@ -94,21 +104,52 @@ object LiveKitBridge {
 
     /**
      * Открывает полноэкранный экран звонка. false — запустить нельзя (нет
-     * контекста, пустой url/token или звонок уже идёт).
+     * контекста, пустой url/token/callID, нет E2EE-ключа, звонок уже идёт).
      *
+     * Fail closed: без E2EE-ключа и call_id звонок не начинается вообще. Экран
+     * звонка создаёт комнату только с E2EE-опциями ([LiveKitE2EE]), поэтому
+     * «незашифрованный fallback» здесь отсутствует и на уровне API.
+     *
+     * @param callID серверный id звонка: к нему привязан MLS-ключ, он же едет в
+     *   каждом событии, чтобы Swift-адаптер отбрасывал события чужого звонка.
+     * @param e2eeKeyBase64URL Base64URL (no padding) 32-байтного MLS-ключа.
      * @param camera стартовать ли с включённой камерой (имеет смысл только при video=true)
      */
     @JvmStatic
     fun launchCall(
         url: String,
         token: String,
+        callID: String,
         video: Boolean,
         microphone: Boolean,
         camera: Boolean,
         displayName: String,
+        e2eeKeyBase64URL: String,
     ): Boolean {
+        if (!LiveKitE2EE.validateCallID(callID)) {
+            postError("Не передан call_id звонка — E2EE-ключ не к чему привязать")
+            postEnded("bad_args", "Не передан call_id звонка")
+            return false
+        }
+        if (e2eeKeyBase64URL.isBlank()) {
+            // Fail closed: незашифрованный звонок не является допустимым режимом.
+            postError("E2EE-ключ звонка недоступен: незашифрованный звонок запрещён", callID)
+            postEnded("e2ee_key_missing", "E2EE-ключ звонка недоступен", callID)
+            return false
+        }
+        // Проверяем ключ до запуска Activity, чтобы не открывать экран, который
+        // всё равно обязан закрыться. Декодированную копию сразу затираем.
+        val probe = LiveKitE2EE.decodeKey(e2eeKeyBase64URL)
+        val keyOk = LiveKitE2EE.isUsableKey(probe)
+        LiveKitE2EE.zeroize(probe)
+        if (!keyOk) {
+            postError("E2EE-ключ звонка повреждён: нужны 32 байта в Base64URL", callID)
+            postEnded("e2ee_key_missing", "E2EE-ключ звонка повреждён", callID)
+            return false
+        }
         if (url.isBlank() || token.isBlank()) {
-            postError("LiveKit url/token пусты")
+            postError("LiveKit url/token пусты", callID)
+            postEnded("bad_args", "Не переданы url/token LiveKit", callID)
             return false
         }
         if (callActive) {
@@ -116,18 +157,22 @@ object LiveKitBridge {
             return false
         }
         if (!isAvailable()) {
-            postError("LiveKit Android SDK не подключён к этой сборке")
+            postError("LiveKit Android SDK не подключён к этой сборке", callID)
+            postEnded("sdk_unavailable", "LiveKit Android SDK не подключён к сборке", callID)
             return false
         }
         val ctx = appContext
         if (ctx == null) {
-            postError("Android-контекст ещё не готов")
+            postError("Android-контекст ещё не готов", callID)
+            postEnded("no_context", "Android-контекст ещё не готов", callID)
             return false
         }
         val intent = Intent().apply {
             setClassName(ctx.packageName, CALL_ACTIVITY_CLASS)
             putExtra(LiveKitCallActivity.EXTRA_URL, url)
             putExtra(LiveKitCallActivity.EXTRA_TOKEN, token)
+            putExtra(LiveKitCallActivity.EXTRA_CALL_ID, callID)
+            putExtra(LiveKitCallActivity.EXTRA_E2EE_KEY, e2eeKeyBase64URL)
             putExtra(LiveKitCallActivity.EXTRA_VIDEO, video)
             putExtra(LiveKitCallActivity.EXTRA_MICROPHONE, microphone)
             putExtra(LiveKitCallActivity.EXTRA_CAMERA, camera)
@@ -138,7 +183,8 @@ object LiveKitBridge {
             ctx.startActivity(intent)
             true
         } catch (e: Exception) {
-            postError("Не удалось открыть экран звонка: ${e.message}")
+            postError("Не удалось открыть экран звонка: ${e.message}", callID)
+            postEnded("activity_launch", "Не удалось открыть экран звонка: ${e.message}", callID)
             false
         }
     }
@@ -159,6 +205,15 @@ object LiveKitBridge {
     @JvmStatic
     fun setSpeakerEnabled(enabled: Boolean): Boolean = LiveKitCallSession.setSpeakerEnabled(enabled)
 
+    /**
+     * Ротация E2EE-ключа живого звонка (смена MLS-эпохи/reconnect): новый
+     * Base64URL-ключ ставится в тот же frame cryptor без пересоздания Room.
+     * false — ключ не принят; вызывающий call flow обязан завершить звонок
+     * (fail closed), а не продолжать со старым ключом.
+     */
+    @JvmStatic
+    fun setE2EEKey(e2eeKeyBase64URL: String): Boolean = LiveKitCallSession.setE2EEKey(e2eeKeyBase64URL)
+
     @JvmStatic
     fun isMicrophoneEnabled(): Boolean = microphoneEnabled
 
@@ -167,6 +222,14 @@ object LiveKitBridge {
 
     @JvmStatic
     fun isSpeakerEnabled(): Boolean = speakerEnabled
+
+    /**
+     * true только после того, как SDK подтвердил E2EEState.OK для живого трека.
+     * «Ключ передан» ≠ «медиа шифруется» — UI/состояние звонка не должны
+     * считать звонок E2EE по факту наличия ключа.
+     */
+    @JvmStatic
+    fun isE2EEActive(): Boolean = e2eeActive
 
     @JvmStatic
     fun roomState(): String = state
@@ -201,54 +264,91 @@ object LiveKitBridge {
         }
     }
 
-    internal fun postError(message: String) {
+    internal fun postError(message: String, callID: String? = null) {
         Log.w(TAG, "error: $message")
-        postEvent("{\"type\":\"error\",\"message\":${jsonQuote(message)}}")
+        val payload = StringBuilder("{\"type\":\"error\",\"message\":")
+        payload.append(jsonQuote(message))
+        if (!callID.isNullOrBlank()) payload.append(",\"callID\":").append(jsonQuote(callID))
+        payload.append('}')
+        postEvent(payload.toString())
     }
 
-    internal fun postState(next: String, reason: String? = null, message: String? = null) {
+    internal fun postState(
+        next: String,
+        reason: String? = null,
+        message: String? = null,
+        callID: String? = null,
+    ) {
         state = next
         val payload = StringBuilder("{\"type\":\"state\",\"state\":")
         payload.append(jsonQuote(next))
         if (reason != null) payload.append(",\"reason\":").append(jsonQuote(reason))
         if (message != null) payload.append(",\"message\":").append(jsonQuote(message))
+        if (!callID.isNullOrBlank()) payload.append(",\"callID\":").append(jsonQuote(callID))
         payload.append('}')
         postEvent(payload.toString())
     }
 
-    internal fun postFlag(kind: String, enabled: Boolean) {
+    internal fun postFlag(kind: String, enabled: Boolean, callID: String? = null) {
         when (kind) {
             "microphone" -> microphoneEnabled = enabled
             "camera" -> cameraEnabled = enabled
             "speaker" -> speakerEnabled = enabled
         }
-        postEvent("{\"type\":${jsonQuote(kind)},\"enabled\":$enabled}")
-    }
-
-    internal fun postCameraSwitched(front: Boolean) {
-        postEvent("{\"type\":\"cameraSwitched\",\"front\":$front}")
-    }
-
-    internal fun postParticipants(count: Int) {
-        remoteParticipantCount = count
-        postEvent("{\"type\":\"participants\",\"remote\":$count}")
-    }
-
-    internal fun postRemoteVideo(active: Boolean, participant: String?) {
-        val payload = StringBuilder("{\"type\":\"remoteVideo\",\"active\":").append(active)
-        if (participant != null) payload.append(",\"participant\":").append(jsonQuote(participant))
+        val payload = StringBuilder("{\"type\":").append(jsonQuote(kind)).append(",\"enabled\":").append(enabled)
+        if (!callID.isNullOrBlank()) payload.append(",\"callID\":").append(jsonQuote(callID))
         payload.append('}')
         postEvent(payload.toString())
     }
 
-    internal fun postSpeaking(identities: List<String>) {
-        val list = identities.joinToString(prefix = "[", postfix = "]", separator = ",") { jsonQuote(it) }
-        postEvent("{\"type\":\"speaking\",\"identities\":$list}")
+    internal fun postCameraSwitched(front: Boolean, callID: String? = null) {
+        val payload = StringBuilder("{\"type\":\"cameraSwitched\",\"front\":").append(front)
+        if (!callID.isNullOrBlank()) payload.append(",\"callID\":").append(jsonQuote(callID))
+        payload.append('}')
+        postEvent(payload.toString())
     }
 
-    internal fun postEnded(reason: String, message: String?) {
+    internal fun postParticipants(count: Int, callID: String? = null) {
+        remoteParticipantCount = count
+        val payload = StringBuilder("{\"type\":\"participants\",\"remote\":").append(count)
+        if (!callID.isNullOrBlank()) payload.append(",\"callID\":").append(jsonQuote(callID))
+        payload.append('}')
+        postEvent(payload.toString())
+    }
+
+    internal fun postRemoteVideo(active: Boolean, participant: String?, callID: String? = null) {
+        val payload = StringBuilder("{\"type\":\"remoteVideo\",\"active\":").append(active)
+        if (participant != null) payload.append(",\"participant\":").append(jsonQuote(participant))
+        if (!callID.isNullOrBlank()) payload.append(",\"callID\":").append(jsonQuote(callID))
+        payload.append('}')
+        postEvent(payload.toString())
+    }
+
+    internal fun postSpeaking(identities: List<String>, callID: String? = null) {
+        val list = identities.joinToString(prefix = "[", postfix = "]", separator = ",") { jsonQuote(it) }
+        val payload = StringBuilder("{\"type\":\"speaking\",\"identities\":").append(list)
+        if (!callID.isNullOrBlank()) payload.append(",\"callID\":").append(jsonQuote(callID))
+        payload.append('}')
+        postEvent(payload.toString())
+    }
+
+    internal fun postEnded(reason: String, message: String?, callID: String? = null) {
         val payload = StringBuilder("{\"type\":\"ended\",\"reason\":").append(jsonQuote(reason))
         if (message != null) payload.append(",\"message\":").append(jsonQuote(message))
+        if (!callID.isNullOrBlank()) payload.append(",\"callID\":").append(jsonQuote(callID))
+        payload.append('}')
+        postEvent(payload.toString())
+    }
+
+    /**
+     * E2EE-состояние от SDK (TrackE2EEStateEvent). active=true выставляется
+     * только по E2EEState.OK; при потере/ошибке — false, и звонок обязан
+     * завершиться на стороне сессии (fail closed), а не продолжать в plaintext.
+     */
+    internal fun postE2EE(active: Boolean, callID: String? = null) {
+        e2eeActive = active
+        val payload = StringBuilder("{\"type\":\"e2ee\",\"active\":").append(active)
+        if (!callID.isNullOrBlank()) payload.append(",\"callID\":").append(jsonQuote(callID))
         payload.append('}')
         postEvent(payload.toString())
     }
@@ -260,6 +360,7 @@ object LiveKitBridge {
         microphone: Boolean,
         camera: Boolean,
         speaker: Boolean,
+        e2ee: Boolean,
         participants: Int,
     ) {
         state = nextState
@@ -267,6 +368,7 @@ object LiveKitBridge {
         microphoneEnabled = microphone
         cameraEnabled = camera
         speakerEnabled = speaker
+        e2eeActive = e2ee
         remoteParticipantCount = participants
     }
 
@@ -276,6 +378,7 @@ object LiveKitBridge {
         microphoneEnabled = false
         cameraEnabled = false
         speakerEnabled = true
+        e2eeActive = false
         remoteParticipantCount = 0
     }
 
