@@ -392,8 +392,8 @@ struct NXBubbleStyle: Equatable, Sendable {
     private var outgoingTextHex: UInt32? {
         let samples = outgoingTextSamples
         guard !samples.isEmpty else { return nil }
-        let dark = 0x0C0E13
-        let white = 0xFFFFFF
+        let dark: UInt32 = 0x0C0E13
+        let white: UInt32 = 0xFFFFFF
         func worstContrast(_ text: UInt32) -> Double {
             samples.map { NXColorMath.contrastRatio($0, text) }.min() ?? 0
         }
