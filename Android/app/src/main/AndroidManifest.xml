@@ -18,6 +18,24 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" /> -->
 
+    <!-- Звонки: LiveKit Android SDK. Микрофон и камера нужны только на экране
+         звонка (LiveKitCallActivity), разрешения спрашиваются там же в рантайме
+         до подключения к комнате. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Foreground-сервис звонка (LiveKitCallService): Android 14+ требует
+         явный тип сервиса и отдельные разрешения на микрофон/камеру, иначе
+         startForeground падает с SecurityException. POST_NOTIFICATIONS — Android 13+;
+         без него сервис работает, но уведомление не показывается. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Bluetooth-гарнитура: на Android 12+ для сканирования/подключения BT
+         нужен BLUETOOTH_CONNECT. Не запрашиваем сейчас — звонок работает на
+         динамике/наушниках телефона; включать вместе с выбором BT-устройства. -->
+    <!-- <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" /> -->
+
     <application
         android:label="Nexus"
         android:name=".AndroidAppMain"
@@ -107,5 +125,26 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
+
+        <!-- Звонок: настоящий LiveKit Room + SurfaceViewRenderer в обычной
+             android-иерархии View. Swift открывает экран Intent'ом и забирает
+             события через LiveKitBridge.takeEvents(); полноэкранный режим и
+             showWhenLocked — чтобы входящий звонок разбудил устройство. -->
+        <activity
+            android:name=".LiveKitCallActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode"
+            android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
+
+        <!-- Держит процесс живым и показывает уведомление, пока идёт разговор.
+             Типы microphone|camera обязательны для targetSdk 34+. -->
+        <service
+            android:name=".LiveKitCallService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|camera" />
     </application>
 </manifest>

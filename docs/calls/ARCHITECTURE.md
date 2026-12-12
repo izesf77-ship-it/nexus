@@ -367,8 +367,11 @@ claims:  {
 - **1:1 direct chats only.** `call_participants` is already N-participant
   shaped, but a group call needs partial-accept semantics, per-invitee busy
   handling and much more SFU capacity than the 2 vCPU host has.
-- **No E2EE.** Media is DTLS-SRTP only; LiveKit-side insertable E2EE keys are
-  not distributed by the backend (see SECURITY.md).
+- **No E2EE in shipped calls yet.** Media is DTLS-SRTP only. The MLS-derived
+  per-call key primitive and its C ABI are implemented/tested in
+  `crates/nexus-crypto` and the delivery/rotation contract is specified in
+  [E2EE.md](E2EE.md), but the iOS/Android LiveKit adapters are not wired to it
+  and the backend never distributes media keys (see SECURITY.md §3).
 - **No call rate limiting yet** (abuse gap): a blocked account cannot call, but
   a normal account could start calls in a loop. Recommended next step: reuse
   `internal/abuse` with e.g. "call:day"/"call:min" rules.

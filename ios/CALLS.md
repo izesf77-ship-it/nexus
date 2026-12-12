@@ -114,90 +114,114 @@ incoming ── accept → connecting → active
   PushKit требует подписанный билд с `aps-environment` entitlement и
   VoIP background mode; CI-сборка без подписи не зарегистрирует VoIP-push.
 
-## Что заблокировано: LiveKit SDK
+## LiveKit SDK подключён
 
 Медиаканал реализован через протокол `NXLiveKitCallClient`
 (`ios/Nexus/Features/Calls/LiveKitClient.swift`):
 
-- `NXUnavailableLiveKitClient` — честная заглушка: `connect` сразу бросает
-  ошибку `LiveKit Swift SDK не подключён к этой сборке: медиаканал
-  недоступен, звонок невозможен`. Поэтому принять/начать звонок без SDK
-  нельзя, и UI показывает `failed` с этой причиной, а вызванный звонок
-  завершается на сервере (`POST /v1/calls/{id}/end`). Никакого «говорите» без
-  медиа нет;
-- `NXLiveKitNativeClient` — настоящий адаптер (Room/VideoView/
-  `localParticipant.setCamera/setMicrophone`, поворот камеры через
-  `CameraCaptureOptions(position:)`, видео через UIKit `VideoView` в
-  SwiftUI-обёртке, маршрут звука через `AVAudioSession`), скомпилированный
-  **только** при `canImport(LiveKit)`.
+- `NXLiveKitNativeClient` — настоящий адаптер на официальном LiveKit Swift SDK,
+  скомпилированный при `canImport(LiveKit)`;
+- `NXUnavailableLiveKitClient` — честная заглушка для сборки без SDK: `connect`
+  сразу бросает ошибку с причиной, звонок завершается на сервере, никакого
+  «говорите» без медиа нет.
 
-Причина, по которой SDK **не добавлен в сборку прямо сейчас**:
+### Версия и упаковка
 
-1. **Корневой `Package.swift` — это Skip-пакет**, который собирает общий
-   `NexusCore` ещё и под Android. LiveKit Swift SDK тянет бинарный
-   `LiveKitWebRTC`/XCFramework, CallKit/AVFoundation-зависимости и WebRTC
-   C++-слой — на Android-таргете это не соберётся. Добавить его в корневой
-   `Package.swift` нельзя, не сломав Android-сборку.
-2. **В iOS-проекте (`ios/project.yml`, генерация XcodeGen)** добавить
-   SwiftPM-пакет технически можно, но в этой среде **нет Xcode**: нельзя ни
-   скачать/сконфигурировать бинарный XCFramework, ни проверить хоть одну
-   строку адаптера, ни прибить версию SDK. Добавление непроверенной
-   зависимости в единственный путь сборки iOS-приложения (`xcodegen` →
-   `xcodebuild`) означало бы сломать сборку всем, кто её запускает, без
-   возможности это увидеть здесь. Поэтому выбран безопасный вариант
-   «протокол + честная заглушка + готовый нетронутый адаптер», как и
-   допускает постановка задачи.
+| Что | Значение |
+|---|---|
+| Пакет | `https://github.com/livekit/client-sdk-swift` |
+| Версия | **2.21.0** — последний стабильный релиз (2026-12-07) |
+| Пин | `exactVersion: 2.21.0` в `ios/project.yml`, без `from:` |
+| Продукт SwiftPM | `LiveKit` (E2EE — часть этого модуля, отдельного продукта нет) |
+| Транзитивные бинари | `LiveKitWebRTC` 150.7871.10 (dynamic XCFramework), `LiveKitFFI` 0.13.4 |
+| Минимальная платформа SDK | iOS 13 (`Package.swift`); приложение — iOS 17 |
+| Xcode | SDK требует Xcode 26+ (Swift 6.2); CI приложения — Xcode 27, собственный CI SDK гоняет `runs-on: xcode-27` |
 
-Что нужно, чтобы включить настоящее медиа (точные шаги для того, у кого есть
-macOS-раннер с Xcode):
+SDK ставится только в iOS-приложение (`ios/project.yml` → XcodeGen →
+xcodebuild). В корневой `Package.swift` его добавлять нельзя: это Skip-пакет,
+который собирается ещё и под Android, а LiveKit тянет бинарный
+`LiveKitWebRTC`/`RustLiveKitFFI` и Apple-only API. Android-клиент звонков
+по-прежнему нужно реализовывать отдельно (`livekit/client-sdk-android`).
 
-1. В `ios/project.yml` добавить пакет и зависимость таргета `Nexus`
-   (SDK ставится только в iOS-приложение, не в корневой Skip-`Package.swift`):
+### Что делает адаптер
 
-   ```yaml
-   packages:
-     LiveKit:
-       url: https://github.com/livekit/client-sdk-swift
-       from: 2.21.0   # версию прибить и проверить на раннере
-   targets:
-     Nexus:
-       dependencies:
-         - framework: ../build/NexusCrypto.xcframework
-           embed: false
-         - package: LiveKit
-   ```
+- `Room(delegate:roomOptions:)` + `room.connect(url:token:)`, `disconnect()`;
+- микрофон включается всегда (`setMicrophone(enabled:)`), камера — только у
+  видеозвонка (`setCamera(enabled:captureOptions:)`), старт с фронтальной;
+- `flipCamera()` переключает `.front`/`.back` и откатывает позицию, если новая
+  камера не поднялась (раньше всегда ставилась задняя);
+- удалённое видео: `RoomDelegate.didSubscribeTrack` → `VideoView.track`;
+  локальное превью — публикация локального трека; отписка или уход
+  собеседника гасят область, а не оставляют «застывший» кадр;
+- `setSpeaker(enabled:)` переключает
+  `AudioManager.shared.isSpeakerOutputPreferred` (а не только
+  `overrideOutputAudioPort`), а после connect маршрут по умолчанию совпадает с
+  UI: видео — динамик, аудио — разговорный динамик;
+- переподключение: quick reconnect (`didStartReconnectWithMode` /
+  `didCompleteReconnectWithMode`) показывает «Подключаем медиа…» и возвращает
+  `connected`; окончательная потеря соединения (`didDisconnectWithError`)
+  завершает звонок ошибкой, а не делает вид, что разговор продолжается;
+- ошибки SDK не выдумываются: причина `connect`/публикации трека показывается
+  человеку как есть.
 
-   (Либо предсобранный `client-sdk-swift-xcframework` — тот же API, быстрее
-   CI.)
-2. `xcodegen generate` + `xcodebuild` на macOS: проверить, что
-   `NXLiveKitNativeClient` компилируется против выбранной версии SDK
-   (в README SDK v2: `Room(delegate:)`, `room.connect(url:token:)`,
-   `localParticipant.setCamera(enabled:)`, `VideoView.track`; при отличиях
-   поправить адаптер — он изолирован в одном файле).
-3. Для CallKit-интеграции LiveKit: отключить автоматическую конфигурацию
-   `AVAudioSession` и включать аудиодвижок в
-   `provider(_:didActivate:)`/`provider(_:didDeactivate:)` (см. README SDK,
-   раздел «Integration with CallKit»). Сейчас `NXCallKitManager` только
-   фиксирует факт активации (`systemAudioActivated`) и не притворяется, что
-   этого достаточно.
-4. Проверить на двух устройствах реальный звонок; без `NEXUS_LIVEKIT_*` на
-   сервере create/accept отвечают `503 livekit_unavailable`, и клиент так и
-   пишет.
+### E2EE
 
-**Android-блокер:** ни LiveKit Swift SDK, ни CallKit/PushKit не существуют
-для Android/Skip. Даже если SDK появится в iOS-проекте, Android-клиент нужно
-реализовывать отдельно (`livekit/client-sdk-android` + ConnectionService), и
-общий `NexusCore` его не покроет. Клиентские DTO звонков (`APICall` и т.п.)
-лежат в `Core/API.swift`, который входит в общий Skip-таргет, поэтому
-Android-приложение сможет использовать те же модели, когда получит серверный
-контракт звонков.
+`connect` принимает необязательный общий ключ `Data` (`e2eeKey`). Если ключ
+передан, комната создаётся с
+`RoomOptions(encryptionOptions: EncryptionOptions(keyProvider: BaseKeyProvider(isSharedKey: true)))`,
+а key material кладётся через `BaseKeyProvider.setKey(keyData:)` — raw bytes,
+без превращения в строку. В 2.21.0 `E2EEOptions` объявлен deprecated,
+актуальный API — `EncryptionOptions`; он шифрует и медиа, и data-каналы (в
+звонке data-каналы не используются). `E2EEState.ok` от SDK переводит
+`NXCallSession.isE2EE = true`, и только после этого UI пишет
+«E2EE (общий ключ)». Ключ не логируется, не сохраняется в `NXCallSession` и
+живёт до `disconnect()`: локальная копия стирается сразу после передачи SDK.
 
-**E2EE:** бэкенд в этой итерации не выдаёт прикладной ключ шифрования медиа
-(`livekit` содержит только url/token/room/identity). Значит медиа защищено
-только WebRTC DTLS-SRTP, без application-level E2EE. UI обязан и говорит это
-прямо: «Медиа: WebRTC DTLS-SRTP, E2EE нет» на всех экранах звонка. Когда
-сервер начнёт отдавать ключ/`E2EEOptions`, адаптер должен включить E2EE и
-текст нужно поменять одновременно — обещать E2EE раньше нельзя.
+**Чего ещё нет (точный блокер, без выдумок):** сервер звонков прикладной ключ
+не выдаёт — `APICallLiveKit` содержит только `url/token/room/identity`
+(`ios/Nexus/Core/API.swift`, `internal/mvp/calls.go`). Поэтому
+`NXCallE2EEKeyProvider` по умолчанию возвращает nil, медиа защищено только
+DTLS-SRTP, и подпись на всех экранах — «E2EE нет». Чтобы включить E2EE,
+серверу нужно раздавать участникам один и тот же общий ключ (например,
+base64-поле в ответе `GET /v1/calls/{id}`): декодировать его в
+`NXCallService.init(e2eeKeyProvider:)` — UI и E2EE включатся одновременно.
+Все участники звонка обязаны включить E2EE с тем же key material: клиент без
+ключа не расшифрует медиа.
+
+### CallKit и звук (остаётся задачей)
+
+LiveKit SDK сам конфигурирует `AVAudioSession`. Полная схема из README SDK для
+CallKit — `AudioManager.shared.audioSession.isAutomaticConfigurationEnabled =
+false` + `AudioManager.shared.setEngineAvailability(.none/.default)` в
+`provider(_:didActivate:)`/`provider(_:didDeactivate:)` — требует, чтобы ответ
+из приложения тоже шёл через `CXAnswerCallAction`, а не только через кнопку
+внутри приложения. Пока SDK управляет сессией сам, а `NXCallKitManager`
+фиксирует факт активации (`systemAudioActivated`). Это нужно проверить
+реальным звонком на двух устройствах; в симуляторе камера не публикуется
+(LiveKit: iOS Simulator limitation).
+
+### CI-проверка упаковки
+
+`ios/scripts/verify-livekit-frameworks.sh --ipa <file.ipa>` (запускается из
+корня репозитория) проверяет:
+
+- `ios/project.yml` и сгенерированный `Nexus.xcodeproj` пинят
+  `client-sdk-swift` через `exactVersion: 2.21.0` (никаких `from:`);
+- `Package.resolved` содержит ровно `2.21.0` плюс транзитивные
+  `webrtc-xcframework` 150.7871.10 и `livekit-ffi-xcframework` 0.13.4;
+- в бинаре приложения есть `NXLiveKitNativeClient` (значит `canImport(LiveKit)`
+  был true, а не заглушка) и линковка `LiveKitWebRTC.framework`;
+- в `Payload/Nexus.app/Frameworks/` лежит `LiveKitWebRTC.framework` с
+  arm64-слайсом.
+
+Сниппет для workflow (main добавляет после упаковки IPA):
+
+```yaml
+      - name: Verify LiveKit SDK packaging
+        run: |
+          set -euo pipefail
+          bash ios/scripts/verify-livekit-frameworks.sh --ipa "$IPA_NAME"
+```
 
 ## Тесты
 
@@ -208,6 +232,13 @@ Android-приложение сможет использовать те же м�
 - загрузка истории звонков через `GET /v1/calls/history` (DTO + сервис);
 - `NXUnavailableLiveKitClient.connect` действительно бросает ошибку с той же
   причиной, что видит человек;
+- `testLiveKitSDKIsLinkedIntoTheIOSBuild`: `canImport(LiveKit)` реально
+  включён в iOS-сборке, а `LiveKitSDK.version` равен запиненному 2.21.0 —
+  тест падает, если XcodeGen/резолв молча потеряет пакет и звонки уйдут в
+  заглушку;
+- E2EE-проводка без живого LiveKit: общий ключ из `e2eeKeyProvider` доходит
+  до медиа-клиента, в `NXCallSession.isE2EE` попадает только после
+  подтверждения SDK, а без ключа клиент получает nil;
 - машина состояний на транспорте-заглушке: create → call.accept → медиа
   недоступно ⇒ `failed` + `POST /end`; invite → reject ⇒ `ended` +
   `POST /reject`; invite → accept ⇒ медиа не поднялось ⇒ `failed` +
@@ -230,10 +261,12 @@ Android-приложение сможет использовать те же м�
    PushKit вообще не работает в unsigned IPA. Приложение от этого не врёт:
    внутриприложенческий экран звонка остаётся источником истины, а ошибки
    логируются.
-4. **Медиа-адаптер не проходил компиляцию** (нет LiveKit SDK в сборке и нет
-   Xcode в текущей среде). Он изолирован под `#if canImport(LiveKit)` и не
-   участвует в сборке; при подключении SDK его нужно проверить против
-   выбранной версии.
+4. **Медиа-адаптер проверен по исходникам запиненного SDK, но не собран
+   локально** (в этой среде нет Xcode). CI обязателен: он компилирует
+   `canImport(LiveKit)`-ветку, гоняет unit-тест на влинкованную версию и
+   проверяет упаковку `LiveKitWebRTC.framework` скриптом выше. Остаточные
+   риски — реальный звонок на двух устройствах, координация `AVAudioSession`
+   с CallKit (см. выше) и поведение WebRTC-бинаря на iOS 17+.
 5. **Группы/история**: групповые звонки не поддержаны бэкендом; история
    звонков реализована только на уровне API/DTO (`APIClient.callHistory`),
    отдельного экрана истории в этой итерации нет.

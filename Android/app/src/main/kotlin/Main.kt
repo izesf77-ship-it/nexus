@@ -59,6 +59,9 @@ open class MainActivity: AppCompatActivity {
         // Мост к android.* живёт в Kotlin: контекст нужен, чтобы открыть
         // галерею и экраны записи из нативного Swift.
         MediaBridge.attach(this)
+        // Тот же контекст нужен мосту звонков: Swift не может сам открыть
+        // Activity (у нативного Swift нет объекта Activity), только Intent.
+        LiveKitBridge.attach(this)
         UIApplication.launch(this)
         enableEdgeToEdge()
 

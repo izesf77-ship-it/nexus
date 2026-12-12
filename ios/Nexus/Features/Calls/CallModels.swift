@@ -195,6 +195,9 @@ struct NXCallSession: Identifiable, Equatable {
     var isSpeakerOn: Bool
     var isCameraOn: Bool
     var isFrontCamera: Bool
+    /// Прикладное E2EE реально подтверждено SDK (E2EEState.ok), а не просто
+    /// «ключ передали». UI не имеет права писать «E2EE», пока это false.
+    var isE2EE: Bool
 
     /// Пояснение, которое не является ошибкой: например, медиа недоступно,
     /// но карточку звонка уже закрыли.
@@ -219,6 +222,7 @@ struct NXCallSession: Identifiable, Equatable {
         self.isSpeakerOn = kind == .video
         self.isCameraOn = kind == .video
         self.isFrontCamera = true
+        self.isE2EE = false
     }
 
     /// Длительность разговора. nil — медиа ещё не подключилось, и показывать

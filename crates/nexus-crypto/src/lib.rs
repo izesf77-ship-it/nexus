@@ -21,6 +21,7 @@ use openmls_traits::types::SignatureScheme;
 use thiserror::Error;
 
 pub mod attachment;
+pub mod call;
 pub mod ffi;
 pub mod storage;
 
@@ -50,6 +51,31 @@ pub enum Error {
     Decrypt,
     #[error("attachment: {0}")]
     Attachment(String),
+
+    // -- per-call E2EE media keys (see `call.rs`) --------------------------
+    #[error("call key: group id must be 1..={max} bytes", max = call::MAX_GROUP_ID_LEN)]
+    CallKeyInvalidGroupId,
+    #[error("call key: call id must be 1..={max} bytes", max = call::MAX_CALL_ID_LEN)]
+    CallKeyInvalidCallId,
+    #[error("call key: group has no confirmed call peer yet")]
+    CallKeyNoPeer,
+    #[error("call key: device is no longer an active member of this epoch")]
+    CallKeyInactiveGroup,
+    #[error("call key: epoch mismatch: requested {envelope_epoch}, group is at {current_epoch}")]
+    CallKeyEpochMismatch {
+        envelope_epoch: u64,
+        current_epoch: u64,
+    },
+    #[error("call key: already used for this call")]
+    CallKeyAlreadyUsed,
+    #[error("call key: envelope is malformed")]
+    CallKeyEnvelopeMalformed,
+    #[error("call key: envelope does not match this call, group, epoch or roster")]
+    CallKeyEnvelopeMismatch,
+    #[error("call key: envelope confirmation failed (peer derived a different key)")]
+    CallKeyEnvelopeConfirmation,
+    #[error("call key: derived key was already used for another call")]
+    CallKeyReused,
 }
 
 /// Result of adding a member: the Commit must be broadcast to existing members,
@@ -86,6 +112,9 @@ pub struct Client {
     identity: Vec<u8>,
     persist: Option<storage::PersistentState>,
     snapshot: Option<storage::StateMap>,
+    /// Per-process call-key lifecycle bookkeeping. Deliberately NOT persisted:
+    /// keys are re-derived from MLS state after a restart (see `call.rs`).
+    call_keys: call::CallKeyRegistry,
 }
 
 // Debug must never print key material or state contents.
@@ -111,6 +140,7 @@ impl Client {
             identity: identity.to_vec(),
             persist: None,
             snapshot: None,
+            call_keys: call::CallKeyRegistry::default(),
         })
     }
 
@@ -160,6 +190,7 @@ impl Client {
             identity: identity.to_vec(),
             persist: Some(state),
             snapshot: None,
+            call_keys: call::CallKeyRegistry::default(),
         })
     }
 

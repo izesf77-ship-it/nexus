@@ -1,0 +1,16 @@
+# CI snippet for .github/workflows/ios-unsigned-ipa.yml (owner: main).
+#
+# Place this step AFTER "Package unsigned IPA" and BEFORE "Verify IPA identity
+# and provenance" (or right after it, but before upload-artifact). It needs the
+# IPA_NAME env set by the packaging step and the generated Xcode project /
+# Package.resolved that xcodebuild already produced.
+#
+# It is a workflow fragment, not a workflow: ios/scripts/verify-livekit-frameworks.sh
+# does the actual checks (exact pin in project.yml + generated project,
+# Package.resolved versions, NXLiveKitNativeClient compiled in, embedded
+# LiveKitWebRTC.framework). Keep the script in sync with the pinned SDK version.
+
+      - name: Verify LiveKit SDK packaging
+        run: |
+          set -euo pipefail
+          bash ios/scripts/verify-livekit-frameworks.sh --ipa "$IPA_NAME"

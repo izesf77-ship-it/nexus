@@ -1,6 +1,10 @@
-//! C ABI for Swift/Kotlin. Handles are opaque; no private key material is ever
-//! exposed. Every function returns 0 on success and 1 on error; the message is
-//! available through `nexus_last_error`.
+//! C ABI for Swift/Kotlin. Handles are opaque; no long-term private key
+//! material is ever exposed. The one deliberate exception is the per-call
+//! E2EE media key (`nexus_export_call_key`): the platform frame cryptor /
+//! LiveKit KeyProvider must receive those 32 bytes to encrypt media, so they
+//! are handed to the host on explicit request and never persisted or logged by
+//! this library. Every function returns 0 on success and 1 on error; the
+//! message is available through `nexus_last_error`.
 //!
 //! NOTE: this ABI is a POC. It is intentionally small; a production binding
 //! should be generated (UniFFI) and audited.
@@ -486,6 +490,202 @@ pub unsafe extern "C" fn nexus_encrypt_file(
     }
 }
 
+// MARK: - Per-call E2EE media keys (MLS exporter)
+//
+// LiveKit's insertable-streams E2EE needs the participants to hold the same
+// media key; the key is never minted by the server. These four calls are the
+// whole contract between the MLS layer and the platform KeyProvider:
+//
+//   A. `nexus_export_call_key`      -> local 32-byte key + epoch (ready for the
+//                                      KeyProvider *before* connecting)
+//   B. `nexus_call_key_envelope`    -> envelope to send over the existing MLS
+//                                      application-message channel
+//   C. `nexus_accept_call_key_envelope` -> verify the peer's envelope and get
+//                                      the same key; fails closed on mismatch
+//   D. `nexus_retire_call_key`      -> call ended: never derive that key again
+//
+// The epoch argument is a pointer so that "accept whatever the group is at" is
+// representable: pass NULL, or a pointer to the epoch the caller expects. See
+// docs/calls/E2EE.md for the full integration contract and threat model.
+
+/// Exports the per-call E2EE media key from the current MLS epoch.
+///
+/// Writes exactly 32 key bytes into `out_key` and (if `out_epoch` is non-null)
+/// the MLS epoch the key belongs to. Pass `epoch_or_null = NULL` to accept the
+/// group's current epoch, or point it at the epoch that was confirmed for the
+/// call; a mismatch fails, which is how a stale key is rejected after
+/// membership/epoch changes.
+///
+/// Fails when the MLS group is unknown, has no confirmed call peer yet, the
+/// device was removed, or the call's key was already retired. Always release
+/// `out_key` with [`nexus_secure_buf_free`].
+#[no_mangle]
+/// # Safety
+/// `client` must be a live handle from this library. `group_id` and `call_id`
+/// must point to readable buffers of the given lengths. `epoch_or_null` must be
+/// NULL or point to a readable `uint64_t`. `out_key` and `out_epoch` must be
+/// valid writable pointers (`out_epoch` may be NULL). The returned buffer must
+/// be released with [`nexus_secure_buf_free`].
+pub unsafe extern "C" fn nexus_export_call_key(
+    client: *mut NexusClient,
+    group_id: *const u8,
+    group_id_len: usize,
+    call_id: *const u8,
+    call_id_len: usize,
+    epoch_or_null: *const u64,
+    out_key: *mut NexusBuf,
+    out_epoch: *mut u64,
+) -> i32 {
+    if out_key.is_null() {
+        return set_error("null out_key pointer");
+    }
+    let Some(c) = client.as_ref() else {
+        return set_error("null client");
+    };
+    let expected_epoch = if epoch_or_null.is_null() {
+        None
+    } else {
+        Some(*epoch_or_null)
+    };
+    let mut guard = c.inner.lock().unwrap();
+    match guard.export_call_key(
+        slice(group_id, group_id_len),
+        slice(call_id, call_id_len),
+        expected_epoch,
+    ) {
+        Ok(key) => {
+            *out_key = to_buf(key.key_bytes().to_vec());
+            if !out_epoch.is_null() {
+                *out_epoch = key.epoch();
+            }
+            0
+        }
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
+/// Builds the v1 call-key envelope that must be delivered as the plaintext of
+/// an MLS application message (`nexus_encrypt` on the sender). The envelope is
+/// therefore encrypted and integrity-protected by MLS; the server only ever
+/// sees the MLS ciphertext of the chat group.
+///
+/// Uses the same derivation and epoch/usage validation as
+/// [`nexus_export_call_key`]. The envelope contains the 32-byte key plus a
+/// confirmation tag; a receiver MUST verify it with
+/// [`nexus_accept_call_key_envelope`] and never adopt its key otherwise.
+#[no_mangle]
+/// # Safety
+/// `client` must be a live handle from this library. `group_id` and `call_id`
+/// must point to readable buffers of the given lengths. `epoch_or_null` must be
+/// NULL or point to a readable `uint64_t`. `out_envelope` must be a valid
+/// writable pointer; the returned buffer must be released with
+/// [`nexus_secure_buf_free`].
+pub unsafe extern "C" fn nexus_call_key_envelope(
+    client: *mut NexusClient,
+    group_id: *const u8,
+    group_id_len: usize,
+    call_id: *const u8,
+    call_id_len: usize,
+    epoch_or_null: *const u64,
+    out_envelope: *mut NexusBuf,
+) -> i32 {
+    if out_envelope.is_null() {
+        return set_error("null out_envelope pointer");
+    }
+    let Some(c) = client.as_ref() else {
+        return set_error("null client");
+    };
+    let expected_epoch = if epoch_or_null.is_null() {
+        None
+    } else {
+        Some(*epoch_or_null)
+    };
+    let mut guard = c.inner.lock().unwrap();
+    match guard.call_key_envelope(
+        slice(group_id, group_id_len),
+        slice(call_id, call_id_len),
+        expected_epoch,
+    ) {
+        Ok(envelope) => {
+            *out_envelope = to_buf(envelope);
+            0
+        }
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
+/// Verifies a call-key envelope received as the plaintext of an MLS application
+/// message (`nexus_process`). On success writes the verified 32-byte key and
+/// its epoch; the key equals the locally derived key, never merely the bytes
+/// that were in the envelope.
+///
+/// Fails closed when the envelope is malformed, references another
+/// call/group/epoch/roster, has a bad confirmation tag, or the key was retired.
+/// Always release `out_key` with [`nexus_secure_buf_free`].
+#[no_mangle]
+/// # Safety
+/// `client` must be a live handle from this library. `group_id`, `call_id` and
+/// `envelope` must point to readable buffers of their given lengths.
+/// `out_key` and `out_epoch` must be valid writable pointers (`out_epoch` may
+/// be NULL). The returned buffer must be released with
+/// [`nexus_secure_buf_free`].
+pub unsafe extern "C" fn nexus_accept_call_key_envelope(
+    client: *mut NexusClient,
+    group_id: *const u8,
+    group_id_len: usize,
+    call_id: *const u8,
+    call_id_len: usize,
+    envelope: *const u8,
+    envelope_len: usize,
+    out_key: *mut NexusBuf,
+    out_epoch: *mut u64,
+) -> i32 {
+    if out_key.is_null() {
+        return set_error("null out_key pointer");
+    }
+    let Some(c) = client.as_ref() else {
+        return set_error("null client");
+    };
+    let mut guard = c.inner.lock().unwrap();
+    match guard.accept_call_key_envelope(
+        slice(group_id, group_id_len),
+        slice(call_id, call_id_len),
+        slice(envelope, envelope_len),
+    ) {
+        Ok(key) => {
+            *out_key = to_buf(key.key_bytes().to_vec());
+            if !out_epoch.is_null() {
+                *out_epoch = key.epoch();
+            }
+            0
+        }
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
+/// Marks the call key as used. Call this exactly once per call on every
+/// terminal transition (hangup / reject / cancel / timeout / failed). After it,
+/// any further export/accept for this `call_id` fails: one E2EE key never
+/// outlives its call. Idempotent.
+#[no_mangle]
+/// # Safety
+/// `client` must be a live handle from this library. `call_id` must point to
+/// `call_id_len` readable bytes.
+pub unsafe extern "C" fn nexus_retire_call_key(
+    client: *mut NexusClient,
+    call_id: *const u8,
+    call_id_len: usize,
+) -> i32 {
+    let Some(c) = client.as_ref() else {
+        return set_error("null client");
+    };
+    let mut guard = c.inner.lock().unwrap();
+    match guard.retire_call_key(slice(call_id, call_id_len)) {
+        Ok(()) => 0,
+        Err(e) => set_error(e.to_string()),
+    }
+}
+
 #[no_mangle]
 /// # Safety
 /// `buf` must be a buffer returned by this library and not yet freed. Any
@@ -494,6 +694,24 @@ pub unsafe extern "C" fn nexus_encrypt_file(
 pub unsafe extern "C" fn nexus_buf_free(buf: NexusBuf) {
     if !buf.ptr.is_null() {
         drop(Vec::from_raw_parts(buf.ptr, buf.len, buf.len));
+    }
+}
+
+/// Like [`nexus_buf_free`], but zeroizes the buffer first. Use this for the
+/// 32-byte call key and for call-key envelope plaintext: both contain secret
+/// material and must not be left in freed heap memory (where they could end up
+/// in a crash dump or a heap snapshot).
+#[no_mangle]
+/// # Safety
+/// `buf` must be a buffer returned by this library and not yet freed. Any
+/// other pointer, including one already passed to this function, is undefined
+/// behaviour.
+pub unsafe extern "C" fn nexus_secure_buf_free(buf: NexusBuf) {
+    use zeroize::Zeroize;
+    if !buf.ptr.is_null() {
+        let mut vec = Vec::from_raw_parts(buf.ptr, buf.len, buf.len);
+        vec.as_mut_slice().zeroize();
+        drop(vec);
     }
 }
 

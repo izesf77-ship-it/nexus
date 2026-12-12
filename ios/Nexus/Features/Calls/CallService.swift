@@ -81,6 +81,16 @@ final class NXCallAPITransport: NXCallTransport {
     }
 }
 
+// MARK: - E2EE
+
+/// Источник прикладного E2EE-ключа звонка. Сервер звонков сейчас ключ не
+/// выдаёт: `APICallLiveKit` содержит только url/token/room/identity, поэтому
+/// провайдер по умолчанию возвращает nil и медиа защищено только DTLS-SRTP.
+/// Когда сервер начнёт отдавать общий ключ (например, base64-поле в
+/// `GET /v1/calls/{id}`), декодировать его нужно ЗДЕСЬ и только здесь: ключ не
+/// кладётся в NXCallSession, не логируется и живёт до конца connect.
+typealias NXCallE2EEKeyProvider = @MainActor (APICall) -> Data?
+
 // MARK: - Сервис
 
 @MainActor
@@ -111,6 +121,8 @@ final class NXCallService: ObservableObject {
     private var transport: NXCallTransport?
     private var me: APIUser?
     private let mediaFactory: @MainActor () -> NXLiveKitCallClient
+    /// Ключ E2EE запрашивается в момент connect; в состоянии звонка его нет.
+    private let e2eeKeyProvider: NXCallE2EEKeyProvider
     private var media: NXLiveKitCallClient?
     private var callKitReported = false
 
@@ -158,9 +170,11 @@ final class NXCallService: ObservableObject {
     }
 
     init(transport: NXCallTransport? = nil,
-         mediaFactory: @escaping @MainActor () -> NXLiveKitCallClient = { NXLiveKitClientFactory.make() }) {
+         mediaFactory: @escaping @MainActor () -> NXLiveKitCallClient = { NXLiveKitClientFactory.make() },
+         e2eeKeyProvider: @escaping NXCallE2EEKeyProvider = { _ in nil }) {
         self.transport = transport
         self.mediaFactory = mediaFactory
+        self.e2eeKeyProvider = e2eeKeyProvider
     }
 
     // MARK: - Подключение к сессии
@@ -889,8 +903,15 @@ final class NXCallService: ObservableObject {
         client.onLocalVideoChanged = { [weak self] in
             self?.videoRevision += 1
         }
+        // E2EE включается только если слой звонка реально передал ключ.
+        // Пока провайдер по умолчанию возвращает nil — медиа остаётся
+        // DTLS-SRTP, и UI так и говорит (session.isE2EE остаётся false).
+        client.onE2EEStateChange = { [weak self] active in
+            self?.updateSession { $0.isE2EE = active }
+        }
         let videoEnabled = current.kind == .video
         let token = livekit.token
+        let e2eeKey = e2eeKeyProvider(call)
         // Медиаканал не может висеть «Соединяем…» вечно: сервер согласился,
         // но connect не завершился — это тоже провал, и о нём надо сказать,
         // а не держать человека перед вечным спиннером.
@@ -902,8 +923,17 @@ final class NXCallService: ObservableObject {
         }
         Task { [weak self, weak client] in
             guard let self, let client else { return }
+            // Локальная копия ключа живёт только до конца connect и стирается
+            // после: ни в NXCallSession, ни в логах ключа нет.
+            var key = e2eeKey ?? Data()
+            defer {
+                if !key.isEmpty { key.resetBytes(in: 0..<key.count) }
+            }
             do {
-                try await client.connect(url: url, token: token, videoEnabled: videoEnabled)
+                try await client.connect(url: url,
+                                         token: token,
+                                         videoEnabled: videoEnabled,
+                                         e2eeKey: key.isEmpty ? nil : key)
             } catch {
                 guard self.media === client else { return }
                 self.mediaFailure(error.localizedDescription)
@@ -1110,10 +1140,14 @@ final class NXCallService: ObservableObject {
     }
 
     func systemAudioActivated() {
-        // Аудиосеанс поднял CallKit. LiveKit-адаптер в этой сборке не
-        // сконфигурирован под CallKit (AudioManager недоступен без SDK), так
-        // что здесь только фиксируется факт: UI не выводит из него «звонок
-        // идёт», этим владеет серверное состояние.
+        // Аудиосеанс поднял CallKit, а LiveKit SDK теперь влинкован и сам
+        // конфигурирует AVAudioSession при старте аудиотрека. Полная схема из
+        // README SDK (isAutomaticConfigurationEnabled = false +
+        // setEngineAvailability(.none/.default) в didActivate/didDeactivate)
+        // требует, чтобы и ответ из приложения шёл через CXAnswerCallAction —
+        // это отдельная задача (см. ios/CALLS.md, раздел про CallKit).
+        // Здесь фиксируется только факт активации: UI не выводит из него
+        // «звонок идёт», этим владеет серверное состояние.
         callKitAudioActive = true
     }
 

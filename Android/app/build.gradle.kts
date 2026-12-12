@@ -118,4 +118,21 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraX")
     implementation("androidx.camera:camera-video:$cameraX")
     implementation("androidx.camera:camera-view:$cameraX")
+
+    // Звонки: официальный LiveKit Android SDK, версия прибита. Внутри
+    // транзитивно:
+    //   io.github.webrtc-sdk:android-prefixed:150.7871.10
+    //     -> jni/arm64-v8a/liblkjingle_peerconnection_so.so (~12 MB)
+    //   io.livekit:livekit-ffi-android:0.13.2 -> lib/arm64-v8a/liblivekit_ffi.so
+    // ABI остаётся arm64-v8a (defaultConfig.ndk.abiFilters + SKIP_EXPORT_ARCHS
+    // в CI), упаковка .so — прежняя (jniLibs.useLegacyPackaging).
+    val liveKit = "2.32.0"
+    implementation("io.livekit:livekit-android:$liveKit")
+
+    // Room.connect/setCameraEnabled/setMicrophoneEnabled — suspend-функции
+    // kotlinx.coroutines. В Gradle-метаданных LiveKit они в runtime-варианте,
+    // поэтому на compile classpath их нужно объявить явно. 1.10.x собрана
+    // Kotlin 2.1 и читается Kotlin-компилятором Skip; если Skip уже тянет
+    // более новую версию, Gradle выберет её.
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 }

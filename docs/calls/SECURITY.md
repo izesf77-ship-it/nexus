@@ -67,8 +67,13 @@ Consequences that must be reflected in the product/UI:
 - **Do not label calls "E2EE"** in the app or marketing. The mobile call screen
   should not claim end-to-end encryption; it may say "encrypted in transit".
 - The backend does not distribute E2EE keys. LiveKit's insertable-streams E2EE
-  needs a shared key between participants (e.g. derived from the MLS group) and
-  a compatible SDK path; that is future work, not implemented here.
+  needs a shared key between participants; the **design and crypto primitive are
+  now implemented and tested** in the Rust core and C ABI (per-call key from the
+  MLS epoch exporter, delivered as an MLS application-message envelope), but the
+  iOS/Android call layers do not call it yet, so shipped calls remain DTLS-only.
+  See [E2EE.md](E2EE.md) for the scheme, threat model, integration contract and
+  the list of blockers. Nothing in the backend issues, stores or transports a
+  media key.
 
 Mitigations already in place that reduce the exposure of a compromised SFU:
 

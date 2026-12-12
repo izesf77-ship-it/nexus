@@ -259,6 +259,11 @@ jobs:
           echo "SHA256=$(shasum -a 256 "$APK" | awk '{print $1}')" >> "$GITHUB_ENV"
           echo "APK_PATH=$APK" >> "$GITHUB_ENV"
 
+      - name: Verify LiveKit media packaging
+        run: |
+          set -e
+          bash Android/scripts/verify-livekit-apk.sh "$APK_PATH"
+
       - name: Publish artifact
         run: |
           mkdir -p out

@@ -492,6 +492,11 @@ jobs:
 
           ls -la "$IPA_NAME"
 
+      - name: Verify LiveKit SDK packaging
+        run: |
+          set -euo pipefail
+          bash ios/scripts/verify-livekit-frameworks.sh --ipa "$IPA_NAME"
+
       - name: Verify IPA identity and provenance
         run: |
           set -euo pipefail

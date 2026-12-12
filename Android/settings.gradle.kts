@@ -23,3 +23,22 @@ pluginManagement {
 plugins {
     id("skip-plugin") apply true
 }
+
+// Дополнительные Maven-репозитории для app-модуля.
+//
+// Skip-плагин сам объявляет repositories через dependencyResolutionManagement,
+// а в сгенерированных settings.gradle.kts фреймворков используется
+// RepositoriesMode.FAIL_ON_PROJECT_REPOS (project-level repositories — ошибка).
+// Поэтому JitPack добавляется здесь, на уровне settings, а не в
+// app/build.gradle.kts.
+//
+// JitPack нужен LiveKit Android SDK: его зависимость
+// com.github.davidliu:audioswitch опубликована только там (коммит
+// 039a35aefab7747c557242fa216c9ea11743b604). Остальные зависимости
+// (io.livekit:livekit-android, io.github.webrtc-sdk:android-prefixed,
+// io.livekit:livekit-ffi-android и т.д.) лежат на Maven Central.
+dependencyResolutionManagement {
+    repositories {
+        maven("https://jitpack.io")
+    }
+}

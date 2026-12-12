@@ -32,6 +32,18 @@ private enum CallPalette {
     static let overlayText = Color.white
 }
 
+// MARK: - Медиа: что на самом деле защищает звонок
+
+/// Подпись о шифровании медиа. «E2EE» появляется только после того, как SDK
+/// подтвердил шифрование трека (E2EEState.ok): передача ключа сама по себе
+/// ещё не доказывает, что медиа шифруется. Пока сервер ключ не выдаёт,
+/// подпись честно говорит «E2EE нет».
+private func callMediaSecurityLabel(_ session: NXCallSession?) -> String {
+    session?.isE2EE == true
+        ? "Медиа: WebRTC DTLS-SRTP + E2EE (общий ключ)"
+        : "Медиа: WebRTC DTLS-SRTP, E2EE нет"
+}
+
 // MARK: - Экран
 
 struct CallScreen: View {
@@ -334,7 +346,7 @@ private struct CallIncomingScreen: View {
                     .padding(.top, 14)
             }
 
-            Text("Медиа: WebRTC DTLS-SRTP, E2EE нет")
+            Text(callMediaSecurityLabel(session))
                 .font(.system(size: 10.5))
                 .foregroundStyle(CallPalette.textSecondary.opacity(0.85))
                 .padding(.top, 12)
@@ -418,7 +430,7 @@ private struct CallOutgoingScreen: View {
                 }
             }
 
-            Text("Медиа: WebRTC DTLS-SRTP, E2EE нет")
+            Text(callMediaSecurityLabel(session))
                 .font(.system(size: 10.5))
                 .foregroundStyle(CallPalette.textSecondary.opacity(0.85))
                 .padding(.top, 22)
@@ -521,7 +533,7 @@ private struct CallActiveAudioScreen: View {
                 }
             }
 
-            Text("Медиа: WebRTC DTLS-SRTP, E2EE нет")
+            Text(callMediaSecurityLabel(session))
                 .font(.system(size: 10.5))
                 .foregroundStyle(CallPalette.textSecondary.opacity(0.85))
                 .padding(.top, 22)
@@ -569,7 +581,7 @@ private struct CallActiveVideoScreen: View {
                 }
 
                 controls
-                Text("Медиа: WebRTC DTLS-SRTP, E2EE нет")
+                Text(callMediaSecurityLabel(session))
                     .font(.system(size: 10.5))
                     .foregroundStyle(Color.white.opacity(0.62))
                     .padding(.top, 14)

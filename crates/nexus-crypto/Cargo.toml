@@ -48,3 +48,10 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32
 hex = "0.4"
 tempfile = "3"
 proptest = "1"
+# The call-key tests encrypt a sample media frame exactly like the LiveKit
+# insertable-streams frame cryptor does (AES-256-GCM), to prove that the two
+# participants' derived keys interoperate and a wrong key fails.
+aes-gcm = "0.10"
+# The C ABI call-key test drives two clients through the same JSON commit /
+# welcome exchange the mobile hosts use.
+serde_json = "1"
