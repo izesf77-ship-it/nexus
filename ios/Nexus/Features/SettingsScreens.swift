@@ -538,9 +538,25 @@ struct LicensesView: View {
 }
 
 struct PrivacyView: View {
+    @EnvironmentObject private var session: AppSession
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                NXSection("Кто видит вашу активность") {
+                    NXGroup {
+                        NavigationLink {
+                            PresencePrivacyView()
+                        } label: {
+                            NXRow(icon: "clock.badge.checkmark",
+                                  title: "Последняя активность и статус «В сети»",
+                                  subtitle: presenceSummary,
+                                  showsChevron: true)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
                 block("Что видит сервер",
                       "Только шифротекст сообщений, username, публичные ключи устройств и время доставки. Содержимое переписки не покидает устройство в открытом виде.")
                 block("Что хранится на устройстве",
@@ -559,6 +575,30 @@ struct PrivacyView: View {
         .background(NXScreenBackground())
         .navigationTitle("Конфиденциальность")
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            // Сводка должна показывать серверную настройку, а не догадку.
+            await session.refreshPresencePrivacy()
+        }
+    }
+
+    private var presenceSummary: String {
+        guard let settings = session.presencePrivacy else {
+            return "Настройка на сервере"
+        }
+        var parts: [String] = []
+        switch settings.privacy {
+        case "all": parts.append("Видят все")
+        case "contacts": parts.append("Видят контакты")
+        case "nobody": parts.append("Не видят точное время")
+        default: parts.append("Настройка на сервере")
+        }
+        if !settings.allow.isEmpty {
+            parts.append("разрешено \(settings.allow.count)")
+        }
+        if !settings.never.isEmpty {
+            parts.append("скрыто от \(settings.never.count)")
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func block(_ title: String, _ text: String) -> some View {
@@ -578,6 +618,505 @@ struct PrivacyView: View {
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(NXColor.hairline, lineWidth: 1)
+        }
+    }
+}
+
+// MARK: - Приватность присутствия
+
+/// Один человек в списке исключений. Сервер хранит только account id,
+/// поэтому имя и аватар подтягиваются отдельно и могут быть неизвестны.
+struct PresencePerson: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let username: String
+    let avatar: String?
+
+    var subtitle: String { username.isEmpty ? "" : "@" + username }
+}
+
+/// «Последняя активность и статус „В сети“»: режим all / contacts / nobody
+/// плюс списки allow и never. Экран не прячет ничего локально: он читает
+/// GET /v1/privacy/presence и сохраняет PUT — решение принимает сервер и
+/// применяет его и к REST, и к событиям сокета одинаково.
+struct PresencePrivacyView: View {
+    @EnvironmentObject private var session: AppSession
+
+    @State private var privacy = "all"
+    @State private var allow: [String] = []
+    @State private var never: [String] = []
+    @State private var loaded = false
+    @State private var loading = true
+    @State private var saving = false
+    @State private var names: [String: PresencePerson] = [:]
+    @State private var picker: PresenceExceptionKind?
+
+    private enum PresenceExceptionKind: String, Identifiable {
+        case allow
+        case never
+
+        var id: String { rawValue }
+        var pickerTitle: String { self == .allow ? "Разрешить видеть" : "Скрыть от" }
+        var listTitle: String { self == .allow ? "Разрешено" : "Скрыто" }
+        var actionTitle: String { self == .allow ? "Разрешить" : "Скрыть" }
+    }
+
+    private var hasChanges: Bool {
+        guard let original = session.presencePrivacy else { return false }
+        return original.privacy != privacy
+            || Set(original.allow) != Set(allow)
+            || Set(original.never) != Set(never)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if loading && !loaded {
+                    ProgressView()
+                        .tint(NXColor.accent)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 200)
+                } else {
+                    if !loaded {
+                        NXErrorBanner(message: "Не удалось загрузить настройку с сервера. Показанные значения не сохранены — повторите загрузку.")
+                        Button {
+                            Task { await load() }
+                        } label: {
+                            Label("Повторить загрузку", systemImage: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(NXColor.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 4)
+                    }
+
+                    modeSection
+                    exceptionsSection(.allow)
+                    exceptionsSection(.never)
+                    footer
+                }
+            }
+            .padding(NXMetric.screenPadding)
+            .padding(.bottom, 28)
+        }
+        .scrollIndicators(.hidden)
+        .background(NXScreenBackground())
+        .navigationTitle("Активность и статус")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { await save() }
+                } label: {
+                    if saving {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text("Сохранить").fontWeight(.semibold)
+                    }
+                }
+                .disabled(!loaded || saving || !hasChanges)
+                .foregroundStyle(hasChanges ? NXColor.accent : NXColor.textTertiary)
+            }
+        }
+        .task { await load() }
+        .sheet(item: $picker) { kind in
+            PresenceExceptionPicker(title: kind.pickerTitle,
+                                    listTitle: kind.listTitle,
+                                    actionTitle: kind.actionTitle,
+                                    excluded: Set(allow).union(never)) { person in
+                add(person, to: kind)
+            }
+        }
+    }
+
+    // MARK: Режим
+
+    private var modeSection: some View {
+        NXSection("Кто видит точное время визита",
+                  subtitle: "Сервер сам применяет это правило к каждому собеседнику — клиент не может показать статус в обход настройки.") {
+            NXGroup {
+                modeRow("all", "Все",
+                        "Точное время визита и статус «в сети» видят все, кроме людей из списка «Скрыто».")
+                NXDivider(leading: 16)
+                modeRow("contacts", "Контакты",
+                        "Точное время видят только люди из ваших контактов. Остальные видят огрублённое время, а статус не показывается.")
+                NXDivider(leading: 16)
+                modeRow("nobody", "Никто",
+                        "Точное время визита не видит никто. Статус «в сети»/«офлайн» при этом остаётся видимым, время — огрублённое.")
+            }
+        }
+    }
+
+    private func modeRow(_ value: String, _ title: String, _ detail: String) -> some View {
+        let selected = privacy == value
+        return Button {
+            privacy = value
+            Haptics.tap()
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(selected ? NXColor.accent : NXColor.textTertiary)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(NXFont.bodyMedium)
+                        .foregroundStyle(NXColor.text)
+                    Text(detail)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(NXColor.textSecondary)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title): \(detail)")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    // MARK: Списки исключений
+
+    private func exceptionsSection(_ kind: PresenceExceptionKind) -> some View {
+        let ids = kind == .allow ? allow : never
+        let subtitle = kind == .allow
+            ? "Эти люди видят точное время при любом режиме выше."
+            : "Эти люди не видят ни статус, ни точное время, даже если режим — «Все»."
+
+        return NXSection(kind.listTitle, subtitle: subtitle) {
+            NXGroup {
+                if ids.isEmpty {
+                    Text(kind == .allow ? "Список пуст: действует только режим выше."
+                                        : "Список пуст: скрытых людей нет.")
+                        .font(NXFont.caption)
+                        .foregroundStyle(NXColor.textSecondary)
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    NXDivider(leading: 16)
+                } else {
+                    ForEach(Array(ids.enumerated()), id: \.element) { pair in
+                        exceptionRow(pair.element, kind: kind)
+                        NXDivider(leading: 60)
+                    }
+                }
+
+                Button {
+                    picker = kind
+                } label: {
+                    NXRow(icon: "person.badge.plus",
+                          title: kind == .allow ? "Разрешить человеку" : "Скрыть от человека",
+                          subtitle: "Выбрать из контактов или найти по username")
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func exceptionRow(_ id: String, kind: PresenceExceptionKind) -> some View {
+        let person = names[id]
+        let title = person?.name ?? "Аккаунт \(String(id.prefix(8)))…"
+        let subtitle = person?.subtitle.isEmpty == false
+            ? (person?.subtitle ?? "")
+            : "ID: \(id)"
+
+        return HStack(spacing: 12) {
+            AvatarView(name: title, size: 32, url: person?.avatar)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(NXFont.body)
+                    .foregroundStyle(NXColor.text)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(NXFont.caption)
+                    .foregroundStyle(NXColor.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 6)
+
+            Button {
+                remove(id, from: kind)
+            } label: {
+                Image(systemName: "xmark.circle")
+                    .font(.system(size: 19))
+                    .foregroundStyle(NXColor.textTertiary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Убрать из списка «\(kind.listTitle)»")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text("Настройка хранится на сервере: её одинаково применяют GET /v1/users/{id}/presence и события сокета присутствия. Спрятать статус только на своём устройстве нельзя — собеседник получает ответ сервера.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(NXColor.textTertiary)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text("Изменения вступают в силу после «Сохранить». Отмена правок возвращает серверные значения.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(NXColor.textTertiary)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    // MARK: Данные
+
+    private func load() async {
+        loading = true
+        let fresh = await session.refreshPresencePrivacy()
+        if let settings = session.presencePrivacy {
+            privacy = settings.privacy
+            allow = settings.allow
+            never = settings.never
+            await resolveNames()
+        }
+        // Сохранение разрешаем только по серверным данным: иначе кнопка
+        // записала бы выдуманные значения после неудачной загрузки.
+        loaded = fresh
+        loading = false
+    }
+
+    private func resolveNames() async {
+        let missing = Array(Set(allow).union(never)).filter { names[$0] == nil }
+        guard !missing.isEmpty else { return }
+        let users = await session.userNames(ids: missing)
+        for (id, user) in users {
+            names[id] = PresencePerson(
+                id: id,
+                name: user.displayName.isEmpty ? user.username : user.displayName,
+                username: user.username,
+                avatar: user.avatarURL
+            )
+        }
+    }
+
+    private func add(_ person: PresencePerson, to kind: PresenceExceptionKind) {
+        // Один человек не может быть в allow и never одновременно: сервер
+        // отвергает такую настройку, поэтому переносим, а не дублируем.
+        allow.removeAll { $0 == person.id }
+        never.removeAll { $0 == person.id }
+        switch kind {
+        case .allow: allow.append(person.id)
+        case .never: never.append(person.id)
+        }
+        names[person.id] = person
+        Haptics.tap()
+    }
+
+    private func remove(_ id: String, from kind: PresenceExceptionKind) {
+        switch kind {
+        case .allow: allow.removeAll { $0 == id }
+        case .never: never.removeAll { $0 == id }
+        }
+        Haptics.tap()
+    }
+
+    private func save() async {
+        guard !saving, hasChanges else { return }
+        saving = true
+        let ok = await session.updatePresencePrivacy(privacy: privacy,
+                                                     allow: allow.sorted(),
+                                                     never: never.sorted())
+        saving = false
+        guard ok else { return }
+        // Сервер вернул записанное целиком: берём его значения, а не свои,
+        // чтобы экран не разошёлся с тем, что реально действует.
+        if let settings = session.presencePrivacy {
+            privacy = settings.privacy
+            allow = settings.allow
+            never = settings.never
+        }
+        await resolveNames()
+    }
+}
+
+/// Выбор человека для списка исключений. Контакты строятся из диалогов, а
+/// поиск идёт через /v1/users/search — отдельной адресной книги в NEXUS нет.
+struct PresenceExceptionPicker: View {
+    @EnvironmentObject private var session: AppSession
+    @Environment(\.dismiss) private var dismiss
+
+    let title: String
+    let listTitle: String
+    let actionTitle: String
+    let excluded: Set<String>
+    let onSelect: (PresencePerson) -> Void
+
+    @State private var query = ""
+    @State private var results: [PresencePerson] = []
+    @State private var searching = false
+    @State private var searchTask: Task<Void, Never>?
+
+    private var contacts: [PresencePerson] {
+        var seen = Set<String>()
+        var list: [PresencePerson] = []
+        for chat in session.chats {
+            guard !chat.official,
+                  let id = chat.peerId,
+                  id != session.userId,
+                  !seen.contains(id),
+                  let model = session.chatModels[chat.id] else { continue }
+            seen.insert(id)
+            list.append(PresencePerson(id: id,
+                                       name: chat.title,
+                                       username: chat.peerUsername ?? "",
+                                       avatar: model.peer?.avatarURL))
+        }
+        return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private var visible: [PresencePerson] {
+        var hidden = excluded
+        if let myID = session.userId { hidden.insert(myID) }
+
+        var list = contacts
+        for person in results where !list.contains(where: { $0.id == person.id }) {
+            list.append(person)
+        }
+        list = list.filter { !hidden.contains($0.id) }
+
+        let needle = query.trimmingCharacters(in: .whitespaces)
+        guard !needle.isEmpty else { return list }
+        return list.filter {
+            $0.name.localizedCaseInsensitiveContains(needle)
+                || $0.username.localizedCaseInsensitiveContains(needle)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                NXSearchField(text: $query, placeholder: "Имя или @username")
+                    .padding(.horizontal, NXMetric.screenPadding)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
+
+                content
+            }
+            .background(NXColor.bg)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть") { dismiss() }
+                        .foregroundStyle(NXColor.textSecondary)
+                }
+            }
+            .onChange(of: query) { _, value in
+                search(value)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if searching && visible.isEmpty {
+            VStack(spacing: 10) {
+                ProgressView().tint(NXColor.accent)
+                Text("Ищем в NEXUS…")
+                    .font(NXFont.caption)
+                    .foregroundStyle(NXColor.textSecondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 60)
+            Spacer(minLength: 0)
+        } else if visible.isEmpty {
+            NXEmptyState(icon: query.isEmpty ? "person.2" : "magnifyingglass",
+                         title: query.isEmpty ? "Некого добавить" : "Никого не нашли",
+                         message: query.isEmpty
+                         ? "Все люди из ваших диалогов уже в списке. Найти другого можно по username."
+                         : "Проверьте username: он состоит из латиницы, цифр и _.")
+                .padding(.bottom, 40)
+        } else {
+            List {
+                Section {
+                    ForEach(visible) { person in
+                        Button {
+                            onSelect(person)
+                            Haptics.tap()
+                            dismiss()
+                        } label: {
+                            row(person)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+                        .listRowBackground(NXColor.card)
+                        .listRowSeparatorTint(NXColor.hairline)
+                    }
+                } header: {
+                    Text(listTitle)
+                        .font(NXFont.sectionTitle)
+                        .foregroundStyle(NXColor.textTertiary)
+                        .textCase(nil)
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+        }
+    }
+
+    private func row(_ person: PresencePerson) -> some View {
+        HStack(spacing: 12) {
+            AvatarView(name: person.name, size: 40, url: person.avatar)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(person.name)
+                    .font(NXFont.chatName)
+                    .foregroundStyle(NXColor.text)
+                    .lineLimit(1)
+                if !person.username.isEmpty {
+                    Text("@\(person.username)")
+                        .font(NXFont.caption)
+                        .foregroundStyle(NXColor.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 6)
+            Text(actionTitle)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(NXColor.accent)
+        }
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+    }
+
+    /// Поиск по username с паузой: каждый символ не должен быть запросом.
+    private func search(_ value: String) {
+        searchTask?.cancel()
+        results = []
+        let trimmed = value.trimmingCharacters(in: .whitespaces)
+        guard trimmed.count >= 2 else {
+            searching = false
+            return
+        }
+        searchTask = Task {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            self.searching = true
+            let found = await session.searchUsers(trimmed)
+            guard !Task.isCancelled else { return }
+            self.results = found.map {
+                PresencePerson(id: $0.id,
+                               name: $0.displayName.isEmpty ? $0.username : $0.displayName,
+                               username: $0.username,
+                               avatar: $0.avatarURL)
+            }
+            self.searching = false
         }
     }
 }

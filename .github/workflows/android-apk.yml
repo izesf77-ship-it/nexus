@@ -39,7 +39,8 @@ jobs:
     runs-on: xcode-27
     env:
       ANDROID_API_LEVEL: "26"
-      ANDROID_COMPILE_SDK: "36"
+      ANDROID_COMPILE_SDK: "37.1"
+      ANDROID_BUILD_TOOLS: "37.0.0"
       ANDROID_NDK_VERSION: "27.2.12479018"
     steps:
       - uses: actions/checkout@v4
@@ -78,7 +79,7 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platform-tools" \
             "platforms;android-${ANDROID_COMPILE_SDK}" \
-            "build-tools;${ANDROID_COMPILE_SDK}.0.0" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" \
             "ndk;${ANDROID_NDK_VERSION}"
 
           # ANDROID_NDK_HOME is exported only for the Rust build below. The
@@ -235,11 +236,11 @@ jobs:
             exit 1
           fi
           echo "APK=$APK"
-          "$ANDROID_HOME/build-tools/${ANDROID_COMPILE_SDK}.0.0/aapt2" dump badging "$APK" | head -12
+          "$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS}/aapt2" dump badging "$APK" | head -12
 
           # A debug-signed release would install fine today and then refuse every
           # future update, so the certificate is checked, not assumed.
-          APKSIGNER="$ANDROID_HOME/build-tools/${ANDROID_COMPILE_SDK}.0.0/apksigner"
+          APKSIGNER="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS}/apksigner"
           "$APKSIGNER" verify --print-certs "$APK" | head -8
           CERT=$("$APKSIGNER" verify --print-certs "$APK" | grep -m1 "certificate DN")
           case "$CERT" in

@@ -352,24 +352,60 @@ struct NXBubbleShape: Shape {
 /// прежнее поведение (тема, градиент, стекло, прозрачность).
 struct NXBubbleStyle: Equatable, Sendable {
     var outgoingHex: UInt32?
+    /// Второй цвет градиента исходящих. nil — плоская заливка. Градиент имеет
+    /// смысл только при своём цвете: у темы его включает сама тема, и
+    /// перекрывать её настройкой чата было бы неявно.
+    var outgoingHexEnd: UInt32?
     var incomingHex: UInt32?
 
-    init(outgoingHex: UInt32? = nil, incomingHex: UInt32? = nil) {
+    init(outgoingHex: UInt32? = nil,
+         incomingHex: UInt32? = nil,
+         outgoingHexEnd: UInt32? = nil) {
         self.outgoingHex = outgoingHex
+        self.outgoingHexEnd = outgoingHexEnd
         self.incomingHex = incomingHex
     }
 
     static let theme = NXBubbleStyle()
 
-    var hasOverrides: Bool { outgoingHex != nil || incomingHex != nil }
+    var hasOverrides: Bool {
+        outgoingHex != nil || outgoingHexEnd != nil || incomingHex != nil
+    }
+
+    var hasOutgoingGradient: Bool {
+        guard let start = outgoingHex, let end = outgoingHexEnd else { return false }
+        return end != start
+    }
+
+    /// Цвета, на которых проверяется контраст текста: один для плоской
+    /// заливки, пять точек для градиента (оба конца и середина). Проверять
+    /// только середину значило бы проглядеть край, где текст исчезнет.
+    private var outgoingTextSamples: [UInt32] {
+        guard let start = outgoingHex else { return [] }
+        guard let end = outgoingHexEnd, end != start else { return [start] }
+        return (0...4).map { NXColorMath.mix(start, end, Double($0) / 4) }
+    }
+
+    /// Цвет текста, дающий лучший контраст в худшей точке заливки. Для
+    /// произвольных цветов из ColorPicker «дизайнерский» порог темы не
+    /// годится: выбираем строго по контрасту.
+    private var outgoingTextHex: UInt32? {
+        let samples = outgoingTextSamples
+        guard !samples.isEmpty else { return nil }
+        let dark = 0x0C0E13
+        let white = 0xFFFFFF
+        func worstContrast(_ text: UInt32) -> Double {
+            samples.map { NXColorMath.contrastRatio($0, text) }.min() ?? 0
+        }
+        return worstContrast(dark) >= worstContrast(white) ? dark : white
+    }
 
     /// Текст исходящего пузыря. При своём цвете читаемость считается по
     /// яркости заливки: белый текст на светлом пузыре был бы невидим, а
-    /// тёмный на индиго — нечитаем. Это тот же NXColorMath.readableText,
-    /// которым тема решает задачу для акцентов.
+    /// тёмный на индиго — нечитаем.
     var outgoingText: Color {
-        guard let outgoingHex else { return NXColor.bubbleOutText }
-        return Color(hex: NXColorMath.readableText(on: outgoingHex))
+        guard let hex = outgoingTextHex else { return NXColor.bubbleOutText }
+        return Color(hex: hex)
     }
 
     /// Время и подписи внутри исходящего пузыря.
@@ -387,7 +423,7 @@ struct NXBubbleStyle: Equatable, Sendable {
     /// исходящих — только собственный цвет или токены темы.
     var incomingText: Color {
         guard let incomingHex else { return NXColor.text }
-        return Color(hex: NXColorMath.readableText(on: incomingHex))
+        return Color(hex: NXColorMath.readableTextStrict(on: incomingHex))
     }
 
     var incomingMeta: Color {
@@ -403,10 +439,31 @@ struct NXBubbleStyle: Equatable, Sendable {
         incomingHex == nil ? NXColor.accent : incomingText.opacity(0.92)
     }
 
-    /// Заливка пузыря. Для своего цвета — ровно выбранный цвет, без градиента
-    /// и стекла: текст должен читаться на том цвете, который человек выбрал.
+    /// Контраст текста на выбранной заливке. nil — заливка темы: там контраст
+    /// уже посчитан темой, и пересчитывать его в редакторе нечего.
+    var outgoingContrast: Double? {
+        guard let hex = outgoingTextHex else { return nil }
+        return outgoingTextSamples.map { NXColorMath.contrastRatio($0, hex) }.min()
+    }
+
+    var incomingContrast: Double? {
+        guard let hex = incomingHex else { return nil }
+        return NXColorMath.contrastRatio(hex, NXColorMath.readableTextStrict(on: hex))
+    }
+
+    /// Заливка пузыря. Для своего цвета — ровно выбранный цвет (или градиент
+    /// из двух выбранных), без стекла и прозрачности: текст должен читаться
+    /// на том цвете, который человек выбрал.
     var outgoingFill: AnyShapeStyle {
-        if let outgoingHex { return AnyShapeStyle(Color(hex: outgoingHex)) }
+        if let outgoingHex {
+            if let end = outgoingHexEnd, end != outgoingHex {
+                return AnyShapeStyle(LinearGradient(colors: [Color(hex: outgoingHex),
+                                                             Color(hex: end)],
+                                                    startPoint: .topLeading,
+                                                    endPoint: .bottomTrailing))
+            }
+            return AnyShapeStyle(Color(hex: outgoingHex))
+        }
         if NXColor.bubbleGradient {
             return AnyShapeStyle(LinearGradient(colors: [NXColor.bubbleOut, NXColor.bubbleOutEnd],
                                                 startPoint: .topLeading,
@@ -442,6 +499,9 @@ struct BubbleBackground: View {
     /// то есть прежнее поведение без изменений.
     var outgoingHex: UInt32? = nil
     var incomingHex: UInt32? = nil
+    /// Второй цвет градиента исходящих: задан только если человек выбрал
+    /// градиент в оформлении конкретного чата.
+    var outgoingHexEnd: UInt32? = nil
 
     var body: some View {
         let big = NXMetric.bubbleRadius
@@ -455,7 +515,14 @@ struct BubbleBackground: View {
         ZStack {
             if isOutgoing {
                 if let outgoingHex {
-                    shape.fill(Color(hex: outgoingHex))
+                    if let end = outgoingHexEnd, end != outgoingHex {
+                        shape.fill(LinearGradient(colors: [Color(hex: outgoingHex),
+                                                           Color(hex: end)],
+                                                  startPoint: .topLeading,
+                                                  endPoint: .bottomTrailing))
+                    } else {
+                        shape.fill(Color(hex: outgoingHex))
+                    }
                 } else if NXColor.bubbleGradient {
                     shape.fill(LinearGradient(colors: [NXColor.bubbleOut, NXColor.bubbleOutEnd],
                                               startPoint: .topLeading,
@@ -489,7 +556,7 @@ struct BubbleBackground: View {
         guard let incomingHex else {
             return NXColor.bubbleGlass ? Color.white.opacity(0.22) : NXColor.hairline
         }
-        return Color(hex: NXColorMath.readableText(on: incomingHex)).opacity(0.12)
+        return Color(hex: NXColorMath.readableTextStrict(on: incomingHex)).opacity(0.12)
     }
 
     private var shadowColor: Color {

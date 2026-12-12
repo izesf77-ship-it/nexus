@@ -17,7 +17,11 @@ kotlin {
 
 android {
     namespace = group as String
-    compileSdk = libs.versions.android.sdk.compile.get().toInt()
+    // Skip's current SkipUI/SkipModel AARs are built against Android API 37.1.
+    // `compileSdk = 37` alone is 37.0; the minor-API extension is what AGP
+    // reports to checkReleaseAarMetadata, so both values are required.
+    compileSdk = 37
+    compileSdkExtension = 1
     compileOptions {
         sourceCompatibility = JavaVersion.toVersion(libs.versions.jvm.get())
         targetCompatibility = JavaVersion.toVersion(libs.versions.jvm.get())
@@ -35,7 +39,7 @@ android {
 
     defaultConfig {
         minSdk = libs.versions.android.sdk.min.get().toInt()
-        targetSdk = libs.versions.android.sdk.compile.get().toInt()
+        targetSdk = 37
         // skip.tools.skip-build-plugin will automatically use Skip.env properties for:
         // applicationId = ANDROID_APPLICATION_ID ?? PRODUCT_BUNDLE_IDENTIFIER
         // versionCode = CURRENT_PROJECT_VERSION

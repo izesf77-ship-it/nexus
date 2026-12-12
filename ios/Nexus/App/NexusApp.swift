@@ -15,8 +15,17 @@ struct NexusApp: App {
                 .tint(NXColor.accent)
                 .preferredColorScheme(preferredScheme)
                 .onChange(of: scenePhase) { _, phase in
-                    guard phase == .active else { return }
-                    Task { await session.sceneBecameActive() }
+                    switch phase {
+                    case .active:
+                        Task { await session.sceneBecameActive() }
+                    case .background:
+                        // Эфемерные индикаторы не должны переживать уход в
+                        // фон: к возврату они уже неактуальны, а сокет мог
+                        // умереть незаметно.
+                        session.applicationDidEnterBackground()
+                    default:
+                        break
+                    }
                 }
         }
     }
@@ -111,6 +120,39 @@ final class AppSession: ObservableObject {
     /// Жив ли сейчас эфемерный сокет присутствия. Пока он не подключён,
     /// REST-ответ «онлайн» считается свежим ограниченное время.
     private var presenceSocketConnected = false
+
+    /// Настройки приватности присутствия с сервера. nil — ещё не загружены
+    /// или нет сети; прятать статус только на этом устройстве нельзя, поэтому
+    /// экран показывает только то, что реально сохранено на сервере.
+    @Published private(set) var presencePrivacy: APIPresencePrivacy?
+
+    /// Исходящее эфемерное состояние: «печатает…», «записывает голосовое…»,
+    /// «отправляет фото…». Принадлежит открытому диалогу, но живёт в сессии:
+    /// сокет один на приложение, а закрытие экрана и уход в фон обязаны
+    /// погасить намерение, иначе следующий чат унаследует чужой индикатор.
+    private struct OutgoingTyping {
+        var chatID: String
+        var kind: String
+        var lastActivity: Date
+    }
+    private var outgoingTyping: OutgoingTyping?
+    /// Задача, гасящая текстовый набор после паузы или продлевающая
+    /// голос/фото, пока длится запись/загрузка.
+    private var outgoingTypingTask: Task<Void, Never>?
+    private var lastTypingFrameAt: Date = .distantPast
+    /// Ограничение частоты кадров: сервер считает их в скользящем окне, а
+    /// индикатор живёт секунды — чаще двух секунд отправлять нечего.
+    private let typingFrameInterval: TimeInterval = 2
+    /// После четырёх секунд без ввода набор текста прекращается, и уходит
+    /// явная остановка (`kind: "none"`) — ждать серверного expires_at не нужно.
+    private let typingIdleWindow: TimeInterval = 4
+    /// Пока идёт запись голосового или загрузка фото, состояние известно
+    /// точно, поэтому продлеваем его раз в четыре секунды без паузы.
+    private let typingRenewInterval: TimeInterval = 4
+    /// Сколько независимых источников объявляют «отправляю фото»: пикер и
+    /// загрузка пакета могут пересекаться, а остановка должна уйти только
+    /// когда закончился последний.
+    private var photoActivityDepth = 0
 
     let api: APIClient
     private(set) var crypto: CryptoBridge?
@@ -788,6 +830,12 @@ final class AppSession: ObservableObject {
         presenceSocketConnected = false
         presence = [:]
         typing = [:]
+        outgoingTyping = nil
+        outgoingTypingTask?.cancel()
+        outgoingTypingTask = nil
+        lastTypingFrameAt = .distantPast
+        photoActivityDepth = 0
+        presencePrivacy = nil
         await api.clearCredentials()
         try? KeychainStore.delete("refresh")
         CachedProfile.clear()
@@ -1054,6 +1102,44 @@ final class AppSession: ObservableObject {
         } catch {
             // тихо: это фоновое действие, пользователь его не запрашивал
         }
+    }
+
+    /// Догружает историю для экрана «Медиа и файлы»: старые фото и видео
+    /// лежат дальше первой страницы, и без этого галерея показывала бы только
+    /// то, что уже открывали в ленте. Сервер отдаёт страницы по before_seq и
+    /// флаг has_more; глубина ограничена, чтобы открытие галереи не
+    /// превращалось в выкачивание всей переписки.
+    /// Возвращает true, если более ранняя история ещё есть.
+    @discardableResult
+    func loadMediaHistory(for chat: APIChat, maxPages: Int = 8) async -> Bool {
+        guard phase == .signedIn, chat.type != "system" else { return false }
+        var pages = 0
+        // Без seq нечего передать в before_seq: если в памяти пусто, сначала
+        // берём последнюю страницу.
+        if messages[chat.id]?.isEmpty ?? true {
+            guard let page = try? await api.messages(chatId: chat.id) else { return false }
+            merge(page.messages, into: chat)
+            pages += 1
+            if !page.hasMore { return false }
+        }
+        // Курсор двигаем по ответу сервера, даже если какие-то сообщения не
+        // расшифровались: иначе одна битая страница зациклила бы запросы.
+        var cursor = messages[chat.id]?.first(where: { $0.seq > 0 })?.seq
+        var hasMore = true
+        while pages < maxPages, hasMore, !Task.isCancelled {
+            guard let before = cursor, before > 0 else { break }
+            guard let page = try? await api.messages(chatId: chat.id, before: before) else { break }
+            guard !page.messages.isEmpty else {
+                hasMore = false
+                break
+            }
+            merge(page.messages, into: chat)
+            pages += 1
+            hasMore = page.hasMore
+            guard let next = page.messages.map(\.chatSeq).min(), next < before else { break }
+            cursor = next
+        }
+        return hasMore
     }
 
     private func merge(_ incoming: [APIMessage], into chat: APIChat) {
@@ -1579,6 +1665,14 @@ final class AppSession: ObservableObject {
     func sendMedia(_ drafts: [NXMediaDraft], caption: String, to chat: APIChat) async {
         guard !drafts.isEmpty else { return }
         let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Фото — единственный вид, для которого сервер понимает отдельное
+        // «отправляет фото…». Индикатор живёт, пока идут все загрузки пакета,
+        // и снимается после последней; для видео/файлов его не выдумываем.
+        let includesPhoto = drafts.contains { $0.kind == .photo }
+        if includesPhoto { beginSendingPhoto(chatID: chat.id) }
+        defer {
+            if includesPhoto { endSendingPhoto(chatID: chat.id) }
+        }
         for (index, draft) in drafts.enumerated() {
             let clientMsgId = UUID().uuidString.lowercased()
             let media = NXMedia(mediaId: UUID().uuidString.lowercased(),
@@ -2072,6 +2166,14 @@ final class AppSession: ObservableObject {
             presence = [:]
             return
         }
+        // Сокет переподключился: если человек всё ещё печатает или пишет
+        // голосовое, восстанавливаем индикатор, который не ушёл из-за
+        // разрыва. Устаревшее намерение не отправляем — оно уже соврёт.
+        if let current = outgoingTyping,
+           Date().timeIntervalSince(current.lastActivity) <= typingIdleWindow * 2 {
+            lastTypingFrameAt = Date()
+            presenceSocket?.sendTyping(chatID: current.chatID, kind: current.kind)
+        }
         // Не больше последних двадцати открытых диалогов: переподключение не
         // должно превращаться в веер запросов на весь список чатов.
         for userID in Array(presenceWatchlist.suffix(20)).reversed() {
@@ -2088,6 +2190,193 @@ final class AppSession: ObservableObject {
     }
 
     // MARK: - Присутствие и набор текста
+
+    /// Исходящее «печатает…». Вызывается из композера на каждое изменение
+    /// черновика; кадры уходят не чаще двух секунд, а через четыре секунды
+    /// тишины состояние снимается и сервер гасит индикатор по своему сроку.
+    func noteTyping(chatID: String) {
+        guard phase == .signedIn, !chatID.isEmpty else { return }
+        let now = Date()
+        if var current = outgoingTyping, current.chatID == chatID, current.kind == "text" {
+            current.lastActivity = now
+            outgoingTyping = current
+        } else {
+            startOutgoingTyping(chatID: chatID, kind: "text", now: now)
+        }
+        if now.timeIntervalSince(lastTypingFrameAt) >= typingFrameInterval {
+            lastTypingFrameAt = now
+            presenceSocket?.sendTyping(chatID: chatID, kind: "text")
+        }
+        scheduleTypingIdle()
+    }
+
+    /// Началась запись голосового. Отправляем «записывает голосовое…» и
+    /// продлеваем его, пока запись идёт; при остановке продление снимается.
+    func beginRecording(chatID: String) {
+        guard phase == .signedIn, !chatID.isEmpty else { return }
+        let now = Date()
+        startOutgoingTyping(chatID: chatID, kind: "voice", now: now)
+        lastTypingFrameAt = now
+        presenceSocket?.sendTyping(chatID: chatID, kind: "voice")
+        startTypingRenewal(chatID: chatID)
+    }
+
+    /// Начался выбор/загрузка фото. Индикатор «отправляет фото…» живёт, пока
+    /// человек выбирает и файл едет на сервер, и снимается после отправки.
+    /// Источников может быть несколько (пикер + загрузка пакета) — считаем их.
+    func beginSendingPhoto(chatID: String) {
+        guard phase == .signedIn, !chatID.isEmpty else { return }
+        photoActivityDepth += 1
+        let now = Date()
+        startOutgoingTyping(chatID: chatID, kind: "photo", now: now)
+        lastTypingFrameAt = now
+        presenceSocket?.sendTyping(chatID: chatID, kind: "photo")
+        startTypingRenewal(chatID: chatID)
+    }
+
+    /// Снимает одно объявление фото-состояния. Индикатор гаснет только когда
+    /// не осталось ни одного источника: загрузка следующего фото не должна
+    /// обрывать «отправляет фото…» на середине пакета.
+    func endSendingPhoto(chatID: String) {
+        photoActivityDepth = max(0, photoActivityDepth - 1)
+        guard photoActivityDepth == 0 else { return }
+        guard let current = outgoingTyping,
+              current.chatID == chatID,
+              current.kind == "photo" else { return }
+        endOutgoingTyping(chatID: chatID)
+    }
+
+    /// Явно завершает голос/фото/набор текста. Сервер понимает кадр
+    /// `kind: "none"` как остановку и сразу убирает пузырь у собеседника —
+    /// не нужно ждать expires_at. Если сокет сейчас не подключён, остановка
+    /// останется в очереди и уйдёт после переподключения.
+    func endOutgoingTyping(chatID: String? = nil) {
+        guard let current = outgoingTyping else { return }
+        if let chatID, current.chatID != chatID { return }
+        outgoingTyping = nil
+        outgoingTypingTask?.cancel()
+        outgoingTypingTask = nil
+        presenceSocket?.stopTyping(chatID: current.chatID)
+    }
+
+    /// Экран диалога закрылся: его эфемерное состояние не должно пережить
+    /// сам экран. Входящий «печатает…» тоже убираем, не дожидаясь expires_at.
+    func typingScreenClosed(chatID: String) {
+        photoActivityDepth = 0
+        endOutgoingTyping(chatID: chatID)
+        clearTyping(chatID: chatID)
+    }
+
+    /// Приложение ушло в фон. Сокет может умереть незаметно, а эфемерные
+    /// индикаторы к моменту возврата уже неактуальны: чистим их, чтобы шапка
+    /// не показывала вчерашнее «печатает…».
+    func applicationDidEnterBackground() {
+        photoActivityDepth = 0
+        endOutgoingTyping()
+        for task in typingExpiry.values { task.cancel() }
+        typingExpiry = [:]
+        typing = [:]
+    }
+
+    /// Убирает входящий индикатор конкретного чата и его задачу истечения.
+    func clearTyping(chatID: String) {
+        typing.removeValue(forKey: chatID)
+        typingExpiry[chatID]?.cancel()
+        typingExpiry[chatID] = nil
+    }
+
+    private func startOutgoingTyping(chatID: String, kind: String, now: Date) {
+        let chatChanged = outgoingTyping?.chatID != chatID
+        outgoingTyping = OutgoingTyping(chatID: chatID, kind: kind, lastActivity: now)
+        outgoingTypingTask?.cancel()
+        outgoingTypingTask = nil
+        // Новый диалог начинает отсчёт троттлинга с нуля: первый кадр в нём
+        // должен уйти сразу, а не ждать окна от предыдущего чата.
+        if chatChanged { lastTypingFrameAt = .distantPast }
+    }
+
+    /// Текстовый набор: одна задача на паузу. Продление не нужно — пока
+    /// человек печатает, приходят новые изменения черновика.
+    private func scheduleTypingIdle() {
+        outgoingTypingTask?.cancel()
+        outgoingTypingTask = Task { [weak self] in
+            let window = self?.typingIdleWindow ?? 4
+            try? await Task.sleep(nanoseconds: UInt64((window + 0.2) * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            guard let current = self.outgoingTyping, current.kind == "text",
+                  Date().timeIntervalSince(current.lastActivity) >= self.typingIdleWindow
+            else { return }
+            self.endOutgoingTyping(chatID: current.chatID)
+        }
+    }
+
+    /// Голос/фото: состояние известно точно, поэтому индикатор продлевается
+    /// без пауз, пока запись или загрузка не закончится.
+    private func startTypingRenewal(chatID: String) {
+        outgoingTypingTask?.cancel()
+        outgoingTypingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let interval = self?.typingRenewInterval ?? 4
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                guard !Task.isCancelled, let self else { return }
+                guard let current = self.outgoingTyping,
+                      current.chatID == chatID,
+                      current.kind == "voice" || current.kind == "photo"
+                else { return }
+                self.lastTypingFrameAt = Date()
+                self.presenceSocket?.sendTyping(chatID: chatID, kind: current.kind)
+            }
+        }
+    }
+
+    /// Присутствие и «печатает…» с сервера: GET /v1/privacy/presence.
+    /// Ошибка не показывается модально — настройка останется «неизвестной»,
+    /// но придумывать её на клиенте нельзя. Возвращает true, если сервер
+    /// действительно ответил.
+    @discardableResult
+    func refreshPresencePrivacy() async -> Bool {
+        guard phase == .signedIn else { return false }
+        do {
+            presencePrivacy = try await api.presencePrivacy()
+            return true
+        } catch {
+            NexusLog.error("presence privacy: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// Сохраняет настройку целиком: privacy, allow и never едут одним PUT,
+    /// поэтому половина списка не может остаться активной после сбоя.
+    /// Возвращает false при отказе, чтобы экран не показывал «сохранено».
+    func updatePresencePrivacy(privacy: String,
+                               allow: [String],
+                               never: [String]) async -> Bool {
+        guard phase == .signedIn else { return false }
+        do {
+            let saved = try await api.putPresencePrivacy(
+                APIPresencePrivacy(privacy: privacy, allow: allow, never: never))
+            presencePrivacy = saved
+            Haptics.success()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            Haptics.error()
+            return false
+        }
+    }
+
+    /// Имена для списков исключений: сервер хранит только account id.
+    /// Последовательный обход ограничен: списки маленькие, а веер запросов
+    /// при каждом открытии экрана не нужен.
+    func userNames(ids: [String]) async -> [String: APIUser] {
+        var result: [String: APIUser] = [:]
+        for id in Set(ids).sorted().prefix(120) where !id.isEmpty {
+            if let user = try? await api.user(id: id) {
+                result[id] = user
+            }
+        }
+        return result
+    }
 
     /// Один запрос присутствия при открытии диалога. Ошибка намеренно не
     /// показывается: «неизвестно» — это отсутствие индикатора под именем,
@@ -2168,33 +2457,52 @@ final class AppSession: ObservableObject {
         recordTyping(userID: userID,
                      chatID: frame.chatId,
                      kind: frame.kind ?? "",
-                     expiresAt: frame.expiresAt)
+                     expiresAt: frame.expiresAt,
+                     stopping: frame.isTypingStop)
     }
 
     private func applyTypingEvent(_ event: RealtimeTyping, chatId: String?) {
+        // Совместимость со старой формой события в outbox-потоке: там
+        // «action» исторически означал вид набора, а не stop.
+        let stopping = ["stop", "none"].contains(event.action.lowercased())
         recordTyping(userID: event.userId,
                      chatID: event.chatId ?? chatId,
                      kind: event.isVoiceAction ? "voice" : "text",
-                     expiresAt: event.expiresAt)
+                     expiresAt: event.expiresAt,
+                     stopping: stopping)
     }
 
     /// Общее ядро «печатает…». Запись живёт по expires_at (или ~6 секунд без
-    /// срока) и снимается задачей, чтобы индикатор не залип.
+    /// срока) и снимается задачей, чтобы индикатор не залип. Явная остановка
+    /// снимает её сразу — ждать срока не нужно и нельзя: человек уже перестал.
     private func recordTyping(userID: String,
                               chatID: String?,
                               kind: String,
-                              expiresAt: String?) {
+                              expiresAt: String?,
+                              stopping: Bool = false) {
         guard let chatID, !chatID.isEmpty, !userID.isEmpty else { return }
         // Своё «печатает» не показываем: индикатор адресован собеседнику.
         guard userID != userId else { return }
-        let voice = kind.lowercased() == "voice"
-        let deadline = DateParsing.date(from: expiresAt) ?? Date().addingTimeInterval(6)
-        guard deadline > Date() else {
-            typing.removeValue(forKey: chatID)
-            typingExpiry.removeValue(forKey: chatID)?.cancel()
+        if stopping {
+            clearTyping(chatID: chatID)
             return
         }
-        typing[chatID] = NXTyping(userID: userID, voice: voice, expiresAt: deadline)
+        // Вид индикатора приходит с сервера; неизвестный вид считаем набором
+        // текста, а не выдумываем запись голосового или отправку фото.
+        let normalizedKind: String
+        switch kind.lowercased() {
+        case "voice", "voice_note", "recording": normalizedKind = "voice"
+        case "photo", "image", "upload": normalizedKind = "photo"
+        default: normalizedKind = "text"
+        }
+        let voice = normalizedKind == "voice"
+        let deadline = DateParsing.date(from: expiresAt) ?? Date().addingTimeInterval(6)
+        guard deadline > Date() else {
+            clearTyping(chatID: chatID)
+            return
+        }
+        typing[chatID] = NXTyping(userID: userID, voice: voice, kind: normalizedKind,
+                                  expiresAt: deadline)
         scheduleTypingExpiry(chatID: chatID, deadline: deadline)
     }
 

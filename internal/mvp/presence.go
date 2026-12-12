@@ -15,6 +15,32 @@ package mvp
 // The hub does not know about chats or contacts. Callers resolve recipients and
 // per-viewer facts from the database, then use the hub to write frames to live
 // connections only.
+//
+// Cross-process limitation (Redis pub/sub is NOT implemented). The hub is
+// deliberately process-local, and this repository has no Redis client
+// dependency; adding one would make it mandatory for every deployment, which is
+// not acceptable for an optional scaling feature. The exact consequences when
+// more than one backend process is running:
+//
+//   - IsOnline and LastActive only see sockets accepted by this process, so
+//     GET /v1/users/{id}/presence can answer "offline" for an account that is
+//     demonstrably online on another process.
+//   - online/offline transitions and typing frames are fanned out only to chat
+//     members attached to this process. A viewer connected elsewhere receives
+//     nothing; the sender's own process is the only one that fans out.
+//   - users.last_seen_at lives in PostgreSQL and is shared, so the coarse
+//     last-seen part of the REST view still converges across processes.
+//
+// The intended extension point is a Redis pub/sub channel carrying minimal
+// change notifications ("presence changed for user X", "typing in chat Y for
+// user Z"), published right after the local fan-out in publishPresenceChange
+// and handleTypingFrame; every process then re-runs those functions for its own
+// local sockets. Per-viewer filtering must stay receiver-side: contacts, blocks
+// and exceptions are database facts, and the publishing process does not know
+// how a viewer on another process is allowed to see the target. Wiring this
+// behind NEXUS_REDIS_URL would also have to merge online sets from all
+// processes to fix IsOnline. Until that exists, the supported deployment is one
+// backend process (or sticky routing by account, with the caveats above).
 
 import (
 	"errors"
@@ -26,10 +52,20 @@ import (
 
 const (
 	// presenceTypingTTL matches the expires_at the client is told: a typing
-	// bubble disappears on its own ~6 seconds after the last keystroke. The
-	// server keeps the same horizon only to suppress duplicate broadcasts and
-	// to answer "is this indicator still live?".
+	// bubble disappears on its own ~6 seconds after the last keystroke.
 	presenceTypingTTL = 6 * time.Second
+
+	// presenceTypingRefresh is how long an identical kind stays collapsed
+	// before it is fanned out again. Receivers only keep a bubble for the 6s
+	// expires_at of the last frame they saw, so a sender who keeps typing must
+	// produce a fresh frame before that lapses; at the same time a keystroke
+	// every 100ms must not become a broadcast every 100ms.
+	presenceTypingRefresh = presenceTypingTTL / 2
+
+	// presenceTypingKindNone is the wire value for "stopped": the receiver
+	// must drop any bubble for this chat immediately. It is also accepted on
+	// the client->server side as an explicit stop, together with action=stop.
+	presenceTypingKindNone = "none"
 
 	// defaultPresenceIdleTimeout is how long the realtime socket may stay
 	// completely silent before the server decides the device is gone: the
@@ -104,6 +140,9 @@ type typingKey struct {
 type typingState struct {
 	kind      string
 	expiresAt time.Time
+	// lastBroadcast is when receivers were last told about this indicator; it
+	// throttles identical-kind refreshes to presenceTypingRefresh.
+	lastBroadcast time.Time
 }
 
 func NewPresenceHub() *PresenceHub {
@@ -242,8 +281,10 @@ func (h *PresenceHub) SendToUsers(userIDs []string, frame []byte) int {
 
 // NoteTyping records a typing keystroke and reports the expiry the client must
 // use, plus whether this is worth broadcasting. Repeating the same kind while
-// the previous indicator is still live only extends it; alternating kinds is a
-// normal switch between text and a voice note and is broadcast.
+// the previous indicator is still live only extends it; it is re-fanned out once
+// presenceTypingRefresh has passed so a receiver's 6-second bubble does not
+// lapse while the sender is still typing. Alternating kinds (text -> voice ->
+// text) is a normal switch between text and a voice note and is broadcast.
 func (h *PresenceHub) NoteTyping(userID, chatID, kind string) (time.Time, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -252,12 +293,36 @@ func (h *PresenceHub) NoteTyping(userID, chatID, kind string) (time.Time, bool) 
 	key := typingKey{userID: userID, chatID: chatID}
 	if state, ok := h.typing[key]; ok && state.kind == kind {
 		state.expiresAt = now.Add(presenceTypingTTL)
+		if now.Sub(state.lastBroadcast) < presenceTypingRefresh {
+			h.typing[key] = state
+			return state.expiresAt, false
+		}
+		state.lastBroadcast = now
 		h.typing[key] = state
-		return state.expiresAt, false
+		return state.expiresAt, true
 	}
-	state := typingState{kind: kind, expiresAt: now.Add(presenceTypingTTL)}
+	state := typingState{kind: kind, expiresAt: now.Add(presenceTypingTTL), lastBroadcast: now}
 	h.typing[key] = state
 	return state.expiresAt, true
+}
+
+// StopTyping drops a live indicator because the client explicitly said it
+// stopped (kind=none or action=stop). Receivers must remove the bubble at once;
+// the returned moment is what the stop frame carries as expires_at, so a client
+// that only understands the expiry-based contract still clears the bubble. A
+// false return means nothing was live: there is nothing to broadcast, which is
+// also what makes repeated stops cheap.
+func (h *PresenceHub) StopTyping(userID, chatID string) (time.Time, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := h.now()
+	h.pruneTypingLocked(now)
+	key := typingKey{userID: userID, chatID: chatID}
+	if _, ok := h.typing[key]; !ok {
+		return now, false
+	}
+	delete(h.typing, key)
+	return now, true
 }
 
 // TypingState exposes the current indicator for diagnostics and tests. Expired

@@ -721,3 +721,124 @@ final class NexusTests: XCTestCase {
         return (red, green, blue)
     }
 }
+
+// MARK: - Присутствие, приватность и произвольные цвета
+
+/// Контракты, которые можно проверить без сети и без Xcode-сборки: разбор
+/// кадров `/v1/ws/presence`, форма настроек приватности и читаемость
+/// пользовательских цветов пузырей. Тесты компилируются вместе с целью и
+/// фиксируют ожидаемое поведение, чтобы протокол не разошёлся молча.
+final class PresenceContractTests: XCTestCase {
+    func testPresenceTypingFramesDecodeStartAndStop() throws {
+        let start = #"{"type":"typing","user_id":"u1","chat_id":"c1","kind":"voice","action":"start","expires_at":"2026-12-12T10:00:06Z"}"#
+        let startFrame = try JSONDecoder().decode(PresenceFrame.self, from: Data(start.utf8))
+        XCTAssertFalse(startFrame.isTypingStop)
+        XCTAssertEqual(startFrame.kind, "voice")
+        XCTAssertEqual(startFrame.action, "start")
+
+        let stop = #"{"type":"typing","user_id":"u1","chat_id":"c1","kind":"none","action":"stop","expires_at":"2026-12-12T10:00:00Z"}"#
+        let stopFrame = try JSONDecoder().decode(PresenceFrame.self, from: Data(stop.utf8))
+        XCTAssertTrue(stopFrame.isTypingStop)
+
+        // Старый сервер не присылал action: кадр должен остаться рабочим.
+        let legacy = #"{"type":"typing","user_id":"u1","chat_id":"c1","kind":"text","expires_at":"2026-12-12T10:00:06Z"}"#
+        let legacyFrame = try JSONDecoder().decode(PresenceFrame.self, from: Data(legacy.utf8))
+        XCTAssertFalse(legacyFrame.isTypingStop)
+        XCTAssertNil(legacyFrame.action)
+    }
+
+    func testPresencePrivacyRoundTripsServerContract() throws {
+        let json = #"{"privacy":"contacts","allow":["01J0AAAAAAAAAAAAAAAAAAAAAAAA"],"never":[]}"#
+        let decoded = try JSONDecoder().decode(APIPresencePrivacy.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.privacy, "contacts")
+        XCTAssertEqual(decoded.allow.count, 1)
+        XCTAssertTrue(decoded.never.isEmpty)
+
+        // PUT заменяет настройку целиком: все три поля обязаны уехать.
+        let encoded = try JSONEncoder().encode(decoded)
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(object["privacy"] as? String, "contacts")
+        XCTAssertNotNil(object["allow"])
+        XCTAssertNotNil(object["never"])
+        XCTAssertEqual(try JSONDecoder().decode(APIPresencePrivacy.self, from: encoded), decoded)
+    }
+
+    func testTypingLabelsDistinguishKinds() {
+        let expires = Date(timeIntervalSinceNow: 6)
+        XCTAssertEqual(NXTyping(userID: "u", voice: true, kind: "voice", expiresAt: expires).label,
+                       "записывает голосовое…")
+        XCTAssertEqual(NXTyping(userID: "u", voice: false, kind: "photo", expiresAt: expires).label,
+                       "отправляет фото…")
+        // Вид по умолчанию остаётся набором текста.
+        XCTAssertEqual(NXTyping(userID: "u", voice: false, expiresAt: expires).label,
+                       "печатает…")
+    }
+
+    func testContrastRatioMatchesWCAG() {
+        XCTAssertEqual(NXColorMath.contrastRatio(0xFFFFFF, 0x000000), 21, accuracy: 0.02)
+        XCTAssertEqual(NXColorMath.contrastRatio(0xFFFFFF, 0xFFFFFF), 1, accuracy: 0.001)
+        XCTAssertGreaterThan(NXColorMath.contrastRatio(0xF0F0F0, 0x101010), 15)
+    }
+
+    func testReadableTextStrictPicksTheHigherContrast() {
+        // Средний серый: тёмный текст контрастнее белого.
+        XCTAssertEqual(NXColorMath.readableTextStrict(on: 0x808080), 0x0C0E13)
+        XCTAssertEqual(NXColorMath.readableTextStrict(on: 0x111111), 0xFFFFFF)
+        XCTAssertEqual(NXColorMath.readableTextStrict(on: 0xFFFFFF), 0x0C0E13)
+        XCTAssertEqual(NXColorMath.readableTextStrict(on: 0x000000), 0xFFFFFF)
+    }
+
+    func testCustomBubbleColorsChooseReadableText() {
+        // Светлая заливка получает тёмный текст, тёмная — белый.
+        let light = NXBubbleStyle(outgoingHex: 0xFFFFFF, incomingHex: 0xF2F2F2)
+        XCTAssertEqual(hex(of: light.outgoingText), 0x0C0E13)
+        XCTAssertEqual(hex(of: light.incomingText), 0x0C0E13)
+
+        let dark = NXBubbleStyle(outgoingHex: 0x101010, incomingHex: 0x000000)
+        XCTAssertEqual(hex(of: dark.outgoingText), 0xFFFFFF)
+        XCTAssertEqual(hex(of: dark.incomingText), 0xFFFFFF)
+
+        // Тема не изменилась: без своих цветов тексты берутся из палитры.
+        XCTAssertNil(NXBubbleStyle.theme.outgoingContrast)
+        XCTAssertFalse(NXBubbleStyle.theme.hasOverrides)
+    }
+
+    func testCustomBubbleGradientStaysReadable() {
+        // Индиго → фиолетовый: белый текст читается в обеих точках и между.
+        let gradient = NXBubbleStyle(outgoingHex: 0x4F46E5,
+                                     incomingHex: nil,
+                                     outgoingHexEnd: 0x7C3AED)
+        XCTAssertTrue(gradient.hasOutgoingGradient)
+        XCTAssertTrue(gradient.hasOverrides)
+        XCTAssertEqual(hex(of: gradient.outgoingText), 0xFFFFFF)
+        XCTAssertGreaterThanOrEqual(gradient.outgoingContrast ?? 0, 4.5)
+    }
+
+    func testCustomBubbleGradientRoundTripsAndOldConfigDecodes() throws {
+        var config = NXChatBackgroundConfig.default
+        config.outgoingHex = 0x4F46E5
+        config.outgoingHexEnd = 0x7C3AED
+        config.incomingHex = 0xF6EFE3
+        let data = try JSONEncoder().encode(config)
+        let decoded = try JSONDecoder().decode(NXChatBackgroundConfig.self, from: data)
+        XCTAssertEqual(decoded, config)
+        XCTAssertEqual(decoded.bubbleStyle.outgoingHexEnd, 0x7C3AED)
+        XCTAssertTrue(decoded.hasBubbleOverrides)
+
+        // Конфиг, записанный до появления градиента, обязан читаться: поле
+        // градиента необязательно и не должно ломать сохранённое оформление.
+        let legacy = #"{"presetID":"nexus","scale":1,"offsetX":0,"offsetY":0,"dim":0,"outgoingHex":null,"incomingHex":null}"#
+        let old = try JSONDecoder().decode(NXChatBackgroundConfig.self, from: Data(legacy.utf8))
+        XCTAssertNil(old.outgoingHexEnd)
+        XCTAssertEqual(old, NXChatBackgroundConfig.default)
+    }
+
+    private func hex(of color: Color) -> UInt32 {
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        var alpha: CGFloat = 0
+        UIColor(color).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        return NXColorMath.hex(Double(red), Double(green), Double(blue))
+    }
+}

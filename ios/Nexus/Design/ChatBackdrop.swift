@@ -56,6 +56,9 @@ struct NXChatBackgroundConfig: Codable, Equatable {
     /// контраст текста считается по яркости, а не подбирается на глаз.
     var outgoingHex: UInt32?
     var incomingHex: UInt32?
+    /// Второй цвет градиента исходящих. nil — плоская заливка. Градиент
+    /// предлагается только вместе со своим цветом, а не вместо него.
+    var outgoingHexEnd: UInt32?
 
     static let `default` = NXChatBackgroundConfig(presetID: "nexus",
                                                   customFile: nil,
@@ -64,7 +67,8 @@ struct NXChatBackgroundConfig: Codable, Equatable {
                                                   offsetY: 0,
                                                   dim: 0,
                                                   outgoingHex: nil,
-                                                  incomingHex: nil)
+                                                  incomingHex: nil,
+                                                  outgoingHexEnd: nil)
 
     var usesPhoto: Bool { customFile != nil }
 
@@ -73,7 +77,15 @@ struct NXChatBackgroundConfig: Codable, Equatable {
     }
 
     var bubbleStyle: NXBubbleStyle {
-        NXBubbleStyle(outgoingHex: outgoingHex, incomingHex: incomingHex)
+        NXBubbleStyle(outgoingHex: outgoingHex,
+                      incomingHex: incomingHex,
+                      outgoingHexEnd: outgoingHexEnd)
+    }
+
+    /// Есть ли в чате собственная раскраска пузырей. Нужен для строки
+    /// «Вернуть цвета темы» и для честной подписи в оформлении.
+    var hasBubbleOverrides: Bool {
+        outgoingHex != nil || incomingHex != nil || outgoingHexEnd != nil
     }
 }
 

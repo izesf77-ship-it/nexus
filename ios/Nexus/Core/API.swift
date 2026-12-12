@@ -148,6 +148,25 @@ struct APIPresence: Decodable {
     }
 }
 
+/// Настройки приватности присутствия: GET/PUT `/v1/privacy/presence`.
+///
+/// `privacy` — режим по умолчанию: all / contacts / nobody. `allow` и
+/// `never` — списки account id, которые перебивают режим: «always» показывает
+/// точное время визита даже при `contacts`/`nobody`, «never» принудительно
+/// скрывает его даже при `all`. Сервер применяет это сам, поэтому клиент не
+/// может «спрятать» статус только у себя — он обязан сохранить настройку.
+struct APIPresencePrivacy: Codable, Equatable, Sendable {
+    var privacy: String
+    var allow: [String]
+    var never: [String]
+
+    init(privacy: String = "all", allow: [String] = [], never: [String] = []) {
+        self.privacy = privacy
+        self.allow = allow
+        self.never = never
+    }
+}
+
 struct DevicePayload: Codable {
     let deviceId: String
     let publicKey: String
@@ -1098,6 +1117,19 @@ actor APIClient {
     /// данных», вызывающая сторона не рисует индикатор и не показывает алерт.
     func userPresence(userID: String) async throws -> APIPresence {
         try await request("GET", "/v1/users/\(userID)/presence", body: Optional<Empty>.none)
+    }
+
+    /// Кто видит последнюю активность и статус «в сети». Сервер возвращает
+    /// действующую настройку целиком: списки allow/never приходят вместе с
+    /// режимом, поэтому клиент никогда не дорисовывает их сам.
+    func presencePrivacy() async throws -> APIPresencePrivacy {
+        try await request("GET", "/v1/privacy/presence", body: Optional<Empty>.none)
+    }
+
+    /// Сохраняет настройку атомарно: режим и оба списка едут одним PUT.
+    /// Ответ — то, что действительно записалось, и именно его нужно показывать.
+    func putPresencePrivacy(_ privacy: APIPresencePrivacy) async throws -> APIPresencePrivacy {
+        try await request("PUT", "/v1/privacy/presence", body: privacy)
     }
 
     func lookup(username: String) async throws -> APIUser {

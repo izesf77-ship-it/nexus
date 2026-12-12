@@ -49,6 +49,27 @@ enum NXColorMath {
     static func readableText(on hex: UInt32) -> UInt32 {
         luminance(hex) > 0.42 ? 0x0C0E13 : 0xFFFFFF
     }
+
+    /// Коэффициент контраста двух цветов по WCAG 2.1: (L1 + 0.05) / (L2 + 0.05).
+    /// 1 — цвета совпали, 21 — чёрный на белом. Порог AA для обычного текста
+    /// — 4.5, для крупного — 3.0.
+    static func contrastRatio(_ a: UInt32, _ b: UInt32) -> Double {
+        let first = luminance(a)
+        let second = luminance(b)
+        let high = max(first, second)
+        let low = min(first, second)
+        return (high + 0.05) / (low + 0.05)
+    }
+
+    /// Текст поверх пользовательского цвета: выбирается вариант с большим
+    /// контрастом, без «дизайнерского» порога темы. Порог readableText
+    /// подобран под фирменные цвета, но произвольный цвет из системного
+    /// ColorPicker может оказаться ровно в зоне, где он ошибается.
+    static func readableTextStrict(on hex: UInt32) -> UInt32 {
+        let dark = 0x0C0E13
+        let white = 0xFFFFFF
+        return contrastRatio(hex, white) >= contrastRatio(hex, dark) ? white : dark
+    }
 }
 
 enum NXThemeError: LocalizedError {

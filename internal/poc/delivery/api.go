@@ -188,7 +188,10 @@ func (a *API) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 		if frame.Type == "ack" {
 			ackCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			err := a.engine.Ack(ackCtx, claims, frame.Seq)
+			// AckWithReceipts, not Ack: the durable cursor and the sender's
+			// delivery receipt are one transaction. The MVP socket already
+			// uses it; the POC server used to persist only the cursor.
+			_, err := a.engine.AckWithReceipts(ackCtx, claims, frame.Seq)
 			cancel()
 			if err != nil {
 				a.log.Warn("ack", "device", claims.DeviceID, "seq", frame.Seq, "err", err)

@@ -317,7 +317,17 @@ struct NXTyping: Equatable, Sendable {
     let userID: String
     /// true — собеседник записывает голосовое, false — набирает текст.
     let voice: Bool
+    /// Что именно делает собеседник: «text», «voice» или «photo». Сервер
+    /// различает эти виды, и подпись в шапке не должна называть отправку
+    /// фото набором текста.
+    var kind: String = "text"
     let expiresAt: Date
 
-    var label: String { voice ? "записывает голосовое…" : "печатает…" }
+    var label: String {
+        switch kind.lowercased() {
+        case "voice", "voice_note": return "записывает голосовое…"
+        case "photo": return "отправляет фото…"
+        default: return "печатает…"
+        }
+    }
 }

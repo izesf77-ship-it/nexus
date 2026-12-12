@@ -204,8 +204,13 @@ struct PresenceFrame: Decodable, Sendable {
     let chatId: String?
     /// «online» или «offline» — только у кадра presence.
     let status: String?
-    /// «text», «voice» или «photo» — только у кадра typing.
+    /// «text», «voice», «photo» или «none» — только у кадра typing.
+    /// «none» означает явную остановку: пузырь нужно убрать сразу, не
+    /// дожидаясь expires_at.
     let kind: String?
+    /// «start» или «stop» — действие кадра typing. Необязательно: старый
+    /// сервер его не присылал, и тогда решение принимается по kind.
+    let action: String?
     let lastSeenAt: String?
     /// Огрублённое время визита: recently / today / week / long_ago.
     let lastSeenCoarse: String?
@@ -213,13 +218,18 @@ struct PresenceFrame: Decodable, Sendable {
     let heartbeatSeconds: Int?
 
     enum CodingKeys: String, CodingKey {
-        case type, status, kind
+        case type, status, kind, action
         case userId = "user_id"
         case chatId = "chat_id"
         case lastSeenAt = "last_seen_at"
         case lastSeenCoarse = "last_seen_coarse"
         case expiresAt = "expires_at"
         case heartbeatSeconds = "heartbeat_seconds"
+    }
+
+    /// Явная остановка индикатора: либо новый kind "none", либо action "stop".
+    var isTypingStop: Bool {
+        (kind ?? "").lowercased() == "none" || (action ?? "").lowercased() == "stop"
     }
 }
 
@@ -350,6 +360,15 @@ final class PresenceClient {
     private var onTyping: ((PresenceFrame) async -> Void)?
     private var onConnectionChange: ((Bool) -> Void)?
 
+    /// Последнее исходящее намерение «печатает…», которое ещё не ушло в
+    /// сокет. Хранится не очередь, а именно намерение: повторять устаревшие
+    /// кадры бессмысленно, а после переподключения важно восстановить
+    /// текущее состояние.
+    private var pendingTyping: (chatID: String, kind: String, at: Date)?
+    /// Сколько живёт неотправленное намерение. Дольше — собеседник всё равно
+    /// не должен видеть индикатор, и врать ему не нужно.
+    private let typingIntentTTL: TimeInterval = 8
+
     init(api: APIClient) {
         self.api = api
         let cfg = URLSessionConfiguration.default
@@ -383,9 +402,68 @@ final class PresenceClient {
         runner = nil
         pingTask?.cancel()
         pingTask = nil
+        pendingTyping = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         onConnectionChange?(false)
+    }
+
+    /// Отправляет эфемерный кадр «печатает текст / записывает голосовое /
+    /// отправляет фото» или явную остановку (`kind: "none"`). Это исходящие
+    /// кадры `/v1/ws/presence`; остановка нужна, чтобы пузырь у собеседника
+    /// исчез сразу, а не по `expires_at`.
+    ///
+    /// Если сокет сейчас не подключён, намерение запоминается: после
+    /// переподключения (`ready`) оно отправится, а не потеряется молча.
+    func sendTyping(chatID: String, kind: String) {
+        guard !chatID.isEmpty else { return }
+        pendingTyping = (chatID: chatID,
+                         kind: Self.normalizedTypingKind(kind),
+                         at: Date())
+        guard socket != nil else { return }
+        Task { await self.flushTyping() }
+    }
+
+    /// Погасить любое исходящее состояние в чате. Отдельный кадр, потому что
+    /// сервер только по нему убирает индикатор у собеседника немедленно.
+    func stopTyping(chatID: String) {
+        sendTyping(chatID: chatID, kind: "none")
+    }
+
+    /// Приводит вид к значениям, которые принимает сервер. Незнакомое
+    /// действие считаем набором текста: выдумывать запись голосового нельзя.
+    private static func normalizedTypingKind(_ kind: String) -> String {
+        switch kind.lowercased() {
+        case "none", "stop", "stopped", "cancel":
+            return "none"
+        case "voice", "voice_note", "recording", "record", "record_voice":
+            return "voice"
+        case "photo", "image", "upload", "photo_upload":
+            return "photo"
+        default:
+            return "text"
+        }
+    }
+
+    /// Отдаёт ожидающее намерение, если сокет жив и намерение ещё осмысленно.
+    /// Ошибка отправки оставляет его в очереди: receive() рано или поздно
+    /// упадёт, run() переподключится и вызовет flushTyping снова.
+    private func flushTyping() async {
+        guard let socket, let intent = pendingTyping else { return }
+        guard Date().timeIntervalSince(intent.at) <= typingIntentTTL else {
+            pendingTyping = nil
+            return
+        }
+        let text = "{\"type\":\"typing\",\"chat_id\":\"\(intent.chatID)\",\"kind\":\"\(intent.kind)\"}"
+        do {
+            try await socket.send(.string(text))
+            // Не затираем более новое намерение, пришедшее во время send.
+            if pendingTyping?.at == intent.at {
+                pendingTyping = nil
+            }
+        } catch {
+            NexusLog.error("presence typing send: \(error.localizedDescription)")
+        }
     }
 
     /// Форсирует переподключение после возврата из фона: пока приложение
@@ -448,6 +526,10 @@ final class PresenceClient {
                     heartbeat = TimeInterval(seconds)
                     startPing()
                 }
+                // Сокет поднялся: восстанавливаем «печатает…», которое не
+                // ушло из-за разрыва. Без этого индикатор пропадал бы до
+                // следующего нажатия клавиши.
+                await flushTyping()
             case "presence":
                 await onPresence?(frame)
             case "typing":

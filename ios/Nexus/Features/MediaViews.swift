@@ -589,7 +589,12 @@ struct MediaViewer: View {
                     .padding(30)
             }
         }
-        .task { await load() }
+        .task {
+            // Открытие вложения вытесняет голосовое: два звука одновременно
+            // не должны играть, а плеер общий на всё приложение.
+            NXVoicePlayer.shared.stop()
+            await load()
+        }
         .sheet(isPresented: $showShare) {
             if let fileURL {
                 ShareSheet(items: [fileURL])
@@ -637,10 +642,19 @@ struct MediaViewer: View {
             }
             .accessibilityLabel("Закрыть")
 
-            Text(media.kind == .document ? media.name : media.kind.title)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(media.kind == .document ? media.name : media.kind.title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if media.kind == .document || media.kind == .audio {
+                    Text("\(MediaFormat.bytes(media.size)) · \(media.mime)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.white.opacity(0.65))
+                        .lineLimit(1)
+                }
+            }
 
             Spacer()
 
@@ -663,7 +677,7 @@ struct MediaViewer: View {
                         .frame(width: 36, height: 36)
                         .background(.black.opacity(0.4), in: Circle())
                 }
-                .accessibilityLabel("Поделиться")
+                .accessibilityLabel(media.kind == .document ? "Скачать или открыть в другом приложении" : "Поделиться")
             }
         }
         .padding(.horizontal, 16)
@@ -779,6 +793,11 @@ struct VideoPlayerView: UIViewControllerRepresentable {
     let url: URL
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
+        // Видео в полноэкранном просмотре — контент, а не звонок: звук идёт
+        // на громкую, как и у любого плеера.
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback)
+        try? session.setActive(true)
         let controller = AVPlayerViewController()
         let player = AVPlayer(url: url)
         controller.player = player
@@ -957,6 +976,11 @@ struct MediaGalleryView: View {
     let chat: APIChat
 
     @State private var viewer: MediaViewerItem?
+    /// История докачивается страницами: старые фото и видео лежат дальше
+    /// первой страницы, которую открыл диалог.
+    @State private var loadingHistory = false
+    @State private var hasMoreHistory = true
+    @State private var historyLoaded = false
 
     private var messages: [ChatMessage] { session.messages[chat.id] ?? [] }
 
@@ -983,12 +1007,24 @@ struct MediaGalleryView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if isEmpty {
+                if isEmpty && !historyLoaded {
+                    VStack(spacing: 12) {
+                        ProgressView().tint(NXColor.accent)
+                        Text("Загружаем историю вложений…")
+                            .font(NXFont.caption)
+                            .foregroundStyle(NXColor.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if isEmpty {
                     // Навигация и заголовок остаются на месте: пустой экран —
                     // это состояние раздела, а не повод закрыть его.
                     NXEmptyState(icon: "photo.on.rectangle.angled",
                                  title: "Пока пусто",
-                                 message: "Фотографии, видео, файлы, голосовые и ссылки из этой переписки появятся здесь. Текст и стикеры остаются в чате.")
+                                 message: hasMoreHistory
+                                 ? "В загруженной части переписки вложений нет. Можно поискать в более ранней истории."
+                                 : "Фотографии, видео, файлы, голосовые и ссылки из этой переписки появятся здесь. Текст и стикеры остаются в чате.",
+                                 actionTitle: hasMoreHistory ? "Загрузить более раннее" : nil,
+                                 action: emptyStateAction)
                 } else {
                     GeometryReader { geo in
                         ScrollView {
@@ -1019,12 +1055,15 @@ struct MediaGalleryView: View {
                                 if !links.isEmpty {
                                     linkSection(links)
                                 }
+
+                                historyFooter
                             }
                             .padding(.horizontal, NXMetric.screenPadding)
                             .padding(.top, 10)
                             .padding(.bottom, 30)
                         }
                         .scrollIndicators(.hidden)
+                        .refreshable { await loadHistory() }
                     }
                 }
             }
@@ -1040,6 +1079,60 @@ struct MediaGalleryView: View {
         }
         .fullScreenCover(item: $viewer) { item in
             MediaViewer(item: item)
+        }
+        .task {
+            guard !historyLoaded else { return }
+            await loadHistory()
+        }
+    }
+
+    /// Догружает очередную порцию ранней истории. API отдаёт страницы по
+    /// before_seq и has_more, поэтому галерея не притворяется, что знает всю
+    /// переписку: пока история есть, внизу остаётся честная кнопка.
+    private func loadHistory() async {
+        guard !loadingHistory else { return }
+        loadingHistory = true
+        hasMoreHistory = await session.loadMediaHistory(for: chat, maxPages: 8)
+        historyLoaded = true
+        loadingHistory = false
+    }
+
+    private func requestHistoryLoad() {
+        guard !loadingHistory else { return }
+        Task { await loadHistory() }
+    }
+
+    /// Действие пустого состояния: отдельное свойство, чтобы не собирать
+    /// optional-замыкание прямо в списке аргументов View.
+    private var emptyStateAction: (() -> Void)? {
+        guard hasMoreHistory else { return nil }
+        return { requestHistoryLoad() }
+    }
+
+    @ViewBuilder
+    private var historyFooter: some View {
+        if loadingHistory || !historyLoaded {
+            HStack(spacing: 9) {
+                ProgressView().tint(NXColor.accent)
+                Text("Загружаем более ранние вложения…")
+                    .font(NXFont.caption)
+                    .foregroundStyle(NXColor.textSecondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+        } else if hasMoreHistory {
+            Button {
+                requestHistoryLoad()
+            } label: {
+                Label("Загрузить более раннее", systemImage: "arrow.down.circle")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(NXColor.accent)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(NXColor.card,
+                                in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            }
+            .buttonStyle(.plain)
         }
     }
 

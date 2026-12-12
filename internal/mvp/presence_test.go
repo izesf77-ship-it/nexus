@@ -244,6 +244,58 @@ func TestPresenceHubTracksDevicesAndExpiresTyping(t *testing.T) {
 	}
 }
 
+// TestPresenceHubTypingStopRefresh covers the two edges of the typing contract
+// that are easy to get wrong: a sender who keeps typing must produce a fresh
+// frame before receivers' 6s bubble lapses (otherwise the indicator blinks out
+// between keystrokes), and an explicit stop must clear the state and be
+// reported exactly once.
+func TestPresenceHubTypingStopRefresh(t *testing.T) {
+	clock := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	hub := NewPresenceHub()
+	hub.now = func() time.Time { return clock }
+
+	if _, broadcast := hub.NoteTyping("alice", "chat-1", "text"); !broadcast {
+		t.Fatal("first typing was not broadcast")
+	}
+	// Rapid same-kind keystrokes stay collapsed.
+	clock = clock.Add(100 * time.Millisecond)
+	if _, broadcast := hub.NoteTyping("alice", "chat-1", "text"); broadcast {
+		t.Fatal("rapid duplicate keystroke was broadcast")
+	}
+	// Past the refresh window the same kind is fanned out again so receivers
+	// extend their bubble; without this the indicator would expire at 6s.
+	clock = clock.Add(presenceTypingRefresh)
+	if _, broadcast := hub.NoteTyping("alice", "chat-1", "text"); !broadcast {
+		t.Fatal("typing refresh was suppressed past the refresh window")
+	}
+	// voice == recording a voice note: switching kind is broadcast at once.
+	if _, broadcast := hub.NoteTyping("alice", "chat-1", "voice"); !broadcast {
+		t.Fatal("switch to recording (voice) was not broadcast")
+	}
+	// Explicit stop: reported once, state gone.
+	stoppedAt, stopped := hub.StopTyping("alice", "chat-1")
+	if !stopped {
+		t.Fatal("live indicator was not reported as stopped")
+	}
+	if !stoppedAt.Equal(clock) {
+		t.Fatalf("stop moment = %v, want %v", stoppedAt, clock)
+	}
+	if _, _, ok := hub.TypingState("alice", "chat-1"); ok {
+		t.Fatal("stopped indicator is still live")
+	}
+	if _, repeated := hub.StopTyping("alice", "chat-1"); repeated {
+		t.Fatal("duplicate stop was broadcast again")
+	}
+	// Stopping something that was never live (or expired) is a silent no-op.
+	clock = clock.Add(presenceTypingTTL)
+	if _, stopped := hub.StopTyping("alice", "chat-9"); stopped {
+		t.Fatal("stop for a chat with no indicator was treated as live")
+	}
+	if got := hub.ActiveTypingCount(); got != 0 {
+		t.Fatalf("active typing after stop = %d", got)
+	}
+}
+
 // --- e2e helpers -----------------------------------------------------------
 
 // wsClient owns the only reader goroutine of a test socket. coder/websocket
@@ -432,6 +484,49 @@ func waitPresenceStatus(t *testing.T, e *env, viewer device, targetID, want stri
 func ptrTime(t time.Time) *time.Time { return &t }
 
 func newClientMsgID() string { return uuid.NewString() }
+
+// mustParseRFC3339 reads a timestamp out of a decoded JSON frame. Parsing fails
+// the test instead of silently passing a string comparison, so a field that is
+// present but malformed is caught as well as a missing one.
+func mustParseRFC3339(t *testing.T, v any) time.Time {
+	t.Helper()
+	s, _ := v.(string)
+	parsed, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		t.Fatalf("%q is not RFC3339: %v", s, err)
+	}
+	return parsed
+}
+
+// dbLastSeen reads users.last_seen_at, the persisted account-level moment that
+// REST presence exposes. The caller must have connected at least once, otherwise
+// the column is NULL and Scan fails.
+func dbLastSeen(t *testing.T, e *env, userID string) time.Time {
+	t.Helper()
+	var lastSeen time.Time
+	if err := e.pool.QueryRow(context.Background(),
+		`SELECT last_seen_at FROM users WHERE id = $1`, userID).Scan(&lastSeen); err != nil {
+		t.Fatalf("last_seen_at of %s: %v", userID, err)
+	}
+	return lastSeen
+}
+
+// waitOnlineDeviceCount waits for the hub's per-device bookkeeping, which is
+// updated by the socket handler goroutine that is still unwinding, so an
+// immediate read after closing a socket can race it.
+func waitOnlineDeviceCount(t *testing.T, hub *PresenceHub, userID string, want int, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		if got := len(hub.OnlineDevices(userID)); got == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("online devices of %s = %+v, want %d", userID, hub.OnlineDevices(userID), want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
 
 // --- e2e: presence follows the delivery socket -----------------------------
 
@@ -663,6 +758,127 @@ func TestPresenceWSRealtimeTyping(t *testing.T) {
 	}
 }
 
+// TestPresenceWSTypingStopAndRecording exercises the client->server typing
+// contract over the real socket: start/refresh for text and voice (= recording),
+// explicit stop via kind=none and via action=stop, sender exclusion, membership
+// check, action validation, and the fact that none of it touches PostgreSQL.
+func TestPresenceWSTypingStopAndRecording(t *testing.T) {
+	e := newEnv(t)
+	alice := e.register("alice")
+	bob := e.register("bobby")
+	carol := e.register("carol")
+	a1 := e.login(alice, delivery.NewULID(), "Alice iPhone")
+	b1 := e.login(bob, delivery.NewULID(), "Bob iPhone")
+	c1 := e.login(carol, delivery.NewULID(), "Carol iPhone")
+
+	var chat Chat
+	e.do(http.MethodPost, "/v1/chats/direct", a1.Token, a1.ID,
+		map[string]any{"peer_id": bob.UserID}, http.StatusOK, &chat)
+
+	aliceClient := dialPresenceWS(t, e, a1)
+	defer aliceClient.close()
+	bobClient := dialPresenceWS(t, e, b1)
+	defer bobClient.close()
+
+	// Start: text.
+	sentAt := time.Now()
+	bobClient.write(t, map[string]any{"type": "typing", "chat_id": chat.ID, "kind": "text"})
+	start := aliceClient.waitFrame(t, "typing", 5*time.Second)
+	if start["user_id"] != bob.UserID || start["chat_id"] != chat.ID || start["kind"] != "text" {
+		t.Fatalf("typing start = %+v", start)
+	}
+	if start["action"] != "start" {
+		t.Fatalf("typing start action = %+v", start["action"])
+	}
+	if ttl := mustParseRFC3339(t, start["expires_at"]).Sub(sentAt); ttl < 4*time.Second || ttl > 7*time.Second {
+		t.Fatalf("typing ttl = %v, want ~6s", ttl)
+	}
+
+	// Same kind inside the refresh window is deduplicated, not fanned out.
+	bobClient.write(t, map[string]any{"type": "typing", "chat_id": chat.ID, "kind": "text"})
+	aliceClient.expectNoFrame(t, "typing", 300*time.Millisecond)
+
+	// Explicit stop via kind=none: one frame, expiry is the stop moment.
+	bobClient.write(t, map[string]any{"type": "typing", "chat_id": chat.ID, "kind": "none"})
+	stop := aliceClient.waitFrame(t, "typing", 5*time.Second)
+	if stop["user_id"] != bob.UserID || stop["chat_id"] != chat.ID ||
+		stop["kind"] != presenceTypingKindNone || stop["action"] != "stop" {
+		t.Fatalf("typing stop = %+v", stop)
+	}
+	if stopAt := mustParseRFC3339(t, stop["expires_at"]); stopAt.After(time.Now().Add(time.Second)) {
+		t.Fatalf("stop expires_at is in the future: %v", stopAt)
+	}
+	if kind, _, live := e.srv.presence.TypingState(bob.UserID, chat.ID); live {
+		t.Fatalf("indicator %q survived an explicit stop", kind)
+	}
+	bobClient.write(t, map[string]any{"type": "typing", "chat_id": chat.ID, "kind": "none"})
+	aliceClient.expectNoFrame(t, "typing", 300*time.Millisecond)
+
+	// voice == recording a voice note, stopped by action alone.
+	bobClient.write(t, map[string]any{"type": "typing", "chat_id": chat.ID, "kind": "voice"})
+	recording := aliceClient.waitFrame(t, "typing", 5*time.Second)
+	if recording["kind"] != "voice" || recording["action"] != "start" {
+		t.Fatalf("voice recording event = %+v", recording)
+	}
+	bobClient.write(t, map[string]any{"type": "typing", "chat_id": chat.ID, "action": "stop"})
+	recordingStop := aliceClient.waitFrame(t, "typing", 5*time.Second)
+	if recordingStop["kind"] != presenceTypingKindNone || recordingStop["action"] != "stop" {
+		t.Fatalf("voice stop event = %+v", recordingStop)
+	}
+
+	// action=stop wins over a start-ish kind: this is a stop, not a new kind.
+	bobClient.write(t, map[string]any{"type": "typing", "chat_id": chat.ID, "kind": "photo"})
+	if photo := aliceClient.waitFrame(t, "typing", 5*time.Second); photo["kind"] != "photo" {
+		t.Fatalf("photo event = %+v", photo)
+	}
+	bobClient.write(t, map[string]any{"type": "typing", "chat_id": chat.ID, "kind": "text", "action": "stop"})
+	mixedStop := aliceClient.waitFrame(t, "typing", 5*time.Second)
+	if mixedStop["kind"] != presenceTypingKindNone || mixedStop["action"] != "stop" {
+		t.Fatalf("stop with a start-ish kind = %+v", mixedStop)
+	}
+
+	// The sender never receives their own indicator; the other member does.
+	aliceClient.write(t, map[string]any{"type": "typing", "chat_id": chat.ID, "kind": "text"})
+	selfStart := bobClient.waitFrame(t, "typing", 5*time.Second)
+	if selfStart["user_id"] != alice.UserID {
+		t.Fatalf("reverse typing event = %+v", selfStart)
+	}
+	aliceClient.expectNoFrame(t, "typing", 300*time.Millisecond)
+	aliceClient.write(t, map[string]any{"type": "typing", "chat_id": chat.ID, "kind": "none"})
+	selfStop := bobClient.waitFrame(t, "typing", 5*time.Second)
+	if selfStop["user_id"] != alice.UserID || selfStop["action"] != "stop" {
+		t.Fatalf("reverse stop event = %+v", selfStop)
+	}
+
+	// A non-member can inject neither a start nor a stop.
+	carolClient := dialPresenceWS(t, e, c1)
+	defer carolClient.close()
+	carolClient.write(t, map[string]any{"type": "typing", "chat_id": chat.ID, "kind": "text"})
+	if rejected := carolClient.waitFrame(t, "error", 5*time.Second); rejected["code"] != "forbidden" {
+		t.Fatalf("non-member start error = %+v", rejected)
+	}
+	carolClient.write(t, map[string]any{"type": "typing", "chat_id": chat.ID, "kind": "none"})
+	if rejected := carolClient.waitFrame(t, "error", 5*time.Second); rejected["code"] != "forbidden" {
+		t.Fatalf("non-member stop error = %+v", rejected)
+	}
+
+	// Validation of the new action field and of kinds.
+	bobClient.write(t, map[string]any{"type": "typing", "chat_id": chat.ID, "kind": "text", "action": "pause"})
+	if rejected := bobClient.waitFrame(t, "error", 5*time.Second); rejected["code"] != "invalid_action" {
+		t.Fatalf("bad-action error = %+v", rejected)
+	}
+	bobClient.write(t, map[string]any{"type": "typing", "chat_id": chat.ID, "kind": "video"})
+	if rejected := bobClient.waitFrame(t, "error", 5*time.Second); rejected["code"] != "invalid_kind" {
+		t.Fatalf("bad-kind error = %+v", rejected)
+	}
+
+	// Non-persistence: no message, no outbox row, no live indicator.
+	assertChatIsEmpty(t, e, chat.ID)
+	if got := e.srv.presence.ActiveTypingCount(); got != 0 {
+		t.Fatalf("typing indicators left in memory: %d", got)
+	}
+}
+
 func assertChatIsEmpty(t *testing.T, e *env, chatID string) {
 	t.Helper()
 	var messages, outbox int
@@ -676,6 +892,77 @@ func assertChatIsEmpty(t *testing.T, e *env, chatID string) {
 	}
 	if messages != 0 || outbox != 0 {
 		t.Fatalf("ephemeral traffic leaked into storage: messages=%d outbox=%d", messages, outbox)
+	}
+}
+
+// TestPresenceMultiDeviceAndReconnect proves the account-level rules: online as
+// long as at least one device has a live socket, no spurious transitions while
+// another device stays connected, exactly one offline transition when the last
+// one goes away, and a reconnect that advances the persisted last_seen_at.
+func TestPresenceMultiDeviceAndReconnect(t *testing.T) {
+	e := newEnv(t)
+	alice := e.register("alice")
+	bob := e.register("bobby")
+	aPhone := e.login(alice, delivery.NewULID(), "Alice iPhone")
+	aPad := e.login(alice, delivery.NewULID(), "Alice iPad")
+	b1 := e.login(bob, delivery.NewULID(), "Bob iPhone")
+
+	var chat Chat
+	e.do(http.MethodPost, "/v1/chats/direct", aPhone.Token, aPhone.ID,
+		map[string]any{"peer_id": bob.UserID}, http.StatusOK, &chat)
+
+	bobClient := dialPresenceWS(t, e, b1)
+	defer bobClient.close()
+
+	// First device: one online transition, exact last seen (default privacy).
+	phoneClient := dialPresenceWS(t, e, aPhone)
+	online := bobClient.waitFrame(t, "presence", 5*time.Second)
+	if online["user_id"] != alice.UserID || online["status"] != "online" {
+		t.Fatalf("first-device online event = %+v", online)
+	}
+	onlineLastSeen := mustParseRFC3339(t, online["last_seen_at"])
+
+	// Second device: the account is already online, so no new transition.
+	padClient := dialPresenceWS(t, e, aPad)
+	bobClient.expectNoFrame(t, "presence", 300*time.Millisecond)
+	waitOnlineDeviceCount(t, e.srv.presence, alice.UserID, 2, 3*time.Second)
+
+	// Losing one device leaves the account online.
+	phoneClient.close()
+	waitOnlineDeviceCount(t, e.srv.presence, alice.UserID, 1, 3*time.Second)
+	bobClient.expectNoFrame(t, "presence", 300*time.Millisecond)
+	if pres := getPresence(t, e, b1, alice.UserID); pres.Status != "online" {
+		t.Fatalf("account went offline with one device live: %+v", pres)
+	}
+
+	// Reconnect: still no transition, but the persisted last seen advances.
+	beforeReconnect := dbLastSeen(t, e, alice.UserID)
+	phoneAgain := dialPresenceWS(t, e, e.login(alice, delivery.NewULID(), "Alice iPhone 2"))
+	bobClient.expectNoFrame(t, "presence", 300*time.Millisecond)
+	if after := dbLastSeen(t, e, alice.UserID); !after.After(beforeReconnect) {
+		t.Fatalf("reconnect did not update last_seen_at: %v -> %v", beforeReconnect, after)
+	}
+	reconnected := getPresence(t, e, b1, alice.UserID)
+	if reconnected.Status != "online" || reconnected.LastSeenAt == "" {
+		t.Fatalf("presence after reconnect = %+v", reconnected)
+	}
+
+	// Last device closes: exactly one offline transition, with the exact moment
+	// for a viewer allowed to see it.
+	padClient.close()
+	bobClient.expectNoFrame(t, "presence", 300*time.Millisecond)
+	phoneAgain.close()
+	offline := bobClient.waitFrame(t, "presence", 5*time.Second)
+	if offline["user_id"] != alice.UserID || offline["status"] != "offline" {
+		t.Fatalf("last-device offline event = %+v", offline)
+	}
+	offlineLastSeen := mustParseRFC3339(t, offline["last_seen_at"])
+	if !offlineLastSeen.After(onlineLastSeen) {
+		t.Fatalf("offline last_seen %v did not advance past first-online %v", offlineLastSeen, onlineLastSeen)
+	}
+	bobClient.expectNoFrame(t, "presence", 300*time.Millisecond)
+	if pres := getPresence(t, e, b1, alice.UserID); pres.Status != "offline" || pres.LastSeenAt == "" {
+		t.Fatalf("presence after all devices closed = %+v", pres)
 	}
 }
 
@@ -737,6 +1024,133 @@ func TestPresenceBroadcastRespectsPrivacy(t *testing.T) {
 	}
 }
 
+// TestPresencePrivacyExceptionBroadcast covers exceptions in the realtime path:
+// they override the account-wide setting exactly like they do in REST, and a
+// hidden viewer never gets the exact moment, only the coarse bucket.
+func TestPresencePrivacyExceptionBroadcast(t *testing.T) {
+	e := newEnv(t)
+	alice := e.register("alice")
+	bob := e.register("bobby")
+	a1 := e.login(alice, delivery.NewULID(), "Alice iPhone")
+	b1 := e.login(bob, delivery.NewULID(), "Bob iPhone")
+
+	var chat Chat
+	e.do(http.MethodPost, "/v1/chats/direct", a1.Token, a1.ID,
+		map[string]any{"peer_id": bob.UserID}, http.StatusOK, &chat)
+
+	aliceClient := dialPresenceWS(t, e, a1)
+	defer aliceClient.close()
+
+	// privacy=nobody + allow(Alice): the exception restores the exact moment.
+	e.do(http.MethodPut, "/v1/privacy/presence", b1.Token, b1.ID,
+		map[string]any{"privacy": "nobody", "allow": []string{alice.UserID}, "never": []string{}},
+		http.StatusOK, nil)
+	bobClient := dialPresenceWS(t, e, b1)
+	online := aliceClient.waitFrame(t, "presence", 5*time.Second)
+	if online["user_id"] != bob.UserID || online["status"] != "online" {
+		t.Fatalf("always-exception online event = %+v", online)
+	}
+	if online["last_seen_at"] == nil || online["last_seen_at"] == "" {
+		t.Fatalf("always exception lost the exact last seen: %+v", online)
+	}
+	bobClient.close()
+	offline := aliceClient.waitFrame(t, "presence", 5*time.Second)
+	if offline["user_id"] != bob.UserID || offline["status"] != "offline" {
+		t.Fatalf("always-exception offline event = %+v", offline)
+	}
+	if offline["last_seen_at"] == nil || offline["last_seen_at"] == "" {
+		t.Fatalf("always exception lost the exact last seen offline: %+v", offline)
+	}
+
+	// privacy=all + never(Alice): every frame says offline, coarse bucket only.
+	e.do(http.MethodPut, "/v1/privacy/presence", b1.Token, b1.ID,
+		map[string]any{"privacy": "all", "allow": []string{}, "never": []string{alice.UserID}},
+		http.StatusOK, nil)
+	bobHidden := dialPresenceWS(t, e, b1)
+	hidden := aliceClient.waitFrame(t, "presence", 5*time.Second)
+	if hidden["user_id"] != bob.UserID || hidden["status"] != "offline" {
+		t.Fatalf("never-exception online event = %+v", hidden)
+	}
+	if _, leaked := hidden["last_seen_at"]; leaked {
+		t.Fatalf("never exception leaked an exact last seen: %+v", hidden)
+	}
+	if hidden["last_seen_coarse"] == nil || hidden["last_seen_coarse"] == "" {
+		t.Fatalf("never exception lost the coarse bucket: %+v", hidden)
+	}
+	bobHidden.close()
+	hiddenOffline := aliceClient.waitFrame(t, "presence", 5*time.Second)
+	if hiddenOffline["status"] != "offline" {
+		t.Fatalf("never-exception offline event = %+v", hiddenOffline)
+	}
+	if _, leaked := hiddenOffline["last_seen_at"]; leaked {
+		t.Fatalf("never exception leaked an exact last seen: %+v", hiddenOffline)
+	}
+	if hiddenOffline["last_seen_coarse"] == nil || hiddenOffline["last_seen_coarse"] == "" {
+		t.Fatalf("never exception lost the coarse bucket offline: %+v", hiddenOffline)
+	}
+}
+
+// TestPresenceHiddenViewOmitsExactLastSeen checks the REST wire form, not just
+// the decoded struct: a hidden viewer must not receive the last_seen_at key at
+// all. Typed decoding cannot tell "absent" from "empty string", raw JSON can.
+func TestPresenceHiddenViewOmitsExactLastSeen(t *testing.T) {
+	e := newEnv(t)
+	alice := e.register("alice")
+	bob := e.register("bobby")
+	a1 := e.login(alice, delivery.NewULID(), "Alice iPhone")
+	b1 := e.login(bob, delivery.NewULID(), "Bob iPhone")
+
+	// Keep Bob online through the outbox socket so his state is meaningful.
+	bobClient := dialDeliveryWS(t, e, b1)
+	defer bobClient.close()
+	waitPresenceStatus(t, e, a1, bob.UserID, "online", 5*time.Second)
+
+	assertHidden := func(what string) {
+		t.Helper()
+		status, raw := rawJSONRequest(t, e, http.MethodGet,
+			"/v1/users/"+bob.UserID+"/presence", a1.Token, a1.ID, nil)
+		if status != http.StatusOK {
+			t.Fatalf("%s: status %d body %s", what, status, raw)
+		}
+		body := string(raw)
+		if !strings.Contains(body, `"status"`) {
+			t.Fatalf("%s: status missing: %s", what, body)
+		}
+		if strings.Contains(body, `"last_seen_at"`) {
+			t.Fatalf("%s leaked an exact last seen: %s", what, body)
+		}
+		if !strings.Contains(body, `"last_seen_coarse"`) {
+			t.Fatalf("%s: coarse bucket missing: %s", what, body)
+		}
+	}
+
+	e.do(http.MethodPut, "/v1/privacy/presence", b1.Token, b1.ID,
+		map[string]any{"privacy": "nobody", "allow": []string{}, "never": []string{}},
+		http.StatusOK, nil)
+	assertHidden("privacy=nobody")
+
+	e.do(http.MethodPut, "/v1/privacy/presence", b1.Token, b1.ID,
+		map[string]any{"privacy": "contacts", "allow": []string{}, "never": []string{}},
+		http.StatusOK, nil)
+	assertHidden("privacy=contacts, stranger")
+
+	e.do(http.MethodPut, "/v1/privacy/presence", b1.Token, b1.ID,
+		map[string]any{"privacy": "all", "allow": []string{}, "never": []string{alice.UserID}},
+		http.StatusOK, nil)
+	assertHidden("never exception")
+
+	// An allow exception restores the exact moment - and that is the only case
+	// where the key is allowed to appear.
+	e.do(http.MethodPut, "/v1/privacy/presence", b1.Token, b1.ID,
+		map[string]any{"privacy": "nobody", "allow": []string{alice.UserID}, "never": []string{}},
+		http.StatusOK, nil)
+	status, raw := rawJSONRequest(t, e, http.MethodGet,
+		"/v1/users/"+bob.UserID+"/presence", a1.Token, a1.ID, nil)
+	if status != http.StatusOK || !strings.Contains(string(raw), `"last_seen_at"`) {
+		t.Fatalf("always exception lost the exact last seen: status %d body %s", status, raw)
+	}
+}
+
 // --- e2e: heartbeat timeout marks the account offline ----------------------
 
 func TestPresenceWSIdleTimeout(t *testing.T) {
@@ -759,6 +1173,40 @@ func TestPresenceWSIdleTimeout(t *testing.T) {
 	pres := getPresence(t, e, a1, bob.UserID)
 	if pres.LastSeenAt == "" {
 		t.Fatalf("timed-out socket did not persist last_seen_at: %+v", pres)
+	}
+}
+
+// TestPresenceIdleTimeoutWithLiveTransport: the presence heartbeat may kill a
+// silent realtime socket, but the account must stay online while another
+// transport (the outbox WebSocket) is still connected. Closing the last
+// transport is what publishes offline.
+func TestPresenceIdleTimeoutWithLiveTransport(t *testing.T) {
+	e := newEnv(t)
+	alice := e.register("alice")
+	bob := e.register("bobby")
+	a1 := e.login(alice, delivery.NewULID(), "Alice iPhone")
+	b1 := e.login(bob, delivery.NewULID(), "Bob iPhone")
+
+	e.srv.presence.SetIdleTimeout(300 * time.Millisecond)
+	deliveryClient := dialDeliveryWS(t, e, b1)
+	waitPresenceStatus(t, e, a1, bob.UserID, "online", 5*time.Second)
+
+	// Bob's presence socket stays silent and is closed by the idle timeout...
+	presenceClient := dialPresenceWS(t, e, b1)
+	select {
+	case <-presenceClient.errs:
+	case <-time.After(5 * time.Second):
+		t.Fatal("silent presence socket stayed open past the heartbeat timeout")
+	}
+	// ...but the account is still online through the outbox socket.
+	if pres := getPresence(t, e, a1, bob.UserID); pres.Status != "online" {
+		t.Fatalf("account went offline while the outbox socket was live: %+v", pres)
+	}
+
+	deliveryClient.close()
+	offline := waitPresenceStatus(t, e, a1, bob.UserID, "offline", 5*time.Second)
+	if offline.LastSeenAt == "" {
+		t.Fatalf("last transport close did not persist last_seen_at: %+v", offline)
 	}
 }
 

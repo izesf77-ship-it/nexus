@@ -361,6 +361,16 @@ struct SettingsTab: View {
                           subtitle: "MLS, ключи только на устройстве", showsChevron: true)
                 }
                 .buttonStyle(.plain)
+
+                NXDivider(leading: 60)
+
+                NavigationLink {
+                    PrivacyView()
+                } label: {
+                    NXRow(icon: "hand.raised", title: "Конфиденциальность",
+                          subtitle: "Активность, статус «в сети», данные", showsChevron: true)
+                }
+                .buttonStyle(.plain)
             }
         }
     }

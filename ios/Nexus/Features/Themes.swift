@@ -721,8 +721,44 @@ struct NXThemeEditorView: View {
                 colorRow("Конец градиента", keyPath: \.bubbleOutEnd)
                 NXDivider(leading: 16)
                 colorRow("Текст", keyPath: \.text)
+                NXDivider(leading: 16)
+                outgoingContrastRow
             }
         }
+    }
+
+    /// Контраст текста в исходящем пузыре при текущих цветах. Цвет текста
+    /// выбирается автоматически по яркости заливки; эта строка показывает,
+    /// что именно получится, — «красиво» не значит «читаемо».
+    private var outgoingContrastRow: some View {
+        let start = currentTone.bubbleOut
+        let end = currentTone.bubbleOutEnd
+        // Палитра считает цвет текста по середине перехода — проверяем именно
+        // его, чтобы показать реальный контраст, а не гипотетический.
+        let mid = NXColorMath.mix(start, end, 0.5)
+        let text = NXColorMath.readableText(on: mid)
+        // Для градиента проверяем оба конца и середину: текст один на весь
+        // пузырь и должен читаться в худшей его точке.
+        let samples = draft.bubble.gradient
+            ? (0...4).map { NXColorMath.mix(start, end, Double($0) / 4) }
+            : [start]
+        let ratio = samples.map { NXColorMath.contrastRatio($0, text) }.min() ?? 1
+        let enough = ratio >= 4.5
+
+        return HStack(alignment: .top, spacing: 7) {
+            Image(systemName: enough ? "checkmark.circle" : "exclamationmark.triangle")
+                .font(.system(size: 12, weight: .semibold))
+            Text(enough
+                 ? String(format: "Контраст текста в исходящих: %.1f:1", ratio)
+                 : String(format: "Контраст текста в исходящих %.1f:1 — ниже 4.5:1", ratio))
+                .font(.system(size: 12))
+                .lineSpacing(1.5)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 6)
+        }
+        .foregroundStyle(enough ? NXColor.textSecondary : NXColor.warning)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 
     private var shapeSection: some View {

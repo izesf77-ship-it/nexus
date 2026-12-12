@@ -32,6 +32,7 @@ struct ChatView: View {
 struct DialogueView: View {
     @EnvironmentObject private var session: AppSession
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var backgrounds = ChatBackgroundStore.shared
 
     let chat: APIChat
@@ -46,6 +47,9 @@ struct DialogueView: View {
     @State private var showCamera = false
     @State private var showFiles = false
     @State private var showVideoNote = false
+    /// «Отправляет фото…» уже объявлено серверу с этого экрана. Флаг не даёт
+    /// повторно начинать состояние после каждого onAppear/onChange.
+    @State private var photoActivity = false
     @State private var photoItems: [PhotosPickerItem] = []
     @StateObject private var voice = VoiceRecorder()
     @State private var voiceLocked = false
@@ -182,7 +186,9 @@ struct DialogueView: View {
         .sheet(isPresented: $showCamera) {
             CameraPicker { image, url in
                 if let image, let draft = MediaImport.image(image) {
+                    beginPhotoActivity()
                     sendDrafts([draft])
+                    endPhotoActivity()
                 } else if let url {
                     Task {
                         if let draft = await MediaImport.video(
@@ -205,6 +211,9 @@ struct DialogueView: View {
                       matching: .any(of: [.images, .videos]))
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }
+            // Выбор из Photos — ещё не отправка: индикатор «отправляет фото…»
+            // продлевается, пока идут импорт и загрузка.
+            beginPhotoActivity()
             Task { await importPhotos(items) }
         }
         .fileImporter(isPresented: $showFiles,
@@ -233,9 +242,47 @@ struct DialogueView: View {
         }
         .onChange(of: draft) { _, value in
             Drafts.save(value, for: chat.id)
+            // Исходящее «печатает…»: кадры троттлятся в сессии, а после
+            // четырёх секунд тишины приходит явная остановка. Восстановленный
+            // черновик без фокуса — не набор текста, поэтому старт только по
+            // реальному вводу.
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                // Отправили сообщение или стёрли черновик — набор кончился,
+                // собеседник должен увидеть это сразу, а не через срок TTL.
+                session.endOutgoingTyping(chatID: chat.id)
+            } else if inputFocused {
+                session.noteTyping(chatID: chat.id)
+            }
+        }
+        .onChange(of: voice.isRecording) { _, recording in
+            // Начало/остановка записи голосового: серверу уходит «voice», а
+            // остановка — явным кадром kind: "none". Решение принимает сессия.
+            if recording {
+                session.beginRecording(chatID: chat.id)
+            } else {
+                session.endOutgoingTyping(chatID: chat.id)
+            }
+        }
+        .onChange(of: showPhotoPicker) { _, shown in
+            if shown {
+                beginPhotoActivity()
+            } else if photoItems.isEmpty {
+                endPhotoActivity()
+            }
         }
         .onDisappear {
             if voice.isRecording { voice.cancel() }
+            // Эфемерное состояние диалога не должно пережить сам экран:
+            // исходящий набор гасим, входящий индикатор убираем сразу, а не
+            // ждём expires_at.
+            session.typingScreenClosed(chatID: chat.id)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Фон: сессия гасит эфемерное состояние глобально, а экрану нужно
+            // сбросить собственный флаг, чтобы следующая отправка снова
+            // объявила «отправляет фото…».
+            if phase == .background { photoActivity = false }
         }
     }
 
@@ -789,6 +836,23 @@ struct DialogueView: View {
         Task { await session.sendMedia(drafts, caption: caption, to: chat) }
     }
 
+    /// «Отправляет фото…» начинается с открытия выбора и живёт до конца
+    /// загрузки. Флаг нужен, потому что состояние живёт в сессии, а экран
+    /// может получить несколько onAppear/onChange подряд.
+    private func beginPhotoActivity() {
+        guard !photoActivity else { return }
+        photoActivity = true
+        session.beginSendingPhoto(chatID: chat.id)
+    }
+
+    /// Снимает фото-состояние. Если следом начнётся загрузка, `sendMedia`
+    /// объявит его повторно и погасит сам после последнего файла.
+    private func endPhotoActivity() {
+        guard photoActivity else { return }
+        photoActivity = false
+        session.endSendingPhoto(chatID: chat.id)
+    }
+
     private func importPhotos(_ items: [PhotosPickerItem]) async {
         var drafts: [NXMediaDraft] = []
         for (index, item) in items.enumerated() {
@@ -806,7 +870,12 @@ struct DialogueView: View {
             }
         }
         photoItems = []
+        if drafts.isEmpty {
+            endPhotoActivity()
+            return
+        }
         sendDrafts(drafts)
+        endPhotoActivity()
     }
 
     private func send() {
@@ -989,7 +1058,8 @@ struct MessageRow: View {
                                      isFirstInGroup: isFirst,
                                      isLastInGroup: isLast,
                                      outgoingHex: bubbleStyle.outgoingHex,
-                                     incomingHex: bubbleStyle.incomingHex)
+                                     incomingHex: bubbleStyle.incomingHex,
+                                     outgoingHexEnd: bubbleStyle.outgoingHexEnd)
                 }
             }
             // maxWidth задаётся ПОСЛЕ фона: иначе frame растягивал прозрачную
@@ -1393,7 +1463,7 @@ struct ChatBackgroundSheet: View {
                     VStack(alignment: .leading, spacing: 12) {
                         NXSectionHeader(title: "Цвета сообщений")
 
-                        Text("Только для этого чата. Пока цвет не выбран, пузыри окрашены темой.")
+                        Text("Только для этого чата. Предпросмотр выше обновляется сразу, а сохраняется всё по кнопке «Применить». Пока цвет не выбран, пузыри окрашены темой.")
                             .font(.system(size: 11.5))
                             .foregroundStyle(NXColor.textTertiary)
                             .lineSpacing(2)
@@ -1402,14 +1472,25 @@ struct ChatBackgroundSheet: View {
                                        incoming: false,
                                        selection: $config.outgoingHex,
                                        presets: NXBubbleColors.outgoing)
+
+                        if config.outgoingHex != nil {
+                            outgoingGradientRow
+                            contrastNote(config.bubbleStyle.outgoingContrast)
+                        }
+
                         bubbleColorRow(title: "Входящие",
                                        incoming: true,
                                        selection: $config.incomingHex,
                                        presets: NXBubbleColors.incoming)
 
-                        if config.outgoingHex != nil || config.incomingHex != nil {
+                        if config.incomingHex != nil {
+                            contrastNote(config.bubbleStyle.incomingContrast)
+                        }
+
+                        if config.hasBubbleOverrides {
                             Button {
                                 config.outgoingHex = nil
+                                config.outgoingHexEnd = nil
                                 config.incomingHex = nil
                                 Haptics.tap()
                             } label: {
@@ -1561,19 +1642,130 @@ struct ChatBackgroundSheet: View {
 
     // MARK: - Цвета пузырей
 
+    private var outgoingGradientEnabled: Binding<Bool> {
+        Binding(
+            get: { config.outgoingHexEnd != nil },
+            set: { enabled in
+                if enabled {
+                    let base = config.outgoingHex ?? NXBubbleColors.outgoing[0].hex
+                    // Второй цвет не должен совпасть с первым: иначе
+                    // переключатель «градиент» ничего бы не менял.
+                    config.outgoingHexEnd = NXColorMath.mix(base, 0xFFFFFF, 0.4)
+                } else {
+                    config.outgoingHexEnd = nil
+                }
+                Haptics.tap()
+            }
+        )
+    }
+
+    /// Произвольный цвет из системного ColorPicker. Значение хранится как
+    /// UInt32: по нему считается контраст текста, а не угадывается на глаз.
+    private func colorBinding(_ selection: Binding<UInt32?>,
+                              fallback: UInt32) -> Binding<Color> {
+        Binding(
+            get: { Color(hex: selection.wrappedValue ?? fallback) },
+            set: { value in
+                guard let hex = value.nxHex else { return }
+                selection.wrappedValue = hex
+            }
+        )
+    }
+
+    private var outgoingGradientRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(isOn: outgoingGradientEnabled) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Градиент исходящих")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(NXColor.text)
+                    Text("Переход выбранного цвета во второй")
+                        .font(.system(size: 11))
+                        .foregroundStyle(NXColor.textTertiary)
+                }
+            }
+            .tint(NXColor.accent)
+            .padding(.horizontal, 12)
+            .frame(height: 54)
+            .background(NXColor.card, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .stroke(NXColor.separator, lineWidth: 1)
+            }
+
+            if let end = config.outgoingHexEnd {
+                HStack(spacing: 10) {
+                    LinearGradient(colors: [Color(hex: config.outgoingHex ?? end),
+                                            Color(hex: end)],
+                                   startPoint: .leading,
+                                   endPoint: .trailing)
+                        .frame(width: 54, height: 26)
+                        .clipShape(Capsule())
+                        .overlay { Capsule().stroke(NXColor.separator, lineWidth: 1) }
+
+                    Text("Второй цвет")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(NXColor.textSecondary)
+
+                    Spacer(minLength: 8)
+
+                    ColorPicker("",
+                                selection: colorBinding(
+                                    Binding(get: { config.outgoingHexEnd },
+                                            set: { config.outgoingHexEnd = $0 }),
+                                    fallback: end),
+                                supportsOpacity: false)
+                        .labelsHidden()
+                        .accessibilityLabel("Второй цвет градиента исходящих")
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 48)
+                .background(NXColor.card, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .stroke(NXColor.separator, lineWidth: 1)
+                }
+            }
+        }
+    }
+
+    /// Честная подпись о контрасте: текст в пузыре не «придумывается», а
+    /// выбирается по этой цифре. 4.5:1 — порог WCAG AA для обычного текста.
+    @ViewBuilder
+    private func contrastNote(_ ratio: Double?) -> some View {
+        if let ratio {
+            let enough = ratio >= 4.5
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: enough ? "checkmark.circle" : "exclamationmark.triangle")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(enough
+                     ? String(format: "Контраст текста %.1f:1 — читается на выбранном цвете", ratio)
+                     : String(format: "Контраст текста %.1f:1 ниже нормы 4.5:1 — выберите цвет светлее или темнее", ratio))
+                    .font(.system(size: 11))
+                    .lineSpacing(1.5)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(enough ? NXColor.textTertiary : NXColor.warning)
+            .padding(.horizontal, 4)
+        }
+    }
+
     private func bubbleColorRow(title: String,
                                 incoming: Bool,
                                 selection: Binding<UInt32?>,
                                 presets: [NXBubbleColorPreset]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let customized = selection.wrappedValue != nil
+        let gradient = !incoming && config.bubbleStyle.hasOutgoingGradient
+
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(title)
                     .font(NXFont.captionMedium)
                     .foregroundStyle(NXColor.textSecondary)
                 Spacer()
-                Text(selection.wrappedValue == nil ? "Тема" : "Свой цвет")
+                Text(customized ? (gradient ? "Свой градиент" : "Свой цвет") : "Тема")
                     .font(.system(size: 10.5))
-                    .foregroundStyle(NXColor.textTertiary)
+                    .foregroundStyle(customized ? NXColor.accent : NXColor.textTertiary)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -1583,6 +1775,7 @@ struct ChatBackgroundSheet: View {
                                 incoming: incoming,
                                 selected: selection.wrappedValue == nil) {
                         selection.wrappedValue = nil
+                        if !incoming { config.outgoingHexEnd = nil }
                         Haptics.tap()
                     }
                     ForEach(presets) { preset in
@@ -1596,6 +1789,44 @@ struct ChatBackgroundSheet: View {
                     }
                 }
                 .padding(.vertical, 2)
+            }
+
+            // Любой цвет, а не только пресеты. Это тот же системный
+            // ColorPicker, что и в конструкторе темы.
+            HStack(spacing: 10) {
+                ColorPicker(selection: colorBinding(selection,
+                                                   fallback: incoming
+                                                   ? NXBubbleColors.incoming[0].hex
+                                                   : NXBubbleColors.outgoing[0].hex),
+                            supportsOpacity: false) {
+                    Text("Свой цвет")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(NXColor.textSecondary)
+                }
+                .accessibilityLabel("\(title): произвольный цвет")
+
+                Spacer(minLength: 8)
+
+                if customized {
+                    Button {
+                        selection.wrappedValue = nil
+                        if !incoming { config.outgoingHexEnd = nil }
+                        Haptics.tap()
+                    } label: {
+                        Text("Сбросить")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(NXColor.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(title): вернуть цвет темы")
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 46)
+            .background(NXColor.card, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .stroke(NXColor.separator, lineWidth: 1)
             }
         }
     }
@@ -1643,7 +1874,7 @@ struct ChatBackgroundSheet: View {
         // Галочка на выбранном цвете читается по той же математике, что и
         // текст в пузыре; на «Теме» — вторичный цвет темы.
         guard let hex else { return NXColor.textSecondary }
-        return Color(hex: NXColorMath.readableText(on: hex))
+        return Color(hex: NXColorMath.readableTextStrict(on: hex))
     }
 
     @MainActor
