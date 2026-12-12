@@ -66,8 +66,8 @@ enum NXColorMath {
     /// подобран под фирменные цвета, но произвольный цвет из системного
     /// ColorPicker может оказаться ровно в зоне, где он ошибается.
     static func readableTextStrict(on hex: UInt32) -> UInt32 {
-        let dark = 0x0C0E13
-        let white = 0xFFFFFF
+        let dark: UInt32 = 0x0C0E13
+        let white: UInt32 = 0xFFFFFF
         return contrastRatio(hex, white) >= contrastRatio(hex, dark) ? white : dark
     }
 }
