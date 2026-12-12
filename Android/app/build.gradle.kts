@@ -18,10 +18,13 @@ kotlin {
 android {
     namespace = group as String
     // Skip's current SkipUI/SkipModel AARs are built against Android API 37.1.
-    // `compileSdk = 37` alone is 37.0; the minor-API extension is what AGP
-    // reports to checkReleaseAarMetadata, so both values are required.
-    compileSdk = 37
-    compileSdkExtension = 1
+    // `compileSdk = 37` alone is 37.0; AGP 9 takes the minor API level from
+    // this block, which is what checkReleaseAarMetadata validates.
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.toVersion(libs.versions.jvm.get())
         targetCompatibility = JavaVersion.toVersion(libs.versions.jvm.get())
