@@ -1,0 +1,75 @@
+# LiveKit SFU configuration for NEXUS 1:1 calls.
+#
+# This file describes a SINGLE-NODE media server and nothing else:
+#   - no recording plugin and no egress/ingress services: media is forwarded
+#     in memory and is never written to disk;
+#   - no Redis: a single node does not need it;
+#   - no webhooks: the NEXUS backend learns about call state from its own
+#     signalling, not from LiveKit callbacks.
+#
+# API keys are NOT stored here. The container gets them from the
+# LIVEKIT_KEYS environment variable in docker-compose.yml, which is built from
+# NEXUS_LIVEKIT_API_KEY / NEXUS_LIVEKIT_API_SECRET in /opt/nexus/.env.
+#
+# Generate a key pair once:
+#   docker run --rm livekit/livekit-server generate-keys
+#
+# See README.md for ports, firewall and capacity.
+
+# Signalling / HTTP API. Reachable only inside the docker network: the public
+# path is Caddy -> livekit:7880 (see Caddyfile.snippet).
+port: 7880
+bind_addresses:
+  - "0.0.0.0"
+
+room:
+  # The backend mints a token for every call and the first participant creates
+  # the room; nobody needs a RoomService API call for that.
+  auto_create: true
+  # Keep an empty room for a minute, so a reconnect does not create a new one.
+  empty_timeout: 60
+  departure_timeout: 20
+  # Hard clamp: NEXUS calls are 1:1 for the alpha. Even a buggy or malicious
+  # client holding two valid tokens cannot add a third participant stream to
+  # one room on this 2 vCPU host.
+  max_participants: 2
+  # Opus + VP8 only: one codec per kind keeps the SFU forwarding path cheap and
+  # is what both mobile SDKs negotiate first. No simulcast/SVC tuning needed at
+  # this scale.
+  enabled_codecs:
+    - mime: audio/opus
+    - mime: video/vp8
+
+rtc:
+  # ICE over TCP fallback for clients whose UDP is blocked. Must be published
+  # raw; it cannot sit behind TLS or a load balancer.
+  tcp_port: 7881
+  # WebRTC UDP media. Each 1:1 call uses a handful of ports from this range.
+  port_range_start: 50000
+  port_range_end: 60000
+  # The server runs in a bridge network behind published ports, so it must ask
+  # STUN what its public address is: the container's own address (172.x) is
+  # useless to clients. If discovery ever advertises the wrong address, set
+  # use_external_ip: false and node_ip: <public IPv4> here instead.
+  use_external_ip: true
+
+turn:
+  # Embedded TURN/UDP. It doubles as a STUN server and is the fallback for
+  # networks that block direct UDP but allow TURN. No TURN/TLS: that needs a
+  # dedicated certificate and a 443 listener, which is out of scope for alpha.
+  enabled: true
+  udp_port: 3478
+  # Relay half of the local-call path (client A <-> LiveKit <-> client B) is
+  # only used when a client is behind a symmetric NAT.
+  per_user_relay_allocation_limit: 4
+
+# Free memory is the scarce resource on this host: the container is capped at
+# 1.5 GB (see docker-compose.yml) and the logs are size-capped by Docker.
+logging:
+  level: info
+  json: true
+
+# No prometheus port by default: metrics would need a scrape endpoint on the
+# host and this deployment has no monitoring yet. Uncomment if one is added.
+#prometheus:
+#  port: 6789

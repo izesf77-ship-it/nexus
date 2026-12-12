@@ -1,0 +1,53 @@
+# Caddy snippet for NEXUS calls. Append the chosen block INSIDE the existing
+# {$NEXUS_DOMAIN} site block of deploy/docker/Caddyfile, then reload Caddy:
+#
+#   docker compose --env-file /opt/nexus/.env -f deploy/docker/compose.prod.yml \
+#     exec caddy caddy reload --config /etc/caddy/Caddyfile
+#
+# This is a configuration change to the existing ingress, not a new container;
+# it can be added and rolled back independently of the media plane.
+#
+# Why a path on the existing host (Option A): the VPS has no wildcard/subdomain
+# DNS for calls yet (see docs/calls/VPS_AUDIT.md), and the backend hands the
+# client the exact URL in `livekit.url`, so no client build needs a new host.
+#
+# IMPORTANT (backend .env): with Option A the API must be configured with
+#   NEXUS_LIVEKIT_URL=wss://nexus.valhalla.zoomix-one.ru/livekit
+# With Option B it is wss://livekit.nexus.valhalla.zoomix-one.ru and no path.
+
+# --- Option A: existing host, /livekit path (recommended now) ---------------
+#
+# handle_path strips the /livekit prefix. LiveKit then sees the standard /rtc
+# endpoint, and the mobile SDK connects to wss://<domain>/livekit/rtc.
+# The transport timeouts are disabled for the same reason as /v1/ws: the
+# signalling socket is long-lived and must not be cut by the proxy.
+#
+# Place this block BEFORE the catch-all static `handle { ... }`.
+handle_path /livekit/* {
+	reverse_proxy livekit:7880 {
+		transport http {
+			read_timeout 0
+			write_timeout 0
+		}
+	}
+}
+
+# --- Option B: dedicated subdomain (only after DNS for it exists) ----------
+#
+# livekit.{$NEXUS_DOMAIN} {
+# 	reverse_proxy livekit:7880 {
+# 		transport http {
+# 			read_timeout 0
+# 			write_timeout 0
+# 		}
+# 	}
+# 	header {
+# 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+# 		X-Content-Type-Options "nosniff"
+# 		-Server
+# 	}
+# 	log {
+# 		output stdout
+# 		format console
+# 	}
+# }

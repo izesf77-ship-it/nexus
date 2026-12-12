@@ -18,4 +18,15 @@ enum NexusLog {
         print("[NEXUS] \(message)")
         #endif
     }
+
+    /// Не-ошибочная диагностика (например, «VoIP-токен зарегистрирован»).
+    /// Отдельный уровень нужен, чтобы успешную регистрацию не искали в логе
+    /// среди ошибок.
+    static func info(_ message: String) {
+        #if canImport(Darwin)
+        NSLog("[NEXUS] %@", message)
+        #else
+        print("[NEXUS] \(message)")
+        #endif
+    }
 }

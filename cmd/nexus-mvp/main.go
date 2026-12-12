@@ -19,6 +19,7 @@ import (
 	"github.com/nexusgram/nexus/internal/email"
 	"github.com/nexusgram/nexus/internal/geoip"
 	"github.com/nexusgram/nexus/internal/mvp"
+	"github.com/nexusgram/nexus/internal/push"
 	"github.com/nexusgram/nexus/internal/poc/delivery"
 	"github.com/nexusgram/nexus/internal/session"
 	"github.com/nexusgram/nexus/internal/trust"
@@ -119,11 +120,37 @@ func main() {
 		log.Error("could not ensure the official NEXUS account", "err", err.Error())
 	}
 
+	// Push is optional and honest: without APNs/FCM credentials no dispatcher
+	// is started and no notification is ever marked sent. Message delivery and
+	// calls do not depend on it.
+	pushCfg := push.FromEnv()
+	pushStore := push.NewStore(pool)
+	if pushCfg.Enabled {
+		providers, perr := push.BuildProviders(pushCfg, log)
+		switch {
+		case perr != nil:
+			log.Warn("push providers are misconfigured; notifications stay disabled", "err", perr)
+		case len(providers) == 0:
+			log.Info("push is disabled: no APNs/FCM credentials configured")
+		default:
+			server.SetPush(push.NewService(pushStore, log))
+			if dispatcher, derr := push.NewFromConfig(pushCfg, pushStore, log); derr != nil {
+				log.Warn("push dispatcher disabled", "err", derr)
+			} else {
+				go dispatcher.Run(ctx)
+				log.Info("push dispatcher started", "providers", len(providers))
+			}
+		}
+	}
+
 	go server.RunMaintenance(ctx)
 	go server.RunMailer(ctx)
 	// The system dispatcher is the retry path for notices and the delivery
 	// path for broadcast fan-out.
 	go server.RunSystemDispatcher(ctx)
+	// Unanswered calls must become 'missed' even when neither client sends
+	// another request: this is the 30-second ringing promise.
+	go server.RunCallTimeouts(ctx)
 
 	// Without a dispatcher the outbox only drains when a device reconnects and
 	// replays it, so live WebSocket delivery silently never happens.

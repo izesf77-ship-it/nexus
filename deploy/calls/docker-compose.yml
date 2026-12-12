@@ -1,0 +1,81 @@
+# NEXUS calls media plane: one LiveKit SFU, deployed as a SEPARATE compose
+# project so the existing `nexus` stack (postgres/api/caddy) is never touched
+# or restarted by it.
+#
+# It joins the existing docker network (`nexus_default` by default) so the
+# already-running Caddy can proxy wss://<domain>/livekit to livekit:7880.
+# Nothing else on that network is modified.
+#
+# Start / update:
+#   docker compose --env-file /opt/nexus/.env \
+#     -f /opt/nexus/repo/deploy/calls/docker-compose.yml up -d
+#
+# Stop (media only; calls in flight end, the API keeps running):
+#   docker compose --env-file /opt/nexus/.env \
+#     -f /opt/nexus/repo/deploy/calls/docker-compose.yml down
+#
+# Required in /opt/nexus/.env (mode 0600, never committed):
+#   NEXUS_LIVEKIT_API_KEY=<from `livekit-server generate-keys`>
+#   NEXUS_LIVEKIT_API_SECRET=<from `livekit-server generate-keys`>
+# The SAME pair must be in the api container's environment, because the API is
+# what signs the access tokens.
+#
+# Optional:
+#   NEXUS_DOCKER_NETWORK   existing docker network name (default nexus_default)
+#   LIVEKIT_IMAGE          pinned image override (default livekit/livekit-server:v1.13.9)
+#   RTC_PORT_START/RTC_PORT_END must stay in sync with livekit.yaml, only change
+#   both files together.
+
+name: nexus-calls
+
+services:
+  livekit:
+    image: ${LIVEKIT_IMAGE:-livekit/livekit-server:v1.13.9}
+    # The image has no shell (distroless), so config is passed as arguments and
+    # there is no container healthcheck: verify from the host over HTTP.
+    command: ["--config", "/etc/livekit/livekit.yaml"]
+    environment:
+      # LiveKit accepts the key pairs in the documented LIVEKIT_KEYS form.
+      # Format: "<key>: <secret>". Compose fails fast if a value is missing.
+      LIVEKIT_KEYS: "${NEXUS_LIVEKIT_API_KEY:?NEXUS_LIVEKIT_API_KEY is required}: ${NEXUS_LIVEKIT_API_SECRET:?NEXUS_LIVEKIT_API_SECRET is required}"
+    volumes:
+      - ./livekit.yaml:/etc/livekit/livekit.yaml:ro
+    networks:
+      - nexus
+    ports:
+      # Media and ICE must be reachable directly; they never go through Caddy.
+      - "7881:7881/tcp"                 # ICE over TCP fallback
+      - "50000-60000:50000-60000/udp"   # WebRTC media
+      - "3478:3478/udp"                 # TURN/UDP + STUN (embedded)
+      # 7880 is deliberately NOT published: Caddy reaches livekit:7880 inside
+      # the docker network over TLS, and exposing plain HTTP would bypass it.
+    # Resource ceiling for a 2 vCPU / 3.8 GB host that also runs PostgreSQL,
+    # the Go API and Caddy. 1 vCPU / 1.5 GB is the hard cap; the rest of the
+    # host stays available so chat, auth and the API keep their latency. See
+    # README.md "Capacity" for the measured/expected call count.
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1536M
+        reservations:
+          memory: 512M
+    pids_limit: 512
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    restart: unless-stopped
+    stop_grace_period: 20s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  nexus:
+    external: true
+    name: ${NEXUS_DOCKER_NETWORK:-nexus_default}

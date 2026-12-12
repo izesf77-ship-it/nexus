@@ -105,6 +105,17 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /v1/sync", s.auth(s.Sync))
 	mux.HandleFunc("POST /v1/sync/ack", s.auth(s.Ack))
 
+	// Calls: 1:1 audio/video. The backend persists metadata and signaling only;
+	// media travels through LiveKit. Call events ride the sequenced outbox
+	// socket above, so they replay after a reconnect like any other event.
+	mux.HandleFunc("POST /v1/chats/{id}/calls", s.auth(s.CreateCall))
+	mux.HandleFunc("GET /v1/calls/history", s.auth(s.CallHistory))
+	mux.HandleFunc("GET /v1/calls/{id}", s.auth(s.GetCall))
+	mux.HandleFunc("POST /v1/calls/{id}/accept", s.auth(s.AcceptCall))
+	mux.HandleFunc("POST /v1/calls/{id}/reject", s.auth(s.RejectCall))
+	mux.HandleFunc("POST /v1/calls/{id}/cancel", s.auth(s.CancelCall))
+	mux.HandleFunc("POST /v1/calls/{id}/end", s.auth(s.EndCall))
+
 	// contacts / blocks
 	mux.HandleFunc("GET /v1/contacts", s.auth(s.ListContacts))
 	mux.HandleFunc("POST /v1/contacts", s.auth(s.AddContact))
@@ -413,18 +424,40 @@ func (s *Server) PutPushToken(w http.ResponseWriter, r *http.Request, c session.
 		return
 	}
 	var req struct {
-		Provider string `json:"provider"`
-		Token    string `json:"token"`
+		Provider    string `json:"provider"`
+		Token       string `json:"token"`
+		Environment string `json:"environment"`
+		VoIP        bool   `json:"voip"`
 	}
 	if err := decodeJSON(r, &req); err != nil || (req.Provider != "apns" && req.Provider != "fcm") || len(req.Token) < 16 {
 		writeError(w, http.StatusBadRequest, "invalid_request", "provider apns|fcm and token are required")
 		return
 	}
-	_, err := s.pool.Exec(r.Context(), `
-		INSERT INTO push_tokens (device_id, provider, token, updated_at)
-		VALUES ($1, $2, $3, now())
-		ON CONFLICT (device_id) DO UPDATE SET provider = EXCLUDED.provider, token = EXCLUDED.token, updated_at = now()`,
-		deviceID, req.Provider, req.Token)
+	if req.Environment == "" {
+		req.Environment = "production"
+	}
+	if req.Environment != "sandbox" && req.Environment != "production" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "environment must be sandbox or production")
+		return
+	}
+	var err error
+	if req.VoIP {
+		// PushKit token is distinct from the alert token; it lives in its own
+		// table because push_tokens is keyed by device for UNUserNotification.
+		_, err = s.pool.Exec(r.Context(), `
+			INSERT INTO push_voip_tokens (device_id, provider, token, environment, updated_at)
+			VALUES ($1, $2, $3, $4, now())
+			ON CONFLICT (device_id) DO UPDATE SET provider = EXCLUDED.provider,
+				token = EXCLUDED.token, environment = EXCLUDED.environment, updated_at = now()`,
+			deviceID, req.Provider, req.Token, req.Environment)
+	} else {
+		_, err = s.pool.Exec(r.Context(), `
+			INSERT INTO push_tokens (device_id, provider, token, environment, updated_at)
+			VALUES ($1, $2, $3, $4, now())
+			ON CONFLICT (device_id) DO UPDATE SET provider = EXCLUDED.provider,
+				token = EXCLUDED.token, environment = EXCLUDED.environment, updated_at = now()`,
+			deviceID, req.Provider, req.Token, req.Environment)
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "storage")
 		return
@@ -439,5 +472,6 @@ func (s *Server) DeletePushToken(w http.ResponseWriter, r *http.Request, c sessi
 		return
 	}
 	_, _ = s.pool.Exec(r.Context(), `DELETE FROM push_tokens WHERE device_id = $1`, deviceID)
+	_, _ = s.pool.Exec(r.Context(), `DELETE FROM push_voip_tokens WHERE device_id = $1`, deviceID)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }

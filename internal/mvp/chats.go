@@ -548,6 +548,8 @@ func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request, c session.C
 	status := http.StatusCreated
 	if res.Duplicate {
 		status = http.StatusOK
+	} else {
+		s.notifyMessagePush(chatID, res.MessageID, c.DeviceID)
 	}
 	writeJSON(w, status, map[string]any{
 		"message_id": res.MessageID, "chat_seq": res.ChatSeq, "created_at": res.CreatedAt,

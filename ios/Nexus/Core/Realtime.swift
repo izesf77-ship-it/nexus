@@ -45,6 +45,11 @@ struct RealtimeEvent: Decodable {
     /// только в памяти сессии и никогда не пишутся в кэш сообщений.
     let presence: RealtimePresence?
     let typing: RealtimeTyping?
+    /// Событие звонка (`call.invite`, `call.accept`, `call.reject`,
+    /// `call.cancel`, `call.end`). Пейлоад — тот же APICall, что отдаёт REST,
+    /// плюс actor_id. LiveKit-токена в нём нет: outbox долговечный, токен
+    /// берут запросом `GET /v1/calls/{id}`.
+    let call: APICall?
 
     enum CodingKeys: String, CodingKey {
         case seq, type, payload
@@ -62,6 +67,7 @@ struct RealtimeEvent: Decodable {
         reaction = try? c.decodeIfPresent(RealtimeReaction.self, forKey: .payload)
         presence = try? c.decodeIfPresent(RealtimePresence.self, forKey: .payload)
         typing = try? c.decodeIfPresent(RealtimeTyping.self, forKey: .payload)
+        call = try? c.decodeIfPresent(APICall.self, forKey: .payload)
     }
 }
 

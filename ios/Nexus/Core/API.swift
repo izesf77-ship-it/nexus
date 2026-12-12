@@ -1645,6 +1645,175 @@ actor APIClient {
         }
         return try JSONDecoder().decode(FeedMediaUpload.self, from: payload)
     }
+
+    // MARK: push-токены
+
+    /// Регистрирует push-токен этого устройства (`PUT /v1/devices/{id}/push-token`).
+    ///
+    /// Один и тот же эндпоинт принимает и alert-токен (APNs/FCM), и отдельный
+    /// PushKit VoIP-токен: сервер хранит их раздельно, поэтому `voip: true`
+    /// никогда не затирает alert-токен. `environment` — "sandbox" для
+    /// dev-подписи и "production" для TestFlight/App Store: APNs отвечает
+    /// BadDeviceToken, если окружение не совпало с подписью билда, поэтому
+    /// угадывать его на клиенте нельзя.
+    func putPushToken(provider: String,
+                      token: String,
+                      environment: String,
+                      voip: Bool) async throws {
+        guard let deviceId, !deviceId.isEmpty else {
+            throw APIError(code: "device_error", detail: "Устройство не инициализировано")
+        }
+        struct Body: Encodable {
+            let provider: String
+            let token: String
+            let environment: String
+            let voip: Bool
+        }
+        let _: Empty = try await request("PUT", "/v1/devices/\(deviceId)/push-token",
+                                         body: Body(provider: provider,
+                                                    token: token,
+                                                    environment: environment,
+                                                    voip: voip))
+    }
+}
+
+// MARK: - Звонки
+
+/// Вид звонка. Сервер сейчас отдаёт только audio/video; незнакомое значение
+/// считается аудиозвонком, потому что включать камеру по догадке нельзя.
+enum APICallKind: String, Decodable, Equatable {
+    case audio
+    case video
+
+    init(from decoder: Decoder) throws {
+        let raw = ((try? decoder.singleValueContainer().decode(String.self)) ?? "").lowercased()
+        switch raw {
+        case "video", "videocall", "video_call":
+            self = .video
+        default:
+            self = .audio
+        }
+    }
+
+    var title: String {
+        self == .video ? "Видеозвонок" : "Аудиозвонок"
+    }
+
+    var shortTitle: String {
+        self == .video ? "видео" : "аудио"
+    }
+}
+
+/// Параметры подключения к SFU. Токен LiveKit персональный: он выдаётся на
+/// устройство и живёт минуты, в WS-событиях его нет (outbox долговечный),
+/// поэтому после accept токен берут из REST-ответа или `GET /v1/calls/{id}`.
+struct APICallLiveKit: Decodable, Equatable {
+    let url: String
+    let token: String
+    let room: String?
+    let identity: String?
+    let expiresAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case url, token, room, identity
+        case expiresAt = "expires_at"
+    }
+
+    /// Параметры полные только если есть и адрес, и токен: подключиться к
+    /// комнате без токена нельзя, а «наполовину» медиа — не медиа.
+    var isUsable: Bool {
+        !url.isEmpty && !token.isEmpty
+    }
+}
+
+/// Звонок из `GET/POST /v1/calls…` и из WS-событий `call.*`. Поля совпадают
+/// с APICall в internal/mvp/calls.go: call_id, chat_id, initiator_id, kind,
+/// status, started_at, answered_at, ended_at, end_reason, ring_expires_at,
+/// peer, livekit. WS-пейлоад дополнительно несёт actor_id (кто инициировал
+/// событие; пусто у серверного таймаута).
+struct APICall: Decodable, Identifiable, Equatable {
+    let id: String
+    let chatId: String
+    let initiatorId: String
+    let kind: APICallKind
+    /// ringing | active | ended | missed | declined | busy | failed.
+    /// Хранится строкой: новый статус сервера не должен превращаться в
+    /// «активный» на старом клиенте.
+    let status: String
+    let startedAt: String?
+    let answeredAt: String?
+    let endedAt: String?
+    let endReason: String?
+    /// Когда сервер перестанет ждать ответа (started_at + 30 c).
+    let ringExpiresAt: String?
+    let peer: APIUser?
+    let livekit: APICallLiveKit?
+    let actorId: String?
+    /// Только у ответа на создание: запрос с тем же client_call_id повторён.
+    let duplicate: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id = "call_id"
+        case chatId = "chat_id"
+        case initiatorId = "initiator_id"
+        case kind, status, state, peer, livekit, duplicate
+        case startedAt = "started_at"
+        case answeredAt = "answered_at"
+        case endedAt = "ended_at"
+        case endReason = "end_reason"
+        case ringExpiresAt = "ring_expires_at"
+        case actorId = "actor_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let id = try c.decodeIfPresent(String.self, forKey: .id), !id.isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: .id, in: c,
+                                                   debugDescription: "call_id отсутствует")
+        }
+        self.id = id
+        chatId = try c.decodeIfPresent(String.self, forKey: .chatId) ?? ""
+        initiatorId = try c.decodeIfPresent(String.self, forKey: .initiatorId) ?? ""
+        kind = (try? c.decodeIfPresent(APICallKind.self, forKey: .kind)) ?? .audio
+        // В REST статус называется status; в WS-пейлоаде сервер дублирует его
+        // как state. Принимаем оба, иначе событие потерялось бы целиком.
+        let rawStatus = try c.decodeIfPresent(String.self, forKey: .status)
+        let rawState = try c.decodeIfPresent(String.self, forKey: .state)
+        status = (rawStatus ?? rawState) ?? "failed"
+        startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt)
+        answeredAt = try c.decodeIfPresent(String.self, forKey: .answeredAt)
+        endedAt = try c.decodeIfPresent(String.self, forKey: .endedAt)
+        endReason = try c.decodeIfPresent(String.self, forKey: .endReason)
+        ringExpiresAt = try c.decodeIfPresent(String.self, forKey: .ringExpiresAt)
+        // Чужой профиль и параметры SFU необязательны: звонок без них
+        // остаётся звонком, но медиа тогда честно недоступно.
+        peer = try? c.decodeIfPresent(APIUser.self, forKey: .peer)
+        livekit = try? c.decodeIfPresent(APICallLiveKit.self, forKey: .livekit)
+        actorId = try c.decodeIfPresent(String.self, forKey: .actorId)
+        duplicate = try c.decodeIfPresent(Bool.self, forKey: .duplicate)
+    }
+
+    var isRinging: Bool { status == "ringing" }
+    var isActive: Bool { status == "active" }
+    /// Терминальное состояние: звонок больше не может стать активным.
+    var isTerminal: Bool { !isRinging && !isActive }
+}
+
+/// `GET /v1/calls/history` — новые звонки первыми, курсором служит call_id.
+struct APICallHistoryPage: Decodable {
+    let calls: [APICall]
+    let hasMore: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case calls
+        case hasMore = "has_more"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        calls = (try? c.decodeIfPresent([APICall].self, forKey: .calls)) ?? []
+        hasMore = (try? c.decodeIfPresent(Bool.self, forKey: .hasMore)) ?? false
+    }
 }
 
 // MARK: - Hex

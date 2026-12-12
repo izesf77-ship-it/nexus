@@ -270,6 +270,17 @@ struct UserProfileView: View {
                 .buttonStyle(.plain)
             }
 
+            // Звонки из профиля. Серверный звонок возможен только в личном
+            // чате, поэтому сначала создаётся/находится диалог, а затем тот
+            // же путь, что и у кнопок в шапке чата. Официальному аккаунту
+            // позвонить нельзя — кнопок нет.
+            if !isOfficial, resolvedID != nil {
+                HStack(spacing: 10) {
+                    callAction(title: "Аудиозвонок", icon: "phone.fill", kind: .audio)
+                    callAction(title: "Видеозвонок", icon: "video.fill", kind: .video)
+                }
+            }
+
             if !isOfficial, resolvedID != nil {
                 Button {
                     showBlockConfirm = true
@@ -321,6 +332,58 @@ struct UserProfileView: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+    }
+
+    // MARK: Звонки
+
+    private func callAction(title: String, icon: String, kind: APICallKind) -> some View {
+        Button {
+            startCall(kind)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                Text(title)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(NXColor.accent)
+            .frame(maxWidth: .infinity)
+            .frame(height: 46)
+            .background(NXColor.accentSoft,
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Профиль открывается как лист поверх чата; полноэкранный звонок
+    /// показывается из корня приложения. Поэтому сначала закрываем профиль,
+    /// даём SwiftUI завершить dismiss и только потом начинаем звонок —
+    /// иначе два модальных перехода конфликтуют.
+    private func startCall(_ kind: APICallKind) {
+        Haptics.tap()
+        guard let fallbackID = resolvedID else {
+            notice = "Не удалось определить пользователя для звонка."
+            return
+        }
+        let knownUser = user
+        let knownChat = mediaChat
+        Task {
+            var person = knownUser
+            if person == nil {
+                person = try? await session.api.user(id: fallbackID)
+            }
+            guard let person else {
+                notice = "Профиль не загрузился — звонок не начат."
+                return
+            }
+            dismiss()
+            // Даём SwiftUI завершить dismiss листа профиля: два модальных
+            // перехода одновременно приводят к «presentation already in
+            // progress» и звонок бы просто не открылся.
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            NXCallService.shared.startCall(with: person, kind: kind, existingChat: knownChat)
         }
     }
 

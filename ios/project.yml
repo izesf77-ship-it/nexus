@@ -82,7 +82,11 @@ targets:
         NSMicrophoneUsageDescription: "Микрофон нужен для голосовых сообщений и видеосообщений."
         NSPhotoLibraryUsageDescription: "Фото и видео отправляются в зашифрованном виде."
         NSPhotoLibraryAddUsageDescription: "NEXUS сохраняет полученные фото и видео в Photos только по вашей команде."
-        UIBackgroundModes: [remote-notification]
+        # remote-notification — обычные пуши; voip — PushKit/CallKit должен
+        # будить приложение входящим звонком; audio — активный аудиозвонок
+        # продолжается при свёрнутом приложении (CallKit держит процесс живым,
+        # но без background mode звук в фоне замолкает).
+        UIBackgroundModes: [remote-notification, voip, audio]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: "$(NEXUS_BUNDLE_ID)"

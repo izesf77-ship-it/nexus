@@ -225,6 +225,9 @@ final class AppSession: ObservableObject {
             phase = .signedIn
             AppearanceSync.shared.isSignedIn = true
             startRealtime()
+            // Звонки подключаются к уже готовой сессии: до этого кнопки
+            // звонка честно отвечают, что сессия не готова.
+            NXCallService.shared.attach(api: api, me: me)
             Task { await AppearanceSync.shared.pull() }
         } catch is SessionExpiredError {
             // Сервер отказал: токен отозван или истёк. Это единственный случай,
@@ -242,6 +245,7 @@ final class AppSession: ObservableObject {
                 me = profile
                 applyChats(cache.cachedChats())
                 phase = .signedIn
+                NXCallService.shared.attach(api: api, me: profile)
             } else {
                 phase = .signedOut
             }
@@ -836,6 +840,9 @@ final class AppSession: ObservableObject {
         lastTypingFrameAt = .distantPast
         photoActivityDepth = 0
         presencePrivacy = nil
+        // Активный звонок не должен пережить выход из аккаунта: сервис
+        // завершает его на сервере, гасит медиа и снимает CallKit-отчёт.
+        await NXCallService.shared.detach()
         await api.clearCredentials()
         try? KeychainStore.delete("refresh")
         CachedProfile.clear()
@@ -2559,6 +2566,17 @@ final class AppSession: ObservableObject {
             return
         }
 
+        // События звонков идут по тому же последовательному outbox-потоку.
+        // Пейлоад — APICall без LiveKit-токена (outbox долговечный): токен
+        // берётся REST-запросом уже внутри NXCallService.
+        if event.type.hasPrefix("call."), let call = event.call {
+            let chat = event.chatId.flatMap { chatModels[$0] }
+            NXCallService.shared.handleRealtimeEvent(type: event.type,
+                                                     call: call,
+                                                     fallbackChat: chat)
+            return
+        }
+
         guard let chatId = event.chatId else { return }
 
         // Служебные события подтверждений: у них другая форма payload, и в
@@ -2761,6 +2779,9 @@ enum CachedProfile {
 struct RootView: View {
     @EnvironmentObject private var session: AppSession
     @ObservedObject private var themes = NXThemeStore.shared
+    /// Звонок — модальный слой поверх всего приложения: входящий может прийти
+    /// в любой вкладке, а активный звонок не должен зависеть от навигации.
+    @ObservedObject private var calls = NXCallService.shared
 
     var body: some View {
         ZStack {
@@ -2788,6 +2809,16 @@ struct RootView: View {
                             readOnly: item.readOnly,
                             onFinish: { session.recoveryPresentation = nil },
                             onContinue: { await session.awaitEntry() })
+        }
+        .fullScreenCover(isPresented: Binding(
+            get: { calls.isPresenting },
+            set: { presented in
+                // Свайпа у fullScreenCover нет; сброс нужен на случай, если
+                // система закроет покрытие сама.
+                if !presented { calls.dismiss() }
+            }
+        )) {
+            CallScreen()
         }
         .alert("Ошибка", isPresented: Binding(
             get: { session.error != nil },

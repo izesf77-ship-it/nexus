@@ -23,6 +23,7 @@ import (
 	"github.com/nexusgram/nexus/internal/email"
 	"github.com/nexusgram/nexus/internal/geoip"
 	"github.com/nexusgram/nexus/internal/poc/delivery"
+	"github.com/nexusgram/nexus/internal/push"
 	"github.com/nexusgram/nexus/internal/session"
 	"github.com/nexusgram/nexus/internal/trust"
 )
@@ -65,9 +66,15 @@ type Server struct {
 	// presence is process-local by design: online means "has a live socket on
 	// this process", and the database only holds last_seen_at / privacy.
 	presence *PresenceHub
+	// callRingTimeout is how long an outgoing call may stay unanswered before
+	// it becomes 'missed'. A field, not a constant, so tests can compress it.
+	callRingTimeout time.Duration
 	// mlsCommitSlots bounds concurrent serialized MLS commit sends; see
 	// mls_commit.go.
 	mlsCommitSlots chan struct{}
+	// push is optional: without APNs/FCM credentials the dispatcher is
+	// disabled and messages/calls still work. nil keeps old tests unchanged.
+	push *push.Service
 	blobs          BlobStore
 	limits         *attemptLimiter
 	argon          *argonGate
@@ -115,28 +122,29 @@ func NewServer(pool *pgxpool.Pool, sessions *session.Service, cfg Config,
 		cfg.GeoIP = geoip.None{}
 	}
 	return &Server{
-		pool:           pool,
-		sessions:       sessions,
-		cfg:            cfg,
-		delivery:       eng,
-		hub:            hub,
-		presence:       NewPresenceHub(),
-		mlsCommitSlots: make(chan struct{}, mlsCommitSlotsFor(pool.Config().MaxConns)),
-		blobs:          blobs,
-		limits:         newAttemptLimiter(limits),
-		argon:          newArgonGate(limits.ArgonParallel),
-		mail:           cfg.Email,
-		mailStatus:     cfg.EmailStatus,
-		otpPepper:      cfg.OTPPepper,
-		abuse:          abuse.New(pool),
-		trust:          trust.New(pool, cfg.Policy),
-		policy:         cfg.Policy,
-		captcha:        cfg.Captcha,
-		attestation:    cfg.Attestation,
-		adminToken:     cfg.AdminToken,
-		geo:            cfg.GeoIP,
-		syncMail:       cfg.SyncMail,
-		mailCh:         make(chan email.Message, 64),
+		pool:            pool,
+		sessions:        sessions,
+		cfg:             cfg,
+		delivery:        eng,
+		hub:             hub,
+		presence:        NewPresenceHub(),
+		callRingTimeout: defaultCallRingingTimeout,
+		mlsCommitSlots:  make(chan struct{}, mlsCommitSlotsFor(pool.Config().MaxConns)),
+		blobs:           blobs,
+		limits:          newAttemptLimiter(limits),
+		argon:           newArgonGate(limits.ArgonParallel),
+		mail:            cfg.Email,
+		mailStatus:      cfg.EmailStatus,
+		otpPepper:       cfg.OTPPepper,
+		abuse:           abuse.New(pool),
+		trust:           trust.New(pool, cfg.Policy),
+		policy:          cfg.Policy,
+		captcha:         cfg.Captcha,
+		attestation:     cfg.Attestation,
+		adminToken:      cfg.AdminToken,
+		geo:             cfg.GeoIP,
+		syncMail:        cfg.SyncMail,
+		mailCh:          make(chan email.Message, 64),
 	}
 }
 

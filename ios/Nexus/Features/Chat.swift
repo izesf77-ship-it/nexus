@@ -325,6 +325,18 @@ struct DialogueView: View {
 
             Spacer(minLength: 4)
 
+            // Звонки — только в личном диалоге с человеком. Групповых звонков
+            // в этой итерации нет, у официального канала нет собеседника,
+            // поэтому кнопки не показываются, а не «тихо не работают».
+            if chat.type != "group", !chat.isOfficial, chat.peer != nil {
+                headerCallButton(icon: "phone.fill",
+                                 label: "Аудиозвонок",
+                                 kind: .audio)
+                headerCallButton(icon: "video.fill",
+                                 label: "Видеозвонок",
+                                 kind: .video)
+            }
+
             Menu {
                 Button {
                     showGallery = true
@@ -376,6 +388,24 @@ struct DialogueView: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(NXColor.hairline).frame(height: 0.6)
         }
+    }
+
+    /// Кнопка звонка в шапке. Сервис сам решает, готов ли он (сессия, нет
+    /// другого активного звонка) и показывает честную ошибку, если нет.
+    private func headerCallButton(icon: String, label: String, kind: APICallKind) -> some View {
+        Button {
+            Haptics.tap()
+            NXCallService.shared.startCall(chat: liveChat, kind: kind)
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(NXColor.text)
+                .frame(width: 36, height: 36)
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay { Circle().stroke(NXColor.hairline, lineWidth: 1) }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     private var headerIdentity: some View {
