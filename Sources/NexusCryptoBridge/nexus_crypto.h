@@ -8,8 +8,13 @@
  *  - Every function returns 0 on success, 1 on error.
  *  - On error, nexus_last_error() returns a UTF-8 message owned by the library.
  *  - NexusBuf memory is owned by the caller and released with nexus_buf_free().
+ *    For buffers that contain secret material (per-call media keys and call-key
+ *    envelope plaintext) use nexus_secure_buf_free(), which zeroizes first.
  *  - NexusClient handles are opaque and internally serialized with a mutex.
- *  - Private keys never cross this boundary.
+ *  - Long-term private keys never cross this boundary. The only secret handed
+ *    out is the ephemeral per-call E2EE media key
+ *    (nexus_export_call_key / nexus_accept_call_key_envelope), which the
+ *    platform KeyProvider needs; it must never be logged or persisted.
  *
  * Storage: nexus_client_create/open take a 32-byte key provided by the host
  * (iOS Keychain / Android Keystore). Never log or persist this key in the app.
@@ -96,6 +101,56 @@ int32_t nexus_members_json(NexusClient *client, const uint8_t *group_id,
 int32_t nexus_encrypt_file(const uint8_t *data, size_t data_len,
                            NexusBuf *out_ciphertext, NexusBuf *out_manifest_json);
 
+/* ------------------------------------------------------------------------
+ * Per-call E2EE media keys (MLS exporter).
+ *
+ * LiveKit's insertable-streams E2EE requires every participant to hold the
+ * same media key. NEXUS derives that key locally from the MLS epoch exporter
+ * (label "nexus-call-key-v1", context binds group_id + call_id + epoch +
+ * member roster); the backend, LiveKit and push providers never see it.
+ *
+ * Integration contract, rotation, encoding of the key for the SDKs and the
+ * threat model are in docs/calls/E2EE.md.
+ *
+ * `epoch_or_null` is NULL to accept the group's current MLS epoch, or a pointer
+ * to the epoch confirmed for the call; a mismatch fails, which is how stale
+ * keys are rejected. These functions return 0/1 like the rest of the ABI.
+ */
+
+/* Exports the 32-byte call key from the current MLS epoch. Fails if the group
+ * is unknown, has no confirmed peer yet, the device was removed, or the key was
+ * retired. Release out_key with nexus_secure_buf_free(). */
+int32_t nexus_export_call_key(NexusClient *client,
+                              const uint8_t *group_id, size_t group_id_len,
+                              const uint8_t *call_id, size_t call_id_len,
+                              const uint64_t *epoch_or_null,
+                              NexusBuf *out_key, uint64_t *out_epoch);
+
+/* Builds the v1 call-key envelope to deliver as the plaintext of an MLS
+ * application message (nexus_encrypt on the sender, nexus_process on the
+ * receiver). The envelope is encrypted by MLS; the server never sees it in
+ * plaintext. Release with nexus_secure_buf_free(). */
+int32_t nexus_call_key_envelope(NexusClient *client,
+                                const uint8_t *group_id, size_t group_id_len,
+                                const uint8_t *call_id, size_t call_id_len,
+                                const uint64_t *epoch_or_null,
+                                NexusBuf *out_envelope);
+
+/* Verifies a call-key envelope received as MLS application-message plaintext.
+ * Fails closed unless call/group/epoch/roster and the confirmation tag match
+ * this device's own derivation. Writes the verified key + epoch; release
+ * out_key with nexus_secure_buf_free(). */
+int32_t nexus_accept_call_key_envelope(NexusClient *client,
+                                       const uint8_t *group_id, size_t group_id_len,
+                                       const uint8_t *call_id, size_t call_id_len,
+                                       const uint8_t *envelope, size_t envelope_len,
+                                       NexusBuf *out_key, uint64_t *out_epoch);
+
+/* Call ended: never derive or accept a key for this call id again. Idempotent;
+ * call on every terminal transition. */
+int32_t nexus_retire_call_key(NexusClient *client, const uint8_t *call_id,
+                              size_t call_id_len);
+
 /* Platform cryptography.
  *
  * iOS gets these three from CryptoKit. Android has no CryptoKit, so the same
@@ -139,6 +194,10 @@ int32_t nexus_chacha20poly1305_open(const uint8_t *key, size_t key_len,
                                     NexusBuf *out_plaintext);
 
 void nexus_buf_free(NexusBuf buf);
+
+/* Zeroizes the buffer contents, then frees it. Use for call keys and call-key
+ * envelope plaintext instead of nexus_buf_free(). */
+void nexus_secure_buf_free(NexusBuf buf);
 
 /* Last error for the current thread; do not free. */
 const char *nexus_last_error(void);
