@@ -83,9 +83,9 @@ services:
         limits:
           cpus: "1.0"
           memory: 1536M
+          pids: 512
         reservations:
           memory: 512M
-    pids_limit: 512
     ulimits:
       nofile:
         soft: 65536
