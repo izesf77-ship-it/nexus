@@ -179,6 +179,9 @@ final class AndroidLiveKitCallClient: NXCallMediaClient {
         pumpTask?.cancel()
         pumpTask = nil
         ended = true
+        // Ключ кадра больше не действует: общий сервис не должен продолжать
+        // считать этот медиаканал E2EE-подтверждённым после завершения.
+        clearE2EEState()
         _ = AndroidLiveKit.endCall()
         hasRemoteVideo = false
         hasLocalVideo = false
@@ -376,6 +379,10 @@ final class AndroidLiveKitCallClient: NXCallMediaClient {
         ended = true
         pumpTask?.cancel()
         pumpTask = nil
+        // Kotlin уже затирает ключ в finishSession(); здесь снимаем
+        // подтверждение E2EE, чтобы UI не показал «E2EE» на терминальной
+        // карточке и сервис не считал канал защищённым.
+        clearE2EEState()
         if !didConnectOnce || Self.hardFailureReasons.contains(reason) {
             // Connect не состоялся или E2EE сломалось: сервис должен уйти в
             // mediaFailure, а не «активировать» звонок.
@@ -383,6 +390,14 @@ final class AndroidLiveKitCallClient: NXCallMediaClient {
             return
         }
         onCallEnded?(reason, message)
+    }
+
+    /// Снимает подтверждение E2EE ровно один раз. Пока SDK не прислал
+    /// E2EEState.OK, `isE2EEActive` и так false — лишнего события не шлём.
+    private func clearE2EEState() {
+        guard isE2EEActive else { return }
+        isE2EEActive = false
+        onE2EEStateChange?(.inactive)
     }
 
     private func report(_ state: NXCallMediaState) {

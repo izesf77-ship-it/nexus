@@ -1014,3 +1014,283 @@ instead of the expected `409 email_taken`, which fails the assertion.
   backend owner and the test made deterministic; it is reported here rather
   than hidden.
 
+## 18. Stage-15 independent end-to-end QA (this QA pass)
+
+Stage 15 is the first pass whose acceptance criteria are **recipient-relative
+call identity**, a **full E2EE-handshake evidence matrix**, and **message
+delivery at the protocol level** (group/commit/application ordering, offline,
+reconnect, duplicate, REST recovery, unread/read persistence) rather than only
+static contracts. This section is the independent QA record: it lists the exact
+commands, the real stack that was executed, the matrix of executed vs skipped
+rows, and the rows that remain **BLOCKED** on this host. No physical device is
+claimed anywhere in this section; the browser/media-plane evidence is not device
+proof.
+
+### 18.1 What this pass was asked to verify
+
+| # | Requirement | Harness / evidence |
+|---|---|---|
+| A | Backend call identity: two accounts A/B, two devices each, distinct username/display/avatar/verified; `call.invite/accept/reject/cancel/end` payload `Peer` relative to every recipient (A peers B, B peers A, both devices, never self for the callee); real API + WS + DB | `scripts/calls/stage15/verify-call-identity.mjs` (REST, real `/v1/ws`, `device_outbox` rows in PostgreSQL) |
+| B | E2EE handshake matrix with two independent MLS clients and two call sides: call created/invite/accept, group/epoch, key export, NXEK sent/delivered, MLS decrypt, peer verify, SDK E2EE, gate; cause classes; no stubbed media | `scripts/calls/stage15/verify-message-delivery.mjs` (protocol NXEK + real MLS decrypt), `scripts/calls/e2e-calls.ps1` (real LiveKit + real Chromium E2EE media), `scripts/calls/verify-stage12-e2ee.mjs` (gate/NXEK source contract), CI-gated Swift tests; aggregated by `scripts/calls/stage15/build-e2ee-matrix.mjs` |
+| C | Message delivery at protocol level: new vs existing MLS group, commit+application, offline, reconnect, duplicate, REST recovery, DESC history ordering, recipient decrypts the original text, unread after open/restart, read cursor, NXEK/commit not unread | `scripts/calls/stage15/verify-message-delivery.mjs` (real API/WS/PostgreSQL + two independent real MLS clients; then an **API process restart** and a resume pass) |
+| D | Toolchain: Rust tests, Go `internal/mvp`, Go `internal/poc/delivery`, MLS E2E, browser E2E, iOS/Android CI for the final SHA. SKIPPED is never PASS | `scripts/calls/stage15/e2e-stage15.ps1` (one row per phase, exact blocker) |
+| E | Exact iPhone/Android two-device matrix with BLOCKED rows; no fake device claims | §18.7 below |
+
+### 18.2 Exact commands
+
+Everything runs from the repository root on Windows (PowerShell 7 or 5.1).
+Scripts and this document are left **uncommitted** by the QA pass.
+
+```powershell
+# One-shot stage-15 QA (real PG/API/WS/MLS/LiveKit/browser + CI evidence).
+# The lead dispatches the ios-unsigned-ipa / android-apk workflows; this script
+# only reads the runs that exist for the exact final SHA.
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\calls\stage15\e2e-stage15.ps1 `
+  -CiSha <final-40-hex-sha> -CiWaitMinutes 120
+
+# Fast local pass without the heavy browser/CI phases (still runs Rust, Go, MLS,
+# identity and message phases):
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\calls\stage15\e2e-stage15.ps1 `
+  -SkipBrowser -SkipCi
+
+# Individual stages (each writes its own JSON report; exit 1 on any FAIL):
+node scripts\calls\stage15\verify-call-identity.mjs `
+  --api http://127.0.0.1:18093 --mail-dir .tools/call-harness/stage15/mail-id `
+  --psql .tools\pg\dist\pgsql\bin\psql.exe `
+  --dsn "postgres://postgres@127.0.0.1:55432/nexus_stage15_identity?sslmode=disable" `
+  --report-dir .tools\call-harness\logs\stage15\identity
+
+node scripts\calls\stage15\verify-message-delivery.mjs `
+  --api http://127.0.0.1:18093 --mail-dir .tools/call-harness/stage15/mail-msg `
+  --psql .tools\pg\dist\pgsql\bin\psql.exe `
+  --dsn "postgres://postgres@127.0.0.1:55432/nexus_stage15_msg?sslmode=disable" `
+  --cli .tools\stage15\cargo-target\debug\nexus-crypto-cli.exe `
+  --probe .tools\stage15\cargo-target\debug\stage15-probe.exe `
+  --report-dir .tools\call-harness\logs\stage15\message `
+  --api-log .tools\call-harness\logs\stage15\api-msg1.out.log
+# ... then restart the API process on the same DB/port and run the resume pass:
+node scripts\calls\stage15\verify-message-delivery.mjs `
+  --api http://127.0.0.1:18093 --psql ... --dsn ... --cli ... --probe ... `
+  --report-dir .tools\call-harness\logs\stage15\message-restart `
+  --report-name stage15-message-restart `
+  --resume .tools\call-harness\logs\stage15\message\stage15-message-resume.json
+
+# E2EE matrix only (reads the reports above; exits 1 on FAIL, 2 when evidence is
+# missing - a skipped row is never a pass):
+node scripts\calls\stage15\build-e2ee-matrix.mjs --report-dir .tools\call-harness\logs\stage15
+```
+
+The orchestrator writes `stage15-summary.json` (one row per phase),
+`stage15-executed-vs-skipped.md`, and per-phase logs/reports under the report
+dir (default `.tools/call-harness/logs/stage15`, git-ignored).
+
+### 18.3 Harnesses added by this pass
+
+All new files live under `scripts/calls/stage15/` (QA-only; product source is
+not edited):
+
+| File | What it does |
+|---|---|
+| `verify-call-identity.mjs` | Registers two accounts, logs in two devices per account, gives them distinct username/display/avatar/verified profiles, creates a real direct chat, and runs invite/accept/end/reject/cancel/replay/history. For **every** event it asserts, on **every** recipient device: `peer.id/username/display_name/avatar_url/verified` equals the other account, never the viewer; `actor_id` and `state` are correct. It repeats the check on the REST responses and on the PostgreSQL `device_outbox` row that backs each WS frame. Baseline run at `release-alpha` @ `4146de4` failed 57 assertions (callee devices received themselves as `peer`); the fixed tree passes 211/211. |
+| `verify-message-delivery.mjs` | Two real accounts, one direct chat, two independent real MLS clients (`nexus-crypto-cli` + `stage15-probe`, separate encrypted state files, one process per operation). Creates a real MLS group (commit + Welcome over the real API), sends the commit and applications while B is offline, then recovers via `GET /v1/sync`, a real WS `since_seq=0` replay and paged REST history; proves the DESC history order is not decryptable while the chronological order is; live messages both ways; duplicate idempotency; real NXEK envelope encrypted as an MLS application, decrypted and accepted by the peer (wrong call rejected); unread/read cursor semantics; and an API-process restart + resume pass (unread=1 survives, pending text decrypts, read marker persists). |
+| `probe/` (Rust crate) | QA-only probe over the real `nexus-crypto` core: prints epoch/roster, exports the per-call media key, builds the NXEK envelope, and verifies/accepts a received envelope. Used by the message harness; never shipped. |
+| `e2e-stage15.ps1` | Orchestrator: static verifiers, Rust (both feature variants), Go `internal/mvp`, Go `internal/poc/delivery`, MLS E2E, stage-15 identity, stage-15 message (+ API restart), browser LiveKit E2E, E2EE matrix, CI evidence. Every row is EXECUTED_PASS / EXECUTED_FAIL / SKIPPED / BLOCKED. |
+| `check-stage15-ci.ps1` | Read-only GitHub Actions evidence for the final SHA (adapted from the stage-13 checker): a queued/skipped run, a skipped simulator-test step, or green build without the tests running is **not** a pass. |
+| `build-e2ee-matrix.mjs` | Builds the stage → evidence → status → cause-classes table (§18.5) from the executed reports. Missing evidence is SKIPPED, never PASS. |
+
+The message harness needed one real protocol fact that is easy to get wrong:
+`messages.client_msg_id` is a PostgreSQL `uuid` column, and the apps send UUIDs
+(not ULIDs). The harness uses UUIDs, matching the shipped clients.
+
+### 18.4 Call identity (A): the exact invariant and baseline evidence
+
+For a direct call between account A (devices A1, A2) and account B (devices B1,
+B2), every `call.*` event is queued for every device in the chat except the
+device that caused it. The identity rule is:
+
+```
+viewer device on A  => payload.peer == B (B's id/username/display/avatar/verified)
+viewer device on B  => payload.peer == A, and payload.peer.id != B's id  (never self)
+```
+
+This must hold for `call.invite`, `call.accept`, `call.reject`, `call.cancel`,
+`call.end`, in the REST responses (`POST /v1/chats/{id}/calls`, `GET
+/v1/calls/{id}`, `GET /v1/calls/history`, create replay, accept/reject/cancel/end)
+and in the persisted `device_outbox` payload that the WS dispatcher sends.
+
+Observed baseline at HEAD `4146de4`: a single shared payload was marshalled for
+all recipients (`fanOutCallEvent` -> `fanOutChatEvent` with one byte blob), so
+the callee's devices saw themselves as `peer` and the actor's other device saw
+the wrong direction on accept/reject/cancel/end. The harness caught it in the WS
+phase **and** in the DB phase (57 failed assertions). After the per-recipient
+fan-out fix the same harness passes all 211 assertions, including the
+`device_outbox` rows. See `.tools/call-harness/logs/stage15/identity/` for the
+report of the verified run.
+
+### 18.5 E2EE handshake matrix (B)
+
+The generated matrix is the authoritative record:
+`.tools/call-harness/logs/stage15/stage15-e2ee-matrix.json` (and `.md`), built by
+`build-e2ee-matrix.mjs`. Legend: **RUNTIME** = executed against the real
+API/PostgreSQL/MLS/LiveKit on this host; **STATIC** = executable source verifier
+on the product tree; **DEVICE** = requires physical handsets.
+
+| Stage | Evidence | Status | Cause classes distinguished |
+|---|---|---|---|
+| Call created / invite / accept | RUNTIME: identity harness (REST+WS+DB), browser signalling | EXECUTED_PASS (identity + browser phases) | wrong recipient peer, self-as-callee, missing actor/state, stale outbox payload |
+| MLS group / epoch (two independent clients) | RUNTIME: message harness (real Welcome join, epoch agreement), browser keygen evidence | EXECUTED_PASS | welcome missing, epoch mismatch, roster fork, group create failure |
+| Key export (both call sides) | RUNTIME: message harness (`peer key == sender key`), browser e2ee phase | EXECUTED_PASS | key export error, roster-digest mismatch, call id not bound |
+| NXEK sent | RUNTIME: message harness (`mls_application` ciphertext only) + STATIC `nxek.send_api/send_once` | EXECUTED_PASS | group missing, encrypt failure, send failure, envelope not raw |
+| NXEK delivered | RUNTIME: message harness (server relays ciphertext; peer decrypts exact envelope bytes; peer accepts) | EXECUTED_PASS | not delivered, ACK lost, outbox gap, decrypt failure, plaintext leak |
+| MLS decrypt (text + media) | RUNTIME: message harness (original text byte-equal), browser (real audio/video E2EE) | EXECUTED_PASS | wrong key, stale epoch, replay rejected, DESC history order, frame-cryptor failure |
+| Peer verify / negatives | RUNTIME: message harness (accept OK; wrong call rejected; call-bound key differs) + STATIC `envelope.binding/epochs/early_queue` | EXECUTED_PASS | wrong call, wrong group, stale epoch, removed device, confirmation mismatch |
+| SDK E2EE | RUNTIME: browser e2ee phase (real LiveKit insertable-streams frame cryptor, both sides report E2EE, equal-key decrypt, no encryption errors, no key in HTTP) | EXECUTED_PASS | SDK not active, key mismatch, frame-cryptor error, key leak |
+| Peer-confirmed gate (SDK-confirmed E2EE **and** verified peer epoch, fail-closed) | STATIC stage-12 verifier `gate.*`, `rotation.*`, `retire.*`, `reconnect.*`; Swift XCTest cases are CI-GATED | STATIC PASS + CI-GATED | SDK unconfirmed, peer epoch mismatch, handshake timeout, early queue expired, rotation failure |
+| UI claims E2EE only from the gated state | STATIC `ui.gate_only`; device behaviour CI-GATED | STATIC PASS + CI-GATED | UI claims E2EE before gate, stale gate after rotation |
+| Two physical handsets (iPhone + Android) | §18.7 | **BLOCKED** | device audio route, CallKit lock screen, cross-device network, camera/mic permission |
+
+Cause classes are the actual negative branches exercised by the harnesses (wrong
+call id, wrong group, stale epoch, duplicate, early envelope, peer confirmation
+failure, timeout) and by the static gate verifier. A row is only PASS when its
+executed evidence is present; a missing report makes that row SKIPPED and the
+matrix exits 2.
+
+### 18.6 Message delivery (C): protocol-level results
+
+| Requirement | How it was executed | Observed evidence |
+|---|---|---|
+| New MLS group vs existing group | A creates the group and adds B with a real commit+Welcome; subsequent messages are sent without re-adding the peer; the harness asserts exactly **one** `mls_commit` exists | group epoch 1 on both sides; 1 commit; live messages decrypt on both sides |
+| Commit + application ordering | B is offline; A sends commit then applications; server returns history **DESC**; the newest item is processed first on a pre-join state snapshot and fails; the chronological order joins via the Welcome and decrypts | failure of the DESC order is recorded as expected; chronological decrypt returns the original bytes |
+| Offline | B has no WS while commit/text1/text2/NXEK are sent | B recovers all four via `GET /v1/sync`, WS `since_seq=0` replay, and paged REST history |
+| Reconnect | B opens a real `/v1/ws` with `since_seq=0`; events arrive in strictly increasing `seq` and are ACKed | replay + ACK executed |
+| Duplicate | same `client_msg_id` re-sent (same and different ciphertext) | HTTP 200 `duplicate`, same `chat_seq`/message id, one DB row, one `message.new` event |
+| REST recovery | `GET /v1/chats/{id}/messages?limit=2&before_seq=...` pages until exhausted | every message exactly once, page boundaries strictly older, DESC |
+| DESC history ordering | `ORDER BY chat_seq DESC` from the server; app-level decode must reverse | server order asserted; wrong-order decrypt fails, chronological succeeds |
+| Recipient decrypts the original text | real MLS encrypt/decrypt of text with Cyrillic, CJK and emoji, exact byte comparison | byte-equal plaintext both REST-recovery and live |
+| Unread after open/restart | `GET /v1/chats` unread before/after `POST /read`; API process is **restarted**; resume pass checks unread=1 for the pending text, decrypts it, reads it, and re-checks | unread 4→0→1→0 across the restart; `read_state` persisted |
+| Read cursor | `POST /v1/chats/{id}/read` then a smaller stale seq | response/`read_state` stay at the max; `chat.read` reaches the peer; `peer_read_seq` reflects it |
+| NXEK / commit not unread | server `unread_count` before reading | `mls_commit` is excluded (bookkeeping); NXEK is an opaque `mls_application`, so **the server counts it** — only the app can filter it (static/CI evidence for the app filter). This is documented, not hidden. |
+| No plaintext/key/envelope leak | DB `messages.payload::text`, REST history, API log scan | no plaintext marker, no call key, no envelope hex |
+
+Two API process instances were observed in the restart phase (distinct PIDs,
+recorded in `stage15-summary.json`), so the unread/read/MLS-state persistence is
+not an artefact of a still-running process.
+
+### 18.7 Two-device iPhone + Android matrix (E) - BLOCKED here, exact procedure
+
+No iPhone, Android phone, Xcode, Android SDK, Apple/Google credentials or VoIP
+push provider exists on this host. **Every row in this table is BLOCKED for this
+QA pass.** They are not marked PASS and no device behaviour is claimed. The
+matrix is the procedure to run on real hardware; the browser harness (real
+LiveKit, real E2EE media) and the protocol harnesses above are the executed
+evidence that must be complemented, not replaced, by these rows.
+
+Preconditions for the whole matrix:
+
+1. Two accounts in one direct chat (account A and account B). Optionally log a
+   second device into each account to verify the "both devices" rule.
+2. Signed builds: iOS from the `ios-unsigned-ipa` artifact (re-signed for the
+   device) and Android from the `android-apk` artifact; installer must be able
+   to reach the API and the LiveKit URL configured on the server
+   (`NEXUS_LIVEKIT_URL`).
+3. Server API and LiveKit v1.13.9 reachable from the phones; calls configured
+   (`NEXUS_LIVEKIT_API_KEY/SECRET/URL`), no APNs/FCM needed for foreground tests.
+4. Both phones online, notification/background permissions as shipped; capture
+   logs per §18.7.1 and the server-side rows per §18.7.2.
+
+#### 18.7.1 Runner columns
+
+| Runner | How to capture |
+|---|---|
+| iPhone | Console.app (or `xcrun devicectl ... --console` / `log stream`) filtered by subsystem/process; shared core logs have the `[NEXUS]` prefix; CallKit system logs are under `com.apple.CallKit` |
+| Android | `adb logcat -v time` filtered by tags `Bridge`, `Activity`, `Session`, `E2EE`, `Service` and the Skip `[NEXUS] ...` lines |
+| Server | on the API host: `docker logs`/journal for the API, LiveKit container logs; read-only SQL used below |
+
+#### 18.7.2 Exact matrix
+
+| # | Scenario | Steps on the two phones | Expected evidence / markers | Status this pass |
+|---|---|---|---|---|
+| D1 | Caller identity on the callee (no self) | iPhone (account A) opens the direct chat, taps call, chooses audio; Android (account B) answers the incoming screen; repeat with roles swapped | Android incoming UI and CallKit label must show **A's** username/display/avatar/verified and never B itself; iPhone call UI shows B; both devices of each account show the same peer. Server: `device_outbox` row for the `call.invite` of B's device has `payload->'peer'->>'id' = A.id`; B's own id must not appear. iOS/Android logs: `[NEXUS]` call state + WS event `call.invite` with the same `call_id` | **BLOCKED** (no devices) |
+| D2 | accept/reject/cancel/end identity on both devices | A calls; B accepts; A ends. Repeat: B rejects; A cancels a ringing call; B ends an active call from the other phone; watch the second device screens | Every event on every device shows the other account as `peer`; actor id matches the phone that acted; no screen shows the callee as itself. Server: `SELECT device_id, payload->'peer'->>'id', payload->>'actor_id', payload->>'state' FROM device_outbox WHERE type LIKE 'call.%' AND chat_id=...` per device | **BLOCKED** |
+| D3 | E2EE handshake happy path | Start an audio call, then a video call; keep both apps foreground; on each phone read the in-call E2EE indicator | Both sides reach `active`/E2EE only after the NXEK envelope was received and verified **and** LiveKit reports E2EE active. Logs: `[NEXUS]` group/epoch/key-export; NXEK sent/received markers; `room E2EE active`; media decrypts. UI must not claim E2EE earlier | **BLOCKED** |
+| D4 | E2EE gate fails closed | (a) disable network on the callee after signalling but before NXEK delivery; (b) force a stale epoch by adding/removing a device of the account during the ringing phase; (c) kill the app while `connecting` | The call must end/blocks the active phase with an explicit E2EE/handshake error; no plaintext media fallback; key retired; UI never shows E2EE. Logs: handshake timeout/epoch mismatch branches; no key bytes | **BLOCKED** |
+| D5 | Epoch rotation after membership change | During a call, add/remove a second device of either account through the normal app flow, then continue talking; then reconnect both phones | The call updates the media E2EE key (LiveKit `updateE2EEKey`) and re-confirms the peer for the new epoch; the old envelope/key is rejected and retired. Logs: rotation/epoch markers | **BLOCKED** |
+| D6 | Message delivery in existing group (both directions) | Send text, photo and a file from iPhone, then from Android, in the same chat; lock/unlock and background/foreground one app between sends | Both phones show the original text/media; no re-add of the peer (`DuplicateSignatureKey` must not appear); one MLS commit only. Server: two device rows per chat message | **BLOCKED** |
+| D7 | Offline / reconnect / REST recovery | Airplane-mode the Android phone; send several messages from iPhone; disable airplane mode; open the chat; force-quit and relaunch the app | Android recovers every message in chronological order (no "unreadable bubble"), commits processed before the applications that depend on them; unread badge correct | **BLOCKED** |
+| D8 | Duplicate + read receipts + unread after restart | Send the same logical message twice from a client that retries (e.g. kill the app between send and ACK), then read on the other phone; force-quit both apps and reopen | Exactly one message after the duplicate; read tick reaches the sender; unread clears on the second device too (same `chat.read`); unread persists correctly across restart; NXEK/commit are never shown as messages or counted as user-visible unread | **BLOCKED** |
+| D9 | Incoming call while the app is killed (background/VoIP push) | Kill the app on the callee phone, call it from the other phone | **BLOCKED separately**: iOS CallKit/PushKit wiring exists but requires APNs credentials and a signed device; the Android FCM client for incoming calls is not implemented. A foreground-only call must not be reported as background delivery | **BLOCKED** |
+| D10 | CallKit/AVAudioSession, routes, Bluetooth, interruptions, lock screen | Start a call, lock/unlock the iPhone, take/decline a second call, switch speaker/Bluetooth, rotate the Android screen, mute/unmute camera | CallKit UI appears only after media+E2EE; audio route correct; interruption and route changes recover; Android activity lifecycle does not drop the call. Logs: CallKit + `[NEXUS]` audio session markers | **BLOCKED** |
+| D11 | Cross-device media quality / camera / mic | 5-minute audio+video call between the two phones; verify remote audio/video both directions, camera flip, mute, network handover Wi-Fi<->LTE | Remote media is real (not a placeholder), E2EE active on both participants, reconnect works. Screenshots/recordings as artefacts | **BLOCKED** |
+
+#### 18.7.3 Server-side checks after a device run
+
+```powershell
+# Per-device identity of every call event (the same invariant the stage-15
+# call-identity harness asserts automatically):
+psql $dsn -At -F '|' -c "SELECT d.user_id, o.device_id, o.type,
+  o.payload->'peer'->>'id', o.payload->>'actor_id', o.payload->>'state'
+  FROM device_outbox o JOIN devices d ON d.id=o.device_id
+  WHERE o.type LIKE 'call.%' AND o.chat_id='<chat id>' ORDER BY o.seq"
+
+# No media/key material stored by the server (metadata only):
+psql $dsn -At -c "SELECT type, count(*) FROM messages WHERE chat_id='<chat id>' GROUP BY type"
+
+# Unread / read markers:
+psql $dsn -At -c "SELECT user_id, last_read_seq FROM read_state WHERE chat_id='<chat id>'"
+
+# Token/room/log hygiene (read-only diagnostic; works with any captured log):
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\calls\diagnose-mobile-call.ps1 `
+  -Dsn $dsn -LogPath <api.log>,<livekit.log> -SkipRoom
+```
+
+An implementation-level indicator seen by the call/frame layer (`room E2EE
+active`, `[NEXUS] e2ee ...`) is **not** proof that a human could hear/see the
+peer. D10/D11 require a human on both devices and a recording/screenshot per
+row; until then those rows remain BLOCKED.
+
+### 18.8 Blockers in this pass (exact, not counted as passes)
+
+- **No physical iPhone or Android phone** on this host: D1-D8, D10, D11 in
+  §18.7.2 are BLOCKED. No device call, CallKit audio, camera/mic, cross-device
+  media or cross-device MLS handshake is claimed.
+- **No Xcode/macOS/iOS simulator, no Android SDK/emulator**: the iOS app target
+  and the Skip/Kotlin Android build cannot be compiled here. `ios/Tests/**`
+  XCTest and the Android instrumented/unit tests are executed by CI
+  (`ci.evidence`); a queued/skipped run or a skipped simulator-test step is
+  reported as SKIPPED/FAIL, never PASS.
+- **No Apple/Google credentials**: APNs/FCM push, TestFlight/Play installs and
+  signed-device runs are unavailable; D9 background incoming calls are BLOCKED
+  (the Android FCM client for incoming calls is not implemented).
+- **No production credentials/captured device token**: production-call and
+  device-token diagnostics are not executed; the local harnesses use a local
+  API/PostgreSQL and the pinned LiveKit server.
+- **Browser E2EE is not device E2EE**: the browser harness uses the real
+  livekit-client frame cryptor and real media, but a desktop headless browser is
+  not a phone; it is reported as media-plane evidence only.
+
+### 18.9 Executed vs skipped (this pass)
+
+The authoritative machine-readable record is `stage15-summary.json` plus
+`stage15-executed-vs-skipped.md` in the git-ignored report directory. The final
+table is reproduced here after the verified run:
+
+<!-- STAGE15_RESULTS_START -->
+_Results are filled in from `.tools/call-harness/logs/stage15/stage15-summary.json`
+of the verified run; every SKIPPED/BLOCKED row carries its exact blocker there._
+<!-- STAGE15_RESULTS_END -->
+
+### 18.10 Artifacts
+
+All under the git-ignored `.tools/` tree:
+
+| Path | Content |
+|---|---|
+| `.tools/call-harness/logs/stage15/stage15-summary.json` | one row per phase, verdict, provenance (branch/SHA/uncommitted paths), Rust/CI results |
+| `.tools/call-harness/logs/stage15/stage15-executed-vs-skipped.md` | executed-vs-skipped table with exact blockers |
+| `.tools/call-harness/logs/stage15/identity/stage15-call-identity-report.json` | per-device call-identity assertions (REST/WS/DB) |
+| `.tools/call-harness/logs/stage15/message/stage15-message-delivery-report.json` | message/ordering/unread/NXEK first pass |
+| `.tools/call-harness/logs/stage15/message-restart/stage15-message-restart-report.json` | post-API-restart resume pass |
+| `.tools/call-harness/logs/stage15/stage15-e2ee-matrix.json` / `.md` | E2EE handshake matrix + cause classes |
+| `.tools/call-harness/logs/stage15/browser/two-client-calls-report.json` | real LiveKit/browser E2EE media evidence (not device proof) |
+| `.tools/call-harness/logs/stage15/phase-*.log` | static verifiers, Rust (both variants), Go `internal/mvp`, Go `internal/poc/delivery`, MLS E2E, stage-15 harnesses, browser E2E, CI |
+| `.tools/call-harness/logs/stage15/stage15-ci.json` | read-only CI evidence for the final SHA |

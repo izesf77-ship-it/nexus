@@ -159,7 +159,24 @@ final class AppSession: ObservableObject {
     private(set) var identity: DeviceIdentity?
 
     private let cache: ChatCache
-    private let readMarkerPrefix = "readSent."
+    /// `last_read_seq`, подтверждённые сервером в ЭТОЙ сессии
+    /// (chat_id → seq). Персистентный локальный счётчик сюда не входит: если
+    /// он окажется впереди сервера, он заблокировал бы синхронизацию.
+    private var serverReadSeq: [String: Int64] = [:]
+    /// Неразобранные MLS-application по чатам (message_id → chat_seq).
+    /// Самый старый из них — барьер read receipt: шаг за нерасшифрованное
+    /// сообщение сервер счёл бы прочитанным навсегда.
+    private var unresolvedMLS: [String: [String: Int64]] = [:]
+    /// Уже обработанные NXEK-конверты (call-key), по message_id. Они намеренно
+    /// не становятся сообщениями чата, а MLS-ключ этого устройства израсходован
+    /// уже при расшифровке/шифровании: повторный проход по ним в истории дал бы
+    /// ложный «не разобрано» и вечно держал бы барьер read receipt.
+    private var handledCallKeyEnvelopeIDs: Set<String> = []
+    /// Наибольший chat_seq применённого MLS-commit по чату. Повторная
+    /// доставка того же commit (реплей outbox/повторная страница истории) —
+    /// идемпотентный успех: гонять commit через MLS заново нельзя (эпоха уже
+    /// сдвинута), но ACK-нуть событие можно.
+    private var appliedCommitSeq: [String: Int64] = [:]
     private var realtime: RealtimeClient?
     /// Эфемерный канал присутствия: presence/typing, без seq и без ACK.
     private var presenceSocket: PresenceClient?
@@ -286,6 +303,12 @@ final class AppSession: ObservableObject {
     /// уже активный звонок. Поэтому сценарии восстановления сессии и возврата
     /// из фона тоже зовут этот метод.
     private func attachCalls(me: APIUser?) {
+        // Личность звонящего настраивается ДО attach: сервис может отчитать
+        // входящий в CallKit синхронно уже внутри attach (отложенный accept
+        // после VoIP-push), и к этому моменту gate обязан знать, кто «я».
+        NXCallIdentityGate.shared.configure(api: api,
+                                            me: me,
+                                            service: NXCallService.shared)
         var keyProvider: (any NXCallE2EEKeyProviding)?
         if let crypto {
             keyProvider = NXCallKeyProviderAdapter(crypto)
@@ -326,7 +349,12 @@ final class AppSession: ObservableObject {
             throw NXError.mls("E2EE-конверт ключа: MLS-слой сессии не готов")
         }
         // Байты конверта — key material: не логируем и не сохраняем.
-        _ = try await mlsChat.sendCallKeyEnvelope(envelope, to: chat)
+        let result = try await mlsChat.sendCallKeyEnvelope(envelope, to: chat)
+        // Свой исходящий NXEK на этом устройстве повторно не расшифруется:
+        // MLS-ключ израсходован при шифровании. Запоминаем id, чтобы merge()
+        // не гонял его через MLS и не записывал в «неразобранные» (иначе
+        // барьер read receipt встал бы на собственном служебном конверте).
+        handledCallKeyEnvelopeIDs.insert(result.messageId)
     }
 
     /// Один MLSChat на текущую связку api+crypto+userId. Именно app владеет
@@ -961,6 +989,12 @@ final class AppSession: ObservableObject {
         // Активный звонок не должен пережить выход из аккаунта: сервис
         // завершает его на сервере, гасит медиа и снимает CallKit-отчёт.
         await NXCallService.shared.detach()
+        // Идентичность звонящего прошлой сессии не имеет права перейти в
+        // следующую: gate забывает подтверждённые профили и отложенные пуши.
+        NXCallIdentityGate.shared.reset()
+        serverReadSeq = [:]
+        unresolvedMLS = [:]
+        appliedCommitSeq = [:]
         await api.clearCredentials()
         try? KeychainStore.delete("refresh")
         CachedProfile.clear()
@@ -1280,7 +1314,14 @@ final class AppSession: ObservableObject {
                 pending.removeAll { $0.id == clientMsgId }
             }
             if item.type == "mls_commit" {
-                applyCommit(item, chatId: chat.id)
+                // Уже применённый commit не гоняем через MLS повторно: при
+                // реплее истории ядро ответило бы ошибкой эпохи, и вызывающий
+                // слой принял бы дубликат за «не применено».
+                if item.chatSeq <= 0 || item.chatSeq > (appliedCommitSeq[chat.id] ?? 0) {
+                    if applyCommit(item, chatId: chat.id), item.chatSeq > 0 {
+                        appliedCommitSeq[chat.id] = item.chatSeq
+                    }
+                }
                 continue
             }
             if item.type == "system_event" {
@@ -1303,6 +1344,7 @@ final class AppSession: ObservableObject {
                 if item.deletedAt != nil {
                     confirmed.removeAll { $0.id == item.id }
                     known.remove(item.id)
+                    noteResolved(item.id, chatId: chat.id)
                     continue
                 }
                 // Известное сообщение не расшифровываем повторно: MLS-рачет
@@ -1313,27 +1355,55 @@ final class AppSession: ObservableObject {
                     if let edited = item.editedAt.flatMap({ DateParsing.date(from: $0) }) {
                         confirmed[index].editedAt = edited
                     }
+                    noteResolved(item.id, chatId: chat.id)
                     continue
                 }
             }
             guard item.type == "mls_application", !known.contains(item.id) else { continue }
-            guard let payload = decrypt(item, chatId: chat.id) else { continue }
-            confirmed.append(ChatMessage(
-                id: item.id,
-                chatId: chat.id,
-                seq: item.chatSeq,
-                senderId: item.senderId,
-                text: payload.text ?? "",
-                createdAt: DateParsing.date(from: item.createdAt) ?? Date(),
-                status: .sent,
-                media: payload.media.map(NXMedia.init(wire:)),
-                replyTo: item.replyTo,
-                editedAt: item.editedAt.flatMap { DateParsing.date(from: $0) },
-                reactions: item.reactions,
-                forwardedFrom: payload.forwardedFrom,
-                forwardedVerified: payload.forwardedVerified
-            ))
-            known.insert(item.id)
+            // Уже обработанный NXEK (свой исходящий или живой конверт) в
+            // историю не попадает и повторно через MLS не идёт: ключ этого
+            // устройства израсходован. Иначе история записала бы его в
+            // «неразобранные» и навсегда остановила read receipt.
+            if handledCallKeyEnvelopeIDs.contains(item.id) {
+                noteResolved(item.id, chatId: chat.id)
+                continue
+            }
+            switch decryptResult(item, chatId: chat.id) {
+            case .message(let payload):
+                confirmed.append(ChatMessage(
+                    id: item.id,
+                    chatId: chat.id,
+                    seq: item.chatSeq,
+                    senderId: item.senderId,
+                    text: payload.text ?? "",
+                    createdAt: DateParsing.date(from: item.createdAt) ?? Date(),
+                    status: .sent,
+                    media: payload.media.map(NXMedia.init(wire:)),
+                    replyTo: item.replyTo,
+                    editedAt: item.editedAt.flatMap { DateParsing.date(from: $0) },
+                    reactions: item.reactions,
+                    forwardedFrom: payload.forwardedFrom,
+                    forwardedVerified: payload.forwardedVerified
+                ))
+                known.insert(item.id)
+                noteResolved(item.id, chatId: chat.id)
+            case .callKeyEnvelope:
+                noteCallKeyEnvelopeHandled(item.id)
+                noteResolved(item.id, chatId: chat.id)
+            case .failed:
+                if item.senderId == userId {
+                    // Своё исходящее сообщение на устройстве-отправителе не
+                    // расшифровывается повторно (ключ израсходован при
+                    // шифровании), а сервер не считает свои сообщения
+                    // непрочитанными: барьером оно быть не должно.
+                    noteResolved(item.id, chatId: chat.id)
+                } else {
+                    // Не открылось: не показываем пустой пузырь, но и не
+                    // двигаем через него read receipt — барьер снимется после
+                    // догрузки commit/welcome и повторного прохода.
+                    noteUnresolved(item, chatId: chat.id)
+                }
+            }
         }
 
         // Неподтверждённые отправки всегда внизу, подтверждённые — по seq.
@@ -1344,7 +1414,33 @@ final class AppSession: ObservableObject {
         cache.saveMessages(result, for: chat.id)
     }
 
+    /// Результат разбора MLS-конверта. `failed` и «это был NXEK» — разные
+    /// вещи: первое означает, что realtime-событие нельзя подтверждать (иначе
+    /// шифротекст потеряется), второе — что нагрузка уже обработана слоем
+    /// звонка и в ленту не попадает.
+    private enum NXDecryptedPayload {
+        case message(NXMessagePayload)
+        /// NXEK-конверт ключа звонка: обработан MLSChat-хуком, ACK допустим.
+        case callKeyEnvelope
+        /// Расшифровать не удалось (нет группы/пропущен commit/битые байты).
+        case failed
+    }
+
+    /// Итог последнего `decrypt`: realtime-слой обязан отличить NXEK
+    /// (конверт уже обработан слоем звонка) от настоящего провала MLS. Без
+    /// этого `nil` означает и то, и другое, а ACK-контракт требует разницы:
+    /// неприменённый application нельзя подтверждать.
+    ///
+    /// Side-channel, а не второй возврат, по той же причине, что и в MLSChat
+    /// (`lastApplicationOutcome`): `decrypt` вызывается синхронно и
+    /// последовательно на главном акторе, а сигнатура `ChatMessage?`
+    /// используется остальными путями истории.
+    private var lastDecryptOutcome: NXDecryptedPayload = .failed
+
+    /// Разбирает конверт ровно один раз: MLS-ключи одноразовые, повторный
+    /// `crypto.process` того же шифротекста уже не сработает.
     private func decrypt(_ item: APIMessage, chatId: String) -> NXMessagePayload? {
+        lastDecryptOutcome = .failed
         guard let hex = item.payload["ciphertext_hex"]?.stringValue,
               let data = Data(hexString: hex),
               let processed = crypto?.process(groupId: chatId, message: data),
@@ -1354,48 +1450,76 @@ final class AppSession: ObservableObject {
         // чата: уходит в слой звонка через static-хук, который регистрирует
         // NXCallService.attach, и НИКОГДА не попадает в историю/UI/кэш (в
         // конверте key material, docs/calls/E2EE.md §5.1).
+        lastDecryptOutcome = .callKeyEnvelope
         if MLSChat.routeDecryptedApplicationPlaintext(processed.1, chatId: chatId) {
             return nil
         }
+        lastDecryptOutcome = .failed
         // Version 2 is a JSON descriptor; version 1 was the bare UTF-8 text.
         // A plain message that happens to start with "{" fails to decode and
         // falls through to the text branch instead of disappearing.
         if let payload = try? JSONDecoder().decode(NXMessagePayload.self, from: processed.1),
            payload.v >= 2, payload.media != nil || payload.text != nil {
+            lastDecryptOutcome = .message(payload)
             return payload
         }
         guard let text = String(data: processed.1, encoding: .utf8) else { return nil }
-        return NXMessagePayload(v: 1, text: text, media: nil)
+        let payload = NXMessagePayload(v: 1, text: text, media: nil)
+        lastDecryptOutcome = .message(payload)
+        return payload
+    }
+
+    /// Результат разбора для realtime-пути: конверт уже разобран `decrypt`,
+    /// здесь только читается side-channel (без повторного `crypto.process`).
+    private func decryptResult(_ item: APIMessage, chatId: String) -> NXDecryptedPayload {
+        _ = decrypt(item, chatId: chatId)
+        return lastDecryptOutcome
     }
 
     /// Commit и welcome — разные сообщения. Устройство без группы входит по
     /// welcome; устройство с группой двигает epoch по commit.
-    private func applyCommit(_ item: APIMessage, chatId: String) {
-        guard let crypto else { return }
+    /// Возвращает true, только если commit/welcome действительно применён.
+    /// `false` — не ACK-ить: событие нельзя терять, RealtimeClient сначала
+    /// восстановит историю (REST) и повторит применение.
+    @discardableResult
+    private func applyCommit(_ item: APIMessage, chatId: String) -> Bool {
+        guard let crypto else { return false }
         let commit = item.payload["commit"]?.stringValue.flatMap { Data(base64Encoded: $0) }
         let welcome = item.payload["welcome"]?.stringValue.flatMap { Data(base64Encoded: $0) }
 
         if crypto.epoch(groupId: chatId) == nil {
             guard let welcome else {
                 NexusLog.error("mls_commit без welcome для устройства без группы")
-                return
+                return false
             }
             if !crypto.joinGroup(groupId: chatId, welcome: welcome) {
                 NexusLog.error("join_group: \(CryptoBridge.lastError())")
+                return false
             } else {
                 // Welcome создал группу: появился epoch, а с ним и новый
                 // MLS-ключ звонка — идущий звонок обязан ротироваться.
                 notifyMLSEpochChanged(chatId: chatId, previous: nil)
                 rememberPeerFromMembers(chatId)
             }
-            return
+            return true
         }
-        if let commit {
-            let previousEpoch = crypto.epoch(groupId: chatId)
-            _ = crypto.process(groupId: chatId, message: commit)
-            notifyMLSEpochChanged(chatId: chatId, previous: previousEpoch)
-            rememberPeerFromMembers(chatId)
+        guard let commit else { return false }
+        let previousEpoch = crypto.epoch(groupId: chatId)
+        guard let processed = crypto.process(groupId: chatId, message: commit),
+              processed.0 == 2 else {
+            // Повторный commit после восстановления истории может уже не
+            // примениться: epoch сдвинут, ключ использован. Применённым
+            // считаем только реальный сдвиг epoch.
+            if crypto.epoch(groupId: chatId) != previousEpoch {
+                notifyMLSEpochChanged(chatId: chatId, previous: previousEpoch)
+                rememberPeerFromMembers(chatId)
+                return true
+            }
+            return false
         }
+        notifyMLSEpochChanged(chatId: chatId, previous: previousEpoch)
+        rememberPeerFromMembers(chatId)
+        return true
     }
 
     // MARK: - Отправка
@@ -2369,21 +2493,98 @@ final class AppSession: ObservableObject {
 
     // MARK: - Прочитанность
 
+    /// Отмечает чат прочитанным. Вызывается только когда лента реально
+    /// показана (Chat) или человек явно нажал «прочитано» в списке.
+    ///
+    /// Что именно можно отправить:
+    ///   * максимум seq сообщений, которые клиент уже расшифровал и показал;
+    ///   * если истории на устройстве ещё нет (явное действие из списка) —
+    ///     серверный `last_seq` чата, то есть метаданные, а не непрочитанный
+    ///     контент.
+    ///
+    /// Подавить запрос может только `last_read_seq`, подтверждённый сервером
+    /// в этой сессии. Персистентный локальный маркер не используется: маркер
+    /// впереди сервера навсегда заблокировал бы синхронизацию прочитанности.
     func markRead(_ chat: APIChat) async {
-        guard let maxSeq = messages[chat.id]?.map(\.seq).max(), maxSeq > 0 else { return }
-        let key = readMarkerPrefix + chat.id
-        let sent = UserDefaults.standard.object(forKey: key) as? Int64 ?? 0
-        guard maxSeq > sent else {
-            if let index = chats.firstIndex(where: { $0.id == chat.id }) { chats[index].unread = 0 }
+        guard phase == .signedIn else { return }
+        let processedMax = messages[chat.id]?.map(\.seq).max() ?? 0
+        let confirmed = serverReadSeq[chat.id] ?? 0
+        guard let target = NXReadReceiptPolicy.target(processedMaxSeq: processedMax,
+                                                      chatLastSeq: chat.lastSeq,
+                                                      unresolvedMinSeq: unresolvedMinSeq(chatId: chat.id),
+                                                      serverConfirmed: confirmed) else {
+            return
+        }
+        guard NXReadReceiptPolicy.shouldSend(target: target, serverConfirmed: confirmed) else {
+            // Запрос не нужен. Счётчик гасим, только если сервер подтвердил
+            // все обработанные сообщения: неразобранный MLS-элемент не должен
+            // выглядеть прочитанным.
+            if NXReadReceiptPolicy.unreadCanClear(serverLastRead: confirmed,
+                                                  target: target,
+                                                  processedMaxSeq: processedMax) {
+                clearUnreadLocally(chatID: chat.id)
+            }
             return
         }
         do {
-            try await api.read(chatId: chat.id, seq: maxSeq)
-            UserDefaults.standard.set(maxSeq, forKey: key)
-            if let index = chats.firstIndex(where: { $0.id == chat.id }) { chats[index].unread = 0 }
+            let authoritative = try await api.sendReadReceipt(chatId: chat.id, seq: target)
+            serverReadSeq[chat.id] = max(confirmed, authoritative)
+            guard NXReadReceiptPolicy.clearsUnread(serverLastRead: authoritative,
+                                                   target: target) else {
+                // Сервер подтвердил не весь диапазон (не должно случаться:
+                // он хранит GREATEST). Не рисуем «прочитано всё»: счётчик
+                // поправит список чатов с сервера.
+                await refreshChats()
+                return
+            }
+            if NXReadReceiptPolicy.unreadCanClear(serverLastRead: authoritative,
+                                                  target: target,
+                                                  processedMaxSeq: processedMax) {
+                clearUnreadLocally(chatID: chat.id)
+            }
         } catch {
-            // Повторим при следующем открытии чата.
+            // Непрочитанные остаются: локальный маркер не двигаем, повтор
+            // произойдёт при следующем показе чата.
         }
+    }
+
+    private func clearUnreadLocally(chatID: String) {
+        if let index = chats.firstIndex(where: { $0.id == chatID }) {
+            chats[index].unread = 0
+        }
+    }
+
+    // MARK: Неразобранные MLS и барьер прочитанности
+
+    /// Запоминает application, который не открылся. Такие сообщения не
+    /// показываются пустым пузырём и не считаются прочитанными: самый старый
+    /// из них ограничивает read receipt, пока commit/welcome не догрузится.
+    private func noteUnresolved(_ item: APIMessage, chatId: String) {
+        guard item.chatSeq > 0 else { return }
+        unresolvedMLS[chatId, default: [:]][item.id] = item.chatSeq
+    }
+
+    /// Элемент разобран (расшифрован, отфильтрован как NXEK или уже известен).
+    private func noteResolved(_ itemID: String, chatId: String) {
+        unresolvedMLS[chatId]?.removeValue(forKey: itemID)
+        if unresolvedMLS[chatId]?.isEmpty == true {
+            unresolvedMLS[chatId] = nil
+        }
+    }
+
+    /// NXEK обработан (свой при отправке, чужой при расшифровке): в историю он
+    /// не попадает, а повторный проход через MLS израсходовал бы ключ ещё раз
+    /// и дал ложный «не разобрано». Держим ограниченный набор id.
+    private func noteCallKeyEnvelopeHandled(_ messageID: String) {
+        guard !messageID.isEmpty else { return }
+        handledCallKeyEnvelopeIDs.insert(messageID)
+        if handledCallKeyEnvelopeIDs.count > 512 {
+            handledCallKeyEnvelopeIDs = Set(handledCallKeyEnvelopeIDs.sorted().suffix(256))
+        }
+    }
+
+    private func unresolvedMinSeq(chatId: String) -> Int64? {
+        unresolvedMLS[chatId]?.values.filter { $0 > 0 }.min()
     }
 
     // MARK: - Реалтайм
@@ -2395,10 +2596,18 @@ final class AppSession: ObservableObject {
         guard realtime == nil, phase == .signedIn else { return }
         let client = RealtimeClient(api: api)
         realtime = client
-        client.start { [weak self] event in
-            guard let self else { return }
-            await self.applyRealtime(event)
-        } onConnectionChange: { _ in }
+        // Новый ACK-контракт: транспорт подтверждает событие только после
+        // того, как приложение реально его применило. Неприменённый
+        // MLS-конверт (пропущен commit/нет группы) не ACK-ится: клиент
+        // восстановит историю REST-ом и повторит применение, иначе сообщение
+        // потерялось бы навсегда.
+        client.start(apply: { [weak self] event in
+            guard let self else { return .drop }
+            return await self.applyRealtimeResult(event)
+        }, recover: { [weak self] event in
+            guard let self else { return false }
+            return await self.recoverRealtimeEvent(event)
+        }, onConnectionChange: { _ in })
 
         // Присутствие и «печатает…» идут отдельным эфемерным сокетом: у них
         // нет seq и подтверждений, в последовательный outbox-поток они не
@@ -2807,7 +3016,14 @@ final class AppSession: ObservableObject {
         }
     }
 
-    private func applyRealtime(_ event: RealtimeEvent) async {
+    /// Применяет одно realtime-событие и честно сообщает, применено ли оно.
+    ///
+    /// RealtimeClient подтверждает (ACK) только `.applied`/`.drop`; на
+    /// `.retry` он сначала восстановит состояние (REST/история) и повторит
+    /// применение. Для MLS-конвертов это критично: подтверждённый, но не
+    /// расшифрованный `mls_application` исчез бы навсегда — его содержимое
+    /// есть только в шифротексте.
+    private func applyRealtimeResult(_ event: RealtimeEvent) async -> RealtimeApplyResult {
         // Присутствие и «печатает…» — эфемерные события шапки. У presence
         // может не быть chat_id, поэтому обрабатываем их до общего guard:
         // иначе событие молча терялось бы. Текущий сервер выносит их в
@@ -2815,12 +3031,12 @@ final class AppSession: ObservableObject {
         if event.type == "presence" || event.type == "presence.changed",
            let presence = event.presence {
             applyPresenceEvent(presence)
-            return
+            return .applied
         }
 
         if event.type == "typing", let typing = event.typing {
             applyTypingEvent(typing, chatId: event.chatId)
-            return
+            return .applied
         }
 
         // События звонков идут по тому же последовательному outbox-потоку.
@@ -2828,13 +3044,24 @@ final class AppSession: ObservableObject {
         // берётся REST-запросом уже внутри NXCallService.
         if event.type.hasPrefix("call."), let call = event.call {
             let chat = event.chatId.flatMap { chatModels[$0] }
+            // Viewer-relative проверка профиля ДО state machine: если сервер
+            // прислал в peer самого зрителя (регрессия контракта), UI и
+            // CallKit получат нейтральную метку, а инициатор будет догружен
+            // GET-ом и обновит имя/аватар/галочку, когда сервер исправится.
+            NXCallIdentityGate.shared.noteRealtimeEvent(type: event.type,
+                                                        call: call,
+                                                        fallbackChat: chat)
             NXCallService.shared.handleRealtimeEvent(type: event.type,
                                                      call: call,
                                                      fallbackChat: chat)
-            return
+            // Сигналинг звонка не зависит от порядка MLS-сообщений: состояние
+            // уже передано владельцу звонка, повторять событие незачем.
+            return .applied
         }
 
-        guard let chatId = event.chatId else { return }
+        // Дальше события привязаны к чату. Неадресуемое событие подтверждаем,
+        // чтобы оно не держало outbox.
+        guard let chatId = event.chatId else { return .drop }
 
         // Служебные события подтверждений: у них другая форма payload, и в
         // ленту они не попадают. Раньше такое событие не декодировалось и
@@ -2842,14 +3069,14 @@ final class AppSession: ObservableObject {
         if event.type == "chat.read" || event.type == "chat.delivered",
            let receipt = event.receipt {
             applyReceipt(receipt, type: event.type)
-            return
+            return .applied
         }
 
         // Состав группы изменился: список чатов перерисует счётчик, а открытый
         // экран участников обновится сам, когда его откроют снова.
         if event.type == "chat.members" {
             await refreshChats()
-            return
+            return .applied
         }
 
         if event.type == "message.deleted", let deleted = event.deleted {
@@ -2859,22 +3086,24 @@ final class AppSession: ObservableObject {
                 cache.saveMessages(list, for: deleted.chatId)
             }
             await refreshChats()
-            return
+            return .applied
         }
 
         if event.type == "message.reaction", let reaction = event.reaction {
             applyReactionEvent(reaction)
-            return
+            return .applied
         }
 
         if event.type == "message.edited", let incoming = event.payload {
-            applyEdited(incoming, chatId: chatId)
-            await refreshChats()
-            return
+            let result = applyEdited(incoming, chatId: chatId)
+            if result == .applied { await refreshChats() }
+            return result
         }
 
-        guard let incoming = event.payload else { return }
-        if incoming.type == "system_event" {
+        guard let incoming = event.payload else { return .drop }
+
+        switch incoming.type {
+        case "system_event":
             let known = messages[chatId]?.contains(where: { $0.id == incoming.id }) ?? false
             if !known, let card = incoming.systemCard {
                 var list = messages[chatId] ?? cache.cachedMessages(for: chatId)
@@ -2892,11 +3121,37 @@ final class AppSession: ObservableObject {
                 messages[chatId] = list
                 cache.saveMessages(list, for: chatId)
             }
-        } else if incoming.type == "mls_commit" {
-            applyCommit(incoming, chatId: chatId)
-        } else if incoming.type == "mls_application" {
-            let known = messages[chatId]?.contains(where: { $0.id == incoming.id }) ?? false
-            if !known, let payload = decrypt(incoming, chatId: chatId) {
+            await refreshChats()
+            return .applied
+        case "mls_commit":
+            // Commit нельзя ACK-ить, пока он не применён: без него следующие
+            // конверты группы не расшифруются. RealtimeClient восстановит
+            // историю из REST и повторит применение.
+            if incoming.chatSeq > 0,
+               incoming.chatSeq <= (appliedCommitSeq[chatId] ?? 0) {
+                // Уже применённый commit: реплей outbox/истории. Это успех, а
+                // не повод для retry — MLS-эпоха уже сдвинута, повторный
+                // process только вернул бы ошибку.
+                await refreshChats()
+                return .applied
+            }
+            guard applyCommit(incoming, chatId: chatId) else { return .retry }
+            if incoming.chatSeq > 0 {
+                appliedCommitSeq[chatId] = max(appliedCommitSeq[chatId] ?? 0,
+                                               incoming.chatSeq)
+            }
+            await refreshChats()
+            return .applied
+        case "mls_application":
+            // Уже известное сообщение — повтор после восстановления/потерянного
+            // ACK: MLS-ключи одноразовые, повторно расшифровывать нельзя.
+            if messages[chatId]?.contains(where: { $0.id == incoming.id }) == true {
+                noteResolved(incoming.id, chatId: chatId)
+                await refreshChats()
+                return .applied
+            }
+            switch decryptResult(incoming, chatId: chatId) {
+            case .message(let payload):
                 var list = messages[chatId] ?? cache.cachedMessages(for: chatId)
                 if let clientMsgId = incoming.clientMsgId, !clientMsgId.isEmpty {
                     list.removeAll { $0.seq == 0 && $0.id == clientMsgId }
@@ -2919,20 +3174,89 @@ final class AppSession: ObservableObject {
                 list.sort { $0.seq < $1.seq }
                 messages[chatId] = list
                 cache.saveMessages(list, for: chatId)
+                noteResolved(incoming.id, chatId: chatId)
+                await refreshChats()
+                return .applied
+            case .callKeyEnvelope:
+                // NXEK-конверт уже обработан слоем звонка: в ленту он не идёт,
+                // но событие применено и подтверждать его можно.
+                noteResolved(incoming.id, chatId: chatId)
+                await refreshChats()
+                return .applied
+            case .failed:
+                // Не открылся: не ACK-ить. Восстановление истории применит
+                // пропущенный commit, повтор расшифрует этот же конверт.
+                noteUnresolved(incoming, chatId: chatId)
+                return .retry
+            }
+        default:
+            // Неизвестный этому клиенту тип: в UI ничего не добавляем, но
+            // поток не блокируем.
+            await refreshChats()
+            return .drop
+        }
+    }
+
+    /// Восстановление перед повтором неприменённого MLS-события: догружаем
+    /// историю чата из REST. `merge` применяет commit/welcome и расшифровывает
+    /// пропущенные сообщения, после чего RealtimeClient повторит применение
+    /// того же события.
+    ///
+    /// `loadMessages` здесь не используется намеренно: он отмечает чат
+    /// прочитанным, а фоновое восстановление не имеет права двигать read
+    /// receipts.
+    private func recoverRealtimeEvent(_ event: RealtimeEvent) async -> Bool {
+        if event.type.hasPrefix("call.") { return false }
+        if event.type != "message.edited" {
+            guard let payload = event.payload,
+                  payload.type == "mls_application" || payload.type == "mls_commit" else {
+                return false
             }
         }
-
-        // Превью и счётчик в списке чатов обновляем из сервера: он знает
-        // прочитанность всех устройств, а не только этого.
-        await refreshChats()
+        guard let chatId = event.chatId else { return false }
+        var chat = chatModels[chatId] ?? cache.cachedChats().first(where: { $0.id == chatId })
+        if chat == nil, let list = try? await api.chats() {
+            chat = list.first(where: { $0.id == chatId })
+        }
+        guard let chat else { return false }
+        do {
+            let page = try await api.messages(chatId: chatId)
+            merge(page.messages, into: chat)
+            // Устройство без группы: welcome мог уехать дальше первой
+            // страницы — догружаем историю до начала, как при открытии чата.
+            if chat.type != "system", crypto?.epoch(groupId: chat.id) == nil {
+                await backfillHistory(for: chat)
+            }
+            return true
+        } catch {
+            NexusLog.error("realtime recovery: \(error.localizedDescription)")
+            return false
+        }
     }
 
     /// Правка приходит полным зашифрованным конвертом: расшифровываем и
     /// заменяем текст, не создавая второе сообщение и не двигая seq.
-    private func applyEdited(_ item: APIMessage, chatId: String) {
-        guard item.deletedAt == nil,
-              let payload = decrypt(item, chatId: chatId),
-              var list = messages[chatId],
+    ///
+    /// `.retry` — конверт не открылся (пропущен commit/нет группы): событие
+    /// нельзя ACK-ить, содержимое есть только в шифротексте. Уже удалённую
+    /// правку применять не к чему — это `.applied`.
+    private func applyEdited(_ item: APIMessage, chatId: String) -> RealtimeApplyResult {
+        if item.deletedAt != nil { return .applied }
+        switch decryptResult(item, chatId: chatId) {
+        case .message(let payload):
+            applyEditedPayload(payload, item: item, chatId: chatId)
+            return .applied
+        case .callKeyEnvelope:
+            return .applied
+        case .failed:
+            return .retry
+        }
+    }
+
+    private func applyEditedPayload(_ payload: NXMessagePayload,
+                                    item: APIMessage,
+                                    chatId: String) {
+        guard var list = messages[chatId],
               let index = list.firstIndex(where: { $0.id == item.id }) else { return }
         list[index].text = payload.text ?? list[index].text
         if let media = payload.media {
@@ -2959,8 +3283,12 @@ final class AppSession: ObservableObject {
     /// оно снимает счётчик, но не может означать «собеседник прочитал».
     private func applyReceipt(_ receipt: RealtimeReceipt, type: String) {
         if receipt.userId == userId {
-            if type == "chat.read", let index = chats.firstIndex(where: { $0.id == receipt.chatId }) {
-                chats[index].unread = 0
+            if type == "chat.read" {
+                // Своё событие — «прочитано на другом моём устройстве»: сервер
+                // уже подтвердил этот seq, и повторно отправлять его не нужно.
+                serverReadSeq[receipt.chatId] = max(serverReadSeq[receipt.chatId] ?? 0,
+                                                    receipt.seq)
+                clearUnreadLocally(chatID: receipt.chatId)
             }
             return
         }

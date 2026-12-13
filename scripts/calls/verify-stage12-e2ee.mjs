@@ -293,12 +293,22 @@ function checkAndroidReceive() {
     'Android live routing is not limited to the live call phases');
   expect(/case \.idle, \.ended, \.failed:/.test(center),
     'Android live routing does not stop outside live call phases');
-  const ingest = fnBody(session, /func ingestLiveCallMessage\(_ item: APIMessage, chatId: String\) async -> Bool/);
+  // Stage 15 evolved the Android live-ingest contract from Bool to
+  // LiveIngestResult (applied / retry / notApplicable) so the realtime ACK
+  // layer can decline to ACK an event whose MLS state did not apply. The
+  // invariant this check exists for is unchanged: the item must go through the
+  // shared MLSChat decode (which routes NXEK), and an NXEK-only item must be
+  // consumed instead of surfacing as chat. `retry` is the new explicit
+  // "not applied, resync history and repeat" path.
+  const ingest = fnBody(session, /func ingestLiveCallMessage\(_ item: APIMessage, chatId: String\) async -> LiveIngestResult/);
   expect(ingest, 'Session.ingestLiveCallMessage is missing');
-  expect(/\.decode\(\[item\], chat: target\)/.test(ingest),
-    'Session.ingestLiveCallMessage does not go through MLSChat.decode (would skip NXEK routing)');
-  expect(/guard !decoded\.isEmpty else \{ return true \}/.test(ingest.replace(/\s+/g, ' ')),
-    'Session.ingestLiveCallMessage: an NXEK-only item is not treated as consumed');
+  expect(/\.decodeWithReport\(\[item\], chat: target\)|\.decode\(\[item\], chat: target\)/.test(ingest),
+    'Session.ingestLiveCallMessage does not go through MLSChat.decode/decodeWithReport (would skip NXEK routing)');
+  const normalized = ingest.replace(/\s+/g, ' ');
+  expect(/report\.filteredCallKeyCount > 0 \{ return \.applied \}/.test(normalized),
+    'Session.ingestLiveCallMessage: an NXEK-only item is not treated as consumed (filteredCallKeyCount -> .applied)');
+  expect(/unresolvedApplications\.isEmpty/.test(normalized) && /unresolvedCommits\.isEmpty/.test(normalized) && /return \.retry/.test(normalized),
+    'Session.ingestLiveCallMessage: an unresolved MLS envelope does not return .retry (realtime ACK would lose it)');
   // The shared Swift routing is the only place; Android must not re-implement it.
   expect(!/parseCallKeyEnvelope/.test(session) && !/parseCallKeyEnvelope/.test(center),
     'Android re-implements NXEK parsing instead of using the shared MLSChat routing');

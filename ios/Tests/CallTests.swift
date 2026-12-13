@@ -315,7 +315,8 @@ final class CallTests: XCTestCase {
                              legacyKeyProvider: NXCallE2EEKeyProvider? = nil,
                              e2eeConfirmationTimeout: TimeInterval = 8,
                              earlyEnvelopeTTL: TimeInterval = 15,
-                             audioActivationTimeout: TimeInterval = 3) -> NXCallService {
+                             audioActivationTimeout: TimeInterval = 3,
+                             handshakeResendInterval: TimeInterval = 2) -> NXCallService {
         // Без явной CallKit-заглушки считаем, что системного экрана нет:
         // тест не должен зависеть от реального CallKit в тестовом хосте и от
         // того, распознан ли XCTest. Аудиосессию тогда активируем вручную.
@@ -351,10 +352,11 @@ final class CallTests: XCTestCase {
                              platform: platform,
                              e2eeKeyProvider: legacyKeyProvider,
                              keyProvider: resolvedKeyProvider,
-                             callKeySender: callKeySender,
-                             e2eeConfirmationTimeout: e2eeConfirmationTimeout,
-                             earlyCallKeyEnvelopeTTL: earlyEnvelopeTTL,
-                             audioActivationTimeout: audioActivationTimeout)
+                         callKeySender: callKeySender,
+                         e2eeConfirmationTimeout: e2eeConfirmationTimeout,
+                         earlyCallKeyEnvelopeTTL: earlyEnvelopeTTL,
+                         audioActivationTimeout: audioActivationTimeout,
+                         handshakeResendInterval: handshakeResendInterval)
     }
 
     // MARK: - CallKit-заглушка
@@ -1639,5 +1641,265 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(NXCallAudioRoute.bluetooth.shortTitle, "Bluetooth")
         XCTAssertTrue(NXCallAudioRoute.bluetooth.isExternal)
         XCTAssertFalse(NXCallAudioRoute.receiver.isExternal)
+    }
+
+    // MARK: - Stage-14: диагностика handshake и восстановление
+
+    /// Таймаут обязан называть точный уровень отказа, а не «собеседник или SDK»:
+    /// на этой стороне не было ни peer-конверта, ни подтверждения SDK.
+    func testHandshakeTimeoutReportsPreciseMissingLevels() async throws {
+        let transport = MockCallTransport()
+        transport.endResult = .success(try decodeCall(
+            callJSON(id: "call-1", status: "ended", endReason: "failed")))
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider,
+                                  e2eeConfirmationTimeout: 0.2)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+
+        await waitUntil { service.phase == .failed && transport.endedIDs == ["call-1"] }
+        let message = try XCTUnwrap(service.failure?.message)
+        XCTAssertTrue(message.contains("E2EE handshake timeout"), message)
+        XCTAssertTrue(message.contains("конверт собеседника не получен"), message)
+        XCTAssertTrue(message.contains("LiveKit SDK не подтвердил E2EE"), message)
+        XCTAssertTrue(message.contains("not-reported"),
+                      "последнее состояние SDK обязано быть в диагностике: \(message)")
+        let stages = service.testingHandshakeStages()
+        XCTAssertTrue(stages.contains(.handshakeTimedOut))
+        XCTAssertTrue(stages.contains(.envelopeSendStarted))
+        XCTAssertTrue(service.testingHandshakeTrace.allSatisfy { $0.role == "initiator" })
+        XCTAssertLessThanOrEqual(service.testingHandshakeTrace.count, 64)
+        XCTAssertFalse(service.session?.isE2EE ?? true)
+    }
+
+    /// Нормальный handshake пишет каждый этап и открывает гейт только после
+    /// verified peer-конверта и E2EEState.ok.
+    func testHandshakeTraceRecordsEveryStageAndGateOpening() async throws {
+        let transport = MockCallTransport()
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let sender = RecordingCallKeySender()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider,
+                                  callKeySender: { try await sender.send($0, chatID: $1) })
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+        await waitUntil {
+            service.testingHandshakeStages().contains(.envelopeSendAccepted)
+        }
+        await confirmE2EEAndWaitActive(service, media: media)
+
+        let stages = service.testingHandshakeStages()
+        for expected in [NXCallHandshakeStage.keyExported,
+                         .envelopeGenerated, .envelopeSendStarted,
+                         .envelopeSendAccepted, .mediaConnected,
+                         .peerEnvelopeReceived, .peerEnvelopeVerified,
+                         .sdkE2EEState, .gateOpened] {
+            XCTAssertTrue(stages.contains(expected),
+                          "этап \(expected.rawValue) отсутствует: \(stages)")
+        }
+        XCTAssertEqual(service.testingLastE2EEState, "ok")
+        XCTAssertEqual(service.testingEnvelopeSendCount(forEpoch: 1), 1,
+                       "первый конверт эпохи уходит ровно один раз")
+        XCTAssertTrue(service.session?.isE2EE == true)
+        // В диагностику не попадают байты конверта/ключа: только метки/эпохи.
+        XCTAssertTrue(service.testingHandshakeTrace.allSatisfy {
+            !($0.detail ?? "").contains("NXEK") && !($0.detail ?? "").contains("AAA")
+        })
+    }
+
+    /// Потерянный первый NXEK восстановим: повтор той же эпохи уходит (bounded),
+    /// а не подавляется дедупом «раз на эпоху», иначе гейт не откроется никогда.
+    func testRecoveryResendIsBoundedAndReopensHandshake() async throws {
+        let transport = MockCallTransport()
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let sender = RecordingCallKeySender()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider,
+                                  callKeySender: { try await sender.send($0, chatID: $1) },
+                                  handshakeResendInterval: 0.05)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+        await waitUntil { service.testingEnvelopeSendCount(forEpoch: 1) >= 1 }
+        // Даём пройти минимальному интервалу между отправками.
+        try? await Task.sleep(nanoseconds: 80_000_000)
+
+        // Хук той же эпохи — тот же путь восстановления, что foreground/reconnect.
+        service.handleMLSEpochChanged(chatId: "chat-1", epoch: 1)
+        await waitUntil { service.testingEnvelopeSendCount(forEpoch: 1) >= 2 }
+        for _ in 0..<8 {
+            service.handleMLSEpochChanged(chatId: "chat-1", epoch: 1)
+        }
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        service.handleMLSEpochChanged(chatId: "chat-1", epoch: 1)
+
+        let sends = service.testingEnvelopeSendCount(forEpoch: 1)
+        XCTAssertGreaterThanOrEqual(sends, 2)
+        XCTAssertLessThanOrEqual(sends, 4, "восстановительные отправки обязаны быть bounded")
+        XCTAssertEqual(service.phase, .connecting,
+                       "до peer+SDK подтверждения звонок не активируется")
+        XCTAssertFalse(service.session?.isE2EE ?? true)
+
+        // Восстановление реально завершает handshake.
+        await confirmE2EEAndWaitActive(service, media: media)
+        XCTAssertTrue(service.testingHandshakeStages().contains(.gateOpened))
+    }
+
+    /// Короткое окно ротации: кадры старой MLS-эпохи дают failed от SDK, но это
+    /// ожидаемый разрыв — звонок не рвётся, пока новый ключ не подтверждён.
+    func testSDKFailureDuringRotationGraceDoesNotKillCall() async throws {
+        let transport = MockCallTransport()
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+        await confirmE2EEAndWaitActive(service, media: media)
+
+        provider.epoch = 2
+        service.handleMLSEpochChanged(chatId: "chat-1", epoch: 2)
+        await waitUntil { service.installedE2EEKeyEpoch == 2 }
+        XCTAssertFalse(service.session?.isE2EE ?? true,
+                       "после смены эпохи E2EE не подтверждён до peer+SDK")
+
+        // Кадр старой эпохи: SDK отдал decryption_failed в окне ротации.
+        media.failE2EE("decryption_failed (remote)")
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertNotEqual(service.phase, .failed,
+                          "ожидаемое окно ротации не должно рвать звонок")
+        XCTAssertFalse(service.session?.isE2EE ?? true)
+
+        deliverPeerEnvelope(service, epoch: 2)
+        media.confirmE2EE()
+        await waitUntil { service.phase == .active && service.session?.isE2EE == true }
+        XCTAssertNil(service.failure)
+    }
+
+    /// Ошибка E2EE после подтверждённого звонка — настоящий провал: fail-closed,
+    /// без «выглядит как активный».
+    func testSDKFailureAfterConfirmationFailsClosed() async throws {
+        let transport = MockCallTransport()
+        transport.endResult = .success(try decodeCall(
+            callJSON(id: "call-1", status: "ended", endReason: "failed")))
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+        await confirmE2EEAndWaitActive(service, media: media)
+
+        media.failE2EE("decryption_failed (remote)")
+        await waitUntil { service.phase == .failed && transport.endedIDs == ["call-1"] }
+        let message = try XCTUnwrap(service.failure?.message)
+        XCTAssertTrue(message.contains("E2EE"), message)
+        XCTAssertTrue(message.contains("decryption_failed"), message)
+        XCTAssertFalse(service.session?.isE2EE ?? true,
+                       "карточка ошибки не имеет права показывать подтверждённый E2EE")
+        XCTAssertTrue(service.testingHandshakeStages().contains(.terminal))
+    }
+
+    /// Собеседник ушёл на новую MLS-эпоху, а локальный MLS её ещё не применил:
+    /// это отдельный класс отказа (rotation wait), и таймаут обязан его назвать.
+    func testPeerEpochAheadWithoutLocalMLSAdvanceIsDiagnosedAsRotationWait() async throws {
+        let transport = MockCallTransport()
+        transport.endResult = .success(try decodeCall(
+            callJSON(id: "call-1", status: "ended", endReason: "failed")))
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider,
+                                  e2eeConfirmationTimeout: 0.2)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+        deliverPeerEnvelope(service, epoch: 2)
+
+        await waitUntil {
+            service.testingHandshakeStages().contains(.rotationWaitingLocalMLS)
+        }
+        await waitUntil { service.phase == .failed }
+        let message = try XCTUnwrap(service.failure?.message)
+        XCTAssertTrue(message.contains("E2EE"), message)
+        XCTAssertTrue(service.testingHandshakeStages().contains(.handshakeTimedOut))
+        XCTAssertNil(service.confirmedPeerE2EEKeyEpoch)
+        XCTAssertFalse(service.session?.isE2EE ?? true)
+    }
+
+    /// Ранний конверт, истёкший по TTL до старта медиа, обязан быть назван в
+    /// диагностике: иначе он неотличим от «собеседник не отправил конверт».
+    func testExpiredEarlyEnvelopeIsNamedInTimeoutDiagnostics() async throws {
+        let transport = MockCallTransport()
+        transport.endResult = .success(try decodeCall(
+            callJSON(id: "call-in", status: "ended", endReason: "failed")))
+        transport.acceptResult = .success(try decodeCall(
+            callJSON(id: "call-in", chatID: "chat-1", status: "active", withLiveKit: true)))
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider,
+                                  e2eeConfirmationTimeout: 0.2,
+                                  earlyEnvelopeTTL: 0.05)
+        service.handleRealtimeEvent(
+            type: "call.invite",
+            call: try decodeCall(callJSON(id: "call-in", chatID: "chat-1")),
+            fallbackChat: nil)
+        XCTAssertEqual(service.phase, .incoming)
+        deliverPeerEnvelope(service, callID: "call-in", chatID: "chat-1", epoch: 1)
+        XCTAssertTrue(service.testingHandshakeStages().contains(.earlyEnvelopeQueued))
+        XCTAssertEqual(service.testingHandshakeTrace.last?.role, "callee")
+
+        try? await Task.sleep(nanoseconds: 120_000_000) // TTL 0.05 с истёк
+        service.acceptIncoming()
+        await waitUntil { media.connectedURL != nil }
+        await waitUntil { service.phase == .failed }
+
+        let message = try XCTUnwrap(service.failure?.message)
+        XCTAssertTrue(message.contains("E2EE handshake timeout"), message)
+        XCTAssertTrue(message.contains("истекло"),
+                      "истёкший ранний конверт обязан быть в диагностике: \(message)")
+        XCTAssertTrue(service.testingHandshakeStages().contains(.handshakeTimedOut))
+        XCTAssertFalse(service.session?.isE2EE ?? true)
+    }
+
+    /// Выход из аккаунта посреди handshake: поздний конверт ничего не
+    /// подтверждает, ранняя очередь не переезжает в следующий звонок, ключ
+    /// ретирован.
+    func testDetachDuringHandshakeInvalidatesLateEnvelope() async throws {
+        let transport = MockCallTransport()
+        transport.endResult = .success(try decodeCall(
+            callJSON(id: "call-1", status: "ended", endReason: "failed")))
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+
+        await service.detach()
+        XCTAssertEqual(service.phase, .idle)
+        XCTAssertNil(service.session)
+        XCTAssertTrue(provider.retireCallIDs.contains("call-1"),
+                      "detach обязан ретировать ключ звонка")
+
+        let lateBytes = Self.makeEnvelopeBytes(groupId: "chat-1",
+                                               callId: "call-1",
+                                               epoch: 1)
+        let lateEnvelope = try XCTUnwrap(CryptoBridge.parseCallKeyEnvelope(lateBytes))
+        XCTAssertTrue(service.handleCallKeyPayload(lateBytes, envelope: lateEnvelope))
+        XCTAssertNil(service.confirmedPeerE2EEKeyEpoch,
+                     "поздний конверт после detach не подтверждает звонок")
+        XCTAssertEqual(service.phase, .idle)
     }
 }

@@ -176,9 +176,9 @@ func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Cla
 		       (SELECT count(*) FROM messages m2
 		        WHERE m2.chat_id = c.id AND m2.chat_seq > coalesce(rs.last_read_seq, 0)
 		          AND m2.deleted_at IS NULL AND m2.sender_id <> $1
-		          -- A commit is bookkeeping, not a message: counting it would
-		          -- show "3" for a group where nobody said a word.
-		          AND m2.type <> 'mls_commit') AS unread,
+		          -- A commit/proposal is bookkeeping, not a message: counting
+		          -- it would show "3" for a group where nobody said a word.
+		          AND m2.type NOT IN ('mls_commit', 'mls_proposal')) AS unread,
 		       coalesce(pr.read_seq, 0),
 		       coalesce(pd.delivered_seq, 0),
 		       cm.pinned_at, cm.muted_until,
@@ -211,9 +211,9 @@ func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Cla
 		LEFT JOIN LATERAL (
 			SELECT * FROM messages m
 			WHERE m.chat_id = c.id AND m.deleted_at IS NULL
-			  -- Коммит — не сообщение: превью «последнее» должно быть тем,
-			  -- что человек сказал, а не служебным конвертом.
-			  AND m.type <> 'mls_commit'
+			  -- Коммит/пропозал — не сообщение: превью «последнее» должно
+			  -- быть тем, что человек сказал, а не служебным конвертом.
+			  AND m.type NOT IN ('mls_commit', 'mls_proposal')
 			ORDER BY m.chat_seq DESC LIMIT 1
 		) lm ON true
 		WHERE c.deleted_at IS NULL
@@ -308,6 +308,17 @@ func (s *Server) loadChat(ctx context.Context, chatID, userID string) (Chat, err
 			WHERE cm2.chat_id = $1 AND cm2.user_id <> $2 AND cm2.left_at IS NULL`,
 			chatID, userID, chat.Type).Scan(&chat.PeerReadSeq, &chat.PeerDeliveredSeq)
 	}
+	// unread_count is part of the Chat contract, not a list-only field: a client
+	// that applies the create/PATCH response instead of refetching the list must
+	// not see the badge silently reset to zero. Same predicate as ListChats on
+	// purpose — own messages and MLS bookkeeping never count.
+	_ = s.pool.QueryRow(ctx, `
+		SELECT count(*) FROM messages m
+		LEFT JOIN read_state rs ON rs.chat_id = m.chat_id AND rs.user_id = $2
+		WHERE m.chat_id = $1 AND m.chat_seq > coalesce(rs.last_read_seq, 0)
+		  AND m.deleted_at IS NULL AND m.sender_id <> $2
+		  AND m.type NOT IN ('mls_commit', 'mls_proposal')`, chatID, userID).
+		Scan(&chat.UnreadCount)
 	return chat, nil
 }
 
@@ -640,6 +651,26 @@ func (s *Server) ReadReceipt(w http.ResponseWriter, r *http.Request, c session.C
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// The read cursor may never run ahead of the chat's own head. Without this
+	// clamp a client bug — or a crafted body — could mark messages that do not
+	// exist as read: the unread badge would stay at zero forever and the other
+	// side would get a "read" receipt for a message it never sent. The head is
+	// read in the same transaction as the marker so no unclamped value can be
+	// written, and a cursor that is already ahead (legacy rows) stays there:
+	// receipts are monotonic and are never moved backwards.
+	var chatHead int64
+	if err := tx.QueryRow(ctx, `
+		SELECT c.last_seq FROM chats c
+		JOIN chat_members cm ON cm.chat_id = c.id AND cm.user_id = $2 AND cm.left_at IS NULL
+		WHERE c.id = $1 AND c.deleted_at IS NULL`, chatID, c.UserID).Scan(&chatHead); err != nil {
+		writeError(w, http.StatusForbidden, "forbidden", "not a member")
+		return
+	}
+	seq := req.Seq
+	if seq > chatHead {
+		seq = chatHead
+	}
+
 	// GREATEST keeps a late receipt for an older message from moving the
 	// marker backwards: receipts arrive out of order when two devices race.
 	var last int64
@@ -648,7 +679,7 @@ func (s *Server) ReadReceipt(w http.ResponseWriter, r *http.Request, c session.C
 		VALUES ($1, $2, $3)
 		ON CONFLICT (user_id, chat_id) DO UPDATE
 		SET last_read_seq = GREATEST(read_state.last_read_seq, EXCLUDED.last_read_seq), updated_at = now()
-		RETURNING last_read_seq`, c.UserID, chatID, req.Seq).Scan(&last); err != nil {
+		RETURNING last_read_seq`, c.UserID, chatID, seq).Scan(&last); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "storage")
 		return
 	}

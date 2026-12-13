@@ -24,6 +24,18 @@
 //  только пробрасываются окна provider(_:didActivate:) / provider(_:didDeactivate:),
 //  в которых LiveKit-движку разрешено включаться и в которых он обязан замолчать.
 //
+//  Личность на системном экране — viewer-relative и безопасная:
+//    * входящий: localizedCallerName = инициатор; исходящий: вызываемый;
+//    * имя проходит через NXCallIdentityGate: профиль самого аккаунта в
+//      качестве звонящего не показывается никогда, пока личность не
+//      подтверждена — нейтральная метка «NEXUS»;
+//    * remoteHandle выбирается один раз при отчёте (username/имя), а
+//      updateIncoming меняет только localizedCallerName: handle, по которому
+//      CallKit/история вызовов сопоставляют человека, не «переезжает» при
+//      догрузке профиля;
+//    * CallKit API не принимает фото звонящего (в CXCallUpdate такого поля
+//      нет), поэтому аватар обновляется только в in-app (SwiftUI) слое.
+//
 //  Все методы менеджера дергаются с главного потока; CXProvider настроен на
 //  main-очередь. Конформанс к общему протоколу связывает app-only сборка
 //  CallsCore/PlatformIOS/NXCallPlatformIOS.swift; для iOS-сборки без CallKit
@@ -191,9 +203,17 @@ final class NXCallKitManager: NSObject {
         // о входящем звонке, иначе системный экран может не появиться.
         NXCallAudioSession.shared.prepareForCall(isVideo: hasVideo)
         let uuid = uuid(for: callID)
+        // Имя звонящего — только инициатор и только подтверждённое. Если
+        // session.peer окажется профилем самого аккаунта (или peer ещё не
+        // известен), gate вернёт нейтральную метку.
+        let label = NXCallIdentityGate.shared.callKitIncomingLabel(proposed: peerName,
+                                                                   callID: callID)
+        let handleValue = NXCallIdentityGate.shared.callKitIncomingHandle(proposed: peerName,
+                                                                          callID: callID)
         let update = CXCallUpdate()
-        update.remoteHandle = CXHandle(type: .generic, value: peerName.isEmpty ? "NEXUS" : peerName)
-        update.localizedCallerName = peerName.isEmpty ? "NEXUS" : peerName
+        update.remoteHandle = CXHandle(type: .generic,
+                                       value: handleValue.isEmpty ? "NEXUS" : handleValue)
+        update.localizedCallerName = label.isEmpty ? "NEXUS" : label
         update.hasVideo = hasVideo
         update.supportsHolding = false
         update.supportsGrouping = false
@@ -217,11 +237,20 @@ final class NXCallKitManager: NSObject {
     func updateIncoming(callID: String, peerName: String, hasVideo: Bool?) {
         guard let uuid = callUUIDs[callID] else { return }
         let update = CXCallUpdate()
-        if !peerName.isEmpty {
-            update.remoteHandle = CXHandle(type: .generic, value: peerName)
-            update.localizedCallerName = peerName
+        var changed = false
+        // remoteHandle намеренно не трогаем: он стабилен и выбран при отчёте.
+        // Меняется только localizedCallerName, и только на проверенный
+        // профиль. CallKit не умеет фото — аватар живёт в SwiftUI.
+        if let label = NXCallIdentityGate.shared.callKitUpdatedLabel(proposed: peerName,
+                                                                     callID: callID) {
+            update.localizedCallerName = label
+            changed = true
         }
-        if let hasVideo { update.hasVideo = hasVideo }
+        if let hasVideo {
+            update.hasVideo = hasVideo
+            changed = true
+        }
+        guard changed else { return }
         preparedProvider().reportCall(with: uuid, updated: update)
     }
 
@@ -234,7 +263,11 @@ final class NXCallKitManager: NSObject {
         NXCallAudioSession.shared.prepareForCall(isVideo: hasVideo)
         let uuid = uuid(for: callID)
         outgoingCallIDs.insert(callID)
-        let handle = CXHandle(type: .generic, value: peerName.isEmpty ? "NEXUS" : peerName)
+        // На другом конце — вызываемый; собственное имя сюда попасть не должно.
+        let handleValue = NXCallIdentityGate.shared.callKitOutgoingHandle(proposed: peerName,
+                                                                          callID: callID)
+        let handle = CXHandle(type: .generic,
+                              value: handleValue.isEmpty ? "NEXUS" : handleValue)
         let action = CXStartCallAction(call: uuid, handle: handle)
         action.isVideo = hasVideo
         controller.request(CXTransaction(action: action)) { [weak self] error in

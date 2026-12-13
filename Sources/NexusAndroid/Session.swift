@@ -84,13 +84,35 @@ public final class Session {
     /// выхода или нового входа (гонка «быстрый выход → вход»).
     private let authEpoch = SessionAuthEpoch()
 
-    /// Сообщения, расшифрованные из live WS-потока во время звонка.
-    /// Android читает переписку через REST, а MLS не позволяет расшифровать
-    /// одно и то же сообщение повторно; без этого кэша следующая загрузка
-    /// истории (после закрытия экрана звонка) не смогла бы восстановить
-    /// сообщения, которые пришли, пока звонок перекрывал чат.
-    /// chatId → messageId → сообщение. Живёт только в памяти.
-    private var liveDecodedMessages: [String: [String: ChatMessage]] = [:]
+    /// Расшифрованная история по чатам, переживающая закрытие и повторное
+    /// открытие экрана в рамках процесса.
+    ///
+    /// MLS не расшифровывает одно и то же application-сообщение повторно
+    /// (ключ одноразовый), а Android читает историю через REST на каждое
+    /// открытие. Без этого кеша второй `loadMessages` не смог бы открыть уже
+    /// полученные сообщения — чат выглядел бы пустым, то есть терял бы
+    /// переписку. Сюда же попадают сообщения, расшифрованные live-потоком во
+    /// время звонка (экран звонка перекрывает чат).
+    /// chatId → сообщения по `seq` ASC (не больше 300 на чат). Только память.
+    private var decodedHistory: [String: [ChatMessage]] = [:]
+
+    /// Идентификаторы уже обработанных MLS-элементов: расшифрованные
+    /// application'ы, применённые commit'ы, отфильтрованные NXEK и надгробия.
+    ///
+    /// Повторная страница (или повтор outbox-события) не должна заново
+    /// расходовать одноразовые MLS-ключи и не должна считать эти элементы
+    /// ошибкой расшифровки. chatId → множество message id. Только память.
+    private var handledEnvelopeIDs: [String: Set<String>] = [:]
+
+    /// Последний подтверждённый серверу `read_seq` по чату. Read receipt
+    /// идемпотентен: тот же рубеж не отправляем повторно (сервер дополнительно
+    /// хранит GREATEST, так что и гонка двух устройств безопасна).
+    private var readMarkers: [String: Int64] = [:]
+
+    /// Зашифрованный на диске кэш расшифрованной истории. Ключ выводится из
+    /// seed аккаунта; после перезапуска это единственный способ показать уже
+    /// полученные MLS-сообщения (одноразовые ключи повторно не расшифруются).
+    private var historyCache: AndroidHistoryCache?
 
     /// MLS-ядро текущего входа. Общему call flow (`NXCallService`) нужен
     /// CryptoBridge как источник E2EE-ключа звонка: ключ по-прежнему выводит
@@ -221,7 +243,10 @@ public final class Session {
 
         // Чаты читаем ДО коммита: сетевой сбой не должен оставлять сессию с
         // открытым MLS-ядром, но без signedIn (иначе следующий вход открывает
-        // тот же state-файл параллельно с «полу-вошедшим» бриджем).
+        // тот же state-файл параллельно с «полу-вошедшим» бриджем). Список
+        // чатов — авторитетный источник unread_count после перезапуска:
+        // локальные отметки прочтения не переживают процесс, сервер считает
+        // непрочитанное по своему read_state.
         let fetchedChats = try await api.chats()
         try requireCurrentAttempt(attempt)
 
@@ -236,6 +261,18 @@ public final class Session {
             self.chat = MLSChat(api: self.api, crypto: bridge, userId: result.user.id)
             self.me = result.user
             self.chats = fetchedChats
+            // Кэш истории создаётся в момент коммита сессии: ключ выведен из
+            // seed текущего входа, файл — от аккаунта result.user.id. После
+            // перезапуска процесса уже полученные сообщения читаются отсюда,
+            // потому что MLS не расшифрует их повторно.
+            let cache = AndroidHistoryCache(seed: seed,
+                                            deviceId: self.deviceId,
+                                            userId: result.user.id)
+            self.historyCache = cache
+            if let snapshot = cache?.load(), !snapshot.isEmpty {
+                self.decodedHistory = snapshot.messages
+                self.handledEnvelopeIDs = snapshot.handled
+            }
             self.serverNote = nil
             self.error = nil
             AndroidMediaStore.shared.attach(self.api)
@@ -276,7 +313,13 @@ public final class Session {
         me = nil
         chats = []
         messages = []
-        liveDecodedMessages = [:]
+        decodedHistory = [:]
+        handledEnvelopeIDs = [:]
+        readMarkers = [:]
+        // Файл кэша не удаляем: тот же аккаунт после повторного входа снова
+        // расшифрует его своим seed. Чужой аккаунт кэш не прочитает (AAD и
+        // userId в payload) и перезапишет своим при первом сохранении.
+        historyCache = nil
         openChat = nil
         composer = ""
         channel = nil
@@ -302,7 +345,10 @@ public final class Session {
 
     public func open(_ chat: APIChat) async {
         openChat = chat
-        messages = []
+        // Сразу показываем уже расшифрованное: повторный decrypt тех же
+        // MLS-байтов невозможен, и пустой экран до ответа REST выглядел бы как
+        // потеря переписки.
+        messages = decodedHistory[chat.id] ?? []
         composer = ""
         replyTarget = nil
         actionTarget = nil
@@ -345,18 +391,294 @@ public final class Session {
         isLoadingMessages = true
         defer { isLoadingMessages = false }
         do {
-            let page = try await api.messages(chatId: chat.id, limit: 50)
             // Официальный канал пишет сервер: сообщения не зашифрованы MLS и
             // приходят карточками system_event. Расшифровывать там нечего.
             if chat.type == "system" {
+                let page = try await api.messages(chatId: chat.id, limit: 50)
                 messages = page.messages.compactMap(Self.systemMessage(chatId: chat.id))
             } else {
-                let decoded = chatCore.decode(page.messages, chat: chat)
-                messages = mergeLiveDecoded(decoded, chatId: chat.id, page: page.messages)
+                let loaded = try await loadHistory(for: chat, core: chatCore)
+                messages = loaded.messages
+                // Read receipt отправляем только после того, как сообщения
+                // реально показаны. Commit/NXEK/нерасшифрованное рубеж не
+                // двигают: сервер счёл бы их прочитанными навсегда.
+                await markRead(chat, loaded: loaded)
             }
         } catch {
             self.error = Session.describe(error)
         }
+    }
+
+    /// Итог сборки MLS-истории: что показывать и до какого seq безопасно
+    /// двигать read receipt.
+    private struct LoadedHistory {
+        let messages: [ChatMessage]
+        /// Самый старый неразобранный MLS-элемент (`nil` — всё открылось).
+        let unresolvedMinSeq: Int64?
+        let unresolvedCount: Int
+    }
+
+    /// Собирает историю чата по страницам, расшифровывая MLS строго
+    /// хронологически.
+    ///
+    /// Порядок принципиален: REST отдаёт от новых к старым, а MLS-ядро хранит
+    /// только текущую эпоху. Commit, применённый после более поздних
+    /// application'ов, делает их нерасшифровываемыми навсегда. Поэтому:
+    ///  1. если группы на устройстве ещё нет, сначала догружаем страницы до
+    ///     welcome/commit'а, который её создаёт;
+    ///  2. все MLS-элементы отдаются `decodeWithReport` одним хронологическим
+    ///     проходом;
+    ///  3. если остались неразобранные application'ы, догружаем ещё более
+    ///     старую историю и повторяем проход только по неразобранным/новым
+    ///     элементам (не более 20 страниц — без бесконечного цикла).
+    private func loadHistory(for chat: APIChat, core: MLSChat) async throws -> LoadedHistory {
+        let page = try await api.messages(chatId: chat.id, limit: 50)
+        var raw = page.messages
+        var hasMore = page.hasMore
+
+        // Без welcome в странице device без группы не откроет ни одного
+        // application. Догружаем до welcome ДО первого decrypt-прохода.
+        if core.localEpoch(chatId: chat.id) == nil, Self.containsMLSTraffic(raw) {
+            var guardCount = 0
+            while hasMore, guardCount < 20, !Self.containsWelcome(raw) {
+                guard let before = Self.oldestSeq(raw) else { break }
+                guard let older = try? await api.messages(chatId: chat.id,
+                                                          before: before, limit: 50),
+                      !older.messages.isEmpty else {
+                    hasMore = false
+                    break
+                }
+                raw.append(contentsOf: older.messages)
+                hasMore = older.hasMore
+                guardCount += 1
+            }
+        }
+
+        var decoded: [ChatMessage] = []
+        var handled = handledEnvelopeIDs[chat.id] ?? []
+        var unresolved: [String: APIMessage] = [:]
+        var passes = 0
+        while true {
+            let knownDecoded = Set(decodedHistory[chat.id]?.map(\.id) ?? [])
+            let candidates = raw.filter { item in
+                guard item.type == "mls_commit" || item.type == "mls_application" else {
+                    return false
+                }
+                // Уже открытое/обработанное не гоняем через MLS повторно:
+                // ключ одноразовый, а повторный вызов вернул бы ошибку и
+                // ложный «нерасшифрованный» барьер для read receipt.
+                return !handled.contains(item.id) && !knownDecoded.contains(item.id)
+            }
+            if candidates.isEmpty { break }
+
+            let report = core.decodeWithReport(candidates, chat: chat)
+            decoded.append(contentsOf: report.messages)
+            handled.formUnion(report.handledItemIDs)
+            unresolved = Dictionary(uniqueKeysWithValues:
+                (report.unresolvedApplications + report.unresolvedCommits)
+                    .map { ($0.id, $0) })
+
+            guard report.needsHistoryBackfill, hasMore, passes < 20,
+                  let before = Self.oldestSeq(raw),
+                  let older = try? await api.messages(chatId: chat.id,
+                                                      before: before, limit: 50),
+                  !older.messages.isEmpty else {
+                if report.needsHistoryBackfill { hasMore = false }
+                break
+            }
+            raw.append(contentsOf: older.messages)
+            hasMore = older.hasMore
+            passes += 1
+        }
+
+        // Надгробие: удалённое на сервере не должно воскресать из кеша.
+        let tombstones = Set(raw.filter { $0.deletedAt != nil }.map(\.id))
+        if !tombstones.isEmpty, var cached = decodedHistory[chat.id] {
+            cached.removeAll { tombstones.contains($0.id) }
+            decodedHistory[chat.id] = cached
+        }
+
+        if handled.count > 20_000 {
+            // Долгая сессия не должна копить id вечно: держим последние.
+            handledEnvelopeIDs[chat.id] = Set(handled.sorted().suffix(10_000))
+        } else {
+            handledEnvelopeIDs[chat.id] = handled
+        }
+        // Кэш сохраняется вместе с обработанными конвертами: после перезапуска
+        // NXEK/commit из страницы не должны снова идти в MLS (ключи уже
+        // израсходованы) и превращаться в ложный барьер read receipt.
+        cacheDecoded(decoded, chatId: chat.id)
+        historyCache?.save(decodedHistory, handled: handledEnvelopeIDs)
+
+        // Показываем только то, что пришло в текущей выборке: сообщения,
+        // которых нет в запрошенных страницах, не воскрешаем из кеша.
+        let rawIDs = Set(raw.map(\.id))
+        let visible = (decodedHistory[chat.id] ?? []).filter { rawIDs.contains($0.id) }
+        let unresolvedMin = unresolved.values.map(\.chatSeq).filter { $0 > 0 }.min()
+        return LoadedHistory(messages: visible.sorted { $0.seq < $1.seq },
+                             unresolvedMinSeq: unresolvedMin,
+                             unresolvedCount: unresolved.count)
+    }
+
+    /// Отправляет read receipt за фактически показанный рубеж.
+    ///
+    /// Рубеж — максимальный seq показанных сообщений, но не дальше самого
+    /// старого неразобранного MLS-элемента (`MLSChat.readThroughSeq`). Сервер
+    /// считает unread по `chat_seq > last_read_seq`, поэтому шаг за
+    /// нерасшифрованное сообщение навсегда убрало бы его из счётчика.
+    private func markRead(_ chat: APIChat, loaded: LoadedHistory) async {
+        guard phase == .signedIn else { return }
+        let displayedMax = loaded.messages
+            .filter { $0.seq > 0 && $0.seq != Int64.max }
+            .map(\.seq)
+            .max()
+        guard let seq = MLSChat.readThroughSeq(displayedMaxSeq: displayedMax,
+                                                unresolvedMinSeq: loaded.unresolvedMinSeq)
+        else { return }
+        let already = readMarkers[chat.id] ?? 0
+        // Идемпотентность: тот же рубеж не отправляем повторно. Сравнение — с
+        // подтверждённым сервером значением этой сессии, а не с локальным
+        // маркером «впереди сервера» (общая политика iOS/Android —
+        // `NXReadReceiptPolicy.shouldSend`).
+        guard NXReadReceiptPolicy.shouldSend(target: seq, serverConfirmed: already) else {
+            return
+        }
+        do {
+            // Общий с iOS клиент: сервер отвечает авторитетным
+            // last_read_seq (GREATEST из запрошенного и прежнего), а не эхом.
+            let serverSeq = try await api.sendReadReceipt(chatId: chat.id, seq: seq)
+            readMarkers[chat.id] = max(already, serverSeq)
+            // Локальный unread считает сервер (read_state + чужие сообщения).
+            // После подтверждённого POST перечитываем список, а не выдумываем
+            // счётчик из одной страницы.
+            await refreshChatsSilently()
+        } catch {
+            // Не отмечено — повторим при следующем открытии. Показанные
+            // сообщения важнее ошибки отметки.
+        }
+    }
+
+    /// Перечитывает список чатов (непрочитанные/превью) без модальной ошибки:
+    /// это фоновая сверка после read receipt/чужого chat.read.
+    private func refreshChatsSilently() async {
+        guard phase == .signedIn else { return }
+        let fresh = try? await api.chats()
+        if let fresh { chats = fresh }
+    }
+
+    /// Событие `chat.read`/`chat.delivered` из realtime, в том числе с другого
+    /// устройства этого же аккаунта: чтение на телефоне обязано погасить
+    /// счётчик на планшете. Чужое подтверждение двигает галочки собеседника.
+    func applyReadReceipt(_ receipt: RealtimeReceipt, type: String) async {
+        let isOwn = receipt.userId == me?.id
+        if isOwn {
+            guard type == "chat.read" else { return }
+            readMarkers[receipt.chatId] = max(readMarkers[receipt.chatId] ?? 0, receipt.seq)
+            // Точный unread знает только сервер: перечитываем список, а не
+            // ставим ноль вслепую (после receipt.seq могли прийти сообщения).
+            await refreshChatsSilently()
+            return
+        }
+        guard let index = chats.firstIndex(where: { $0.id == receipt.chatId }) else { return }
+        var chat = chats[index]
+        if type == "chat.read" {
+            chat.peerReadSeq = max(chat.peerReadSeq ?? 0, receipt.seq)
+            // Прочитано всегда означает и доставлено.
+            chat.peerDeliveredSeq = max(chat.peerDeliveredSeq ?? 0, receipt.seq)
+        } else {
+            chat.peerDeliveredSeq = max(chat.peerDeliveredSeq ?? 0, receipt.seq)
+        }
+        chats[index] = chat
+    }
+
+    /// Восстановление истории для realtime-контракта: догружает пропущенный
+    /// welcome/commit и расшифровывает повторно. `true` — после прохода не
+    /// осталось неразобранных MLS-элементов, событие можно применять снова.
+    @discardableResult
+    func resyncHistory(chatId: String) async -> Bool {
+        guard phase == .signedIn, let chatCore = chat else { return false }
+        guard let target = await callKeyChat(groupId: chatId), target.type != "system" else {
+            return false
+        }
+        do {
+            let loaded = try await loadHistory(for: target, core: chatCore)
+            if openChat?.id == chatId {
+                messages = loaded.messages
+            }
+            return loaded.unresolvedCount == 0
+        } catch {
+            return false
+        }
+    }
+
+    /// Кладёт расшифрованное в кеш истории чата. Храним последние 300
+    /// сообщений: этого достаточно для мгновенного повторного открытия и не
+    /// даёт кешу расти бесконечно.
+    private func cacheDecoded(_ decoded: [ChatMessage], chatId: String) {
+        guard !decoded.isEmpty else { return }
+        var cached = decodedHistory[chatId] ?? []
+        var known = Set(cached.map(\.id))
+        for message in decoded where !known.contains(message.id) {
+            cached.append(message)
+            known.insert(message.id)
+        }
+        cached.sort { $0.seq < $1.seq }
+        if cached.count > 300 {
+            cached = Array(cached.suffix(300))
+        }
+        decodedHistory[chatId] = cached
+        // Своё сообщение уже расшифровано этим устройством (ключ израсходован
+        // при отправке): помечаем конверт обработанным, чтобы REST-страница
+        // после перезапуска не пыталась расшифровать его заново и не ставила
+        // ложный барьер read receipt.
+        var handled = handledEnvelopeIDs[chatId] ?? []
+        handled.insert(message.id)
+        handledEnvelopeIDs[chatId] = handled
+        historyCache?.save(decodedHistory, handled: handledEnvelopeIDs)
+    }
+
+    /// Обновляет или добавляет сообщение в кэше и сохраняет файл. Нужно для
+    /// действий, которые не проходят через REST-историю: отправка, правка,
+    /// реакция. Иначе после перезапуска своё сообщение (его MLS-ключ уже
+    /// израсходован) и правка исчезли бы из чата.
+    func upsertCached(_ message: ChatMessage, chatId: String) {
+        var cached = decodedHistory[chatId] ?? []
+        if let index = cached.firstIndex(where: { $0.id == message.id }) {
+            cached[index] = message
+        } else {
+            cached.append(message)
+        }
+        cached.sort { $0.seq < $1.seq }
+        if cached.count > 300 {
+            cached = Array(cached.suffix(300))
+        }
+        decodedHistory[chatId] = cached
+        historyCache?.save(decodedHistory, handled: handledEnvelopeIDs)
+    }
+
+    /// Убирает сообщение из кэша после подтверждённого удаления: REST-страница
+    /// может ещё не содержать надгробия, а показывать удалённое из кэша нельзя.
+    private func removeCached(messageId: String, chatId: String) {
+        guard var cached = decodedHistory[chatId] else { return }
+        cached.removeAll { $0.id == messageId }
+        decodedHistory[chatId] = cached
+        historyCache?.save(decodedHistory, handled: handledEnvelopeIDs)
+    }
+
+    private static func containsMLSTraffic(_ items: [APIMessage]) -> Bool {
+        items.contains { $0.type == "mls_commit" || $0.type == "mls_application" }
+    }
+
+    /// Welcome едет в payload commit'а; по нему устройство без группы входит
+    /// в чат. Пока его нет, более старые страницы обязаны быть прочитаны.
+    private static func containsWelcome(_ items: [APIMessage]) -> Bool {
+        items.contains {
+            $0.type == "mls_commit" && $0.payload["welcome"]?.stringValue != nil
+        }
+    }
+
+    private static func oldestSeq(_ items: [APIMessage]) -> Int64? {
+        items.map(\.chatSeq).filter { $0 > 0 }.min()
     }
 
     // MARK: - E2EE-ключ звонка (MLS-конверт)
@@ -386,67 +708,76 @@ public final class Session {
         guard let target = await callKeyChat(groupId: groupId) else {
             throw ChatCryptoError.groupNotReady("чат звонка не найден в списке чатов")
         }
-        _ = try await mls.sendCallKeyEnvelope(envelope, to: target)
+        let sent = try await mls.sendCallKeyEnvelope(envelope, to: target)
+        // Свой NXEK в истории — служебный конверт, а не сообщение: помечаем
+        // его обработанным сразу. Иначе следующая загрузка истории попробует
+        // расшифровать собственный MLS-конверт (ключ уже израсходован),
+        // получит «не открылось» и навсегда заблокирует read receipt.
+        var handled = handledEnvelopeIDs[target.id] ?? []
+        handled.insert(sent.messageId)
+        handledEnvelopeIDs[target.id] = handled
+        historyCache?.save(decodedHistory, handled: handledEnvelopeIDs)
+    }
+
+    /// Результат live-роутинга MLS-сообщения в чат звонка. Realtime-слой
+    /// использует его для ACK: подтверждать можно только `.applied`/`.drop`,
+    /// `.retry` означает «не потеряй событие, восстанови историю».
+    enum LiveIngestResult {
+        /// Событие обработано: NXEK ушёл в call-слой, сообщение расшифровано,
+        /// commit применён или событие к переписке не относится.
+        case applied
+        /// MLS-элемент не открылся: возможен пропущенный welcome/commit.
+        case retry
+        /// Не чат звонка / нет сессии: событие не для этого пути.
+        case notApplicable
     }
 
     /// Live-роутинг MLS-сообщений чата звонка: Android читает переписку через
     /// REST, поэтому во время звонка (экран звонка перекрывает чат) входящий
     /// NXEK-конверт иначе не дошёл бы до `NXCallService`.
     ///
-    /// `MLSChat.decode` сам направляет NXEK-конверты в call-слой (статические
-    /// хуки ставит `NXCallService.attach`), поэтому здесь нет второй логики
-    /// ключей. Обычные сообщения, попутно расшифрованные здесь, сохраняются:
-    /// MLS не расшифрует их повторно, и следующая загрузка истории не должна
-    /// их потерять.
-    ///
-    /// Возврат: true — сообщение относилось к MLS-переписке чата звонка.
+    /// `MLSChat.decodeWithReport` сам направляет NXEK-конверты в call-слой
+    /// (статические хуки ставит `NXCallService.attach`), поэтому здесь нет
+    /// второй логики ключей. Обычные сообщения, попутно расшифрованные здесь,
+    /// сохраняются в кеш истории: MLS не расшифрует их повторно, и следующая
+    /// загрузка не должна их потерять.
     @MainActor
-    @discardableResult
-    func ingestLiveCallMessage(_ item: APIMessage, chatId: String) async -> Bool {
-        guard phase == .signedIn, let chatCore = chat else { return false }
+    func ingestLiveCallMessage(_ item: APIMessage, chatId: String) async -> LiveIngestResult {
+        guard phase == .signedIn, let chatCore = chat else { return .notApplicable }
         guard let target = await callKeyChat(groupId: chatId), target.type != "system" else {
-            return false
+            return .notApplicable
         }
-        let decoded = chatCore.decode([item], chat: target)
-        guard !decoded.isEmpty else { return true }
-        var cache = liveDecodedMessages[chatId] ?? [:]
-        for message in decoded { cache[message.id] = message }
-        // Кэш ограничен: живёт только чтобы пережить следующий REST-перечитыв.
-        if cache.count > 100 {
-            let keep = cache.values.sorted { $0.seq > $1.seq }.prefix(100)
-            cache = Dictionary(uniqueKeysWithValues: keep.map { ($0.id, $0) })
-        }
-        liveDecodedMessages[chatId] = cache
-        if openChat?.id == chatId {
-            var merged = messages
-            let known = Set(merged.map(\.id))
-            for message in decoded where !known.contains(message.id) {
-                merged.append(message)
-            }
-            merged.sort { $0.seq < $1.seq }
-            messages = merged
-        }
-        return true
-    }
+        // Повтор outbox-события уже обработанного конверта — успех, а не
+        // ошибка: ключ MLS одноразовый, второй decrypt вернул бы только провал.
+        if handledEnvelopeIDs[chatId]?.contains(item.id) == true { return .applied }
 
-    /// Дополняет историю из REST сообщениями, которые уже были расшифрованы в
-    /// live-потоке: повторно MLS их не расшифрует, а REST отдаёт шифротекст.
-    /// Сообщения, удалённые на сервере, не воскрешаются.
-    private func mergeLiveDecoded(_ decoded: [ChatMessage], chatId: String,
-                                  page: [APIMessage]) -> [ChatMessage] {
-        guard let cache = liveDecodedMessages[chatId], !cache.isEmpty else { return decoded }
-        let pageIDs = Set(page.map(\.id))
-        let deletedIDs = Set(page.filter { $0.deletedAt != nil }.map(\.id))
-        var result = decoded
-        var seen = Set(result.map(\.id))
-        for message in cache.values
-        where pageIDs.contains(message.id) && !deletedIDs.contains(message.id)
-                && !seen.contains(message.id) {
-            result.append(message)
-            seen.insert(message.id)
+        let report = chatCore.decodeWithReport([item], chat: target)
+        if !report.handledItemIDs.isEmpty {
+            var handled = handledEnvelopeIDs[chatId] ?? []
+            handled.formUnion(report.handledItemIDs)
+            handledEnvelopeIDs[chatId] = handled
         }
-        result.sort { $0.seq < $1.seq }
-        return result
+        if !report.messages.isEmpty {
+            cacheDecoded(report.messages, chatId: chatId)
+            if openChat?.id == chatId {
+                var merged = messages
+                let known = Set(merged.map(\.id))
+                for message in report.messages where !known.contains(message.id) {
+                    merged.append(message)
+                }
+                merged.sort { $0.seq < $1.seq }
+                messages = merged
+            }
+            return .applied
+        }
+        if report.filteredCallKeyCount > 0 { return .applied }
+        if !report.unresolvedApplications.isEmpty || !report.unresolvedCommits.isEmpty {
+            // Не ACK-им: RealtimeClient сначала догрузит историю
+            // (`resyncHistory`) и повторит применение.
+            return .retry
+        }
+        // Надгробие/битый payload: сообщением это не станет, ждать нечего.
+        return .applied
     }
 
     private static func systemMessage(chatId: String) -> (APIMessage) -> ChatMessage? {
@@ -593,17 +924,21 @@ public final class Session {
 
         do {
             let result = try await chatCore.send(text: text, to: chat, replyTo: replyId)
+            let confirmed = ChatMessage(id: result.messageId,
+                                        chatId: chat.id,
+                                        seq: result.chatSeq,
+                                        senderId: me?.id ?? "",
+                                        text: text,
+                                        createdAt: Date(),
+                                        status: .sent,
+                                        replyTo: replyId)
             if let index = messages.firstIndex(where: { $0.id == pendingId }) {
-                messages[index] = ChatMessage(id: result.messageId,
-                                              chatId: chat.id,
-                                              seq: result.chatSeq,
-                                              senderId: me?.id ?? "",
-                                              text: text,
-                                              createdAt: Date(),
-                                              status: .sent,
-                                              replyTo: replyId)
+                messages[index] = confirmed
             }
             messages.sort { $0.seq < $1.seq }
+            // Своё сообщение MLS повторно не расшифрует (ключ израсходован при
+            // отправке), поэтому оно должно попасть в кэш истории сразу.
+            upsertCached(confirmed, chatId: chat.id)
             if let index = chats.firstIndex(where: { $0.id == chat.id }) {
                 chats[index] = chat
             }
@@ -663,6 +998,7 @@ public final class Session {
             let updated = try await chatCore.edit(text: text, messageId: message.id, in: chat)
             if let index = messages.firstIndex(where: { $0.id == message.id }) {
                 messages[index].editedAt = updated.editedAt.flatMap { DateParsing.date(from: $0) } ?? Date()
+                upsertCached(messages[index], chatId: chat.id)
             }
             editing = nil
             composer = ""
@@ -686,6 +1022,7 @@ public final class Session {
         if replyTarget?.id == message.id { replyTarget = nil }
         do {
             try await api.deleteMessage(chatId: chat.id, messageId: message.id)
+            removeCached(messageId: message.id, chatId: chat.id)
         } catch {
             messages = snapshot
             self.error = Session.describe(error)
@@ -705,6 +1042,7 @@ public final class Session {
                 : try await api.setReaction(chatId: chat.id, messageId: message.id, emoji: emoji)
             if let index = messages.firstIndex(where: { $0.id == message.id }) {
                 messages[index].reactions = updated
+                upsertCached(messages[index], chatId: chat.id)
             }
         } catch {
             self.error = Session.describe(error)
@@ -718,10 +1056,29 @@ public final class Session {
         guard let chatCore = self.chat, !message.isDeleted else { return }
         let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        let forwardedFrom = senderName(for: message)
+        let forwardedVerified = isVerifiedSender(message.senderId)
         do {
-            _ = try await chatCore.send(text: text, to: chat,
-                                        forwardedFrom: senderName(for: message),
-                                        forwardedVerified: isVerifiedSender(message.senderId))
+            let result = try await chatCore.send(text: text, to: chat,
+                                                 forwardedFrom: forwardedFrom,
+                                                 forwardedVerified: forwardedVerified)
+            // Своё пересланное сообщение тоже не расшифруется повторно (ключ
+            // израсходован при отправке) — кэшируем, чтобы после перезапуска
+            // и при открытом целевом чате оно не потерялось.
+            let confirmed = ChatMessage(id: result.messageId,
+                                        chatId: chat.id,
+                                        seq: result.chatSeq,
+                                        senderId: me?.id ?? "",
+                                        text: text,
+                                        createdAt: Date(),
+                                        status: .sent,
+                                        forwardedFrom: forwardedFrom,
+                                        forwardedVerified: forwardedVerified)
+            if openChat?.id == chat.id {
+                messages.append(confirmed)
+                messages.sort { $0.seq < $1.seq }
+            }
+            upsertCached(confirmed, chatId: chat.id)
             chats = try await api.chats()
         } catch {
             self.error = Session.describe(error)
@@ -1014,6 +1371,10 @@ public final class Session {
         chat = nil
         me = nil
         chats = []
+        decodedHistory = [:]
+        handledEnvelopeIDs = [:]
+        readMarkers = [:]
+        historyCache = nil
         phase = .signedOut
     }
 }

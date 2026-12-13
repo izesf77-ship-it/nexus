@@ -61,7 +61,27 @@ final class AndroidCallCenter: NXCallStateObserving {
     var isSpeakerOn: Bool { session?.isSpeakerOn ?? false }
     var isCameraOn: Bool { session?.isCameraOn ?? false }
     var isE2EE: Bool { session?.isE2EE ?? false }
-    var peerName: String { session?.peer.displayName ?? "Собеседник" }
+
+    /// Собеседник звонка из recipient-specific серверного peer.
+    ///
+    /// `APICall.peer` сервер считает относительно зрителя: звонящий видит
+    /// вызываемого, вызываемый — звонящего (internal/mvp/calls.go,
+    /// `fanOutCallEvent`/`callPeer`). Свой профиль в заголовке звонка — это
+    /// всегда баг (звонящий увидел бы сам себя), поэтому id, равный текущему
+    /// пользователю, считается «собеседник неизвестен» и заменяется нейтральным
+    /// текстом, а не чужим/своим именем из кеша.
+    var peer: NXCallPeer? {
+        guard let peer = session?.peer else { return nil }
+        if let myID = appSession?.me?.id, !myID.isEmpty, peer.userID == myID {
+            return nil
+        }
+        return peer
+    }
+
+    var peerName: String { peer?.displayName ?? "Собеседник" }
+    var peerAvatarURL: URL? { peer?.avatarURL }
+    var peerVerified: Bool { peer?.verified ?? false }
+    var peerHandle: String? { peer?.handle }
 
     // MARK: - Подключение к общему сервису
 
@@ -139,10 +159,18 @@ final class AndroidCallCenter: NXCallStateObserving {
         guard appSession != nil else { return }
         let client = RealtimeClient(api: api)
         realtime = client
-        client.start { [weak self] event in
-            guard let self else { return }
-            await self.applyRealtime(event)
-        } onConnectionChange: { _ in }
+        // Контракт ACK: событие подтверждается только после применения.
+        // `.retry` (MLS не открыл конверт/не разобрался call-пейлоад) сначала
+        // лечится восстановлением из REST/истории и повторным применением;
+        // если не вышло — RealtimeClient переподключится без ACK, чтобы
+        // сервер выдал событие снова.
+        client.start(apply: { [weak self] event in
+            guard let self else { return .drop }
+            return await self.applyRealtime(event)
+        }, recover: { [weak self] event in
+            guard let self else { return false }
+            return await self.recoverRealtimeEvent(event)
+        }, onConnectionChange: { _ in })
     }
 
     @MainActor
@@ -151,20 +179,41 @@ final class AndroidCallCenter: NXCallStateObserving {
         realtime = nil
     }
 
+    /// Применяет одно событие. Возвращает результат для ACK-контракта:
+    /// `.applied` — можно двигать last_seq, `.retry` — событие не применено и
+    /// должно прийти снова после восстановления, `.drop` — осознанно не наше.
     @MainActor
-    private func applyRealtime(_ event: RealtimeEvent) async {
+    private func applyRealtime(_ event: RealtimeEvent) async -> RealtimeApplyResult {
         // Событие, пришедшее после выхода, не относится к текущей сессии:
         // call.invite/сессия звонка не должны оживать в signedOut-состоянии.
-        guard let appSession, appSession.phase == .signedIn else { return }
+        guard let appSession, appSession.phase == .signedIn else { return .drop }
+
+        // Подтверждения прочтения/доставки: своё событие с другого устройства
+        // гасит счётчик здесь, чужое двигает галочки. Форма payload отличается
+        // от APIMessage, поэтому обрабатывается до остальных веток.
+        if event.type == "chat.read" || event.type == "chat.delivered",
+           let receipt = event.receipt {
+            await appSession.applyReadReceipt(receipt, type: event.type)
+            return .applied
+        }
+
         // Пейлоад — APICall без LiveKit-токена (outbox долговечный): токен
         // берётся REST-запросом уже внутри NXCallService.
-        if event.type.hasPrefix("call."), let call = event.call {
+        if event.type.hasPrefix("call.") {
+            guard let call = event.call else {
+                // Без call_id пейлоад неприменим и повторить его нечем —
+                // состояние звонка всё равно перечитывается из REST. Держать
+                // из-за него весь outbox нельзя, поэтому осознанный drop.
+                NXCallLog.error("realtime: call event \(event.type) without decodable payload")
+                return .drop
+            }
             NXCallService.shared.handleRealtimeEvent(type: event.type,
                                                      call: call,
                                                      fallbackChat: fallbackChat(for: call))
-            return
+            return .applied
         }
-        await routeLiveCallKeyPayload(event)
+
+        return await routeLiveCallKeyPayload(event)
     }
 
     /// NXEK-конверт ключа звонка едет обычным MLS-сообщением в чат звонка
@@ -179,26 +228,66 @@ final class AndroidCallCenter: NXCallStateObserving {
     /// Роутим только сообщения MLS-чата текущего звонка и только пока звонок
     /// жив (входящий/исходящий/соединение/разговор): чужая переписка идёт
     /// прежним REST-путём и не расходует MLS-ключи в обход экрана чата.
+    ///
+    /// `.retry` возвращается только когда конверт действительно не открылся:
+    /// RealtimeClient не подтвердит его, дождётся восстановления истории и
+    /// повторит — иначе NXEK потерялся бы, а handshake упал бы по таймауту.
     @MainActor
-    private func routeLiveCallKeyPayload(_ event: RealtimeEvent) async {
-        guard let payload = event.payload, let appSession else { return }
+    private func routeLiveCallKeyPayload(_ event: RealtimeEvent) async -> RealtimeApplyResult {
+        guard let payload = event.payload, let appSession else { return .drop }
         let chatID = event.chatId ?? payload.chatId
         guard !chatID.isEmpty,
               let callChatID = NXCallService.shared.session?.chatID,
-              callChatID == chatID else { return }
+              callChatID == chatID else { return .drop }
         switch NXCallService.shared.phase {
         case .incoming, .outgoing, .connecting, .active:
-            await appSession.ingestLiveCallMessage(payload, chatId: chatID)
+            switch await appSession.ingestLiveCallMessage(payload, chatId: chatID) {
+            case .applied: return .applied
+            case .retry: return .retry
+            case .notApplicable: return .drop
+            }
         case .idle, .ended, .failed:
-            return
+            // Звонок уже не идёт: NXEK не нужен, а обычные сообщения придут
+            // через REST при открытии чата. Подтверждаем, чтобы не копить
+            // реплеи.
+            return .drop
         }
+    }
+
+    /// Восстановление перед повтором/ACK. Для звонка — REST-перечитывание
+    /// звонка (сервер отдаёт recipient-specific peer и актуальный LiveKit);
+    /// для MLS-конверта — пересборка истории чата с догрузкой пропущенного
+    /// welcome/commit. `false` — восстановить не удалось; RealtimeClient не
+    /// подтвердит событие и переподключится.
+    @MainActor
+    private func recoverRealtimeEvent(_ event: RealtimeEvent) async -> Bool {
+        guard let appSession, appSession.phase == .signedIn else { return false }
+        if event.type.hasPrefix("call."), let call = event.call {
+            do {
+                let fresh = try await appSession.api.call(id: call.id)
+                NXCallService.shared.handleRealtimeEvent(type: event.type,
+                                                         call: fresh,
+                                                         fallbackChat: fallbackChat(for: fresh))
+                return true
+            } catch {
+                return false
+            }
+        }
+        guard let payload = event.payload else { return false }
+        let chatID = event.chatId ?? payload.chatId
+        guard !chatID.isEmpty else { return false }
+        return await appSession.resyncHistory(chatId: chatID)
     }
 
     @MainActor
     private func fallbackChat(for call: APICall) -> APIChat? {
         guard let session = appSession else { return nil }
-        if let open = session.openChat, open.id == call.chatId { return open }
-        return session.chats.first { $0.id == call.chatId }
+        let chat = (session.openChat?.id == call.chatId ? session.openChat : nil)
+            ?? session.chats.first { $0.id == call.chatId }
+        // Профиль собеседника из чата — только если это не текущий
+        // пользователь: имя звонящего не должно подменяться «собой».
+        if let myID = session.me?.id, chat?.peer?.id == myID { return nil }
+        return chat
     }
 
     // MARK: - Действия (все — один вызов общего сервиса)
@@ -224,7 +313,15 @@ final class AndroidCallCenter: NXCallStateObserving {
             NXCallService.shared.startCall(chat: chat, kind: call.kind)
             return
         }
-        if let peer = call.peer {
+        // peer сервера recipient-specific: для исходящего это вызываемый.
+        // Проверка viewer-relative общая с iOS (`APICall.viewerRelativePeer`):
+        // свой профиль означал бы звонок самому себе, а неверный peer у
+        // входящего — не того человека. Молча не звоним и не подставляем кеш.
+        let resolved = call.viewerRelativePeer(viewerID: appSession?.me?.id)
+        if let issue = resolved.issue {
+            NXCallLog.error("call back: peer rejected (\(issue.rawValue))")
+        }
+        if let peer = resolved.peer {
             NXCallService.shared.startCall(with: peer, kind: call.kind, existingChat: nil)
         }
     }

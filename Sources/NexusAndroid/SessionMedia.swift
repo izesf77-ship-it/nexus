@@ -56,17 +56,22 @@ extension Session {
                     media.localPath = nil
                 }
                 AndroidMediaStore.shared.removeOutbox(media.cipherPath)
+                let confirmed = ChatMessage(id: result.messageId,
+                                            chatId: chat.id,
+                                            seq: result.chatSeq,
+                                            senderId: me?.id ?? "",
+                                            text: text,
+                                            createdAt: Date(),
+                                            status: .sent,
+                                            media: media)
                 if let index = messages.firstIndex(where: { $0.id == clientMsgId }) {
-                    messages[index] = ChatMessage(id: result.messageId,
-                                                  chatId: chat.id,
-                                                  seq: result.chatSeq,
-                                                  senderId: me?.id ?? "",
-                                                  text: text,
-                                                  createdAt: Date(),
-                                                  status: .sent,
-                                                  media: media)
+                    messages[index] = confirmed
                 }
                 messages.sort { $0.seq < $1.seq }
+                // Своё медиа-сообщение MLS повторно не расшифрует: дескриптор
+                // файла (включая ключ медиа) должен пережить перезапуск в
+                // кэше истории, иначе пузырь исчезнет из чата.
+                upsertCached(confirmed, chatId: chat.id)
             } catch {
                 if let index = messages.firstIndex(where: { $0.id == clientMsgId }) {
                     messages[index].status = .failed

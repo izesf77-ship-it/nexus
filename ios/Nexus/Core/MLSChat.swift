@@ -37,12 +37,78 @@ enum ChatCryptoError: LocalizedError {
     }
 }
 
+/// Результат разбора страницы MLS-истории.
+///
+/// `decode` отдаёт в UI только расшифрованные сообщения (его контракт не
+/// меняется), но вызывающему слою нужен ещё и отчёт: какие application'ы не
+/// открылись, какой commit остался без welcome, нужна ли догрузка более старой
+/// истории и до какого `chat_seq` вообще можно двигать read receipt.
+///
+/// Отчёт намеренно не содержит байтов конвертов: ключи и шифротекст в UI и
+/// логи не попадают.
+struct MLSDecodeReport {
+    /// Расшифрованные сообщения по `chat_seq` ASC.
+    var messages: [ChatMessage] = []
+    /// Идентификаторы элементов, которые уже обработаны: расшифрованы, отданы
+    /// call-слою как NXEK, применены как commit или не подлежат расшифровке
+    /// (надгробие). Повторная обработка тех же элементов расходовала бы
+    /// одноразовые MLS-ключи заново и не должна считаться ошибкой.
+    var handledItemIDs: Set<String> = []
+    /// Application-сообщения, которые не расшифровались. Это кандидаты на
+    /// догрузку более старой истории (пропущенный welcome/commit) и повторный
+    /// проход после неё — но не повод показать пустой пузырь.
+    var unresolvedApplications: [APIMessage] = []
+    /// Commit без welcome для устройства без группы: нужен более старый
+    /// welcome, иначе MLS-группа на этом устройстве не появится.
+    var unresolvedCommits: [APIMessage] = []
+    /// Сколько NXEK-конвертов ключа звонка отфильтровано из истории.
+    var filteredCallKeyCount = 0
+    var appliedCommitCount = 0
+    var duplicateCommitCount = 0
+    var failedCommitCount = 0
+    /// Эпоха MLS после разбора (`nil` — группы на устройстве нет).
+    var currentEpoch: UInt64? = nil
+
+    /// Нужна догрузка более старой истории и повторный проход по неразобранным
+    /// элементам: страница начинается не с welcome/commit'а, который открывает
+    /// эти сообщения.
+    var needsHistoryBackfill: Bool {
+        !unresolvedApplications.isEmpty || !unresolvedCommits.isEmpty
+    }
+
+    /// Самый старый `chat_seq` неразобранного MLS-элемента. Read receipt не
+    /// имеет права шагнуть за него: сервер считает unread по
+    /// `chat_seq > last_read_seq`, и «прочитанным» стало бы сообщение, которое
+    /// человек так и не увидел.
+    var unresolvedMinSeq: Int64? {
+        (unresolvedApplications + unresolvedCommits)
+            .map(\.chatSeq)
+            .filter { $0 > 0 }
+            .min()
+    }
+}
+
 /// Шифрование и расшифровка переписки. Не хранит состояние UI: только
 /// криптоядро и API.
 final class MLSChat {
     private let api: APIClient
     private let crypto: CryptoBridge
     private let userId: String
+
+    /// Наибольший `chat_seq` уже применённого commit'а по каждому чату.
+    ///
+    /// Нужен, чтобы повторная страница истории (или реплей outbox) не гоняла
+    /// старый commit через MLS повторно: ядро ответило бы ошибкой эпохи, а
+    /// вызывающему слою пришлось бы гадать, дубликат это или сломанный commit.
+    private var lastCommitSeq: [String: Int64] = [:]
+
+    /// Итог последнего вызова `decodeText`. Возврат `ChatMessage?` не умеет
+    /// отличить NXEK (отдан call-слою) от битой нагрузки и провала MLS, а
+    /// менять сигнатуру `decodeText` нельзя: это единственный путь, куда
+    /// приходит расшифрованный application. Вызовы строго синхронные и
+    /// последовательные (один MLSChat на сессию), поэтому side-channel
+    /// безопасен.
+    private var lastApplicationOutcome: ApplicationOutcome?
 
     init(api: APIClient, crypto: CryptoBridge, userId: String) {
         self.api = api
@@ -468,65 +534,213 @@ final class MLSChat {
 
     // MARK: - Приём
 
+    /// Хронологический порядок MLS-элементов страницы.
+    ///
+    /// Сервер отдаёт историю от новых к старым, а MLS — строго
+    /// последовательный протокол: commit, обработанный после более поздних
+    /// application-сообщений, меняет эпоху задним числом, и эти сообщения
+    /// навсегда остаются нерасшифрованными (прошлые эпохи ядро не хранит).
+    /// Поэтому сортировка по `chat_seq` ASC — часть криптографического
+    /// контракта, а не косметика UI.
+    ///
+    /// При равном `chat_seq` (сервер так не делает, но страницы могут
+    /// склеиваться вызывающим слоем) порядок стабилизируется по `created_at`,
+    /// затем по id: повторный разбор не должен зависеть от порядка словаря.
+    static func chronological(_ items: [APIMessage]) -> [APIMessage] {
+        items.sorted { lhs, rhs in
+            if lhs.chatSeq != rhs.chatSeq { return lhs.chatSeq < rhs.chatSeq }
+            if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+            return lhs.id < rhs.id
+        }
+    }
+
+    /// Максимальный `chat_seq`, который можно отправить в read receipt.
+    ///
+    /// Основа — только реально показанные сообщения (`displayedMaxSeq`).
+    /// Неразобранный MLS-элемент (`unresolvedMinSeq`) — барьер: сервер считает
+    /// unread по `chat_seq > last_read_seq`, поэтому «прочитанным» стало бы
+    /// сообщение, которого человек не видел, и из счётчика оно исчезло бы
+    /// навсегда. Commit и NXEK сами по себе в счётчик не входят и барьером не
+    /// считаются: они либо применены, либо отфильтрованы, а не «показаны как
+    /// текст».
+    static func readThroughSeq(displayedMaxSeq: Int64?,
+                               unresolvedMinSeq: Int64?) -> Int64? {
+        guard let displayed = displayedMaxSeq, displayed > 0 else { return nil }
+        guard let barrier = unresolvedMinSeq, barrier > 0 else { return displayed }
+        let capped = min(displayed, barrier - 1)
+        return capped > 0 ? capped : nil
+    }
+
+    /// Локальная MLS-эпоха чата (`nil` — группы на устройстве ещё нет).
+    /// Вызывающему слою это нужно, чтобы решить, догружать ли историю до
+    /// welcome, а не расшифровывать заведомо пустую страницу.
+    func localEpoch(chatId: String) -> UInt64? {
+        crypto.epoch(groupId: chatId)
+    }
+
     /// Разбирает страницу истории: сначала двигает epoch по commit/welcome,
-    /// потом расшифровывает текст. Порядок важен — сообщение до commit'а
-    /// относится к прежней эпохе и не откроется.
+    /// потом расшифровывает текст. Порядок — строго хронологический, см.
+    /// `chronological`.
     ///
     /// Служебные NXEK-конверты call-ключа сюда не попадают: `decodeText`
-    /// распознаёт их до JSON/UTF-8 и возвращает nil, а событие смены эпохи
-    /// уходит в `mlsEpochChangedHandler`.
+    /// распознаёт их до JSON/UTF-8, а событие смены эпохи уходит в
+    /// `mlsEpochChangedHandler`. Контракт возврата для UI не изменился —
+    /// расшифрованные сообщения по seq ASC.
     func decode(_ items: [APIMessage], chat: APIChat) -> [ChatMessage] {
-        var output: [ChatMessage] = []
-        for item in items {
+        decodeWithReport(items, chat: chat).messages
+    }
+
+    /// Полный разбор страницы: сообщения для UI + отчёт о неразобранном.
+    ///
+    /// Поведение по особым случаям:
+    ///  * welcome применяется только когда группы ещё нет; повторный welcome
+    ///    (и commit на уже применённой эпохе) — дубликат, а не ошибка;
+    ///  * commit без welcome для устройства без группы — сигнал «нужна более
+    ///    старая страница», элемент попадает в `unresolvedCommits`;
+    ///  * application, который не открылся, попадает в
+    ///    `unresolvedApplications` и НИКОГДА не превращается в пустое
+    ///    сообщение: непрочитанное не должно выглядеть как пустой пузырь;
+    ///  * NXEK и надгробия считаются обработанными и не блокируют read receipt.
+    func decodeWithReport(_ items: [APIMessage], chat: APIChat) -> MLSDecodeReport {
+        var report = MLSDecodeReport()
+        for item in Self.chronological(items) {
             switch item.type {
             case "mls_commit":
-                applyCommit(item, chatId: chat.id)
+                switch applyCommit(item, chatId: chat.id) {
+                case .applied, .joined:
+                    report.appliedCommitCount += 1
+                    report.handledItemIDs.insert(item.id)
+                case .duplicate:
+                    report.duplicateCommitCount += 1
+                    report.handledItemIDs.insert(item.id)
+                case .missingWelcome:
+                    report.unresolvedCommits.append(item)
+                case .failed:
+                    // Битая служебная нагрузка: это не сообщение чата и не
+                    // повод для догрузки (старая страница её не починит).
+                    // В историю/UI не попадает.
+                    report.failedCommitCount += 1
+                    report.handledItemIDs.insert(item.id)
+                }
             case "mls_application":
+                // Надгробие: расшифровывать нечего, ключ не расходуем.
+                if item.deletedAt != nil {
+                    report.handledItemIDs.insert(item.id)
+                    continue
+                }
+                lastApplicationOutcome = nil
                 if let message = decodeText(item, chatId: chat.id) {
-                    output.append(message)
+                    report.messages.append(message)
+                    report.handledItemIDs.insert(item.id)
+                    continue
+                }
+                switch lastApplicationOutcome ?? .malformed {
+                case .callKey:
+                    report.filteredCallKeyCount += 1
+                    report.handledItemIDs.insert(item.id)
+                case .cryptoFailure:
+                    report.unresolvedApplications.append(item)
+                case .message, .malformed:
+                    // Сообщения нет по неисправимой причине (не наш конверт,
+                    // битый plaintext, пустой v2): пустой пузырь не рисуем.
+                    // Ключ MLS уже израсходован, повтор не поможет.
+                    report.handledItemIDs.insert(item.id)
                 }
             default:
                 continue
             }
         }
-        return output.sorted { $0.seq < $1.seq }
+        report.messages.sort { $0.seq < $1.seq }
+        report.currentEpoch = crypto.epoch(groupId: chat.id)
+        return report
     }
 
-    private func applyCommit(_ item: APIMessage, chatId: String) {
+    // MARK: - Commit / welcome
+
+    private enum CommitOutcome {
+        /// Commit применён: эпоха сдвинулась (или подтверждена).
+        case applied
+        /// Устройство вошло в группу по welcome.
+        case joined
+        /// Старый/повторный commit или повторный welcome: не ошибка страницы.
+        case duplicate
+        /// Устройство без группы, а welcome в конверте нет: нужна догрузка.
+        case missingWelcome
+        /// Испорченный конверт: в историю не попадает, чиниться нечем.
+        case failed
+    }
+
+    private func applyCommit(_ item: APIMessage, chatId: String) -> CommitOutcome {
         let commit = item.payload["commit"]?.stringValue.flatMap { Data(base64Encoded: $0) }
         let welcome = item.payload["welcome"]?.stringValue.flatMap { Data(base64Encoded: $0) }
 
         if crypto.epoch(groupId: chatId) == nil {
             guard let welcome else {
                 NexusLog.error("mls_commit без welcome для устройства без группы")
-                return
+                return .missingWelcome
             }
             guard crypto.joinGroup(groupId: chatId, welcome: welcome) else {
                 NexusLog.error("join_group: \(CryptoBridge.lastError())")
-                return
+                return .failed
             }
+            lastCommitSeq[chatId] = max(lastCommitSeq[chatId] ?? 0, item.chatSeq)
             Self.notifyEpochChanged(chatId: chatId, previous: nil,
                                     current: crypto.epoch(groupId: chatId))
-            return
+            return .joined
         }
-        if let commit {
-            let epochBefore = crypto.epoch(groupId: chatId)
-            if crypto.process(groupId: chatId, message: commit) != nil {
-                Self.notifyEpochChanged(chatId: chatId, previous: epochBefore,
-                                        current: crypto.epoch(groupId: chatId))
-            }
+
+        // Группа уже есть: welcome адресован другому устройству. Повторно
+        // join_group не вызываем — это не ошибка и не повод пересоздать группу.
+        guard let commit else { return .failed }
+        if item.chatSeq > 0, let seen = lastCommitSeq[chatId], item.chatSeq <= seen {
+            return .duplicate
         }
+        let epochBefore = crypto.epoch(groupId: chatId)
+        guard crypto.process(groupId: chatId, message: commit) != nil else {
+            // Ошибка уже залогирована ядром. Для вызывающего это старый/чужой
+            // commit: сообщения вокруг него читаются дальше, страницу не
+            // ломаем. Настоящая потеря ключа проявится в unresolvedApplications.
+            return .duplicate
+        }
+        lastCommitSeq[chatId] = max(lastCommitSeq[chatId] ?? 0, item.chatSeq)
+        Self.notifyEpochChanged(chatId: chatId, previous: epochBefore,
+                                current: crypto.epoch(groupId: chatId))
+        return .applied
     }
 
+    // MARK: - Application
+
+    private enum ApplicationOutcome {
+        /// Расшифрованное сообщение чата (сам `ChatMessage` возвращает
+        /// `decodeText`).
+        case message
+        /// NXEK-конверт ключа звонка: отдан call-слою, в историю не попадает.
+        case callKey
+        /// Битая/чужая нагрузка: расшифрована, но сообщением не является.
+        case malformed
+        /// MLS не открыл байты: возможен пропущенный welcome/commit.
+        case cryptoFailure
+    }
+
+    /// Расшифровывает application-сообщение. Возврат `nil` означает «не
+    /// сообщение чата»; причина (NXEK / битые байты / MLS-провал) остаётся в
+    /// `lastApplicationOutcome`, чтобы `decodeWithReport` отличил пропуск от
+    /// ошибки, требующей догрузки истории.
     private func decodeText(_ item: APIMessage, chatId: String) -> ChatMessage? {
         guard let hex = item.payload["ciphertext_hex"]?.stringValue,
               let data = Data(hexString: hex)
-        else { return nil }
+        else {
+            lastApplicationOutcome = .malformed
+            return nil
+        }
 
         let epochBefore = crypto.epoch(groupId: chatId)
         guard let processed = crypto.process(groupId: chatId, message: data),
               processed.0 == 0
-        else { return nil }
+        else {
+            lastApplicationOutcome = .cryptoFailure
+            return nil
+        }
         // Application-сообщение обычно эпоху не меняет, но если plaintext
         // оказался встроенным commit'ом — слой звонка должен узнать и об этом.
         Self.notifyEpochChanged(chatId: chatId, previous: epochBefore,
@@ -535,6 +749,7 @@ final class MLSChat {
         // Call-key конверт — не чат. Проверяется ДО JSON/UTF-8: он никогда не
         // возвращается в историю/UI и не сохраняется как сообщение.
         if Self.routeDecryptedApplicationPlaintext(processed.1, chatId: chatId) {
+            lastApplicationOutcome = .callKey
             return nil
         }
 
@@ -546,17 +761,32 @@ final class MLSChat {
         var forwardedVerified: Bool?
         var media: NXMedia?
         if let payload = try? JSONDecoder().decode(NXMessagePayload.self, from: processed.1),
-           payload.v >= 2, payload.text != nil || payload.media != nil {
+           payload.v >= 2 {
+            // JSON-конверт v2. Пустой конверт (без текста и без медиа) — не
+            // сообщение: показывать пустой пузырь нельзя.
+            let trimmed = payload.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard payload.media != nil || !trimmed.isEmpty else {
+                NexusLog.error("mls: JSON-конверт без текста/медиа не отображается")
+                lastApplicationOutcome = .malformed
+                return nil
+            }
             text = payload.text ?? ""
             forwarded = payload.forwardedFrom
             forwardedVerified = payload.forwardedVerified
             media = payload.media.map(NXMedia.init(wire:))
-        } else if let raw = String(data: processed.1, encoding: .utf8) {
+        } else if let raw = String(data: processed.1, encoding: .utf8), !raw.isEmpty {
+            // Legacy v1 (или v2-конверт, который не разобрался): весь plaintext
+            // — текст сообщения. Текст, случайно начинающийся с фигурной
+            // скобки, не должен исчезнуть.
             text = raw
         } else {
+            // Не UTF-8 и не JSON: расшифровали служебные/битые байты. Пустой
+            // текст вместо сообщения не показываем.
+            lastApplicationOutcome = .malformed
             return nil
         }
 
+        lastApplicationOutcome = .message
         return ChatMessage(id: item.id,
                            chatId: chatId,
                            seq: item.chatSeq,

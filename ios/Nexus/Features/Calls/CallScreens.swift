@@ -44,6 +44,19 @@ private func callMediaSecurityLabel(_ session: NXCallSession?) -> String {
         : "Медиа: WebRTC DTLS-SRTP, E2EE нет"
 }
 
+/// Единственная точка, через которую экраны получают профиль собеседника.
+/// Gate не отдаёт self-профиль (ошибка «принимающий видит себя звонящим»),
+/// держит подтверждённого инициатора через accept/end и показывает нейтральную
+/// подпись, пока личность не доказана. Экраны не имеют права читать
+/// `session.peer` напрямую.
+private extension NXCallIdentityGate {
+    func displayPeer(for session: NXCallSession?) -> NXCallPeer {
+        peerForDisplay(session?.peer,
+                       callID: session?.callID,
+                       isCaller: session?.isCaller ?? false)
+    }
+}
+
 // MARK: - Экран
 
 struct CallScreen: View {
@@ -218,7 +231,11 @@ private struct CallAvatar: View {
                                value: animate)
             }
 
-            AvatarView(name: peer.displayName, size: size, url: peer.avatarURL)
+            // Пока личность не подтверждена, аватар нейтральный: инициалы
+            // чужого (или собственного) профиля сюда попасть не должны.
+            AvatarView(name: peer.isKnownName ? peer.displayName : "",
+                       size: size,
+                       url: peer.isKnownName ? peer.avatarURL : nil)
                 .shadow(color: Color.black.opacity(0.18), radius: 24, x: 0, y: 12)
         }
         .onAppear { animate = true }
@@ -284,9 +301,12 @@ private struct CallMediaLine: View {
 
 private struct CallIncomingScreen: View {
     @ObservedObject private var calls = NXCallService.shared
+    /// Профиль звонящего: только подтверждённый инициатор, никогда self.
+    @ObservedObject private var identity = NXCallIdentityGate.shared
     let isPad: Bool
 
     private var session: NXCallSession? { calls.session }
+    private var displayPeer: NXCallPeer { identity.displayPeer(for: session) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -295,11 +315,11 @@ private struct CallIncomingScreen: View {
             VStack(spacing: 18) {
                 CallCaption(text: incomingCaption)
 
-                CallAvatar(peer: session?.peer ?? NXCallPeer(name: ""),
+                CallAvatar(peer: displayPeer,
                            size: isPad ? 168 : 124,
                            pulsing: true)
 
-                CallPeerTitle(peer: session?.peer ?? NXCallPeer(name: ""),
+                CallPeerTitle(peer: displayPeer,
                               unknownTitle: "Входящий звонок")
 
                 if let notice = session?.notice {
@@ -371,10 +391,14 @@ private struct CallIncomingScreen: View {
 
 private struct CallOutgoingScreen: View {
     @ObservedObject private var calls = NXCallService.shared
+    @ObservedObject private var identity = NXCallIdentityGate.shared
     let isPad: Bool
 
     private var session: NXCallSession? { calls.session }
     private var isConnecting: Bool { calls.phase == .connecting }
+    /// На другом конце — вызываемый. Нейтральная подпись, пока профиль не
+    /// подтверждён; self-профиль сюда не попадает.
+    private var displayPeer: NXCallPeer { identity.displayPeer(for: session) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -383,11 +407,11 @@ private struct CallOutgoingScreen: View {
             VStack(spacing: 18) {
                 CallCaption(text: isConnecting ? "Соединяем" : outgoingCaption)
 
-                CallAvatar(peer: session?.peer ?? NXCallPeer(name: ""),
+                CallAvatar(peer: displayPeer,
                            size: isPad ? 168 : 124,
                            pulsing: !isConnecting)
 
-                CallPeerTitle(peer: session?.peer ?? NXCallPeer(name: ""),
+                CallPeerTitle(peer: displayPeer,
                               unknownTitle: "Звонок")
 
                 HStack(spacing: 8) {
@@ -470,8 +494,13 @@ private struct CallActiveScreen: View {
 
 private struct CallActiveAudioScreen: View {
     @ObservedObject private var calls = NXCallService.shared
+    @ObservedObject private var identity = NXCallIdentityGate.shared
     let isPad: Bool
     let session: NXCallSession?
+
+    /// Инициатор для входящего и вызываемый для исходящего — через gate, чтобы
+    /// accept/end не подменили звонящего и self-профиль не появился.
+    private var displayPeer: NXCallPeer { identity.displayPeer(for: session) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -479,12 +508,13 @@ private struct CallActiveAudioScreen: View {
 
             CallCaption(text: "Звонок идёт")
 
-            CallAvatar(peer: session?.peer ?? NXCallPeer(name: ""),
+            CallAvatar(peer: displayPeer,
                        size: isPad ? 180 : 132,
                        pulsing: false)
                 .padding(.top, 26)
 
-            CallPeerTitle(peer: session?.peer ?? NXCallPeer(name: ""))
+            CallPeerTitle(peer: displayPeer,
+                          unknownTitle: session?.isCaller == false ? "Входящий звонок" : "Звонок")
                 .padding(.top, 20)
 
             Text(timerText)
@@ -568,8 +598,11 @@ private struct CallActiveAudioScreen: View {
 
 private struct CallActiveVideoScreen: View {
     @ObservedObject private var calls = NXCallService.shared
+    @ObservedObject private var identity = NXCallIdentityGate.shared
     let isPad: Bool
     let session: NXCallSession?
+
+    private var displayPeer: NXCallPeer { identity.displayPeer(for: session) }
 
     var body: some View {
         ZStack {
@@ -627,9 +660,9 @@ private struct CallActiveVideoScreen: View {
                            startPoint: .topLeading,
                            endPoint: .bottomTrailing)
             VStack(spacing: 16) {
-                AvatarView(name: session?.peer.displayName ?? "NEXUS",
+                AvatarView(name: displayPeer.isKnownName ? displayPeer.displayName : "NEXUS",
                            size: isPad ? 140 : 108,
-                           url: session?.peer.avatarURL)
+                           url: displayPeer.isKnownName ? displayPeer.avatarURL : nil)
                 Text(remoteHint)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Color.white.opacity(0.7))
@@ -686,11 +719,11 @@ private struct CallActiveVideoScreen: View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
-                    Text(session?.peer.displayName ?? "NEXUS")
+                    Text(displayPeer.isKnownName ? displayPeer.displayName : "Звонок")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(CallPalette.overlayText)
                         .lineLimit(1)
-                    if session?.peer.verified == true {
+                    if displayPeer.verified, displayPeer.isKnownName {
                         NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 16))
                     }
                 }

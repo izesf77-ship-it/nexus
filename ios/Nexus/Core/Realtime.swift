@@ -239,6 +239,76 @@ struct PresenceFrame: Decodable, Sendable {
     }
 }
 
+// MARK: - Контракт применения события
+
+/// Результат применения события приложением.
+///
+/// ACK и сдвиг `lastSeq` допустимы только для `.applied` и `.drop`.
+/// `.retry` — временная ошибка (например, MLS-сообщение не открылось из-за
+/// пропущенного commit'а): подтверждённое, но не применённое событие потерялось
+/// бы навсегда, поэтому RealtimeClient сначала пробует восстановление через
+/// REST/историю и не подтверждает событие.
+enum RealtimeApplyResult: Sendable, Equatable {
+    /// Событие применено к состоянию (сообщение показано/сохранено).
+    case applied
+    /// Временная ошибка: применить сейчас нельзя, но событие не должно
+    /// потеряться. Не ACK-им; восстановление + повтор, затем переподключение.
+    case retry
+    /// Событие намеренно не применяется (не относится к этой сессии/чату,
+    /// устарело). Подтверждаем, чтобы не блокировать поток.
+    case drop
+}
+
+/// Политика подтверждений realtime-потока.
+///
+/// Отделена от сокета, чтобы правила «не ACK-ить неприменённое»,
+/// идемпотентность дубликатов и ограниченность повторов проверялись тестами
+/// без сети.
+struct RealtimeAckTracker {
+    enum FailureDecision: Equatable {
+        /// Ещё есть попытки: восстановление и повторное применение без ACK.
+        case retryAfterRecovery
+        /// Лимит исчерпан: восстановление, затем ACK. Event не должен вечно
+        /// держать outbox: его данные всё равно доступны через REST/историю.
+        case dropAfterRecovery
+    }
+
+    let maxAttempts: Int
+    private(set) var attempts: [Int64: Int] = [:]
+
+    init(maxAttempts: Int = 4) {
+        self.maxAttempts = max(1, maxAttempts)
+    }
+
+    /// Событие с `seq <= lastAcknowledged` уже применено и подтверждено
+    /// (например, ACK потерялся, а сервер повторил событие). Повторно его
+    /// применять нельзя: MLS-ключи одноразовые, а действия — не идемпотентны.
+    func isDuplicate(seq: Int64, lastAcknowledged: Int64) -> Bool {
+        seq <= lastAcknowledged
+    }
+
+    /// Считает неудачную попытку применения. `seq` — ключ счётчика: после
+    /// переподключения сервер пришлёт то же событие, и лимит продолжит
+    /// действовать, а не начнётся заново.
+    mutating func registerFailure(seq: Int64) -> FailureDecision {
+        let count = (attempts[seq] ?? 0) + 1
+        attempts[seq] = count
+        return count < maxAttempts ? .retryAfterRecovery : .dropAfterRecovery
+    }
+
+    mutating func registerSuccess(seq: Int64) {
+        attempts.removeValue(forKey: seq)
+        // Счётчики старых seq не нужны: поток монотонный. Держим словарь
+        // маленьким, чтобы долгая сессия не копила мусор.
+        if attempts.count > 64 {
+            let newest = attempts.keys.sorted().suffix(32)
+            var kept: [Int64: Int] = [:]
+            for key in newest { kept[key] = attempts[key] }
+            attempts = kept
+        }
+    }
+}
+
 @MainActor
 final class RealtimeClient {
     private let api: APIClient
@@ -249,8 +319,10 @@ final class RealtimeClient {
     private var lastSeq: Int64
     private var stopped = true
     private var attempt = 0
+    private var ackTracker = RealtimeAckTracker()
 
-    private var onEvent: ((RealtimeEvent) async -> Void)?
+    private var applyHandler: ((RealtimeEvent) async -> RealtimeApplyResult)?
+    private var recoveryHandler: ((RealtimeEvent) async -> Bool)?
     private var onConnectionChange: ((Bool) -> Void)?
 
     init(api: APIClient, sinceSeq: Int64 = 0) {
@@ -267,10 +339,32 @@ final class RealtimeClient {
 
     var isConnected: Bool { socket != nil }
 
+    /// Совместимый вход: приложение не сообщает о результате применения, и
+    /// событие подтверждается сразу. Этот путь сохранён для старого кода; новые
+    /// вызовы обязаны использовать `start(apply:recover:onConnectionChange:)`,
+    /// иначе сообщение, которое не удалось применить, будет подтверждено и
+    /// потеряно.
     func start(onEvent: @escaping (RealtimeEvent) async -> Void,
                onConnectionChange: @escaping (Bool) -> Void) {
+        start(apply: { event in
+            await onEvent(event)
+            return .applied
+        }, recover: nil, onConnectionChange: onConnectionChange)
+    }
+
+    /// Основной вход: приложение возвращает, применено ли событие.
+    ///
+    /// `recover` вызывается перед повтором/ACK и должен восстановить состояние
+    /// из REST/истории (например, догрузить пропущенный MLS commit). Возврат
+    /// `false` означает, что восстановить сейчас не удалось — клиент не
+    /// подтверждает событие и переподключается, чтобы сервер прислал его снова.
+    func start(apply: @escaping (RealtimeEvent) async -> RealtimeApplyResult,
+               recover: ((RealtimeEvent) async -> Bool)? = nil,
+               onConnectionChange: @escaping (Bool) -> Void) {
         guard runner == nil else { return }
-        self.onEvent = onEvent
+        self.applyHandler = apply
+        self.recoveryHandler = recover
+        self.ackTracker = RealtimeAckTracker()
         self.onConnectionChange = onConnectionChange
         stopped = false
         runner = Task { [weak self] in
@@ -328,10 +422,13 @@ final class RealtimeClient {
             case "event":
                 guard let event = frame.event else { continue }
                 // Обрабатываем до ACK: подтверждённое, но не применённое
-                // событие потерялось бы навсегда.
-                await onEvent?(event)
-                lastSeq = max(lastSeq, event.seq)
-                try? await socket.send(.string("{\"type\":\"ack\",\"seq\":\(event.seq)}"))
+                // событие потерялось бы навсегда. Если применить не удалось и
+                // восстановление не помогло — переподключаемся без ACK, чтобы
+                // сервер выдал событие повторно с прежнего since_seq.
+                if await applyEvent(event, socket: socket) == .reconnect {
+                    socket.cancel(with: .goingAway, reason: nil)
+                    return
+                }
             case "ready":
                 // Backlog уже пришёл до этого кадра; lastSeq двигают события,
                 // а не заголовок, иначе ACK ушёл бы за неприменённое событие.
@@ -341,6 +438,79 @@ final class RealtimeClient {
             }
         }
         socket.cancel(with: .normalClosure, reason: nil)
+    }
+
+    private enum EventOutcome {
+        case continueStream
+        case reconnectWithoutAck
+    }
+
+    private func applyEvent(_ event: RealtimeEvent,
+                            socket: URLSessionWebSocketTask) async -> EventOutcome {
+        // Уже применённое и подтверждённое событие (потерянный ACK, реплей
+        // outbox): повторно не применяем, только подтверждаем ещё раз.
+        if ackTracker.isDuplicate(seq: event.seq, lastAcknowledged: lastSeq) {
+            await sendAck(seq: event.seq, socket: socket)
+            return .continueStream
+        }
+        guard let applyHandler else { return .continueStream }
+
+        while !stopped, !Task.isCancelled {
+            let result = await applyHandler(event)
+            switch result {
+            case .applied:
+                ackTracker.registerSuccess(seq: event.seq)
+                lastSeq = max(lastSeq, event.seq)
+                await sendAck(seq: event.seq, socket: socket)
+                return .continueStream
+            case .drop:
+                // Событие осознанно не для этой сессии/чата. ACK обязателен,
+                // иначе outbox будет вечно возвращать один и тот же кадр.
+                ackTracker.registerSuccess(seq: event.seq)
+                lastSeq = max(lastSeq, event.seq)
+                NexusLog.error("realtime: event \(event.seq) (\(event.type)) dropped as not applicable")
+                await sendAck(seq: event.seq, socket: socket)
+                return .continueStream
+            case .retry:
+                let decision = ackTracker.registerFailure(seq: event.seq)
+                // Восстановление — до ACK: временная ошибка (MLS не открыл
+                // сообщение) чаще всего лечится догрузкой истории/перечитыванием
+                // звонка, после чего событие применяется повторно.
+                let recovered: Bool
+                if let recoveryHandler {
+                    recovered = await recoveryHandler(event)
+                } else {
+                    recovered = false
+                }
+                switch decision {
+                case .retryAfterRecovery:
+                    NexusLog.error("realtime: event \(event.seq) (\(event.type)) not applied; recovery=\(recovered); no ack")
+                    if recovered {
+                        // Состояние восстановлено — повторяем применение того
+                        // же события, не переподключаясь и не ACK-ая.
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        continue
+                    }
+                    // Восстановления нет: не подтверждаем. Переподключение с
+                    // прежним lastSeq заставит сервер прислать событие снова.
+                    return .reconnectWithoutAck
+                case .dropAfterRecovery:
+                    // Лимит повторов: не держим поток вечно на одном яде.
+                    // Восстановление уже вызвано; подтверждаем, чтобы
+                    // последующие события дошли, а данные остаются в истории.
+                    NexusLog.error("realtime: event \(event.seq) (\(event.type)) dropped after \(ackTracker.maxAttempts) attempts; recovery=\(recovered); acked")
+                    ackTracker.registerSuccess(seq: event.seq)
+                    lastSeq = max(lastSeq, event.seq)
+                    await sendAck(seq: event.seq, socket: socket)
+                    return .continueStream
+                }
+            }
+        }
+        return .reconnectWithoutAck
+    }
+
+    private func sendAck(seq: Int64, socket: URLSessionWebSocketTask) async {
+        try? await socket.send(.string("{\"type\":\"ack\",\"seq\":\(seq)}"))
     }
 }
 

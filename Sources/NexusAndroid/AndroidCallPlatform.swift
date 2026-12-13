@@ -187,9 +187,11 @@ enum AndroidCallPlatform {
             mediaFactory: { callID in
                 let client = AndroidLiveKitCallClient(callID: callID)
                 // Имя собеседника для заголовка Android-экрана: у общего
-                // протокола нет displayName, поэтому берём его из сессии,
-                // которая к моменту mediaFactory уже создана.
-                client.displayName = NXCallService.shared.session?.peer.displayName ?? ""
+                // протокола нет displayName, поэтому берём его из адаптера,
+                // который уже проверил recipient-specific peer сервера и
+                // никогда не подставляет текущего пользователя. Для
+                // неизвестного собеседника остаётся нейтральное «Собеседник».
+                client.displayName = AndroidCallCenter.shared.peerName
                 client.onAudioRouteChanged = { [weak audio] route in
                     guard let audio else { return }
                     audio.publish(route)

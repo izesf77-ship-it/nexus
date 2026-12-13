@@ -302,7 +302,7 @@ struct AndroidCallAvatar: View {
     private var calls: AndroidCallCenter { .shared }
 
     var body: some View {
-        NXAvatar(name: calls.peerName, size: size, url: calls.session?.peer.avatarURL)
+        NXAvatar(name: calls.peerName, size: size, url: calls.peerAvatarURL)
     }
 }
 
@@ -318,11 +318,11 @@ struct AndroidCallPeerTitle: View {
                     .foregroundStyle(p.text)
                     .multilineTextAlignment(.center)
                     .lineLimit(1)
-                if calls.session?.peer.verified == true {
+                if calls.peerVerified {
                     NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 21))
                 }
             }
-            if let handle = calls.session?.peer.handle {
+            if let handle = calls.peerHandle {
                 Text(handle)
                     .font(.system(size: 13))
                     .foregroundStyle(p.textSecondary)

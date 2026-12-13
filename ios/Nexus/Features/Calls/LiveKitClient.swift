@@ -596,16 +596,19 @@ extension NXLiveKitNativeClient: RoomDelegate {
     nonisolated func room(_ room: Room, trackPublication: TrackPublication,
                           didUpdateE2EEState state: E2EEState) {
         switch state {
-        case .ok:
+        case .ok, .key_ratcheted:
             Task { @MainActor [weak self] in
                 guard let self, room === self.room, !self.e2eeActive else { return }
                 self.e2eeActive = true
                 self.onE2EEStateChange?(.active)
             }
-        case .missing_key, .encryption_failed, .decryption_failed:
-            // Только имя состояния: ни ключа, ни key material в лог не попадает.
-            NXCallMediaLog.error("e2ee state: \(state.toString())")
-            let reason = state.toString()
+        case .missing_key, .encryption_failed, .decryption_failed, .internal_error:
+            // Только имя состояния и сторона публикации: ни ключа, ни key
+            // material в лог не попадает. Сторона важна для диагностики:
+            // локальный encryptor и удалённый decryptor ломаются по-разному.
+            let scope = trackPublication is LocalTrackPublication ? "local" : "remote"
+            let reason = "\(state.toString()) (\(scope))"
+            NXCallMediaLog.error("e2ee state: \(reason)")
             Task { @MainActor [weak self] in
                 guard let self, room === self.room else { return }
                 self.e2eeActive = false

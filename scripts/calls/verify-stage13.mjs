@@ -782,7 +782,7 @@ check('calls', 'calls.android_roster_parity', 'Android uses the same strict MLS 
   a.contains(readOrFail(androidApp, 'Sources/NexusAndroid/NexusAndroidApp.swift'),
     'AndroidCallPlatform.makeCallKeySender(session: session)', 'NexusAndroidApp.swift (NXEK sender preserved)');
   a.contains(readOrFail(androidCenter, 'Sources/NexusAndroid/AndroidCallCenter.swift'),
-    'guard let appSession, appSession.phase == .signedIn else { return }', 'AndroidCallCenter realtime gate');
+    'guard let appSession, appSession.phase == .signedIn else { return .drop }', 'AndroidCallCenter realtime gate');
 });
 
 // ===========================================================================

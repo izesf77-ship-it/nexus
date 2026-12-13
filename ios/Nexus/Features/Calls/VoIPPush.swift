@@ -8,6 +8,16 @@
 //  docs/push). Входящий VoIP-push несёт только opaque ids (ADR-0009), имени
 //  собеседника в нём нет: имя догружается запросом `GET /v1/calls/{id}`.
 //
+//  Личность входящего:
+//    * пуш никогда не доказывает, кто звонит, и не содержит имени;
+//    * CallKit получает нейтральную метку «NEXUS» синхронно, до completion,
+//      иначе iOS завершит приложение;
+//    * после отчёта NXCallIdentityGate догружает профиль инициатора REST-ом
+//      и обновляет CallKit-метку и in-app аватар — только если профиль
+//      проверен относительно текущего аккаунта и не является им самим;
+//    * пуш до входа/холодный старт — имя не выдумывается: нейтральная
+//      подпись остаётся до тех пор, пока не восстановится сессия.
+//
 //  Честность статусов:
 //    * токен не получен/сервер отверг регистрацию — состояние .failed с
 //      причиной, а не «подключено»;
@@ -35,6 +45,49 @@ enum NXVoIPRegistrationState: Equatable {
         case .registered: return "VoIP-push зарегистрирован сервером"
         case .failed(let reason): return "VoIP-push не зарегистрирован: \(reason)"
         }
+    }
+}
+
+/// Разобранный VoIP-payload. Несёт только opaque ids (ADR-0009): ни имени, ни
+/// аватара, ни username звонящего в пуше нет и быть не должно. Поля личности,
+/// если они вдруг появятся, здесь намеренно не представлены — вызывающий код
+/// их игнорирует, а не показывает.
+struct NXVoIPPushPayload: Equatable {
+    let kind: String
+    let callID: String
+    let chatID: String?
+
+    /// Настоящий входящий звонок, на который система обязана показать
+    /// «ответить». «Пропущенный», отмена и мусорный пейлоад — не входящий
+    /// звонок: CallKit-отчёт на них не отправляется.
+    var invitesAnswer: Bool {
+        (kind.isEmpty || kind == "call") && !callID.isEmpty
+    }
+
+    /// Поля, которые могли бы принести личность звонящего. Их наличие — не
+    /// ошибка доставки, но значение никогда не используется: имя приходит
+    /// только из GET /v1/calls/{id} после проверки viewer-relative профиля.
+    static let identityFieldNames = [
+        "caller_name", "peer_name", "display_name", "username",
+        "avatar_url", "peer", "initiator", "name",
+    ]
+
+    static func parse(_ dictionary: [AnyHashable: Any]) -> NXVoIPPushPayload? {
+        guard let rawCallID = dictionary["call_id"] as? String else { return nil }
+        let callID = rawCallID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !callID.isEmpty else { return nil }
+        let rawKind = (dictionary["kind"] as? String) ?? ""
+        let kind = rawKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rawChatID = (dictionary["chat_id"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let chatID = (rawChatID?.isEmpty ?? true) ? nil : rawChatID
+        return NXVoIPPushPayload(kind: kind, callID: callID, chatID: chatID)
+    }
+
+    /// Имена полей личности, которые пришли в пейлоаде. Логируются только
+    /// имена, не значения: это диагностика, а не источник данных.
+    static func identityFieldsPresent(in dictionary: [AnyHashable: Any]) -> [String] {
+        identityFieldNames.filter { dictionary[$0] != nil }
     }
 }
 
@@ -138,22 +191,36 @@ extension NXVoIPPushManager: PKPushRegistryDelegate {
             return
         }
         let dictionary = payload.dictionaryPayload
-        let kind = (dictionary["kind"] as? String) ?? ""
-        let callID = (dictionary["call_id"] as? String) ?? ""
-        let chatID = dictionary["chat_id"] as? String
-
+        // Payload — opaque: разбираем только ids и вид. Любые поля личности
+        // игнорируются (имена полей попадают в лог, значения — никогда).
+        guard let parsed = NXVoIPPushPayload.parse(dictionary) else {
+            completion()
+            return
+        }
+        let identityFields = NXVoIPPushPayload.identityFieldsPresent(in: dictionary)
+        if !identityFields.isEmpty {
+            NexusLog.info("callkit voip-push: identity fields ignored: \(identityFields.joined(separator: ","))")
+        }
         // «Пропущенный» и мусорный пейлоад — не входящий звонок: системный
         // экран на них не показываем. CallKit-отчёт для VoIP-push обязателен
         // только когда push действительно приглашает ответить.
-        guard (kind == "call" || kind.isEmpty), !callID.isEmpty else {
+        guard parsed.invitesAnswer else {
             completion()
             return
         }
 
         // ReportNewIncomingCall обязан быть вызван до completion, иначе iOS
-        // завершит приложение. Поэтому состояние обновляем синхронно на main.
+        // завершит приложение. Поэтому состояние обновляем синхронно на main:
+        // NXCallService.handleVoIPPush отчитывает входящий с нейтральным
+        // именем, не дожидаясь сети.
         let reveal: @MainActor () -> Void = {
-            NXCallService.shared.handleVoIPPush(callID: callID, chatID: chatID, kind: kind)
+            NXCallService.shared.handleVoIPPush(callID: parsed.callID,
+                                               chatID: parsed.chatID,
+                                               kind: parsed.kind)
+            // Личность звонящего пуш не несёт: сначала нейтральная подпись,
+            // затем GET /v1/calls/{id}. Если аккаунт ещё не восстановлен
+            // (холодный старт/пуша до входа), gate отложит запрос до attach.
+            NXCallIdentityGate.shared.noteVoIPPush(callID: parsed.callID)
         }
         if Thread.isMainThread {
             MainActor.assumeIsolated(reveal)

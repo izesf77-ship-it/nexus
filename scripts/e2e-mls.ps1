@@ -42,6 +42,7 @@ param(
     [string]$Database = 'nexus_e2e',
     [string]$PgUser = 'postgres',
     [string]$Run = 'TestE2E',
+    [string]$CliPath = '',
     [switch]$ExcludeKnownProductBug,
     [switch]$RecreateDb,
     [switch]$SkipCargoBuild,
@@ -177,7 +178,15 @@ try {
     }
     $cliName = 'nexus-crypto-cli'
     if ($env:OS -eq 'Windows_NT') { $cliName = 'nexus-crypto-cli.exe' }
-    $cliPath = Join-Path $root "target/debug/$cliName"
+    # A caller that builds the CLI into an isolated target dir (e.g. the stage-15
+    # orchestrator with CARGO_TARGET_DIR=.tools/stage15/cargo-target) passes the
+    # exact binary here; the default remains the historical target/debug path.
+    if ($CliPath) {
+        if (-not (Test-Path $CliPath)) { throw "nexus-crypto-cli not found at the provided -CliPath: $CliPath" }
+        $cliPath = (Resolve-Path $CliPath).Path
+    } else {
+        $cliPath = Join-Path $root "target/debug/$cliName"
+    }
     if (-not (Test-Path $cliPath)) { throw "nexus-crypto-cli not found at $cliPath" }
     $env:NEXUS_CRYPTO_CLI = $cliPath
     Write-Host "NEXUS_CRYPTO_CLI=$cliPath"

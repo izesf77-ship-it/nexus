@@ -46,6 +46,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/nexusgram/nexus/internal/poc/delivery"
 	"github.com/nexusgram/nexus/internal/session"
 	"github.com/nexusgram/nexus/internal/trust"
 )
@@ -503,19 +504,77 @@ func (s *Server) participantState(ctx context.Context, q callQuerier, callID, us
 // fanOutCallEvent queues one call event for every live-capable device of the
 // chat except exceptDevice. It runs inside the transition's transaction: the
 // state change and the notification are committed together.
+//
+// The durable payload is computed per RECIPIENT USER, never once for the whole
+// fan-out: Call.Peer is viewer-relative (see callPeer), so the callee must see
+// the caller while the caller's account must see the callee. Marshalling a
+// single Call built with the actor's peer for every device is what made the
+// callee ring showing its own profile. Every device of one account still gets
+// byte-identical JSON, so the phone and the tablet cannot disagree; only the
+// account boundary changes the payload.
 func (s *Server) fanOutCallEvent(ctx context.Context, tx pgx.Tx, chatID, exceptDevice, eventType string, call Call, actorID string) error {
-	payload := struct {
-		Call
-		// State is an alias of Status kept because it reads naturally for a
-		// signalling event; both always carry the same value.
-		State   string `json:"state"`
-		ActorID string `json:"actor_id"`
-	}{Call: call, State: call.Status, ActorID: actorID}
-	raw, err := json.Marshal(payload)
+	type recipient struct {
+		userID    string
+		deviceIDs []string
+	}
+
+	rows, err := tx.Query(ctx, `
+		SELECT d.id, d.user_id FROM devices d
+		JOIN chat_members cm ON cm.user_id = d.user_id AND cm.chat_id = $1 AND cm.left_at IS NULL
+		WHERE d.revoked_at IS NULL AND d.id <> $2
+		ORDER BY d.user_id, d.id`, chatID, exceptDevice)
 	if err != nil {
 		return err
 	}
-	return s.fanOutChatEvent(ctx, tx, chatID, exceptDevice, eventType, raw)
+	var recipients []recipient
+	byUser := map[string]int{}
+	for rows.Next() {
+		var deviceID, userID string
+		if err := rows.Scan(&deviceID, &userID); err != nil {
+			rows.Close()
+			return err
+		}
+		idx, ok := byUser[userID]
+		if !ok {
+			idx = len(recipients)
+			byUser[userID] = idx
+			recipients = append(recipients, recipient{userID: userID})
+		}
+		recipients[idx].deviceIDs = append(recipients[idx].deviceIDs, deviceID)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	store := s.delivery.Store()
+	for _, r := range recipients {
+		view := call
+		// One peer lookup per account, not per device. nil only when the roster
+		// changed under the transaction; Marshal then omits the field.
+		view.Peer = s.callPeer(ctx, tx, chatID, r.userID)
+		raw, err := json.Marshal(struct {
+			Call
+			// State is an alias of Status kept because it reads naturally for
+			// a signalling event; both always carry the same value.
+			State   string `json:"state"`
+			ActorID string `json:"actor_id"`
+		}{Call: view, State: view.Status, ActorID: actorID})
+		if err != nil {
+			return err
+		}
+		for _, deviceID := range r.deviceIDs {
+			seq, err := store.BumpDeviceSeq(ctx, tx, deviceID)
+			if err != nil {
+				return err
+			}
+			if err := store.InsertOutbox(ctx, tx, deviceID, seq, delivery.NewULID(),
+				eventType, chatID, 0, raw); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // AcceptCall answers an incoming call. Only the invited callee may accept it.
@@ -1160,7 +1219,8 @@ func (s *Server) expireRingingCall(ctx context.Context, callID string) (bool, er
 	call.EndedAt = formatCallTime(endedAt)
 	call.EndReason = callEndReasonTimeout
 	call.RingExpiresAt = ""
-	call.Peer = s.callPeer(ctx, tx, call.ChatID, call.InitiatorID)
+	// Peer is not set here on purpose: fanOutCallEvent computes it per
+	// recipient user, because the caller sees the callee and vice versa.
 	// No exceptDevice: the timeout is server-generated and every device of both
 	// accounts must learn that the phone stopped ringing.
 	if err := s.fanOutCallEvent(ctx, tx, call.ChatID, "", callEventEnd, call, ""); err != nil {

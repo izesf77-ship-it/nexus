@@ -338,11 +338,19 @@ struct ProfileView: View {
         .padding(.vertical, 4)
     }
 
+    /// Собеседник строки истории звонков.
+    ///
+    /// Проверка viewer-relative общая с iOS (`APICall.viewerRelativePeer`):
+    /// server peer должен быть другим участником, а у входящего — именно
+    /// инициатором. Свой профиль («звонок самому себе») и чужой неверный peer
+    /// отбрасываются, остаётся честное «Звонок», а не подстановка кеша.
+    func callPeer(_ call: APICall) -> APIUser? {
+        call.viewerRelativePeer(viewerID: session.me?.id).peer
+    }
+
     func callPeerName(_ call: APICall) -> String {
-        if let peer = call.peer {
-            return peer.displayName.isEmpty ? "@\(peer.username)" : peer.displayName
-        }
-        return "Звонок"
+        guard let peer = callPeer(call) else { return "Звонок" }
+        return peer.displayName.isEmpty ? "@\(peer.username)" : peer.displayName
     }
 
     /// Подпись строки: вид + что было. Терминальные причины — общим
@@ -356,7 +364,7 @@ struct ProfileView: View {
         var stub = NXCallSession(clientCallID: call.id,
                                  chatID: call.chatId.isEmpty ? nil : call.chatId,
                                  kind: call.kind,
-                                 peer: NXCallPeer(user: call.peer, fallbackName: ""),
+                                 peer: NXCallPeer(user: callPeer(call), fallbackName: ""),
                                  isCaller: isCaller)
         stub.status = call.status
         stub.endReason = call.endReason

@@ -68,6 +68,107 @@ private struct NXCallEarlyKeyEnvelope {
     }
 }
 
+// MARK: - Диагностика handshake
+
+/// Этапы peer-confirmed E2EE handshake и медиа. Метки строковые и безопасные:
+/// сюда нельзя класть envelope, ключ, LiveKit-токен или plaintext. `epoch` и
+/// роль (initiator/callee) — метаданные, по которым видно, на каком шаге
+/// звонок реально встал: «конверт собран», «отправка принята», «NXEK дошёл до
+/// call-слоя», «подтверждён», «SDK подтвердил», «гейт открыт».
+enum NXCallHandshakeStage: String, Equatable {
+    case keyExported
+    case keyUnavailable
+    case envelopeGenerated
+    case envelopeSendStarted
+    case envelopeSendAccepted
+    case envelopeSendFailed
+    case peerEnvelopeReceived
+    case peerEnvelopeVerified
+    case peerEnvelopeRejected
+    case earlyEnvelopeQueued
+    case earlyEnvelopeDrained
+    case mediaConnecting
+    case mediaConnected
+    case sdkE2EEState
+    case rotationStarted
+    case rotationWaitingLocalMLS
+    case rotationApplied
+    case rotationFailed
+    case gateOpened
+    case gateClosed
+    case handshakeTimedOut
+    case rotationTimedOut
+    case terminal
+}
+
+/// Одно событие диагностики. `detail` — только класс причины/состояние SDK,
+/// никогда не байты конверта/ключа.
+struct NXCallHandshakeEvent: Equatable {
+    let at: Date
+    let role: String
+    let stage: NXCallHandshakeStage
+    let epoch: UInt64?
+    let detail: String?
+    let elapsed: TimeInterval
+}
+
+/// Снимок условий E2EE-гейта: точный уровень отказа для текста человеку и для
+/// лога, без key material. Используется таймаутом handshake/ротации, чтобы
+/// вместо «собеседник или SDK» показать, чего именно не хватило.
+private struct NXCallE2EEGateSnapshot: Equatable {
+    let keyConfigured: Bool
+    let mediaConnected: Bool
+    let sdkConfirmed: Bool
+    let peerConfirmed: Bool
+    let installedEpoch: UInt64
+    let peerEpoch: UInt64?
+    let sentEnvelopes: Int
+    let receivedEnvelopes: Int
+    let earlyQueueCount: Int
+    let expiredEarlyEnvelopes: Int
+    let lastSDKState: String
+    let gateWasOpen: Bool
+
+    var satisfiesGate: Bool {
+        keyConfigured && mediaConnected && sdkConfirmed && peerConfirmed
+    }
+
+    /// Что именно не выполнено из четырёх условий (docs/calls/E2EE.md §7.4 п.4).
+    var missing: [String] {
+        var items: [String] = []
+        if !keyConfigured { items.append("ключ MLS не установлен") }
+        if !mediaConnected { items.append("медиа не подключено") }
+        if !sdkConfirmed {
+            items.append("LiveKit SDK не подтвердил E2EE (последнее состояние: \(lastSDKState))")
+        }
+        if !peerConfirmed {
+            if let peerEpoch {
+                items.append("конверт собеседника не подтвердил эпоху \(installedEpoch) (подтверждена эпоха \(peerEpoch))")
+            } else {
+                items.append("конверт собеседника не получен или не проверен для эпохи \(installedEpoch)")
+            }
+        }
+        return items
+    }
+
+    var missingText: String {
+        missing.isEmpty ? "все условия E2EE выполнены" : missing.joined(separator: "; ")
+    }
+
+    /// Безопасная строка для лога и карточки ошибки: только счётчики/эпохи/метки.
+    var diagnosticSummary: String {
+        var parts = ["эпоха MLS \(installedEpoch)"]
+        parts.append("конвертов отправлено \(sentEnvelopes)")
+        parts.append("NXEK от собеседника \(receivedEnvelopes)")
+        parts.append("SDK: \(lastSDKState)")
+        if earlyQueueCount > 0 || expiredEarlyEnvelopes > 0 {
+            parts.append("ранняя очередь \(earlyQueueCount), истекло \(expiredEarlyEnvelopes)")
+        }
+        if gateWasOpen { parts.append("гейт уже открывался") }
+        return parts.joined(separator: ", ")
+    }
+}
+
 // MARK: - Подключение к сессии
 
 /// Состояние подключения сервиса звонка к живой сессии.
@@ -226,6 +327,19 @@ final class NXCallService {
     /// висеть её транспорт.
     var testingTransport: (any NXCallTransport)? { transport }
     var testingMe: APIUser? { me }
+    /// Диагностика handshake текущего звонка: роль/этап/эпоха/класс причины.
+    var testingHandshakeTrace: [NXCallHandshakeEvent] { handshakeEvents }
+    func testingHandshakeStages() -> [NXCallHandshakeStage] {
+        handshakeEvents.map(\.stage)
+    }
+    /// Сколько раз конверт этой эпохи реально ушёл в sender (включая recovery).
+    func testingEnvelopeSendCount(forEpoch epoch: UInt64) -> Int {
+        envelopeSendTimes[epoch]?.count ?? 0
+    }
+    /// Последнее состояние E2EE от SDK (метка, не key material).
+    var testingLastE2EEState: String { lastE2EEStateDetail }
+    /// Точное описание невыполненных условий гейта (для ассертов и карточки ошибки).
+    var testingGateMissingText: String { e2eeGateSnapshot().missingText }
     /// Прикладной E2EE: ключ реально передан, ждём подтверждения peer + SDK.
     private var e2eeKeyConfigured = false
     /// Эпоха MLS, под которую установлен ключ (0 — ключ из легаси-замыкания:
@@ -243,6 +357,19 @@ final class NXCallService {
     private var sentCallKeyEnvelopeEpochs: Set<UInt64> = []
     /// Сколько конвертов реально ушло через callKeySender (диагностика тестов).
     private(set) var sentCallKeyEnvelopeCount = 0
+    /// Время отправок конверта по эпохам. Первый конверт эпохи уходит ровно
+    /// один раз, восстановление потерянного — ограниченно (не больше 4 попыток
+    /// на эпоху и не чаще раза в 2 секунды): спамить MLS-группу нельзя.
+    private var envelopeSendTimes: [UInt64: [Date]] = [:]
+    private let maxEnvelopeSendsPerEpoch = 4
+    /// Минимальный интервал между восстановительными отправками конверта.
+    /// Вынесен в init ради тестов; продакшн-значение — 2 секунды.
+    private let envelopeResendInterval: TimeInterval
+    /// MLS-группа, под которую установлен ключ. Источник истины для маршрутизации
+    /// NXEK, когда `session.chatID` пуст (VoIP-push/терминальные переходы):
+    /// иначе поздний конверт собеседника не совпал бы с сессией и звонок упал
+    /// бы по handshake-таймауту при живом MLS-состоянии.
+    private var installedE2EEGroupID: String?
     /// Ранние NXEK-конверты, пришедшие до старта сессии/медиа: ключ
     /// callID|chatID → ограниченная очередь с TTL. Дренируется на старте
     /// сессии, стирается на терминальном переходе.
@@ -250,6 +377,26 @@ final class NXCallService {
     private var earlyCallKeyEnvelopeCount = 0
     private let earlyCallKeyEnvelopeTTL: TimeInterval
     private let maxEarlyCallKeyEnvelopes = 16
+    /// Диагностика handshake текущего звонка: только этапы/эпохи/роль. Живёт
+    /// до терминального перехода/нового звонка, чтобы карточка ошибки и тест
+    /// могли показать, на каком шаге всё встало.
+    private var handshakeStartedAt = Date()
+    private var handshakeEvents: [NXCallHandshakeEvent] = []
+    private let maxHandshakeEvents = 64
+    /// Последнее состояние E2EE от SDK: `ok` / `inactive` / `failed: <state>`.
+    /// Только метка состояния — ни ключа, ни кадров.
+    private var lastE2EEStateDetail = "not-reported"
+    /// Окно ротации: кадры старой MLS-эпохи в полёте дают decryption_failed —
+    /// это ожидаемый разрыв, а не повод рвать звонок. Решение принимает
+    /// bounded rotation timeout (docs/calls/E2EE.md §5.5).
+    private var e2eeRotationGrace = false
+    /// true, если гейт хоть раз открывался в этом звонке: нужно, чтобы
+    /// «гейт закрылся после подтверждения» отличать от «ещё не подтверждали».
+    private var gateWasOpen = false
+    /// Сколько NXEK-конвертов текущего звонка дошло до call-слоя (любой исход).
+    private var receivedPeerEnvelopeCount = 0
+    /// Сколько ранних конвертов этого звонка выброшено по TTL до старта медиа.
+    private var expiredEarlyEnvelopeCount = 0
     /// Отклонения handshake (envelopeMismatch/confirmationFailed/malformed):
     /// синхронизация MLS + повтор, но не больше трёх — иначе терминальный провал.
     private var handshakeRejectionCount = 0
@@ -344,7 +491,8 @@ final class NXCallService {
                      haptics: (any NXCallPlatformHaptics)? = nil,
                      e2eeConfirmationTimeout: TimeInterval = 10,
                      earlyCallKeyEnvelopeTTL: TimeInterval = 15,
-                     audioActivationTimeout: TimeInterval = 3) {
+                     audioActivationTimeout: TimeInterval = 3,
+                     handshakeResendInterval: TimeInterval = 2) {
         let platform = NXCallPlatform(
             mediaFactory: mediaFactory ?? { _ in NXCallUnavailableMediaClient() },
             audio: audio ?? NXCallPlatformAudioUnavailable(),
@@ -357,7 +505,8 @@ final class NXCallService {
                   callKeySender: callKeySender,
                   e2eeConfirmationTimeout: e2eeConfirmationTimeout,
                   earlyCallKeyEnvelopeTTL: earlyCallKeyEnvelopeTTL,
-                  audioActivationTimeout: audioActivationTimeout)
+                  audioActivationTimeout: audioActivationTimeout,
+                  handshakeResendInterval: handshakeResendInterval)
     }
 
     init(transport: (any NXCallTransport)? = nil,
@@ -367,7 +516,8 @@ final class NXCallService {
          callKeySender: NXCallKeyEnvelopeSender? = nil,
          e2eeConfirmationTimeout: TimeInterval = 10,
          earlyCallKeyEnvelopeTTL: TimeInterval = 15,
-         audioActivationTimeout: TimeInterval = 3) {
+         audioActivationTimeout: TimeInterval = 3,
+         handshakeResendInterval: TimeInterval = 2) {
         self.transport = transport
         self.e2eeKeyProvider = e2eeKeyProvider
         self.keyProvider = keyProvider
@@ -375,6 +525,7 @@ final class NXCallService {
         self.e2eeConfirmationTimeout = e2eeConfirmationTimeout
         self.earlyCallKeyEnvelopeTTL = max(0.1, earlyCallKeyEnvelopeTTL)
         self.audioActivationTimeout = audioActivationTimeout
+        self.envelopeResendInterval = max(0.05, handshakeResendInterval)
         installPlatform(platform)
         // Явно переданный транспорт — уже готовое подключение: так собираются
         // тесты и встраиваемые сборки. Production-синглтон создаётся без
@@ -653,6 +804,7 @@ final class NXCallService {
         }
         handledInvites.removeAll()
         cancelRequested = false
+        beginHandshakeDiagnostics()
         // Аудиосессию готовим до отчёта CallKit: к моменту, когда система
         // откроет окно didActivate, категория уже должна быть playAndRecord.
         audio.prepareForCall(isVideo: kind == .video)
@@ -690,6 +842,7 @@ final class NXCallService {
             return
         }
         cancelRequested = false
+        beginHandshakeDiagnostics()
         audio.prepareForCall(isVideo: kind == .video)
         session = NXCallSession(chatID: nil,
                                 kind: kind,
@@ -864,6 +1017,7 @@ final class NXCallService {
                               fallbackName: chatPeer?.name ?? "",
                               fallbackUsername: chatPeer?.username ?? "",
                               fallbackVerified: chatPeer?.verified ?? false)
+        beginHandshakeDiagnostics()
         var incoming = NXCallSession(clientCallID: call.id,
                                      chatID: call.chatId.isEmpty ? fallbackChat?.id : call.chatId,
                                      kind: call.kind,
@@ -907,6 +1061,7 @@ final class NXCallService {
             return
         }
         guard handledInvites.insert(callID).inserted else { return }
+        beginHandshakeDiagnostics()
         var incoming = NXCallSession(clientCallID: callID,
                                      chatID: chatID,
                                      kind: .audio,
@@ -1509,7 +1664,12 @@ final class NXCallService {
     /// обязан завершиться (fail closed), а не поднимать plaintext-медиа.
     private func e2eeKeyMaterial(for call: APICall) throws -> (key: Data, epoch: UInt64)? {
         if let keyProvider {
-            let material = try keyProvider.exportCallKeyMaterial(groupId: call.chatId,
+            // Группа — из сессии (сервер уже подтвердил звонок), payload —
+            // запасной путь: так chat_id из REST-ответа не подменяет группу.
+            guard let groupID = resolvedGroupID(call) else {
+                throw NXCallE2EEKeyError.keyUnavailable("сервер не сообщил MLS-группу чата")
+            }
+            let material = try keyProvider.exportCallKeyMaterial(groupId: groupID,
                                                                  callId: call.id,
                                                                  expectedEpoch: nil)
             let epoch = material.epoch
@@ -1525,11 +1685,13 @@ final class NXCallService {
     private func resolveE2EEKeyMaterial(for call: APICall) -> (key: Data, epoch: UInt64)? {
         do {
             guard let material = try e2eeKeyMaterial(for: call) else {
+                recordHandshake(.keyUnavailable, detail: "провайдер ключа не настроен")
                 mediaFailure("E2EE-ключ звонка недоступен. Незашифрованный звонок запрещён.")
                 return nil
             }
             return material
         } catch {
+            recordHandshake(.keyUnavailable, detail: error.localizedDescription)
             mediaFailure("E2EE-ключ звонка недоступен: \(error.localizedDescription)")
             return nil
         }
@@ -1556,7 +1718,12 @@ final class NXCallService {
             mediaFailure("Серверный id звонка неизвестен: медиаканал поднять нельзя.")
             return
         }
+        guard let groupID = resolvedGroupID(call), !call.chatId.isEmpty else {
+            mediaFailure("Сервер не сообщил MLS-группу чата в ответе по звонку: E2EE-ключ привязать не к чему.")
+            return
+        }
         updateSession { $0.livekit = livekit; $0.media = .connecting }
+        recordHandshake(.mediaConnecting, epoch: installedE2EEKeyEpoch)
         // callID — явный параметр и фабрики, и connect: Android-мосту он нужен
         // для привязки MLS-ключа и фильтра событий чужого звонка.
         let client = mediaFactory(callID)
@@ -1588,13 +1755,18 @@ final class NXCallService {
         // подтверждённой peer-эпохи и E2EEState.ok от SDK (docs/calls/E2EE.md
         // §5.4/§7.4 п.4). Ключ сам по себе E2EE не делает.
         installedE2EEKeyEpoch = e2eeMaterial.epoch
+        installedE2EEGroupID = groupID
         e2eeKeyConfigured = true
         confirmedPeerE2EEKeyEpoch = nil
         sdkE2EEConfirmed = false
+        lastE2EEStateDetail = "not-reported"
+        e2eeRotationGrace = false
         handshakeRejectionCount = 0
         sentCallKeyEnvelopeEpochs.removeAll()
         sentCallKeyEnvelopeCount = 0
+        envelopeSendTimes.removeAll()
         updateSession { $0.isE2EE = false }
+        recordHandshake(.keyExported, epoch: e2eeMaterial.epoch)
         // Конверт уходит поверх MLS сразу после вывода ключа: собеседник
         // должен подтвердить ту же эпоху до того, как UI покажет E2EE.
         sendCallKeyEnvelope(chatID: call.chatId,
@@ -1602,7 +1774,7 @@ final class NXCallService {
                             expectedEpoch: e2eeMaterial.epoch)
         // Ранние NXEK-конверты, пришедшие до старта медиа, теперь есть куда
         // применить: сессия известна, ключ установлен.
-        drainEarlyCallKeyEnvelopes(callID: callID, groupID: call.chatId)
+        drainEarlyCallKeyEnvelopes(callID: callID, groupID: groupID)
         // Медиаканал не может висеть «Соединяем…» вечно: сервер согласился,
         // но connect не завершился — это тоже провал, и о нём надо сказать,
         // а не держать человека перед вечным спиннером.
@@ -1647,13 +1819,16 @@ final class NXCallService {
         updateSession { $0.media = state }
         switch state {
         case .connected:
+            recordHandshake(.mediaConnected, epoch: installedE2EEKeyEpoch)
             mediaTimer?.cancel()
             mediaTimer = nil
             if phase == .connecting { maybeActivateAfterMedia() }
             // Reconnect после обрыва медиа: гейт E2EE не имеет права
             // «запомнить» неподтверждённое состояние — перепроверяем его
-            // (повторная отправка конверта той же эпохи идемпотентна).
-            if phase == .active, session?.isE2EE != true { ensureE2EEHandshake() }
+            // и повторяем конверт той же эпохи (bounded recovery, не спам).
+        if phase == .active, session?.isE2EE != true {
+                ensureE2EEHandshake()
+            }
         case .failed(let reason), .unavailable(let reason):
             mediaFailure(reason)
         case .pending, .connecting:
@@ -1666,7 +1841,10 @@ final class NXCallService {
     /// установленной эпохи. «Ключ передали» — не E2EE.
     private func maybeActivateAfterMedia() {
         guard phase == .connecting, session?.media.isConnected == true else { return }
-        reevaluateE2EEGate()
+        // Медиа уже поднято, а peer-конверта ещё нет: это первый момент, когда
+        // восстановительная отправка безопасна и может реально помочь (первый
+        // NXEK мог уйти до готовности MLS-группы собеседника). Отправка bounded.
+        ensureE2EEHandshake()
         if phase == .connecting { armE2EEHandshakeTimeout() }
     }
 
@@ -1681,24 +1859,35 @@ final class NXCallService {
     /// сам по себе — только по явному провалу/таймауту ротации.
     private func reevaluateE2EEGate() {
         guard session != nil, e2eeKeyConfigured else { return }
-        let mediaReady = session?.media.isConnected == true
-        let sdkReady = sdkE2EEConfirmed || (media?.isE2EEActive == true)
-        let peerReady = confirmedPeerE2EEKeyEpoch == installedE2EEKeyEpoch
         // Все четыре условия обязательны: серверный accept уже произошёл (фаза
         // connecting/active), медиа подключено, SDK подтвердил E2EE и конверт
         // собеседника подтвердил установленную эпоху. Ключ без медиа/peer —
         // не E2EE.
+        let snapshot = e2eeGateSnapshot()
+        let sdkReady = sdkE2EEConfirmed || (media?.isE2EEActive == true)
+        let peerReady = confirmedPeerE2EEKeyEpoch == installedE2EEKeyEpoch
+        let mediaReady = snapshot.mediaConnected
         if sdkReady && peerReady && mediaReady {
             handshakeTimeoutTask?.cancel()
             handshakeTimeoutTask = nil
             rotationTimeoutTask?.cancel()
             rotationTimeoutTask = nil
             handshakeRejectionCount = 0
+            e2eeRotationGrace = false
+            if !gateWasOpen {
+                gateWasOpen = true
+                recordHandshake(.gateOpened, epoch: installedE2EEKeyEpoch)
+            }
             updateSession { $0.isE2EE = true }
             if phase == .connecting {
                 activate()
             }
         } else {
+            if gateWasOpen {
+                gateWasOpen = false
+                recordHandshake(.gateClosed, epoch: installedE2EEKeyEpoch,
+                                detail: snapshot.missingText)
+            }
             updateSession { $0.isE2EE = false }
         }
     }
@@ -1717,7 +1906,13 @@ final class NXCallService {
                   self.phase == .connecting || self.phase == .active,
                   self.session?.isE2EE != true else { return }
             self.handshakeTimeoutTask = nil
-            self.e2eeFailure("E2EE handshake timeout: собеседник или SDK не подтвердили ключ за \(Int(timeout.rounded())) с. Без подтверждённого E2EE разговор невозможен.")
+            let snapshot = self.e2eeGateSnapshot()
+            self.recordHandshake(.handshakeTimedOut,
+                                 epoch: snapshot.installedEpoch,
+                                 detail: snapshot.diagnosticSummary)
+            self.e2eeFailure("E2EE handshake timeout: за \(Int(timeout.rounded())) с не подтверждено: "
+                + "\(snapshot.missingText). Диагностика: \(snapshot.diagnosticSummary). "
+                + "Без подтверждённого E2EE разговор невозможен.")
         }
     }
 
@@ -1736,16 +1931,56 @@ final class NXCallService {
         case .inactive:
             // SDK прямо сказал, что шифрования сейчас нет: E2EE-гейт закрыт,
             // звонок не может считаться защищённым.
+            let wasConfirmed = sdkE2EEConfirmed
             sdkE2EEConfirmed = false
+            lastE2EEStateDetail = "inactive"
+            recordHandshake(.sdkE2EEState, epoch: installedE2EEKeyEpoch, detail: "inactive")
             updateSession { $0.isE2EE = false }
+            // Потеря подтверждения уже в подтверждённом звонке не может
+            // «висеть»: ограниченное окно на восстановление, иначе fail-closed.
+            if wasConfirmed, !e2eeRotationGrace {
+                armE2EEConfirmationWatchdog()
+            }
         case .active:
             sdkE2EEConfirmed = true
+            lastE2EEStateDetail = "ok"
+            e2eeRotationGrace = false
+            recordHandshake(.sdkE2EEState, epoch: installedE2EEKeyEpoch, detail: "ok")
             reevaluateE2EEGate()
         case .failed(let reason):
             sdkE2EEConfirmed = false
+            lastE2EEStateDetail = "failed: \(reason)"
+            recordHandshake(.sdkE2EEState, epoch: installedE2EEKeyEpoch,
+                            detail: "failed: \(reason)")
             updateSession { $0.isE2EE = false }
             guard phase == .connecting || phase == .active else { return }
+            if e2eeRotationGrace {
+                // Ожидаемое окно ротации: кадры старой MLS-эпохи ещё в полёте.
+                // Звонок не рвём сразу — решение принимает bounded rotation
+                // timeout; гейт остаётся закрыт, plaintext не включается.
+                NXCallLog.error("call e2ee: SDK state during rotation grace: \(reason)")
+                armE2EEConfirmationWatchdog()
+                return
+            }
             e2eeFailure("E2EE-медиа не работает: \(reason). Незашифрованный звонок запрещён.")
+        }
+    }
+
+    /// Ограниченный watchdog после потери подтверждённого E2EE (SDK inactive /
+    /// transient failure): не держим звонок «непонятно с чем», но и не рвём на
+    /// первом же кадре ротации. В connecting работает общий handshake timeout,
+    /// в active — bounded rotation timeout.
+    private func armE2EEConfirmationWatchdog() {
+        guard session?.isE2EE != true else { return }
+        switch phase {
+        case .connecting:
+            handshakeTimeoutTask?.cancel()
+            handshakeTimeoutTask = nil
+            armE2EEHandshakeTimeout()
+        case .active:
+            if rotationTimeoutTask == nil { armE2EERotationTimeout() }
+        default:
+            break
         }
     }
 
@@ -1796,6 +2031,7 @@ final class NXCallService {
                                     logPrefix: String, logDetail: String) {
         guard phase == .connecting || phase == .active else { return }
         let callID = session?.callID
+        recordHandshake(.terminal, epoch: installedE2EEKeyEpoch, detail: title)
         retireE2EEKey(callID)
         stopAllTimers()
         endRingingBackgroundTask()
@@ -1808,6 +2044,9 @@ final class NXCallService {
         awaitingSystemAnswer = false
         endRequestedWhileAnswering = false
         e2eeKeyConfigured = false
+        e2eeRotationGrace = false
+        gateWasOpen = false
+        updateSession { $0.isE2EE = false }
         clearE2EELifecycleForTerminal()
         if callKitReported, let callID, !callID.isEmpty {
             callKit.reportEnded(callID: callID, reason: .failed)
@@ -2202,7 +2441,9 @@ final class NXCallService {
                 self.handleRemoteAccepted(fresh)
             }
             // Вернулись из фона: WS-событие handshake могло потеряться.
-            // Перепроверяем гейт E2EE и при необходимости повторяем конверт.
+            // Перепроверяем гейт E2EE и при необходимости повторяем конверт
+            // (bounded recovery: lost NXEK нельзя «потерять навсегда», иначе
+            // звонок завершится E2EE handshake timeout).
             self.ensureE2EEHandshake()
         }
     }
@@ -2298,6 +2539,7 @@ final class NXCallService {
     }
 
     private func resetState() {
+        beginHandshakeDiagnostics()
         phase = .idle
         session = nil
         failure = nil
@@ -2318,6 +2560,7 @@ final class NXCallService {
         sdkE2EEConfirmed = false
         sentCallKeyEnvelopeEpochs.removeAll()
         sentCallKeyEnvelopeCount = 0
+        envelopeSendTimes.removeAll()
         handshakeRejectionCount = 0
         handshakeTimeoutTask?.cancel()
         handshakeTimeoutTask = nil
@@ -2346,6 +2589,90 @@ final class NXCallService {
         guard var current = session else { return }
         body(&current)
         session = current
+    }
+
+    // MARK: - Диагностика handshake
+
+    private var handshakeRole: String {
+        session?.isCaller == true ? "initiator" : "callee"
+    }
+
+    /// Начинает диагностику нового звонка. Старый trace не имеет права
+    /// смешиваться с новым: иначе карточка ошибки показывает чужие этапы.
+    private func beginHandshakeDiagnostics() {
+        handshakeStartedAt = Date()
+        handshakeEvents.removeAll()
+        lastE2EEStateDetail = "not-reported"
+        e2eeRotationGrace = false
+        gateWasOpen = false
+        receivedPeerEnvelopeCount = 0
+        expiredEarlyEnvelopeCount = 0
+        envelopeSendTimes.removeAll()
+        installedE2EEGroupID = nil
+    }
+
+    /// Пишет безопасное событие handshake: только этап/эпоха/роль и класс
+    /// причины. Envelope, ключи, токены и plaintext сюда не попадают никогда.
+    private func recordHandshake(_ stage: NXCallHandshakeStage,
+                                 epoch: UInt64? = nil,
+                                 detail: String? = nil) {
+        let now = Date()
+        let event = NXCallHandshakeEvent(at: now,
+                                         role: handshakeRole,
+                                         stage: stage,
+                                         epoch: epoch,
+                                         detail: detail,
+                                         elapsed: now.timeIntervalSince(handshakeStartedAt))
+        handshakeEvents.append(event)
+        if handshakeEvents.count > maxHandshakeEvents {
+            handshakeEvents.removeFirst(handshakeEvents.count - maxHandshakeEvents)
+        }
+        let epochText = epoch.map { " epoch=\($0)" } ?? ""
+        let detailText = detail.map { " (\($0))" } ?? ""
+        NXCallLog.info("call handshake [\(event.role)] \(stage.rawValue)\(epochText)\(detailText)")
+    }
+
+    /// Условия гейта на текущий момент — для точного текста таймаута и тестов.
+    private func e2eeGateSnapshot() -> NXCallE2EEGateSnapshot {
+        NXCallE2EEGateSnapshot(
+            keyConfigured: e2eeKeyConfigured,
+            mediaConnected: session?.media.isConnected == true,
+            sdkConfirmed: sdkE2EEConfirmed || (media?.isE2EEActive == true),
+            peerConfirmed: confirmedPeerE2EEKeyEpoch == installedE2EEKeyEpoch,
+            installedEpoch: installedE2EEKeyEpoch,
+            peerEpoch: confirmedPeerE2EEKeyEpoch,
+            sentEnvelopes: sentCallKeyEnvelopeCount,
+            receivedEnvelopes: receivedPeerEnvelopeCount,
+            earlyQueueCount: earlyCallKeyEnvelopeCount,
+            expiredEarlyEnvelopes: expiredEarlyEnvelopeCount,
+            lastSDKState: lastE2EEStateDetail,
+            gateWasOpen: gateWasOpen)
+    }
+
+    /// MLS-группа звонка: серверный payload — источник истины, сессия и
+    /// установленный ключ — запасные пути. Если сервер не сообщил ни chat_id
+    /// звонка, ни chat_id сессии, ключ выводить не к чему — это видимый
+    /// fail-closed, а не пустая группа.
+    private func resolvedGroupID(_ call: APICall) -> String? {
+        if !call.chatId.isEmpty { return call.chatId }
+        if let chatID = session?.chatID, !chatID.isEmpty { return chatID }
+        if let installed = installedE2EEGroupID, !installed.isEmpty { return installed }
+        return nil
+    }
+
+    /// Первый конверт эпохи отправляется сразу, восстановление потерянного —
+    /// bounded (<=4 попыток на эпоху, не чаще раза в 2 секунды). Отказ в
+    /// повторе — не ошибка: следующий повод (reconnect/foreground/отклонение)
+    /// снова попробует в пределах лимита.
+    private func canSendCallKeyEnvelope(epoch: UInt64, force: Bool) -> Bool {
+        let times = envelopeSendTimes[epoch] ?? []
+        guard force else { return times.isEmpty }
+        guard times.count < maxEnvelopeSendsPerEpoch else { return false }
+        if let last = times.last,
+           Date().timeIntervalSince(last) < envelopeResendInterval {
+            return false
+        }
+        return true
     }
 
     // MARK: - E2EE lifecycle: маршрутизация NXEK из MLSChat
@@ -2397,30 +2724,42 @@ final class NXCallService {
         // не может: это не конверт, слой звонка его не «съедает» (роутер сам
         // отбрасывает битый NXEK из истории независимо от ответа).
         guard bytes.count >= 18 else { return false }
-        guard let current = session, let callID = current.callID, !callID.isEmpty,
-              let chatID = current.chatID, !chatID.isEmpty else {
+        guard let current = session, let callID = current.callID, !callID.isEmpty else {
             // Сессия ещё не создана: при reconnect backlog message.new может
             // прийти раньше call.invite. Конверт не теряем и не принимаем без
             // сессии — ограниченная очередь с TTL.
+            recordHandshake(.earlyEnvelopeQueued, epoch: envelope.epoch,
+                            detail: "сессия ещё не создана")
             enqueueEarlyCallKeyEnvelope(bytes, envelope: envelope)
             return true
         }
+        // Группа сессии может быть пуста (VoIP-push/терминальный переход):
+        // тогда источник — группа, под которую реально установлен ключ.
+        let chatID = (current.chatID?.isEmpty == false) ? current.chatID : installedE2EEGroupID
         guard envelope.callId == callID, envelope.groupId == chatID else {
             // Чужой звонок/группа: это служебный NXEK (в историю не попадёт),
             // но к гейту текущего звонка отношения не имеет — отклоняем.
+            recordHandshake(.peerEnvelopeRejected, epoch: envelope.epoch,
+                            detail: "другой call/group")
             NXCallLog.error("call key: envelope for another call/group rejected")
             return true
         }
+        receivedPeerEnvelopeCount += 1
+        recordHandshake(.peerEnvelopeReceived, epoch: envelope.epoch)
         switch phase {
         case .connecting, .active:
             processCallKeyEnvelope(bytes, envelope: envelope)
         case .failed, .ended:
             // Терминальный звонок больше не принимает ключи: late envelope не
             // должен попасть даже в раннюю очередь следующего звонка.
+            recordHandshake(.peerEnvelopeRejected, epoch: envelope.epoch,
+                            detail: "звонок уже завершён")
             NXCallLog.error("call key: envelope for terminal call ignored")
         case .idle, .outgoing, .incoming:
             // Звонок уже известен, но ключ/медиа ещё не подняты
             // (.incoming/.outgoing): придержим до старта сессии.
+            recordHandshake(.earlyEnvelopeQueued, epoch: envelope.epoch,
+                            detail: "фаза \(phase.rawValue)")
             enqueueEarlyCallKeyEnvelope(bytes, envelope: envelope)
         }
         return true
@@ -2434,22 +2773,30 @@ final class NXCallService {
         guard let keyProvider else {
             // Легаси-замыкание handshake не умеет: звонок не станет E2EE и
             // упадёт по handshake-таймауту. Конверт всё равно не отдаём в чат.
+            recordHandshake(.peerEnvelopeRejected, epoch: envelope.epoch,
+                            detail: "legacy key provider")
             NXCallLog.error("call key: envelope ignored (legacy key provider)")
             return
         }
         guard e2eeKeyConfigured else {
+            recordHandshake(.earlyEnvelopeQueued, epoch: envelope.epoch,
+                            detail: "ключ ещё не установлен")
             enqueueEarlyCallKeyEnvelope(bytes, envelope: envelope)
             return
         }
         // Stale: конверт старой эпохи не может подтвердить новый ключ. Тихо
         // отклоняем — собеседник получит наш конверт текущей эпохи.
         guard envelope.epoch >= installedE2EEKeyEpoch else {
+            recordHandshake(.peerEnvelopeRejected, epoch: envelope.epoch,
+                            detail: "stale epoch \(envelope.epoch) < \(installedE2EEKeyEpoch)")
             NXCallLog.error("call key: stale epoch \(envelope.epoch) < installed \(installedE2EEKeyEpoch); rejected")
             return
         }
         if envelope.epoch > installedE2EEKeyEpoch {
             // Собеседник уже на новой эпохе: синхронизируем MLS и ротируем
             // ключ; продолжать на старом нельзя.
+            recordHandshake(.peerEnvelopeRejected, epoch: envelope.epoch,
+                            detail: "peer epoch \(envelope.epoch) > \(installedE2EEKeyEpoch), нужна ротация")
             NXCallLog.error("call key: peer epoch \(envelope.epoch) ahead of installed \(installedE2EEKeyEpoch); rotation required")
             beginEpochRotation(triggeredByPeerEpoch: envelope.epoch)
             return
@@ -2464,16 +2811,20 @@ final class NXCallService {
             guard verifiedEpoch == installedE2EEKeyEpoch else {
                 // Провайдер вывел ключ другой эпохи: конверт не подтверждает
                 // установленный ключ. Пробуем ротацию, вслепую не продолжаем.
+                recordHandshake(.peerEnvelopeRejected, epoch: verifiedEpoch,
+                                detail: "verified \(verifiedEpoch) != installed \(installedE2EEKeyEpoch)")
                 NXCallLog.error("call key: verified epoch \(verifiedEpoch) != installed \(installedE2EEKeyEpoch)")
                 beginEpochRotation(triggeredByPeerEpoch: verifiedEpoch)
                 return
             }
             if confirmedPeerE2EEKeyEpoch == verifiedEpoch {
                 // At-least-once доставка MLS: повторный конверт идемпотентен.
+                recordHandshake(.peerEnvelopeVerified, epoch: verifiedEpoch, detail: "duplicate")
                 return
             }
             confirmedPeerE2EEKeyEpoch = verifiedEpoch
             handshakeRejectionCount = 0
+            recordHandshake(.peerEnvelopeVerified, epoch: verifiedEpoch)
             NXCallLog.info("call key: peer envelope verified epoch \(verifiedEpoch)")
             reevaluateE2EEGate()
         } catch {
@@ -2486,9 +2837,13 @@ final class NXCallService {
     private func handleCallKeyAcceptError(_ error: Error) {
         guard phase == .connecting || phase == .active else { return }
         guard let keyError = error as? NXCallKeyError else {
+            recordHandshake(.peerEnvelopeRejected, epoch: installedE2EEKeyEpoch,
+                            detail: "проверка: \(error.localizedDescription)")
             noteHandshakeRejection("не удалось проверить конверт: \(error.localizedDescription)")
             return
         }
+        recordHandshake(.peerEnvelopeRejected, epoch: installedE2EEKeyEpoch,
+                        detail: "\(keyError)")
         switch keyError {
         case .epochMismatch(_, let current):
             // Устройство уже на другой эпохе: это ротация, а не повтор.
@@ -2560,6 +2915,8 @@ final class NXCallService {
             rotationPendingEpoch = max(rotationPendingEpoch ?? 0, triggeredByPeerEpoch)
             return
         }
+        recordHandshake(.rotationStarted, epoch: triggeredByPeerEpoch,
+                        detail: "установлена \(installedE2EEKeyEpoch)")
         rotationTask = Task { [weak self] in
             guard let self else { return }
             await self.performEpochRotation(chatID: chatID, callID: callID)
@@ -2605,6 +2962,8 @@ final class NXCallService {
         }
         guard let material else {
             if let lastError {
+                recordHandshake(.rotationFailed, epoch: installedE2EEKeyEpoch,
+                                detail: lastError.localizedDescription)
                 e2eeFailure("E2EE rotation: ключ новой эпохи недоступен: \(lastError.localizedDescription)")
                 return
             }
@@ -2612,12 +2971,17 @@ final class NXCallService {
             // старая. Не рвём звонок сразу — ждём синхронизации MLS (хук
             // эпохи придёт после process/join) в пределах общего таймаута.
             NXCallLog.error("call e2ee: MLS epoch has not advanced locally yet; waiting for sync")
+            // Это отдельный класс отказа: собеседник ушёл на новую эпоху, а
+            // локальный MLS ещё не применил commit. Именно он чаще всего
+            // выглядит как «handshake timeout», поэтому фиксируем его явно.
+            recordHandshake(.rotationWaitingLocalMLS, epoch: installedE2EEKeyEpoch,
+                            detail: "локальная эпоха ещё не сменилась")
             if phase == .connecting {
                 handshakeTimeoutTask?.cancel()
                 handshakeTimeoutTask = nil
                 armE2EEHandshakeTimeout()
             } else {
-                armE2EERotationTimeout()
+                if rotationTimeoutTask == nil { armE2EERotationTimeout() }
             }
             return
         }
@@ -2632,7 +2996,12 @@ final class NXCallService {
         installedE2EEKeyEpoch = newEpoch
         confirmedPeerE2EEKeyEpoch = nil
         sdkE2EEConfirmed = false
+        lastE2EEStateDetail = "rotation-pending"
+        // Пока SDK получает новый ключ, старые кадры в полёте дают
+        // decryption_failed: это ожидаемое окно, а не сломанное шифрование.
+        e2eeRotationGrace = true
         sentCallKeyEnvelopeEpochs.removeAll()
+        envelopeSendTimes.removeAll()
         updateSession { $0.isE2EE = false }
         // 1) Конверт новой эпохи: собеседник должен подтвердить именно её.
         sendCallKeyEnvelope(chatID: chatID, callID: callID, expectedEpoch: newEpoch)
@@ -2647,8 +3016,12 @@ final class NXCallService {
                     try await media.updateE2EEKey(newKey)
                     newKey.resetBytes(in: 0..<newKey.count)
                     if media.isE2EEActive { sdkE2EEConfirmed = true }
+                    recordHandshake(.rotationApplied, epoch: newEpoch)
                 } catch {
                     newKey.resetBytes(in: 0..<newKey.count)
+                    e2eeRotationGrace = false
+                    recordHandshake(.rotationFailed, epoch: newEpoch,
+                                    detail: error.localizedDescription)
                     e2eeFailure("E2EE rotation: SDK не принял новый ключ: \(error.localizedDescription)")
                     return
                 }
@@ -2670,7 +3043,7 @@ final class NXCallService {
             handshakeTimeoutTask = nil
             armE2EEHandshakeTimeout()
         } else {
-            armE2EERotationTimeout()
+            if rotationTimeoutTask == nil { armE2EERotationTimeout() }
         }
     }
 
@@ -2686,7 +3059,13 @@ final class NXCallService {
                   self.phase == .connecting || self.phase == .active,
                   self.session?.isE2EE != true else { return }
             self.rotationTimeoutTask = nil
-            self.e2eeFailure("E2EE rotation failed: собеседник или SDK не подтвердили новый ключ за \(Int(timeout.rounded())) с. Продолжение на старом ключе запрещено.")
+            let snapshot = self.e2eeGateSnapshot()
+            self.recordHandshake(.rotationTimedOut,
+                                 epoch: snapshot.installedEpoch,
+                                 detail: snapshot.diagnosticSummary)
+            self.e2eeFailure("E2EE rotation failed: за \(Int(timeout.rounded())) с не подтверждено: "
+                + "\(snapshot.missingText). Диагностика: \(snapshot.diagnosticSummary). "
+                + "Продолжение на старом ключе запрещено.")
         }
     }
 
@@ -2695,49 +3074,81 @@ final class NXCallService {
     private func applyPendingE2EEKeyUpdate(_ client: any NXCallMediaClient) async {
         guard var key = pendingMediaE2EEKey else { return }
         pendingMediaE2EEKey = nil
+        e2eeRotationGrace = true
         do {
             try await client.updateE2EEKey(key)
             key.resetBytes(in: 0..<key.count)
             if client.isE2EEActive { sdkE2EEConfirmed = true }
+            recordHandshake(.rotationApplied, epoch: installedE2EEKeyEpoch,
+                            detail: "после connect")
             reevaluateE2EEGate()
         } catch {
             key.resetBytes(in: 0..<key.count)
             guard media === client else { return }
+            e2eeRotationGrace = false
+            recordHandshake(.rotationFailed, epoch: installedE2EEKeyEpoch,
+                            detail: error.localizedDescription)
             e2eeFailure("E2EE rotation: SDK не принял новый ключ после connect: \(error.localizedDescription)")
         }
     }
 
     /// Строит NXEK-конверт для эпохи и отдаёт его MLS-транспорту через
-    /// callKeySender. Ровно один раз на эпоху; `force` — повтор только после
-    /// отклонённого конверта (bounded счётчиком handshake). Ошибка сборки или
-    /// отправки — терминальный fail-closed: без конверта peer не подтвердит ключ.
+    /// callKeySender. Первый раз — ровно один на эпоху; `force` — ограниченное
+    /// восстановление (после отклонённого конверта, reconnect/foreground), но
+    /// не больше 4 отправок на эпоху и не чаще раза в 2 секунды. Ошибка сборки
+    /// или отправки — терминальный fail-closed: без конверта peer не подтвердит
+    /// ключ.
     private func sendCallKeyEnvelope(chatID: String, callID: String,
                                      expectedEpoch: UInt64, force: Bool = false) {
-        guard let keyProvider else { return } // легаси: handshake недоступен
+        guard let keyProvider else {
+            // Легаси-замыкание: handshake невозможен по построению. Это не
+            // ошибка отправки, но и не «E2EE»: гейт останется закрыт.
+            recordHandshake(.envelopeSendFailed, epoch: expectedEpoch,
+                            detail: "провайдер ключа отсутствует")
+            return
+        }
+        // Первый конверт эпохи уходит ровно один раз: дедуп по эпохе.
         if !force, sentCallKeyEnvelopeEpochs.contains(expectedEpoch) { return }
+        guard canSendCallKeyEnvelope(epoch: expectedEpoch, force: force) else {
+            if force {
+                NXCallLog.error("call key: recovery resend suppressed for epoch \(expectedEpoch)")
+            }
+            return
+        }
         let bytes: Data
         do {
             bytes = try keyProvider.callKeyEnvelope(groupId: chatID,
                                                     callId: callID,
                                                     expectedEpoch: expectedEpoch)
         } catch {
+            recordHandshake(.envelopeSendFailed, epoch: expectedEpoch,
+                            detail: "сборка: \(error.localizedDescription)")
             e2eeFailure("E2EE handshake: не удалось собрать конверт ключа: \(error.localizedDescription)")
             return
         }
         guard !bytes.isEmpty else {
+            recordHandshake(.envelopeSendFailed, epoch: expectedEpoch,
+                            detail: "пустой конверт")
             e2eeFailure("E2EE handshake: криптоядро вернуло пустой конверт ключа.")
             return
         }
+        recordHandshake(.envelopeGenerated, epoch: expectedEpoch,
+                        detail: force ? "recovery" : "initial")
         sentCallKeyEnvelopeEpochs.insert(expectedEpoch)
         sentCallKeyEnvelopeCount += 1
+        envelopeSendTimes[expectedEpoch, default: []].append(Date())
         guard let sender = callKeySender else {
             // Отправлять нечем: peer не получит подтверждение, гейт не
             // откроется, звонок упадёт по handshake-таймауту (fail closed).
             var discarded = bytes
             discarded.resetBytes(in: 0..<discarded.count)
+            recordHandshake(.envelopeSendFailed, epoch: expectedEpoch,
+                            detail: "callKeySender не настроен")
             NXCallLog.error("call key: callKeySender is not configured; handshake cannot complete")
             return
         }
+        recordHandshake(.envelopeSendStarted, epoch: expectedEpoch,
+                        detail: force ? "recovery" : "initial")
         Task { [weak self] in
             // Байты конверта живут только на время отправки и затираются после.
             var envelopeBytes = bytes
@@ -2748,27 +3159,38 @@ final class NXCallService {
             }
             do {
                 try await sender(envelopeBytes, chatID)
+                guard let self, self.session?.callID == callID,
+                      self.phase == .connecting || self.phase == .active else { return }
+                self.recordHandshake(.envelopeSendAccepted, epoch: expectedEpoch)
             } catch {
                 guard let self,
                       self.phase == .connecting || self.phase == .active,
                       self.session?.callID == callID else { return }
+                self.recordHandshake(.envelopeSendFailed, epoch: expectedEpoch,
+                                     detail: "sender: \(error.localizedDescription)")
                 self.e2eeFailure("E2EE handshake: конверт ключа не отправлен: \(error.localizedDescription)")
             }
         }
     }
 
-    /// Повторная отправка конверта текущей эпохи (idempotent) и переоценка
-    /// гейта. Нужна после reconnect/возврата из фона: WS-событие могло
-    /// потеряться, а «неподтверждённое E2EE» нельзя запомнить как активное.
+    /// Повторная отправка конверта текущей эпохи (bounded, idempotent) и
+    /// переоценка гейта. Нужна после reconnect/возврата из фона: WS-событие
+    /// могло потеряться, а «неподтверждённое E2EE» нельзя запомнить как
+    /// активное. Здесь повтор — всегда recovery: без него дедуп «раз на эпоху»
+    /// не дал бы повторной отправке случиться, и гейт не открылся бы никогда
+    /// (видимый симптом — E2EE handshake timeout). Частоту ограничивает
+    /// canSendCallKeyEnvelope (<=4 на эпоху, не чаще раза в 2 секунды).
     private func ensureE2EEHandshake() {
         guard e2eeKeyConfigured, phase == .connecting || phase == .active,
               let current = session,
-              let callID = current.callID, !callID.isEmpty,
-              let chatID = current.chatID, !chatID.isEmpty else { return }
+              let callID = current.callID, !callID.isEmpty else { return }
+        let chatID = (current.chatID?.isEmpty == false) ? current.chatID : installedE2EEGroupID
+        guard let chatID, !chatID.isEmpty else { return }
         if keyProvider != nil,
            confirmedPeerE2EEKeyEpoch != installedE2EEKeyEpoch {
             sendCallKeyEnvelope(chatID: chatID, callID: callID,
-                                expectedEpoch: installedE2EEKeyEpoch)
+                                expectedEpoch: installedE2EEKeyEpoch,
+                                force: true)
         }
         reevaluateE2EEGate()
     }
@@ -2813,6 +3235,12 @@ final class NXCallService {
             for var item in queue {
                 if item.isExpired(now: now, ttl: earlyCallKeyEnvelopeTTL) {
                     earlyCallKeyEnvelopeCount = max(0, earlyCallKeyEnvelopeCount - 1)
+                    // Ранний конверт этого звонка, не доживший до старта медиа:
+                    // без счётчика такой провал неотличим от «собеседник не
+                    // отправил конверт» (early queue TTL vs handshake timeout).
+                    if item.envelope.callId == session?.callID {
+                        expiredEarlyEnvelopeCount += 1
+                    }
                     if !item.bytes.isEmpty {
                         item.bytes.resetBytes(in: 0..<item.bytes.count)
                     }
@@ -2853,12 +3281,23 @@ final class NXCallService {
     }
 
     /// Старт сессии/медиа: конверты, пришедшие заранее, теперь можно проверить.
-    /// Обрабатываем по одному; терминальный провал прерывает дренаж.
+    /// Забираем очередь этого callID целиком (даже если groupId в REST-ответе
+    /// успел разойтись с envelope — эпоха важнее строки группы), обрабатываем
+    /// по одному; терминальный провал прерывает дренаж.
     private func drainEarlyCallKeyEnvelopes(callID: String, groupID: String) {
         pruneEarlyCallKeyEnvelopes()
-        let key = earlyCallKeyEnvelopeKey(callID: callID, groupID: groupID)
-        guard let queue = earlyCallKeyEnvelopes.removeValue(forKey: key) else { return }
-        earlyCallKeyEnvelopeCount = max(0, earlyCallKeyEnvelopeCount - queue.count)
+        let prefix = callID + "|"
+        var queue: [NXCallEarlyKeyEnvelope] = []
+        for (key, items) in Array(earlyCallKeyEnvelopes) where key.hasPrefix(prefix) {
+            earlyCallKeyEnvelopes.removeValue(forKey: key)
+            earlyCallKeyEnvelopeCount = max(0, earlyCallKeyEnvelopeCount - items.count)
+            queue.append(contentsOf: items)
+        }
+        guard !queue.isEmpty else { return }
+        _ = groupID // параметр оставлен для читаемости вызова и логов
+        queue.sort { $0.receivedAt < $1.receivedAt }
+        recordHandshake(.earlyEnvelopeDrained, epoch: installedE2EEKeyEpoch,
+                        detail: "\(queue.count)")
         for var item in queue {
             processCallKeyEnvelope(item.bytes, envelope: item.envelope)
             if !item.bytes.isEmpty {
@@ -2907,9 +3346,12 @@ final class NXCallService {
         wipePendingMediaE2EEKey()
         wipeEarlyCallKeyEnvelopes()
         sentCallKeyEnvelopeEpochs.removeAll()
+        envelopeSendTimes.removeAll()
         confirmedPeerE2EEKeyEpoch = nil
         sdkE2EEConfirmed = false
         handshakeRejectionCount = 0
+        e2eeRotationGrace = false
+        gateWasOpen = false
     }
 }
 
