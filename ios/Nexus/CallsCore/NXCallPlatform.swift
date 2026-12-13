@@ -271,11 +271,11 @@ struct NXCallPlatform {
     init(mediaFactory: @escaping @MainActor (String) -> any NXCallMediaClient,
          audio: any NXCallPlatformAudio,
          notifications: any NXCallPlatformNotifications,
-         haptics: any NXCallPlatformHaptics = NXCallPlatformHapticsNoop()) {
+         haptics: (any NXCallPlatformHaptics)? = nil) {
         self.mediaFactory = mediaFactory
         self.audio = audio
         self.notifications = notifications
-        self.haptics = haptics
+        self.haptics = haptics ?? NXCallPlatformHapticsNoop()
     }
 
     /// Сборка без медиа/аудио/системного экрана: ядро работает, любой звонок
