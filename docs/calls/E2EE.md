@@ -1044,29 +1044,35 @@ adapter needs it before `connect`.
 
 ### 7.5 Current mobile status matrix
 
-| Component | File | Status at `0b2aad9` |
+| Component | File | Status at stage-13 QA tree `b6fb396` (`docs/calls/TESTING.md` §18) |
 |---|---|---|
-| Rust key schedule + C ABI + tests | `crates/nexus-crypto/**` | **done** — 83/85 tests (§8.1) |
-| iOS call-key bridge (FFI, material, envelope routing helper, provider protocol) | `ios/Nexus/Crypto/CryptoBridge.swift` | **done**, source-reviewed only (no Swift test runner in this environment) |
-| iOS initial-key media path (raw 32 bytes, fail-closed, SDK E2EE confirmation) | `ios/Nexus/Features/Calls/LiveKitClient.swift`, `CallService.swift`, `NexusApp.swift` | **done for the initial key only**; no epoch binding, envelope, rotation or retire |
-| iOS live rotation hook | `ios/Nexus/Features/Calls/LiveKitClient.swift` | **missing** `updateE2EEKey(Data)` (task-20) |
-| Android Kotlin E2EE media path (raw bytes over base64url transport, fail-closed, live rotation) | `Android/app/src/main/kotlin/LiveKitE2EE.kt`, `LiveKitBridge.kt`, `LiveKitCallSession.kt` | **implemented (source-level)**; APK build and two-device proof pending |
+| Rust key schedule + C ABI + strict roster contract + tests | `crates/nexus-crypto/**` | **done** — 90/88 tests (5 new `roster_ffi` tests; §8.1) |
+| iOS call-key bridge + strict MLS roster bridge (FFI, raw bytes, envelope routing helper, provider protocol) | `ios/Nexus/Crypto/CryptoBridge.swift` | **done**, executed by iOS CI XCTest (`MLSRosterBridgeTests`, `CallLifecycleTests`); no Swift test runner on the Windows QA host |
+| iOS initial-key media path (raw 32 bytes, fail-closed, SDK E2EE confirmation) | `ios/Nexus/Features/Calls/LiveKitClient.swift`, `CallService.swift`, `NexusApp.swift` | **done** — initial key + epoch binding + envelope + rotation + retire wired; `CallTests` in iOS CI |
+| iOS live rotation hook | `ios/Nexus/Features/Calls/LiveKitClient.swift` | **implemented** `updateE2EEKey(Data)`; covered by `CallTests` rotation cases (iOS CI) |
+| Android Kotlin E2EE media path (raw bytes over base64url transport, fail-closed, live rotation) | `Android/app/src/main/kotlin/LiveKitE2EE.kt`, `LiveKitBridge.kt`, `LiveKitCallSession.kt` | **implemented (source-level)**; APK build in Android CI; two-device proof still pending |
 | Android Swift bridge + shared media client | `Sources/NexusAndroid/AndroidLiveKit.swift`, `AndroidLiveKitCallClient.swift` | **done** — connect with `callID` + raw key, `rotateE2EEKey`, E2EE state events |
-| Shared call core (`NexusCallCore` target) | `ios/Nexus/CallsCore/**` (`NXCallE2EE.swift`, `NXCallService.swift`, `NXCallPlatform.swift`, …) | **landed uncommitted (task-17, source-level)**: provider adapter, connect-time export + `installedE2EEKeyEpoch`, `handleCallKeyPayload` entry point, `retireCallKey` on every terminal helper; envelope send / `peerConfirmedEpoch` gate / rotation still not connected; iOS `updateE2EEKey` uses the default-throwing implementation |
-| MLS envelope routing (`NXEK` filter before the chat branch) | `ios/Nexus/Core/MLSChat.swift` | **missing** — hard blocker for the handshake; `NXCallService.handleCallKeyPayload` is ready but never called (§8.3) |
-| Two-device E2EE call / cross-platform interop / log and DB evidence | devices + credentials | **not done** (§8.2) |
+| Shared call core (`NexusCallCore` target) | `ios/Nexus/CallsCore/**` (`NXCallE2EE.swift`, `NXCallService.swift`, `NXCallPlatform.swift`, …) | **done** — peer-confirmed gate, NXEK sender/delivery, rotation on every epoch, retire, attach lifecycle/generation; `CallLifecycleTests` executed by iOS CI |
+| MLS envelope routing (`NXEK` filter before the chat branch) and strict existing-group recovery | `ios/Nexus/Core/MLSChat.swift`, `ios/Nexus/App/NexusApp.swift` | **done** — `NXEK` routed before history/UI on both platforms; existing group proven by actual roster before `add_member` (`TESTING.md` §18) |
+| Two-device E2EE call / cross-platform interop / log and DB evidence | devices + credentials | **not done** (§8.2); browser two-client transport/E2EE media + DB/log hygiene PASS are server/transport evidence only |
 
 ## 8. What is proven, what is untested, what blocks it
 
 ### 8.1 Proven by `cargo test -p nexus-crypto` (this branch)
 
-Full suite: **83 tests, 0 failed** — 9 unit tests in `src/call.rs`, 25 integration
-tests in `tests/call_keys.rs`, and 49 other crate tests (`attachments`, `groups`,
-`persistence`, `platform_crypto`, `scenarios`). The CI variant
+Full suite (stage-13 tree `b6fb396`): **88 tests, 0 failed, 0 ignored** — the
+stage-12 count was 83; stage 13 added 5 strict-roster C-ABI tests in
+`tests/roster_ffi.rs` (`members_json` raw-byte shape, single-member/creator,
+two-member leaf parity, non-UTF-8 preservation vs lossy legacy endpoint,
+unknown-group/null-client strict errors). The CI variant
 `cargo test -p nexus-crypto --features test-faults --all-targets` runs
-**85 tests, 0 failed** (the fault-injection feature adds two persistence tests).
-Both commands pass on this Windows checkout; `cargo clippy -p nexus-crypto
---all-targets -- -D warnings` is clean and the changed files are rustfmt-clean.
+**90 tests, 0 failed** (the fault-injection feature adds two persistence tests;
+the delta is still exactly 2). Both commands pass on this Windows checkout;
+`cargo clippy -p nexus-crypto --all-targets -- -D warnings` is clean.
+`cargo fmt --all -- --check` currently fails on `tests/roster_ffi.rs` (new
+stage-13 file) and on the pre-existing `tests/groups.rs` /
+`tests/platform_crypto.rs`; this is recorded as a finding in
+`TESTING.md` §18.6 — it does not affect the executed tests.
 The Swift/Android layers cannot be compiled or tested in this environment (§8.2),
 so "implemented" for them means source-reviewed against the pinned SDK tags, not
 executed.
@@ -1153,6 +1159,15 @@ wiped), and a byte-stable cross-platform wire/transport format.
   leak, but per-device call scoping would need the per-call group variant (§3.8).
 
 ### 8.3 Blockers before users may be told calls are E2EE
+
+> **Status at the stage-13 QA tree `b6fb396` (2026-12-13):** items 1–2 below are
+> **implemented source-level and CI-gated** now — `MLSChat` routes `NXEK` before
+> the chat branch, the shared call core requires the peer-confirmed envelope
+> *and* SDK `E2EEState.OK` before `isE2EE`, rotates on every MLS epoch and
+> retires on every terminal path, and the attach lifecycle is guarded by a
+> generation token. Executed evidence (static verifiers, Rust tests, browser
+> E2EE/no-leak phases, iOS CI XCTest) is in `TESTING.md` §17/§18. Items 3–7
+> remain; the "not proven on device" wording below still holds.
 
 1. **Shared call-core lifecycle wiring is partially landed but the handshake is
    not connected** (gating blocker; the Rust core, C ABI, iOS bridge and both
