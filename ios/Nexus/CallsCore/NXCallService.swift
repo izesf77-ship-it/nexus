@@ -167,6 +167,10 @@ final class NXCallService {
     /// конверты; тогда peer-confirmed handshake не завершится и звонок
     /// провалится по handshake-таймауту (fail closed), а не выдаст себя за E2EE.
     private var callKeySender: NXCallKeyEnvelopeSender?
+
+    // Internal diagnostics for unit tests (no production UI dependency).
+    var testingKeyProvider: (any NXCallE2EEKeyProviding)? { keyProvider }
+    var testingCallKeySender: NXCallKeyEnvelopeSender? { callKeySender }
     /// Прикладной E2EE: ключ реально передан, ждём подтверждения peer + SDK.
     private var e2eeKeyConfigured = false
     /// Эпоха MLS, под которую установлен ключ (0 — ключ из легаси-замыкания:

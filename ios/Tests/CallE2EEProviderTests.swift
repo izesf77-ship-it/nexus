@@ -255,7 +255,7 @@ final class CallE2EEProviderTests: XCTestCase {
 
         // (1) Провайдер — именно протокольный адаптер: легаси-замыкание не
         // умеет epoch/envelope, и handshake с ним невозможен.
-        let storedProvider = mirrorStoredBox("keyProvider", in: service)
+        let storedProvider = service.testingKeyProvider
         XCTAssertNotNil(storedProvider,
                         "attach обязан сохранить NXCallE2EEKeyProviding, а не легаси-замыкание")
         XCTAssertTrue((storedProvider as? NXCallKeyProviderAdapter) === adapter,
@@ -263,18 +263,12 @@ final class CallE2EEProviderTests: XCTestCase {
 
         // (2) Sender сохранён и вызывается с байтами/chatID без изменений:
         // это канал доставки NXEK-конверта через MLS-сообщение чата.
-        let storedSenderBox = mirrorStoredBox("callKeySender", in: service)
-        XCTAssertNotNil(storedSenderBox, "attach обязан сохранить callKeySender")
         let envelope = Data([0x4E, 0x58, 0x45, 0x4B, 0x01, 0x01, 0xAA])
-        if let storedSender = storedSenderBox as? NXCallKeyEnvelopeSender {
-            try await storedSender(envelope, "chat-1")
-        } else if let storedSender = storedSenderBox as? (Data, String) async throws -> Void {
-            // Fallback на случай стирания global-actor аннотации в runtime-типе
-            // замыкания: контракт (байты, chatId) от этого не меняется.
-            try await storedSender(envelope, "chat-1")
-        } else {
-            XCTFail("attach сохранил callKeySender с неожиданным типом")
+        guard let storedSender = service.testingCallKeySender else {
+            XCTFail("attach must store callKeySender")
+            return
         }
+        try await storedSender(envelope, "chat-1")
         XCTAssertEqual(sender.sent.count, 1, "sender обязан дойти до app-слоя")
         XCTAssertEqual(sender.sent.first?.bytes, envelope,
                        "sender не имеет права менять байты NXEK-конверта")
@@ -293,8 +287,8 @@ final class CallE2EEProviderTests: XCTestCase {
         // (4) detach: сервис больше не отправляет конверты от имени старой
         // сессии и возвращает хуки прежнему владельцу.
         await service.detach()
-        XCTAssertNil(mirrorStoredBox("callKeySender", in: service),
-                     "detach обязан обнулить callKeySender")
+        XCTAssertNil(service.testingCallKeySender,
+                     "detach must clear callKeySender")
         XCTAssertEqual(MLSChat.callKeyEnvelopeHandler?(Data([0x01]), probe), true,
                        "detach обязан вернуть предыдущий callKeyEnvelopeHandler")
         MLSChat.mlsEpochChangedHandler?("chat-1", 2)
