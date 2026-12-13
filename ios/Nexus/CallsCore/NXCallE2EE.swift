@@ -70,7 +70,7 @@ enum NXCallE2EEKeyError: LocalizedError, Equatable {
 /// прямой проброс: envelope/epoch не теряются, chat_id/call_id не
 /// пересобираются из payload.
 @MainActor
-struct NXCallKeyProviderAdapter: NXCallE2EEKeyProviding {
+final class NXCallKeyProviderAdapter: NXCallE2EEKeyProviding {
     private let base: any NXCallKeyProviding
 
     init(_ base: any NXCallKeyProviding) {

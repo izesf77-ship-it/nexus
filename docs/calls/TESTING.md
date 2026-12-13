@@ -22,10 +22,10 @@ Tested snapshot (see [Results](#results-this-environment)):
 
 | | |
 |---|---|
-| Branch / commit | `release-alpha` @ `0b2aad9` + uncommitted shared-call-core / MLS-call-key work (see [В§13](#13-mobile-shared-call-core-verification-executed)) |
+| Branch / commit | `release-alpha` @ `2294e48` (shared call core + Android call UI + MLS call keys are committed; only this doc has local edits after the commit; see [В§13](#13-mobile-shared-call-core-verification-executed)) |
 | Date | 2026-12-13 |
 | Host | Windows 11, Windows PowerShell 5.1 (no `pwsh` on this host), headless Microsoft Edge |
-| Browser E2E result | **10/10 phases executed, 231/231 steps passed, 0 failed, 0 skipped** (~42 s, run `20261213T044831-94be9c`) |
+| Browser E2E result | **10/10 phases executed, 231/231 steps passed, 0 failed, 0 skipped** (~41 s, final run `20261213T051751-2fd072` on HEAD `2294e48`; an identical 10/10 green run on the pre-commit tree is captured in `mobileqa-e2e-calls-run4.console.log`) |
 | Backend Go tests | `internal/mvp` (calls/LiveKit/signalling) **8/8 call tests PASS**; full `go test -p 1 ./...` PASS except `internal/email` (Windows file-mode assertion, pre-existing, unrelated) |
 | Rust tests | `cargo test -p nexus-crypto --features test-faults --all-targets`: **85 passed, 0 failed** |
 | MLS harness | `scripts/e2e-mls.ps1`: **5/5 E2E tests PASS** |
@@ -87,9 +87,8 @@ Not proven by this harness (deliberate, see [В§8](#8-what-is-not-covered-block
   32-byte MLS key (plus `callID`) to the media client, fails closed without it and
   gates the active phase on SDK-confirmed encryption (verified from source in
   [В§13](#13-mobile-shared-call-core-verification-executed)), but **no device
-  has ever decrypted a peer frame**, and the Android UI is not wired to the
-  shared core yet. The browser harness verifies the media-plane mechanism, not
-  device integration;
+  has ever decrypted a peer frame** (the matrix in В§9 is BLOCKED). The browser
+  harness verifies the media-plane mechanism, not device integration;
 - a deployed LiveKit on the VPS and packet-level capture of the SFU вЂ” the SFU
   is real and local; the deployment is probed read-only ([В§13](#13-mobile-shared-call-core-verification-executed))
   and covered operationally by [DEPLOYMENT.md](DEPLOYMENT.md).
@@ -209,8 +208,8 @@ cleanup step so the next phase is not poisoned by `409 busy`.
 
 ## 6. Results (this environment)
 
-Command actually executed for this snapshot (fresh re-run, run
-`20261213T044831-94be9c`; the `-SkipLiveKit` fallback was also verified):
+Command actually executed for this snapshot (fresh re-run on HEAD `2294e48`, run
+`20261213T051751-2fd072`; the `-SkipLiveKit` fallback was also verified):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\calls\e2e-calls.ps1
@@ -295,10 +294,10 @@ object, end is idempotent and fanned out to the callee's socket.
 - `calls` / `call_participants` schema: 18 columns, all metadata вЂ” zero columns
   matching `media|key|secret|token|sdp|candidate|recording|blob`;
 - `pg_dump` of `calls`, `call_participants`, `device_outbox`, `messages`
-  (20,821 bytes) contains no LiveKit secret, no call key (hex or Base64URL), no
+  (20,818 bytes) contains no LiveKit secret, no call key (hex or Base64URL), no
   JWT, no `NXEK` envelope;
 - `device_outbox` call events whose payload contains `livekit`: **0**;
-- API log (6,845 bytes), control-API log, LiveKit log (229,755 bytes): no
+- API log (6,723 bytes), control-API log, LiveKit log (230,240 bytes): no
   secret/JWT/key material;
 - browser console of the 6 real-call pages: no key material / raw token (7
   SDK log lines show the SDK's `access_token=%3Credacted%3E` redaction);
@@ -371,17 +370,16 @@ CI notes:
    behaviour, device E2EE and real networks are not exercised here. This is not
    a soft blocker: it cannot be executed without hardware. Use the exact matrix
    in [В§9](#9-two-device-manual-matrix-iphone--android-production).
-2. **Mobile E2EE integration — partly wired, device-unproven.** The shared call
-   core now requires a 32-byte MLS key for every call (fail closed), passes it
-   plus `callID` to the platform media client, gates the active phase on
-   SDK-confirmed encryption and retires the key on terminal states; the iOS
-   LiveKit/CallKit/audio implementation is bound to that core and the Android
-   Kotlin bridge validates/installs the raw key (verified from source in
-   [В§13](#13-mobile-shared-call-core-verification-executed)). Still missing:
-   the **Android UI is not wired to the shared core** (no call button, no
-   incoming UI, adapter does not yet conform to the shared media protocol —
-   owner task-18), and **no device has ever decrypted a peer frame**. Until the
-   two-device matrix passes, do not claim E2EE in the apps.
+2. **Mobile E2EE integration — source-wired, device-unproven.** The shared call
+   core requires a 32-byte MLS key for every call (fail closed), passes it plus
+   `callID` to the platform media client, gates the active phase on
+   SDK-confirmed encryption and retires the key on terminal states; both
+   platform media clients (iOS LiveKit and the Android Kotlin bridge) now
+   conform to that contract and the Android UI starts calls through the same
+   `NXCallService` (verified from source in the shared-core verification
+   section). **No device has ever decrypted a peer frame** and the `dist/`
+   APK/IPA predate this wiring, so rebuild them in CI and run the В§9 matrix.
+   Until that matrix passes, do not claim E2EE in the apps.
 3. **Deployed media plane capacity.** The SFU here is a real local LiveKit.
    Production `/livekit` ingress is reachable and probed read-only (200 on
    `/livekit/`), but TURN/UDP firewall, capacity under real calls and
@@ -402,8 +400,9 @@ signed/sideloaded iOS build and an installed Android APK. It has **not** been
 executed. When it is executed, record every row in В§9.6 and attach the captures;
 a row that is not recorded is not a pass. Read
 [В§13](#13-mobile-shared-call-core-verification-executed) first: the shared core
-is in place, but until task-18 lands the Android app cannot start a call at all,
-so the Android rows stay blocked even with hardware.
+is in place and both mobile platforms are bound to it in source, but no device
+has run them yet; every Android row below needs a rebuilt APK from the current
+working tree.
 
 Builds / environment to record up front:
 
@@ -446,9 +445,9 @@ platform layers only translate. The expected observable states are:
 | Android logcat markers | `NexusLiveKitBridge`: `error: вЂ¦`, `ended(reason=вЂ¦)` events; `NexusLiveKitSession`: `E2EE setup failed`, `LiveKit.create failed`, `connect failed`, `setE2EEKey failed`; `NexusLiveKitE2EE`: `e2ee key has wrong length`, `setSharedKey failed`, `frame cryptor provider failed`; shared core on Android prints `[NEXUS] вЂ¦` |
 | Server | call row status/end_reason; `call_participants` rows metadata only; LiveKit room name = call id; room participants в‰¤ 2 for the two participants; no `livekit` credential in `device_outbox` call events; no JWT/NXEK/key in DB or API/LiveKit logs |
 
-> Note: the UI E2EE badge on Android exists only once task-18 wires the shared
-> call screens to the Android target; until then record "no call UI exists" as
-> the row result instead of inventing a badge value.
+> Note: the `dist/` Android APK (build 7, commit `0b2aad9`) predates the
+> shared-core call UI; rebuild the APK on CI from the current working tree before
+> running the matrix. Record the badge text exactly as rendered, never inferred.
 
 ### 9.2 Matrix
 
@@ -458,7 +457,7 @@ into the record вЂ” paste the call id and the redacted diagnostic JSON.
 
 | ID | Step | iPhone (A) expected | Android (B) expected | Server / capture |
 |---|---|---|---|---|
-| M1 | Preconditions | Apps signed in; iOS build shows call buttons; `log stream` running | APK installed; call UI present (blocked until task-18); `adb logcat` running | `/healthz` 200; `/livekit/` 200; schema 21; two accounts + direct chat |
+| M1 | Preconditions | Apps signed in; iOS build shows call buttons; `log stream` running | APK installed; call UI present (task-18 wiring in source; rebuild the APK first); `adb logcat` running | `/healthz` 200; `/livekit/` 200; schema 21; two accounts + direct chat |
 | M2 | A starts **audio** call to B | UI `outgoing` в†’ `connecting`; CallKit outgoing screen (CXStartCallAction) with peer name; no "connected" state until media+E2EE | incoming call UI rings (CallKit/ConnectionService or in-app + notification); ringing state | `POST /v1/chats/{chat}/calls` 201 with `call_id` + `livekit{url,token,room,identity}`; callee WS receives `call.invite`; invite has no token |
 | M3 | B answers | Media connects; peer audio audible; badge flips to E2EE only after SDK confirms; CallKit shows connected at the same moment | Media connects; peer audio audible; E2EE state OK; Android audio route defaults to earpiece (speaker button toggles) | call status `active`; LiveKit room = call id; participants = both device identities; no key/token in DB or logs |
 | M4 | Mute / camera / speaker / flip | Mute mutes locally + CallKit mute action stays in sync; speaker/receiver/BT route switches; video: camera publishes, flip works, remote video visible | Same via shared controls; Android video rendered in the call Activity (`SurfaceViewRenderer`), not SwiftUI | `call_participants` unchanged; no SDP/media rows in DB; log markers only state names |
@@ -624,7 +623,8 @@ Additional artifacts produced by the mobile QA pass (same git-ignored dir):
 | `mobileqa-go-tests.log`, `mobileqa-go-calls-tests.log` | Go full suite + calls-only run (this pass) |
 | `mobileqa-cargo-tests.log` | Rust `cargo test -p nexus-crypto --features test-faults --all-targets` (this pass) |
 | `mobileqa-e2e-mls.log` | `scripts/e2e-mls.ps1` run (this pass) |
-| `mobileqa-e2e-calls-run4.console.log` | full green browser E2E run after the harness fixes (В§15) |
+| `mobileqa-e2e-calls-final.console.log` | final full browser E2E run on HEAD `2294e48` (10/10 phases, 231/231 steps, run `20261213T051751-2fd072`) |
+| `mobileqa-e2e-calls-run4.console.log` | full green browser E2E run before the shared-core commit (same phase/steps counts) |
 | `mobileqa-e2e-calls-nolk.console.log` | `-SkipLiveKit` fallback run after the harness fixes (6 executed, 4 skipped, 0 failed) |
 | `mobileqa-e2e-calls*.console.log` (runs 1вЂ“3) | failing/hung attempts that exposed the harness bugs in В§15 |
 
@@ -645,7 +645,7 @@ node scripts\calls\verify-mobile-call-core.mjs
 node scripts\calls\verify-mobile-call-core.mjs --json-only
 ```
 
-Snapshot verified (uncommitted work included; commit `0b2aad9` plus the
+Snapshot verified on commit `2294e48` (all shared core / Android UI / MLS key work is committed; this doc and `dist/` are local):
 shared-call-core / MLS-call-key changes):
 
 | File | Change |
@@ -767,7 +767,7 @@ running cluster and leaves it alone.
 | Production API/LiveKit health | **EXECUTED** вЂ” healthz 200, unauth calls 401, `/livekit/` 200 (read-only) | this document В§13/В§14 |
 | Mobile build artifacts | **EXECUTED** вЂ” hashes match `dist/SHA256SUMS.txt`; LiveKit/E2EE payload present in APK/IPA | `mobile-call-core-report.json` (`artifacts.*`) |
 | Shared call core + iOS binding | **EXECUTED PASS** вЂ” source/packaging static verification | `mobile-call-core-report.json` |
-| Android shared-call flow | **NOT EXECUTED / FAIL** вЂ” UI/app wiring and adapter conformance missing (task-18) | `mobile-call-core-report.json` (`android.*` failures) |
+| Android shared-call flow | **EXECUTED PASS (source)** — adapter conformance, callID+key connect, UI startCall/app attach/incoming surface, single shared state (task-18 landed; see В§13) | `mobile-call-core-report.json` (`android.*` 16/16 PASS) |
 | Physical iOS/Android call (audio/video/CallKit/PushKit/E2EE/router) | **BLOCKED** вЂ” no devices, Xcode, Android SDK, Apple/Google credentials | В§8, В§9 matrix |
 | Device-to-device E2EE media | **BLOCKED** вЂ” no devices; only the browser mechanism is proven | В§8, В§9 |
 

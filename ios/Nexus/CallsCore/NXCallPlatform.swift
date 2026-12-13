@@ -281,7 +281,7 @@ struct NXCallPlatform {
     /// Сборка без медиа/аудио/системного экрана: ядро работает, любой звонок
     /// честно проваливается на шаге медиа. Это состояние по умолчанию для
     /// Swift-пакета и юнит-тестов.
-    static var unavailable: NXCallPlatform {
+    @MainActor static var unavailable: NXCallPlatform {
         NXCallPlatform(mediaFactory: { _ in NXCallUnavailableMediaClient() },
                        audio: NXCallPlatformAudioUnavailable(),
                        notifications: NXCallPlatformNotificationsUnavailable())
