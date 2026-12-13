@@ -1075,9 +1075,11 @@ final class CallTests: XCTestCase {
             callJSON(id: "call-1", status: "ended", endReason: "failed")))
         let media = RecordingMediaClient()
         let provider = MockCallKeyProvider()
+        let sender = RecordingCallKeySender()
         let audio = RecordingAudioSession()
         let service = makeService(transport, media: media, audio: audio,
                                   keyProvider: provider,
+                                  callKeySender: { try await sender.send($0, chatID: $1) },
                                   e2eeConfirmationTimeout: 0.2)
         try await startOutgoingToConnecting(service, transport: transport,
                                             callKit: nil, audio: audio, media: media)

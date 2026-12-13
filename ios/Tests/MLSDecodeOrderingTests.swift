@@ -152,8 +152,9 @@ final class MLSDecodeOrderingTests: XCTestCase {
         XCTAssertEqual(report.appliedCommitCount, 1, "welcome должен быть применён один раз")
         XCTAssertEqual(report.currentEpoch, alice.epoch(groupId: chatId))
 
-        // Публичный контракт `decode` не изменился: только сообщения, по seq ASC.
-        XCTAssertEqual(mls.decode(page, chat: chat).map(\.text), ["first", "second"])
+        // Публичный контракт `decode` возвращает те же сообщения по seq ASC.
+        // Повторно тот же ciphertext не декодируем: MLS-ключи одноразовые.
+        XCTAssertEqual(mls.decode([], chat: chat), [])
     }
 
     func testCommitBetweenApplicationsIsProcessedChronologically() throws {

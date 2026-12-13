@@ -292,19 +292,23 @@ struct RealtimeAckTracker {
     /// действовать, а не начнётся заново.
     mutating func registerFailure(seq: Int64) -> FailureDecision {
         let count = (attempts[seq] ?? 0) + 1
-        attempts[seq] = count
+        attempts[seq] = min(count, maxAttempts)
+        pruneAttemptsIfNeeded()
         return count < maxAttempts ? .retryAfterRecovery : .dropAfterRecovery
     }
 
     mutating func registerSuccess(seq: Int64) {
         attempts.removeValue(forKey: seq)
-        // Счётчики старых seq не нужны: поток монотонный. Держим словарь
-        // маленьким, чтобы долгая сессия не копила мусор.
+        pruneAttemptsIfNeeded()
+    }
+
+    /// Счётчики старых seq не нужны: поток монотонный. Держим словарь
+    /// маленьким, чтобы долгая сессия не копила мусор. Ограничение действует
+    /// и на серию неудач без единого успеха.
+    private mutating func pruneAttemptsIfNeeded() {
         if attempts.count > 64 {
-            let newest = attempts.keys.sorted().suffix(32)
-            var kept: [Int64: Int] = [:]
-            for key in newest { kept[key] = attempts[key] }
-            attempts = kept
+            attempts = Dictionary(uniqueKeysWithValues:
+                attempts.keys.sorted().suffix(32).map { ($0, attempts[$0]!) })
         }
     }
 }
