@@ -9,6 +9,7 @@
 
 import SwiftUI
 import NexusCore
+import NexusCallCore
 
 struct ProfileView: View {
     let session: Session
@@ -33,6 +34,7 @@ struct ProfileView: View {
                         header
                         linkCard
                         accountCard
+                        callsCard
                         signOutButton
                         footer
                     }
@@ -54,6 +56,9 @@ struct ProfileView: View {
             }
             .task {
                 await session.refreshMe()
+                // История звонков — из общего NXCallService (GET /v1/calls/history):
+                // отдельного запроса в UI нет, токенов медиа в истории тоже нет.
+                await AndroidCallCenter.shared.loadHistory()
             }
             .alert("Подтверждённый аккаунт", isPresented: $showVerification) {
                 Button("Понятно", role: .cancel) {}
@@ -253,6 +258,109 @@ struct ProfileView: View {
                 .foregroundStyle(p.text)
         }
         .padding(.vertical, 13)
+    }
+
+    // MARK: - Звонки
+
+    /// Последние звонки аккаунта и кнопка «перезвонить». Данные — из общего
+    /// NXCallService.history (метаданные без LiveKit-токенов): звонок из
+    /// истории — это новый create через `NXCallService.startCall`, а не
+    /// оживление старого.
+    var callsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Звонки")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(p.textSecondary)
+                Spacer(minLength: 8)
+                Button {
+                    Task { await AndroidCallCenter.shared.loadHistory() }
+                } label: {
+                    Text(AndroidCallCenter.shared.isHistoryLoading ? "Обновляем…" : "Обновить")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(p.accent)
+                }
+                .buttonStyle(.plain)
+                .disabled(AndroidCallCenter.shared.isHistoryLoading)
+            }
+
+            let calls = AndroidCallCenter.shared.history
+            if calls.isEmpty {
+                Text("Пока нет звонков. Позвонить можно из открытого диалога — кнопки телефона и камеры в шапке чата.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(p.textTertiary)
+                    .multilineTextAlignment(.leading)
+            } else {
+                ForEach(Array(calls.prefix(6)), id: \.id) { call in
+                    Divider().overlay(p.hairline)
+                    callRow(call)
+                }
+            }
+        }
+        .padding(16)
+        .background(p.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    func callRow(_ call: APICall) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: call.kind == .video ? "video" : "phone")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(p.accent)
+                .frame(width: 34, height: 34)
+                .background(p.accentSoft, in: Circle())
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(callPeerName(call))
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                Text(callSubtitle(call))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.textSecondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            Button {
+                AndroidCallCenter.shared.callBack(call)
+            } label: {
+                Image(systemName: "phone.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(p.accent)
+                    .frame(width: 34, height: 34)
+                    .background(p.accentSoft, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Перезвонить")
+            .disabled(AndroidCallCenter.shared.isPresenting)
+        }
+        .padding(.vertical, 4)
+    }
+
+    func callPeerName(_ call: APICall) -> String {
+        if let peer = call.peer {
+            return peer.displayName.isEmpty ? "@\(peer.username)" : peer.displayName
+        }
+        return "Звонок"
+    }
+
+    /// Подпись строки: вид + что было. Терминальные причины — общим
+    /// NXCallText, чтобы Android и iOS называли одно и то же одинаково.
+    func callSubtitle(_ call: APICall) -> String {
+        let kind = call.kind == .video ? "Видео" : "Аудио"
+        if call.status == "ringing" { return kind + " · звонит" }
+        if call.status == "active" { return kind + " · идёт" }
+        let myID = session.me?.id ?? ""
+        let isCaller = !myID.isEmpty && call.initiatorId == myID
+        var stub = NXCallSession(clientCallID: call.id,
+                                 chatID: call.chatId.isEmpty ? nil : call.chatId,
+                                 kind: call.kind,
+                                 peer: NXCallPeer(user: call.peer, fallbackName: ""),
+                                 isCaller: isCaller)
+        stub.status = call.status
+        stub.endReason = call.endReason
+        return kind + " · " + NXCallText.endTitle(stub)
     }
 
     var signOutButton: some View {

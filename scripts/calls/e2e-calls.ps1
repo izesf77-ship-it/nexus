@@ -1,4 +1,4 @@
-﻿# NEXUS calls end-to-end harness (Windows host / Windows PowerShell 5.1+ / pwsh 7+).
+# NEXUS calls end-to-end harness (Windows host / Windows PowerShell 5.1+ / pwsh 7+).
 #
 # Brings up the real stack for this repository and proves a 1:1 call between two
 # independent accounts/devices end to end:
@@ -242,6 +242,51 @@ function Get-LiveKitRelease {
     return $extracted
 }
 
+function Wait-PostgresReady([int]$TcpPort, [int]$TimeoutSeconds = 90) {
+    # TCP accept != "ready for connections": a freshly started postmaster
+    # listens before recovery finishes and rejects logins with
+    # `the database system is starting up`. pg_isready is the only correct
+    # readiness signal (the previous Wait-Tcp made the first psql commands
+    # race recovery and their errors were swallowed by 2>$null).
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        & $script:PgIsReady -h 127.0.0.1 -p $TcpPort -q 2>$null
+        if ($LASTEXITCODE -eq 0) { return $true }
+        Start-Sleep -Milliseconds 300
+    }
+    return $false
+}
+
+function Invoke-Migrations([string]$DatabaseName) {
+    # Migrations are UTF-8 and later ones contain non-ASCII comments. Windows
+    # PowerShell 5.1 pipes strings into a native process using $OutputEncoding,
+    # which is us-ascii in a plain `powershell -File` host, so `$lines | psql -f -`
+    # corrupts them. Write the goose Up section to a UTF-8 file and let psql read
+    # the file itself (encoding is then handled by psql, not PowerShell).
+    $tmpDir = Join-Path $script:HarnessRoot 'tmp'
+    New-Dir $tmpDir
+    foreach ($file in (Get-ChildItem (Join-Path $script:Root 'migrations') -Filter '*.sql' | Sort-Object Name)) {
+        $lines = [System.IO.File]::ReadAllLines($file.FullName, [System.Text.Encoding]::UTF8)
+        $downAt = -1
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '^-- \+goose Down') { $downAt = $i; break }
+        }
+        if ($downAt -ge 0) { $up = $lines[0..($downAt - 1)] } else { $up = $lines }
+        $tmpSql = Join-Path $tmpDir ("migrate-{0}-{1}.sql" -f $file.Name, [guid]::NewGuid().ToString('N'))
+        [System.IO.File]::WriteAllLines($tmpSql, $up, (New-Object System.Text.UTF8Encoding($false)))
+        try {
+            & $script:Psql -h 127.0.0.1 -p $Port -U $PgUser -d $DatabaseName -v ON_ERROR_STOP=1 -q -f $tmpSql 2>&1 |
+                ForEach-Object { Write-Host "    $_" }
+            if ($LASTEXITCODE -ne 0) {
+                throw "migration $($file.Name) failed on database $DatabaseName (psql exit $LASTEXITCODE); re-run without -ReuseDb"
+            }
+        } finally {
+            Remove-Item $tmpSql -Force -ErrorAction SilentlyContinue
+        }
+        Write-Host "  applied $($file.Name)"
+    }
+}
+
 function Initialize-Postgres {
     if ($Dsn) {
         Write-Host "Using caller-provided DSN: $Dsn (database must already be migrated; the harness truncates nothing but creates its own accounts/calls)"
@@ -262,9 +307,21 @@ function Initialize-Postgres {
         New-Dir (Split-Path -Parent $script:PgLog)
         $ctlOut = Join-Path $script:LogDir 'pg-ctl.out.log'
         $ctlErr = Join-Path $script:LogDir 'pg-ctl.err.log'
-        $pgArgs = @('-D', $script:PgData, '-l', $script:PgLog, '-o', "-p $Port", '-w', '-t', '60', 'start')
-        Start-Process -FilePath $script:PgCtl -ArgumentList $pgArgs -NoNewWindow -Wait -RedirectStandardOutput $ctlOut -RedirectStandardError $ctlErr | Out-Null
-        if (-not (Wait-Tcp '127.0.0.1' $Port 90)) { throw "PostgreSQL did not become ready on port $Port; see $script:PgLog" }
+        # Start-Process -ArgumentList joins an array with single spaces without
+        # quoting the elements; on Windows PowerShell 5.1 that turns
+        # `-o "-p 55432"` into `-o -p 55432` and pg_ctl fails with
+        # `unrecognized mode of operation "55432"`. Pass one correctly quoted
+        # argument line instead (works on PS 5.1 and pwsh 7).
+        $pgArgLine = '-D "{0}" -l "{1}" -o "-p {2}" -w -t 60 start' -f $script:PgData, $script:PgLog, $Port
+        # Do NOT use -Wait here: Start-Process -Wait waits for the whole process
+        # tree, and pg_ctl leaves the postgres server running as a descendant, so
+        # the script would hang forever. Start it asynchronously and poll TCP.
+        Start-Process -FilePath $script:PgCtl -ArgumentList $pgArgLine -NoNewWindow -RedirectStandardOutput $ctlOut -RedirectStandardError $ctlErr | Out-Null
+        if (-not (Wait-PostgresReady $Port 90)) {
+            $detail = ''
+            if (Test-Path $ctlErr) { $detail = (Get-Content $ctlErr -Raw).Trim() }
+            throw "PostgreSQL did not become ready for connections on port $Port; see $script:PgLog / $ctlErr. $detail"
+        }
         Write-Host 'PostgreSQL started.'
     }
     $env:PGCLIENTENCODING = 'UTF8'
@@ -274,23 +331,14 @@ function Initialize-Postgres {
     } else {
         Write-Host "Re-creating database $Database..."
         & $script:Psql -h 127.0.0.1 -p $Port -U $PgUser -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS `"$Database`" WITH (FORCE)" 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "DROP DATABASE $Database failed (psql exit $LASTEXITCODE)" }
         & $script:Psql -h 127.0.0.1 -p $Port -U $PgUser -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE `"$Database`"" 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "CREATE DATABASE $Database failed (psql exit $LASTEXITCODE)" }
     }
     $migrated = (& $script:Psql -h 127.0.0.1 -p $Port -U $PgUser -d $Database -Atc "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename='users'" 2>$null)
     if (-not $migrated -or $migrated.Trim() -ne '1') {
         Write-Host 'Applying migrations (goose Up sections)...'
-        $files = Get-ChildItem (Join-Path $script:Root 'migrations') -Filter '*.sql' | Sort-Object Name
-        foreach ($file in $files) {
-            $lines = [System.IO.File]::ReadAllLines($file.FullName, [System.Text.Encoding]::UTF8)
-            $downAt = -1
-            for ($i = 0; $i -lt $lines.Count; $i++) {
-                if ($lines[$i] -match '^-- \+goose Down') { $downAt = $i; break }
-            }
-            if ($downAt -ge 0) { $up = $lines[0..($downAt - 1)] } else { $up = $lines }
-            $up | & $script:Psql -h 127.0.0.1 -p $Port -U $PgUser -d $Database -v ON_ERROR_STOP=1 -q -f - 2>$null | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "migration $($file.Name) failed; re-run without -ReuseDb" }
-            Write-Host "  applied $($file.Name)"
-        }
+        Invoke-Migrations $Database
     } else {
         Write-Host "Database $Database already migrated."
     }
@@ -298,15 +346,10 @@ function Initialize-Postgres {
     # race the main instance's live deliveries.
     $controlDb = "${Database}_nolk"
     & $script:Psql -h 127.0.0.1 -p $Port -U $PgUser -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS `"$controlDb`" WITH (FORCE)" 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "DROP DATABASE $controlDb failed (psql exit $LASTEXITCODE)" }
     & $script:Psql -h 127.0.0.1 -p $Port -U $PgUser -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE `"$controlDb`"" 2>$null | Out-Null
-    foreach ($file in (Get-ChildItem (Join-Path $script:Root 'migrations') -Filter '*.sql' | Sort-Object Name)) {
-        $lines = [System.IO.File]::ReadAllLines($file.FullName, [System.Text.Encoding]::UTF8)
-        $downAt = -1
-        for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^-- \+goose Down') { $downAt = $i; break } }
-        if ($downAt -ge 0) { $up = $lines[0..($downAt - 1)] } else { $up = $lines }
-        $up | & $script:Psql -h 127.0.0.1 -p $Port -U $PgUser -d $controlDb -v ON_ERROR_STOP=1 -q -f - 2>$null | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "control database migration $($file.Name) failed" }
-    }
+    if ($LASTEXITCODE -ne 0) { throw "CREATE DATABASE $controlDb failed (psql exit $LASTEXITCODE)" }
+    Invoke-Migrations $controlDb
     return @{
         Dsn       = "postgres://$PgUser@127.0.0.1:$Port/${Database}?sslmode=disable"
         ControlDsn = "postgres://$PgUser@127.0.0.1:$Port/${controlDb}?sslmode=disable"

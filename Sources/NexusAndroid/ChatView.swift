@@ -15,6 +15,7 @@
 
 import SwiftUI
 import NexusCore
+import NexusCallCore
 
 struct ChatView: View {
     let session: Session
@@ -80,6 +81,35 @@ struct ChatView: View {
                             .foregroundStyle(p.textSecondary)
                     }
                 }
+                if canCall {
+                    // Звонок — только через общий NXCallService: он проверяет
+                    // членство/блокировки на сервере, владеет фазой и E2EE.
+                    // Кнопки не активны, пока идёт другой звонок.
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            startCall(.audio)
+                        } label: {
+                            Image(systemName: "phone")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(p.accent)
+                        }
+                        .accessibilityLabel("Аудиозвонок")
+                        .disabled(AndroidCallCenter.shared.isPresenting
+                                  || AndroidCallCenter.shared.isWorking)
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            startCall(.video)
+                        } label: {
+                            Image(systemName: "video")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(p.accent)
+                        }
+                        .accessibilityLabel("Видеозвонок")
+                        .disabled(AndroidCallCenter.shared.isPresenting
+                                  || AndroidCallCenter.shared.isWorking)
+                    }
+                }
                 if !isSystem {
                     ToolbarItem(placement: .primaryAction) {
                         Button {
@@ -132,6 +162,19 @@ struct ChatView: View {
     }
 
     var isSystem: Bool { chat.type == "system" }
+
+    /// Звонить можно только в личном диалоге с известным собеседником:
+    /// групповые звонки и официальный канал сервер не поддерживает.
+    var canCall: Bool {
+        !isSystem && chat.type != "group" && chat.peer != nil
+    }
+
+    /// Исходящий звонок — единственный путь: старт через общий NXCallService,
+    /// без прямой работы с Kotlin-мостом из UI.
+    func startCall(_ kind: APICallKind) {
+        guard canCall else { return }
+        NXCallService.shared.startCall(chat: chat, kind: kind)
+    }
 
     // MARK: - Лента
 

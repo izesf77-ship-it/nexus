@@ -1,136 +1,126 @@
 //
-//  CallService.swift
-//  NEXUS
+//  NXCallService.swift
+//  NEXUS / NexusCallCore
 //
-//  Единственный владелец состояния звонка. Сервер (internal/mvp/calls.go)
-//  сообщает статусы через REST и WS-события call.*; этот сервис переводит их
-//  в фазы экрана, поднимает/гасит медиа через NXLiveKitCallClient и отражает
-//  звонок в CallKit.
+//  Единственный владелец состояния звонка — один и тот же код для iOS и
+//  Android. Сервер (internal/mvp/calls.go) сообщает статусы через REST и
+//  WS-события call.*; этот сервис переводит их в фазы экрана и управляет
+//  медиа через NXCallMediaClient. Никаких Apple-фреймворков здесь нет:
+//  LiveKit/CallKit/AVAudioSession/PushKit приходят через протоколы
+//  NXCallPlatform.swift, а их iOS-сборка живёт в
+//  ios/Nexus/CallsCore/PlatformIOS/NXCallPlatformIOS.swift (собирает только
+//  Xcode-приложение, в Package.swift этого файла нет). Android подключает свою
+//  сборку из Sources/NexusAndroid.
 //
 //  Принципы, из которых нельзя выйти:
 //    * никакого «успешного» звонка без ответа сервера: фаза active появляется
 //      только после того, как сервер подтвердил accept/active И медиаканал
-//      реально подключился;
+//      реально подключился И подтвердился прикладной E2EE;
 //    * если медиа поднять не удалось — звонок завершается на сервере, а UI
-//      показывает настоящую причину (LiveKit SDK не подключён, сервер не выдал
-//      токен, камера/микрофон недоступны), а не «говорите»;
+//      показывает настоящую причину (SDK не подключён, сервер не выдал токен,
+//      камера/микрофон недоступны), а не «говорите»;
 //    * все сетевые ошибки показываются текстом NXCallText.message(for:), коды
 //      взяты из контракта бэкенда;
 //    * состояние меняется только на главном потоке.
 //
+//  Наблюдение за состоянием:
+//    * iOS-приложение: файл собирается в модуль приложения, где есть Combine,
+//      поэтому у сервиса есть objectWillChange и `@ObservedObject` на
+//      CallScreen/RootView продолжает работать без правок вызовов;
+//    * Skip/Android: Combine нет, UI подписывается на NXCallStateObserving
+//      (addStateListener) и перерисовывает Compose по колбэку.
+//
 
-import Combine
 import Foundation
-import SwiftUI
-#if canImport(UIKit) && os(iOS)
-import UIKit
+#if canImport(FoundationNetworking)
+// На Linux и Android URLSession/URLError живут в отдельном модуле.
+import FoundationNetworking
 #endif
-
-// MARK: - Транспорт
-
-/// Сетевые операции звонка. Протокол существует ради проверяемости: состояние
-/// машины звонка можно прогнать юнит-тестами с транспортом-заглушкой, а не
-/// изображать звонки на живом сервере.
-protocol NXCallTransport {
-    func createCall(chatId: String, kind: APICallKind, clientCallId: String) async throws -> APICall
-    func fetchCall(id: String) async throws -> APICall
-    func acceptCall(id: String) async throws -> APICall
-    func rejectCall(id: String, reason: String?) async throws -> APICall
-    func cancelCall(id: String) async throws -> APICall
-    func endCall(id: String) async throws -> APICall
-    /// `GET /v1/calls/history`. `before` — cursor: call_id или RFC 3339.
-    func callHistory(before: String?, limit: Int) async throws -> APICallHistoryPage
-    /// Звонок из профиля: сервер создаёт (или находит) личный чат по peer id.
-    func createDirectChat(peerId: String) async throws -> APIChat
-}
-
-final class NXCallAPITransport: NXCallTransport {
-    private let api: APIClient
-
-    init(api: APIClient) {
-        self.api = api
-    }
-
-    func createCall(chatId: String, kind: APICallKind, clientCallId: String) async throws -> APICall {
-        try await api.createCall(chatId: chatId, kind: kind, clientCallId: clientCallId)
-    }
-
-    func fetchCall(id: String) async throws -> APICall {
-        try await api.call(id: id)
-    }
-
-    func acceptCall(id: String) async throws -> APICall {
-        try await api.acceptCall(id: id)
-    }
-
-    func rejectCall(id: String, reason: String?) async throws -> APICall {
-        try await api.rejectCall(id: id, reason: reason)
-    }
-
-    func cancelCall(id: String) async throws -> APICall {
-        try await api.cancelCall(id: id)
-    }
-
-    func endCall(id: String) async throws -> APICall {
-        try await api.endCall(id: id)
-    }
-
-    func callHistory(before: String?, limit: Int) async throws -> APICallHistoryPage {
-        try await api.callHistory(before: before, limit: limit)
-    }
-
-    func createDirectChat(peerId: String) async throws -> APIChat {
-        try await api.createDirectChat(peerId: peerId)
-    }
-}
-
-// MARK: - E2EE
-
-/// Источник прикладного E2EE-ключа звонка. Сервер звонков сейчас ключ не
-/// выдаёт: `APICallLiveKit` содержит только url/token/room/identity, поэтому
-/// провайдер по умолчанию возвращает nil и медиа защищено только DTLS-SRTP.
-/// Когда сервер начнёт отдавать общий ключ (например, base64-поле в
-/// `GET /v1/calls/{id}`), декодировать его нужно ЗДЕСЬ и только здесь: ключ не
-/// кладётся в NXCallSession, не логируется и живёт до конца connect.
-typealias NXCallE2EEKeyProvider = @MainActor (APICall) -> Data?
+#if canImport(Combine)
+// Только Apple-сборка: в модуле приложения Combine есть и SwiftUI-наблюдение
+// остаётся прежним. В Skip/Android этой ветки нет.
+import Combine
+#endif
+#if canImport(NexusCore)
+import NexusCore
+#endif
 
 // MARK: - Сервис
 
+/// Единственный владелец состояния звонка. Один и тот же код компилируется для
+/// iOS-приложения (модуль Nexus) и для Android (модуль NexusCallCore в
+/// Skip-пакете); платформенные реализации приходят через протоколы.
 @MainActor
-final class NXCallService: ObservableObject {
+final class NXCallService {
+    #if NEXUS_IOS_APP
+    /// iOS-приложение: платформа собрана в CallsCore/PlatformIOS/
+    /// NXCallPlatformIOS.swift. Файл собирает только Xcode-таргет (в
+    /// Package.swift его нет); флаг NEXUS_IOS_APP задан в ios/project.yml.
+    static let shared = NXCallService(platform: NXCallPlatformIOS.shared)
+    #else
+    /// Пакетная сборка (Android/Skip, iOS-проход метаданных пакета): платформа
+    /// неизвестна общему слою. Android подключает её в attach(platform:).
     static let shared = NXCallService()
+    #endif
 
     // MARK: Состояние для UI
 
-    @Published private(set) var phase: NXCallPhase = .idle
-    @Published private(set) var session: NXCallSession?
+    /// Наблюдаемое состояние. didSet у каждого свойства — единственное место,
+    /// где сервис сообщает об изменении: на iOS это objectWillChange (SwiftUI
+    /// @ObservedObject), на Android — слушатели NXCallStateObserving.
+    private(set) var phase: NXCallPhase = .idle { didSet { notifyStateChange() } }
+    private(set) var session: NXCallSession? { didSet { notifyStateChange() } }
     /// Ошибка, которая объясняет фазу failed. Не сбрасывается сама: человек
     /// должен прочитать причину и закрыть карточку.
-    @Published private(set) var failure: NXCallFailure?
+    private(set) var failure: NXCallFailure? { didSet { notifyStateChange() } }
     /// REST-запрос в пути: кнопки на экране не должны давать нажать дважды.
-    @Published private(set) var isWorking = false
+    private(set) var isWorking = false { didSet { notifyStateChange() } }
     /// Длительность разговора, тикает раз в полсекунды, пока звонок активен.
-    @Published private(set) var elapsed: TimeInterval = 0
-    /// Счётчик изменений видеослоя: SwiftUI должен пересчитать область видео,
+    private(set) var elapsed: TimeInterval = 0 { didSet { notifyStateChange() } }
+    /// Счётчик изменений видеослоя: UI должен пересчитать область видео,
     /// когда трек появился/пропал, не пересоздавая сам UIView.
-    @Published private(set) var videoRevision = 0
+    private(set) var videoRevision = 0 { didSet { notifyStateChange() } }
     /// История звонков (метаданные без медиа-токенов). Отдельного экрана в
     /// этой итерации нет, но контракт `GET /v1/calls/history` подключён и
     /// доступен UI одним вызовом.
-    @Published private(set) var history: [APICall] = []
+    private(set) var history: [APICall] = [] { didSet { notifyStateChange() } }
+
+    #if canImport(Combine)
+    /// iOS/SwiftUI-наблюдение: сервис, собранный в модуль приложения, остаётся
+    /// ObservableObject, поэтому `@ObservedObject` в CallScreen и RootView
+    /// работает без изменений. В Skip/Android Combine нет — там слушатели.
+    ///
+    /// Publisher создаётся вручную (а не через @Published), потому что общий
+    /// файл не может зависеть от Combine на Android; send() вызывается из
+    /// notifyStateChange на главном акторе. nonisolated(unsafe) — потому что
+    /// протокольный геттер ObservableObject не изолирован, как и у
+    /// синтезированного @Published-варианта.
+    nonisolated(unsafe) let objectWillChange = ObservableObjectPublisher()
+    #endif
 
     // MARK: Зависимости и служебное
 
-    private var transport: NXCallTransport?
+    private var transport: (any NXCallTransport)?
     private var me: APIUser?
-    private let mediaFactory: @MainActor () -> NXLiveKitCallClient
-    /// Ключ E2EE запрашивается в момент connect; в состоянии звонка его нет.
-    private var e2eeKeyProvider: NXCallE2EEKeyProvider
-    private var media: NXLiveKitCallClient?
-    /// CallKit и AVAudioSession — протоколы: тестовый сервис не трогает
+    /// Фабрика медиаканала получает серверный call_id: Android-мосту он нужен
+    /// для привязки MLS-ключа и фильтра событий, iOS-адаптер принимает его же.
+    private var mediaFactory: @MainActor (String) -> any NXCallMediaClient = { _ in
+        NXCallUnavailableMediaClient()
+    }
+    /// Протокольный источник E2EE-ключа (MLS: epoch/envelope/rotation/retire).
+    private var keyProvider: (any NXCallE2EEKeyProviding)?
+    /// Легаси-замыкание ключа: так NexusApp и юнит-тесты передают ключ сегодня.
+    /// Даёт только сырые 32 байта: у него нет epoch/envelope, а retire в этом
+    /// пути ничего не делает (в MLS-реестре нет записи, tombstone не нужен).
+    private var e2eeKeyProvider: NXCallE2EEKeyProvider?
+    private var media: (any NXCallMediaClient)?
+    /// Системный экран и аудиосессия — протоколы: тестовый сервис не трогает
     /// системные фреймворки, а машина звонка остаётся проверяемой.
-    private let callKit: NXCallKitReporting
-    private let audio: NXCallAudioSessionDriving
+    private var callKit: any NXCallPlatformNotifications = NXCallPlatformNotificationsUnavailable()
+    private var audio: any NXCallPlatformAudio = NXCallPlatformAudioUnavailable()
+    private var haptics: any NXCallPlatformHaptics = NXCallPlatformHapticsNoop()
+    /// Наблюдатели для платформ без Combine (Android/Skip).
+    private var stateListeners: [NXCallWeakObserver] = []
     /// Сколько ждать подтверждения E2EE от SDK, прежде чем считать звонок
     /// неудавшимся. Вынесено в init ради тестов.
     private let e2eeConfirmationTimeout: TimeInterval
@@ -157,22 +147,22 @@ final class NXCallService: ObservableObject {
     private var audioWaitTask: Task<Void, Never>?
     /// Прикладной E2EE: ключ реально передан, ждём подтверждения SDK.
     private var e2eeKeyConfigured = false
+    /// Эпоха MLS, под которую установлен ключ (0 — ключ из легаси-замыкания:
+    /// у него эпохи нет). Нужна handshake-слою (docs/calls/E2EE.md §7).
+    private var installedE2EEKeyEpoch: UInt64 = 0
+    /// Эпоха, которую подтвердил конверт собеседника. Пока handshake не
+    /// подключён к MLSChat.swift, остаётся nil — гейт активации намеренно не
+    /// зависит от него, чтобы не менять текущее поведение звонков.
+    private var peerConfirmedEpoch: UInt64?
     private var e2eeConfirmTask: Task<Void, Never>?
     /// Аудио приостановлено системой: помним, каким был mute до прерывания,
     /// чтобы вернуть именно предпочтение человека, а не «по умолчанию».
     private var isAudioInterrupted = false
     private var interruptedMutePreference: Bool?
     private var muteChangeInFlight = false
-    private var lifecycleObservers: [NSObjectProtocol] = []
     /// Ответ принят, но transport появится позже (приложение разбужено
     /// VoIP-push раньше, чем восстановилась сессия).
     private var pendingAcceptCallID: String?
-    /// Фоновое время под отчёт о входящем звонке, разбуженном VoIP-push.
-    /// Без него iOS может усыпить приложение до серверного таймаута, и
-    /// CallKit останется с «звонящим» экраном, который сервер уже закрыл.
-    #if canImport(UIKit) && os(iOS)
-    private var ringingBackgroundTask: UIBackgroundTaskIdentifier = .invalid
-    #endif
 
     private var ticker: Task<Void, Never>?
     private var watcher: Task<Void, Never>?
@@ -193,8 +183,8 @@ final class NXCallService: ObservableObject {
     /// Уже обработанные входящие, чтобы переподключение сокета не показало
     /// один и тот же звонок дважды.
     private var handledInvites: Set<String> = []
-    /// Живой ли AVAudioSession (выставляет CallKit). Не @Published: это
-    /// диагностика, а не состояние звонка.
+    /// Живое окно системной аудиосессии. Не наблюдаемое: это диагностика,
+    /// а не состояние звонка.
     private(set) var callKitAudioActive = false
 
     var isPresenting: Bool {
@@ -213,44 +203,117 @@ final class NXCallService: ObservableObject {
         media?.hasLocalVideo ?? false
     }
 
+    /// Текущий медиаканал. Нужен только платформенному мосту iOS, который
+    /// добавляет SwiftUI-видео (файл PlatformIOS/NXCallPlatformIOS.swift).
+    var currentMediaClient: (any NXCallMediaClient)? {
+        media
+    }
+
     var canRetry: Bool {
         failure?.retryable == true && retryTarget != nil
     }
 
-    init(transport: NXCallTransport? = nil,
-         mediaFactory: @escaping @MainActor () -> NXLiveKitCallClient = { NXLiveKitClientFactory.make() },
-         e2eeKeyProvider: @escaping NXCallE2EEKeyProvider = { _ in nil },
-         callKit: NXCallKitReporting? = nil,
-         audio: NXCallAudioSessionDriving? = nil,
+    // MARK: Инициализация
+
+    /// Тестовый/платформенный конструктор «по частям»: каждый кусок платформы
+    /// можно подменить отдельно. Продакшн-сборки приложения передают готовый
+    /// NXCallPlatform (designated init ниже).
+    convenience init(transport: (any NXCallTransport)? = nil,
+                     mediaFactory: (@MainActor (String) -> any NXCallMediaClient)? = nil,
+                     e2eeKeyProvider: NXCallE2EEKeyProvider? = nil,
+                     keyProvider: (any NXCallE2EEKeyProviding)? = nil,
+                     callKit: (any NXCallPlatformNotifications)? = nil,
+                     audio: (any NXCallPlatformAudio)? = nil,
+                     haptics: (any NXCallPlatformHaptics)? = nil,
+                     e2eeConfirmationTimeout: TimeInterval = 8,
+                     audioActivationTimeout: TimeInterval = 3) {
+        let platform = NXCallPlatform(
+            mediaFactory: mediaFactory ?? { _ in NXCallUnavailableMediaClient() },
+            audio: audio ?? NXCallPlatformAudioUnavailable(),
+            notifications: callKit ?? NXCallPlatformNotificationsUnavailable(),
+            haptics: haptics ?? NXCallPlatformHapticsNoop())
+        self.init(transport: transport,
+                  platform: platform,
+                  e2eeKeyProvider: e2eeKeyProvider,
+                  keyProvider: keyProvider,
+                  e2eeConfirmationTimeout: e2eeConfirmationTimeout,
+                  audioActivationTimeout: audioActivationTimeout)
+    }
+
+    init(transport: (any NXCallTransport)? = nil,
+         platform: NXCallPlatform,
+         e2eeKeyProvider: NXCallE2EEKeyProvider? = nil,
+         keyProvider: (any NXCallE2EEKeyProviding)? = nil,
          e2eeConfirmationTimeout: TimeInterval = 8,
          audioActivationTimeout: TimeInterval = 3) {
         self.transport = transport
-        self.mediaFactory = mediaFactory
         self.e2eeKeyProvider = e2eeKeyProvider
-        self.callKit = callKit ?? NXCallKitManager.shared
-        self.audio = audio ?? NXCallAudioSession.shared
+        self.keyProvider = keyProvider
         self.e2eeConfirmationTimeout = e2eeConfirmationTimeout
         self.audioActivationTimeout = audioActivationTimeout
-        // Маршрут и прерывания — события аудиосессии; сервис переводит их в
-        // состояние звонка (UI/таймер), но не владеет AVAudioSession.
-        self.audio.onRouteChange = { [weak self] route in
+        installPlatform(platform)
+    }
+
+    /// Подключает/меняет платформенные реализации. Маршрут и прерывания —
+    /// события аудиосессии; сервис переводит их в состояние звонка, но не
+    /// владеет AVAudioSession.
+    private func installPlatform(_ platform: NXCallPlatform) {
+        mediaFactory = platform.mediaFactory
+        audio = platform.audio
+        callKit = platform.notifications
+        haptics = platform.haptics
+        audio.onRouteChange = { [weak self] route in
             self?.handleAudioRouteChange(route)
         }
-        self.audio.onInterruption = { [weak self] event in
+        audio.onInterruption = { [weak self] event in
             self?.handleAudioInterruption(event)
+        }
+    }
+
+    // MARK: Наблюдение за состоянием
+
+    /// Подписка для платформ без Combine (Android/Skip): колбэк приходит на
+    /// главном акторе после любого изменения наблюдаемого состояния.
+    func addStateListener(_ listener: any NXCallStateObserving) {
+        stateListeners.removeAll { $0.value == nil }
+        if stateListeners.contains(where: { $0.value === listener }) { return }
+        stateListeners.append(NXCallWeakObserver(listener))
+    }
+
+    func removeStateListener(_ listener: any NXCallStateObserving) {
+        stateListeners.removeAll { $0.value == nil || $0.value === listener }
+    }
+
+    private func notifyStateChange() {
+        #if canImport(Combine)
+        objectWillChange.send()
+        #endif
+        guard !stateListeners.isEmpty else { return }
+        for box in stateListeners {
+            box.value?.callServiceDidChangeState(self)
         }
     }
 
     // MARK: - Подключение к сессии
 
-    /// Вызывается после входа: даёт сервису API-клиент и включает VoIP-push.
+    /// Вызывается после входа: даёт сервису API-клиент и включает push звонков.
     /// Пока сессия не подключена, кнопки звонка честно отвечают ошибкой.
-    func attach(api: APIClient, me: APIUser?, e2eeKeyProvider: NXCallE2EEKeyProvider? = nil) {
+    ///
+    /// `platform` — для платформ, где платформа собирается не при создании
+    /// сервиса (Android подключает её здесь). iOS-приложение передаёт её в
+    /// designated init, поэтому вызов в NexusApp не меняется.
+    func attach(api: APIClient,
+                me: APIUser?,
+                e2eeKeyProvider: NXCallE2EEKeyProvider? = nil,
+                keyProvider: (any NXCallE2EEKeyProviding)? = nil,
+                platform: NXCallPlatform? = nil) {
         self.transport = NXCallAPITransport(api: api)
         self.me = me
+        if let platform { installPlatform(platform) }
+        if let keyProvider { self.keyProvider = keyProvider }
         if let e2eeKeyProvider { self.e2eeKeyProvider = e2eeKeyProvider }
         installLifecycleObservers()
-        NXVoIPPushManager.shared.start(api: api)
+        callKit.startPushNotifications(api: api)
         // VoIP-push мог разбудить приложение раньше, чем восстановилась
         // сессия: досылаем отложенный ответ и догружаем имя собеседника.
         if pendingAcceptCallID != nil {
@@ -306,7 +369,8 @@ final class NXCallService: ObservableObject {
         callKit.reset()
         audio.deactivateForMedia()
         removeLifecycleObservers()
-        NXVoIPPushManager.shared.stop()
+        callKit.stopPushNotifications()
+        retireE2EEKey()
         history = []
         resetState()
         transport = nil
@@ -484,6 +548,7 @@ final class NXCallService: ObservableObject {
     }
 
     private func failStart(_ error: Error) {
+        retireE2EEKey()
         let message = NXCallText.message(for: error)
         stopAllTimers()
         endRingingBackgroundTask()
@@ -558,7 +623,7 @@ final class NXCallService: ObservableObject {
                                                  peerName: incoming.peer.displayName,
                                                  hasVideo: incoming.isVideo)
         callKitOutgoing = false
-        Haptics.tap()
+        haptics.tap()
         armRingTimeout(deadline: incoming.ringExpiresAt ?? Date().addingTimeInterval(30))
         if !incoming.peer.isKnownName {
             enrichIncoming(callID: call.id)
@@ -600,7 +665,7 @@ final class NXCallService: ObservableObject {
                                                  peerName: "NEXUS",
                                                  hasVideo: false)
         callKitOutgoing = false
-        Haptics.tap()
+        haptics.tap()
         armRingTimeout(deadline: Date().addingTimeInterval(30))
         enrichIncoming(callID: callID)
     }
@@ -704,6 +769,7 @@ final class NXCallService: ObservableObject {
     }
 
     private func failAccept(_ error: Error) {
+        retireE2EEKey()
         let message = NXCallText.message(for: error)
         stopAllTimers()
         endRingingBackgroundTask()
@@ -845,10 +911,12 @@ final class NXCallService: ObservableObject {
             callKit.reportEnded(callID: callID, reason: .remoteEnded)
         }
         audio.deactivateForMedia()
+        retireE2EEKey()
         resetState()
     }
 
     private func failImmediately(title: String, message: String) {
+        retireE2EEKey()
         session = nil
         failure = NXCallFailure(title: title, message: message, retryable: false)
         retryTarget = nil
@@ -860,6 +928,7 @@ final class NXCallService: ObservableObject {
         // Если звонок уже оборвался по ошибке медиа, оставляем экран ошибки:
         // он честнее, чем «разговор завершён» без разговора.
         if phase == .failed || phase == .ended || phase == .idle { return }
+        retireE2EEKey()
         let endedSession = session
         updateSession { current in
             current.status = status
@@ -919,7 +988,7 @@ final class NXCallService: ObservableObject {
         finishEnded(status: call.status, reason: reason, local: false)
     }
 
-    private static func callKitReason(status: String, reason: String?) -> NXCallKitEndReason {
+    private static func callKitReason(status: String, reason: String?) -> NXCallEndReason {
         switch (reason ?? "").lowercased() {
         case "declined", "canceled", "cancelled":
             return .declined
@@ -1010,6 +1079,7 @@ final class NXCallService: ObservableObject {
     /// ничего не произошло.
     private func remoteAnsweredElsewhere(_ call: APICall) {
         guard let callID = session?.callID, callID == call.id else { return }
+        retireE2EEKey(callID)
         stopAllTimers()
         endRingingBackgroundTask()
         pendingMediaCall = nil
@@ -1130,12 +1200,63 @@ final class NXCallService: ObservableObject {
         startMediaConnection(call)
     }
 
+    /// Ключ E2EE на момент connect. Возвращает сырые 32 байта MLS и эпоху.
+    /// Протокольный провайдер — основной путь (epoch/envelope/rotation);
+    /// легаси-замыкание эпохи не знает, поэтому 0. nil — ключа нет, и звонок
+    /// обязан завершиться (fail closed), а не поднимать plaintext-медиа.
+    private func e2eeKeyMaterial(for call: APICall) throws -> (key: Data, epoch: UInt64)? {
+        if let keyProvider {
+            let material = try keyProvider.exportCallKeyMaterial(groupId: call.chatId,
+                                                                 callId: call.id,
+                                                                 expectedEpoch: nil)
+            let epoch = material.epoch
+            let key = material.copyRawKeyAndZeroize()
+            return (key, epoch)
+        }
+        guard let key = e2eeKeyProvider?(call), !key.isEmpty else { return nil }
+        return (key, 0)
+    }
+
+    /// Ключ для connect или видимый fail-closed: причина уже выставлена в
+    /// failure, звонок завершается на сервере, plaintext-медиа не поднимается.
+    private func resolveE2EEKeyMaterial(for call: APICall) -> (key: Data, epoch: UInt64)? {
+        do {
+            guard let material = try e2eeKeyMaterial(for: call) else {
+                mediaFailure("E2EE-ключ звонка недоступен. Незашифрованный звонок запрещён.")
+                return nil
+            }
+            return material
+        } catch {
+            mediaFailure("E2EE-ключ звонка недоступен: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    /// Терминальный переход: ключ звонка больше не нужен. Идемпотентно;
+    /// вызывается на обоих концах (звонящий/принявший), в том числе когда
+    /// ключ ещё ни разу не выводился — Rust-ядро tombstones call id.
+    ///
+    /// Если провайдера нет (легаси-замыкание или звонок без ключа), выходим
+    /// молча: MLS-реестр в этом пути не открывался, tombstone-ать нечего.
+    private func retireE2EEKey(_ callID: String? = nil) {
+        guard let keyProvider, let resolved = callID ?? session?.callID, !resolved.isEmpty else {
+            return
+        }
+        keyProvider.retireCallKey(callId: resolved)
+    }
+
     private func startMediaConnection(_ call: APICall) {
         guard let current = session, media == nil, phase == .connecting else { return }
         guard let livekit = call.livekit ?? current.livekit, livekit.isUsable,
               let url = URL(string: livekit.url) else { return }
+        guard let callID = current.callID, !callID.isEmpty else {
+            mediaFailure("Серверный id звонка неизвестен: медиаканал поднять нельзя.")
+            return
+        }
         updateSession { $0.livekit = livekit; $0.media = .connecting }
-        let client = mediaFactory()
+        // callID — явный параметр и фабрики, и connect: Android-мосту он нужен
+        // для привязки MLS-ключа и фильтра событий чужого звонка.
+        let client = mediaFactory(callID)
         media = client
         client.onStateChange = { [weak self, weak client] state in
             guard let self, let client, self.media === client else { return }
@@ -1150,7 +1271,6 @@ final class NXCallService: ObservableObject {
             self.videoRevision += 1
         }
         // E2EE включается только если слой звонка реально передал ключ.
-        // Пока провайдер по умолчанию возвращает nil — медиа не поднимаем.
         client.onE2EEStateChange = { [weak self, weak client] state in
             guard let self, let client, self.media === client else { return }
             self.applyE2EEState(state)
@@ -1160,10 +1280,8 @@ final class NXCallService: ObservableObject {
         // Fail closed: an unencrypted media call is not an acceptable
         // fallback. Until the call layer supplies the MLS-derived key, the
         // user sees an explicit error instead of a silent DTLS-only call.
-        guard let e2eeKey = e2eeKeyProvider(call), !e2eeKey.isEmpty else {
-            mediaFailure("E2EE-ключ звонка недоступен. Незашифрованный звонок запрещён.")
-            return
-        }
+        guard let e2eeMaterial = resolveE2EEKeyMaterial(for: call) else { return }
+        installedE2EEKeyEpoch = e2eeMaterial.epoch
         e2eeKeyConfigured = true
         // Медиаканал не может висеть «Соединяем…» вечно: сервер согласился,
         // но connect не завершился — это тоже провал, и о нём надо сказать,
@@ -1178,7 +1296,7 @@ final class NXCallService: ObservableObject {
             guard let self, let client else { return }
             // Локальная копия ключа живёт только до конца connect и стирается
             // после: ни в NXCallSession, ни в логах ключа нет.
-            var key = e2eeKey
+            var key = e2eeMaterial.key
             defer {
                 if !key.isEmpty { key.resetBytes(in: 0..<key.count) }
             }
@@ -1186,6 +1304,7 @@ final class NXCallService: ObservableObject {
                 try await client.connect(url: url,
                                          token: token,
                                          videoEnabled: videoEnabled,
+                                         callID: callID,
                                          e2eeKey: key)
                 // Если человека заглушили (или система прервала звук) ещё до
                 // конца connect, микрофон не должен оказаться включённым:
@@ -1282,7 +1401,7 @@ final class NXCallService: ObservableObject {
             callKitConnectedReported = true
             callKit.reportConnected(callID: callID)
         }
-        Haptics.success()
+        haptics.success()
     }
 
     /// Медиа не поднялось. Это не «ошибка сети в углу экрана»: без медиа
@@ -1291,6 +1410,7 @@ final class NXCallService: ObservableObject {
     private func mediaFailure(_ reason: String) {
         guard phase == .connecting || phase == .active else { return }
         let callID = session?.callID
+        retireE2EEKey(callID)
         stopAllTimers()
         endRingingBackgroundTask()
         phase = .failed
@@ -1319,14 +1439,14 @@ final class NXCallService: ObservableObject {
             guard let self, let callID, let transport = self.transport else { return }
             _ = try? await transport.endCall(id: callID)
         }
-        Haptics.error()
+        haptics.error()
         NXCallLog.error("call media: \(reason)")
     }
 
     /// Забирает медиа-клиент из сервиса, чтобы погасить его ровно один раз.
     /// Возврат синхронный: иначе `resetState()` успел бы обнулить ссылку, и
     /// отключение комнаты потерялось бы.
-    private func takeMediaClient() -> NXLiveKitCallClient? {
+    private func takeMediaClient() -> (any NXCallMediaClient)? {
         let client = media
         media = nil
         return client
@@ -1355,7 +1475,7 @@ final class NXCallService: ObservableObject {
                     self.interruptedMutePreference = target
                 }
                 self.syncMuteToCallKit(target)
-                Haptics.tap()
+                haptics.tap()
             } catch {
                 self.muteChangeInFlight = false
                 self.updateSession { $0.notice = "Не удалось переключить микрофон: \(error.localizedDescription)" }
@@ -1419,7 +1539,7 @@ final class NXCallService: ObservableObject {
         do {
             let route = try audio.setSpeaker(enabled: target)
             handleAudioRouteChange(route)
-            Haptics.tap()
+            haptics.tap()
         } catch {
             updateSession { $0.notice = "Не удалось переключить звук: \(error.localizedDescription)" }
         }
@@ -1437,7 +1557,7 @@ final class NXCallService: ObservableObject {
                 try await media.setCamera(enabled: target)
                 self?.updateSession { $0.isCameraOn = target; $0.notice = nil }
                 self?.videoRevision += 1
-                Haptics.tap()
+                haptics.tap()
             } catch {
                 self?.updateSession { $0.notice = "Не удалось переключить камеру: \(error.localizedDescription)" }
             }
@@ -1455,25 +1575,11 @@ final class NXCallService: ObservableObject {
                 try await media.flipCamera()
                 self?.updateSession { $0.isFrontCamera.toggle(); $0.notice = nil }
                 self?.videoRevision += 1
-                Haptics.tap()
+                haptics.tap()
             } catch {
                 self?.updateSession { $0.notice = "Не удалось повернуть камеру: \(error.localizedDescription)" }
             }
         }
-    }
-
-    // MARK: - Видео для SwiftUI
-
-    func remoteVideoView() -> AnyView? {
-        // Читаем videoRevision намеренно: сам AnyView живёт в адаптере, а
-        // SwiftUI должен пересчитать слой, когда трек появился/пропал.
-        _ = videoRevision
-        return media?.remoteVideoView()
-    }
-
-    func localVideoView() -> AnyView? {
-        _ = videoRevision
-        return media?.localVideoView()
     }
 
     // MARK: - CallKit
@@ -1639,44 +1745,28 @@ final class NXCallService: ObservableObject {
     // MARK: - Фон и блокировка
 
     /// Входящий звонок из VoIP-push обрабатывается, когда приложение в фоне.
-    /// Держим фоновое время, чтобы дождаться серверного конца/таймаута и
-    /// снять системный экран, а не оставить его висеть.
+    /// Фоновое время держит платформа (iOS — UIApplication, Android — foreground
+    /// service), чтобы дождаться серверного конца/таймаута и снять системный
+    /// экран, а не оставить его висеть.
     private func beginRingingBackgroundTaskIfNeeded() {
-        #if canImport(UIKit) && os(iOS)
-        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
-              ringingBackgroundTask == .invalid,
-              UIApplication.shared.applicationState != .active else { return }
-        ringingBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "nexus.call.ring") { [weak self] in
-            Task { @MainActor in self?.endRingingBackgroundTask() }
-        }
-        #endif
+        callKit.beginRingingBackgroundTask()
     }
 
     private func endRingingBackgroundTask() {
-        #if canImport(UIKit) && os(iOS)
-        guard ringingBackgroundTask != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(ringingBackgroundTask)
-        ringingBackgroundTask = .invalid
-        #endif
+        callKit.endRingingBackgroundTask()
     }
 
+    /// Наблюдатель возврата на передний план — платформенный (iOS:
+    /// UIApplication.willEnterForegroundNotification). Сервис получает только
+    /// колбэк и перепроверяет звонок по REST.
     private func installLifecycleObservers() {
-        #if canImport(UIKit) && os(iOS)
-        guard lifecycleObservers.isEmpty else { return }
-        lifecycleObservers.append(NotificationCenter.default.addObserver(
-            forName: UIApplication.willEnterForegroundNotification,
-            object: nil,
-            queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.refreshCallOnForeground() }
-            })
-        #endif
+        callKit.installLifecycleObserver { [weak self] in
+            self?.refreshCallOnForeground()
+        }
     }
 
     private func removeLifecycleObservers() {
-        for observer in lifecycleObservers {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        lifecycleObservers.removeAll()
+        callKit.removeLifecycleObserver()
     }
 
     /// Пока приложение было в фоне/на локскрине, WS-события могли потеряться
@@ -1808,18 +1898,70 @@ final class NXCallService: ObservableObject {
         body(&current)
         session = current
     }
+
+    // MARK: - E2EE handshake: точка входа для MLS-конверта
+
+    /// Точка входа для key-конверта, пришедшего MLS-сообщением. Роутинг
+    /// конверта в MLSChat.swift (после расшифровки MLS, до JSON/UTF-8-ветки
+    /// чата) — отдельная задача; пока этот метод никем не вызывается, поэтому
+    /// поведение текущих звонков не меняется.
+    ///
+    /// Возврат: true — payload съеден слоем звонка и НЕ должен попадать в
+    /// историю чата; false — это не конверт активного звонка, обрабатывайте как
+    /// обычное сообщение. Сам ключ и его байты никогда не логируются.
+    ///
+    /// Гейт активации E2EE намеренно пока не требует peerConfirmedEpoch: без
+    /// роутинга конверта звонки бы перестали подтверждаться. Это будет включено
+    /// вместе с lifecycle-слоем (docs/calls/E2EE.md §7).
+    @discardableResult
+    func handleCallKeyPayload(_ bytes: Data, envelope: NXCallKeyEnvelope) -> Bool {
+        guard let current = session,
+              current.chatID == envelope.groupId,
+              current.callID == envelope.callId,
+              phase == .connecting || phase == .active else {
+            return false
+        }
+        guard let keyProvider else {
+            // Легаси-замыкание handshake не умеет; но конверт — служебная
+            // нагрузка MLS, в историю чата его отдавать нельзя.
+            NXCallLog.error("call key: envelope ignored (legacy key provider)")
+            return true
+        }
+        do {
+            let verified = try keyProvider.acceptCallKeyEnvelope(
+                groupId: envelope.groupId,
+                callId: envelope.callId,
+                envelope: bytes)
+            if verified.epoch != installedE2EEKeyEpoch {
+                // Гонка эпох: конверт не подтверждает установленный ключ.
+                // Resync MLS-коммитов и повтор — задача lifecycle-слоя; ключ
+                // молча не меняем.
+                NXCallLog.error("call key: epoch \(verified.epoch) != installed \(installedE2EEKeyEpoch)")
+                return true
+            }
+            peerConfirmedEpoch = verified.epoch
+            NXCallLog.info("call key: peer envelope verified epoch \(verified.epoch)")
+            return true
+        } catch NXCallKeyError.epochMismatch(let expected, let current) {
+            // Повторяемая гонка эпох: звонок не рвём, конверт съеден.
+            NXCallLog.error("call key: epoch mismatch (expected \(expected), current \(current)); resync required")
+            return true
+        } catch NXCallKeyError.envelopeMismatch {
+            // Повторяемое несовпадение конверта: один resync+retry — задача
+            // lifecycle-слоя; до неё звонок не рвём, конверт съеден.
+            NXCallLog.error("call key: envelope mismatch; retry required")
+            return true
+        } catch {
+            NXCallLog.error("call key: \(error.localizedDescription)")
+            mediaFailure("E2EE handshake: \(error.localizedDescription)")
+            return true
+        }
+    }
 }
 
-// MARK: - Лог
-
-/// Отдельный namespace, чтобы сообщения о звонках было легко отфильтровать и
-/// они никогда не содержали токенов: сюда передаются только причины.
-enum NXCallLog {
-    static func info(_ message: String) {
-        NexusLog.info("call: \(message)")
-    }
-
-    static func error(_ message: String) {
-        NexusLog.error("call: \(message)")
-    }
-}
+#if canImport(Combine)
+// Только Apple-сборка (модуль приложения): SwiftUI-наблюдение остаётся
+// прежним. В Skip/Android Combine нет — UI подписывается на
+// NXCallStateObserving через addStateListener.
+extension NXCallService: ObservableObject {}
+#endif

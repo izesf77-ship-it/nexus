@@ -7,6 +7,16 @@
 // helpers — stays out of this target and reaches Android through a platform
 // adapter instead of being duplicated.
 //
+// The same trick is used for calls: NexusCallCore is a second target over
+// ios/Nexus/CallsCore, containing the call domain, the platform protocols, the
+// REST transport and the single call state machine (NXCallService). Those same
+// bytes are compiled into the iOS app by XcodeGen (ios/project.yml takes the
+// whole ios/Nexus folder), so there is exactly one state machine for iOS and
+// Android. iOS implementations (LiveKit/CallKit/AVAudioSession/PushKit) stay in
+// ios/Nexus/Features/Calls and are wired in
+// ios/Nexus/CallsCore/PlatformIOS/NXCallPlatformIOS.swift — an app-only file
+// deliberately not listed in the target below.
+//
 // Design/ThemeModel.swift is shared because AppearancePayload in API.swift
 // carries an NXTheme; the three helpers it leans on (NXColorMath, NXThemeError,
 // NXChatBackgroundPreset) moved to Core/ThemeSupport.swift, which is also here.
@@ -24,6 +34,9 @@ let package = Package(
         // links in. A dynamic library here would get its own link step during
         // the iOS prebuild, where the Android .so does not exist yet.
         .library(name: "NexusCore", targets: ["NexusCore"]),
+        // Static for the same reason: NexusCallCore is pure Swift on top of
+        // NexusCore, with no external binaries of its own.
+        .library(name: "NexusCallCore", targets: ["NexusCallCore"]),
     ],
     dependencies: [
         .package(url: "https://github.com/skiptools/skip.git", from: "1.9.21"),
@@ -47,6 +60,7 @@ let package = Package(
             "Core/Models.swift",
             "Core/Realtime.swift",
             "Core/FeedAPI.swift",
+            "Core/CallsClient.swift",
             "Core/Media.swift",
             "Core/MediaCipher.swift",
             "Core/Log.swift",
@@ -62,11 +76,34 @@ let package = Package(
             "Core/QRCode.swift",
             "Design/ThemeModel.swift",
         ], swiftSettings: [.swiftLanguageMode(.v5)]),
+        // Platform-neutral call core: domain types, platform protocols, REST
+        // transport and the single call state machine. Exactly the same files
+        // the iOS app compiles (XcodeGen includes all of ios/Nexus/**).
+        // CallsClient.swift stays in NexusCore because it is an extension of
+        // APIClient and uses its internal request(); the call core only sees
+        // the NXCallTransport protocol.
+        .target(name: "NexusCallCore", dependencies: ["NexusCore"],
+                path: "ios/Nexus", sources: [
+            "CallsCore/NXCallDomain.swift",
+            "CallsCore/NXCallPlatform.swift",
+            "CallsCore/NXCallE2EE.swift",
+            "CallsCore/NXCallTransport.swift",
+            "CallsCore/NXCallService.swift",
+        ], swiftSettings: [
+            .swiftLanguageMode(.v5),
+            // Same reason as NexusAndroid below: the shared layer is written
+            // for the iOS app module, where everything is internal and the
+            // NexusCore files are in the same module. Without this flag
+            // splitting the call layer into its own target would force
+            // `public` onto every type and its NexusCore references.
+            .unsafeFlags(["-Xfrontend", "-disable-access-control"])
+        ]),
         // The Rust MLS core. Same header the iOS target uses through its
         // bridging header; on Android the .so comes from jniLibs.
         .systemLibrary(name: "NexusCryptoBridge", path: "Sources/NexusCryptoBridge"),
         .target(name: "NexusAndroid", dependencies: [
             "NexusCore",
+            "NexusCallCore",
             "NexusCryptoBridge",
             .product(name: "SkipFuseUI", package: "skip-fuse-ui"),
             .product(name: "SkipFuse", package: "skip-fuse")

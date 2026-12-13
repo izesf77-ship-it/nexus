@@ -615,6 +615,39 @@ fn base64url_nopad(bytes: &[u8]) -> String {
     out
 }
 
+/// Strict base64url-without-padding decoder: the inverse of the Swift
+/// `CryptoBridge.base64URLNoPadding` / Kotlin `LiveKitE2EE.decodeKey` transport
+/// path. Rejects non-canonical trailing bits so a transport regression cannot
+/// pass by decoding "approximately".
+fn base64url_nopad_decode(encoded: &str) -> Option<Vec<u8>> {
+    fn value(byte: u8) -> Option<u32> {
+        Some(match byte {
+            b'A'..=b'Z' => (byte - b'A') as u32,
+            b'a'..=b'z' => (byte - b'a') as u32 + 26,
+            b'0'..=b'9' => (byte - b'0') as u32 + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        })
+    }
+    let mut out = Vec::with_capacity(encoded.len() / 4 * 3 + 2);
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    for &byte in encoded.as_bytes() {
+        acc = (acc << 6) | value(byte)?;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    // Leftover bits must be zero padding of a canonical encoding.
+    if bits > 0 && acc & ((1 << bits) - 1) != 0 {
+        return None;
+    }
+    Some(out)
+}
+
 #[test]
 fn call_key_never_reaches_logs_state_or_backend_metadata() {
     // Persistent client: the only device-side store the key could end up in.
@@ -713,7 +746,301 @@ fn call_key_never_reaches_logs_state_or_backend_metadata() {
 }
 
 // ---------------------------------------------------------------------------
-// 7. C ABI: the exact call sequence the iOS/Android hosts must run.
+// 7. Wire format, transport encoding and the setup/reconnect epoch races.
+//    The iOS `CryptoBridge.parseCallKeyEnvelope` parser and the Swift → Kotlin
+//    base64url handoff depend on the exact bytes checked here
+//    (docs/calls/E2EE.md §4.1, §7.3).
+// ---------------------------------------------------------------------------
+
+/// Envelope v1 header offsets from docs/calls/E2EE.md §4.1. The mobile parser
+/// hardcodes the same numbers; a Rust-side layout change must fail here first.
+const ENV_HEADER_LEN: usize = 18;
+const ENV_ROSTER_LEN: usize = 32;
+const ENV_KEY_LEN: usize = 32;
+const ENV_CONFIRM_LEN: usize = 32;
+
+fn envelope_offsets(group_len: usize, call_len: usize) -> (usize, usize, usize) {
+    let group_start = ENV_HEADER_LEN;
+    let call_start = group_start + group_len;
+    let roster_start = call_start + call_len;
+    let key_start = roster_start + ENV_ROSTER_LEN;
+    (call_start, roster_start, key_start)
+}
+
+#[test]
+fn envelope_wire_layout_is_frozen_for_the_mobile_parsers() {
+    // iOS `CryptoBridge.parseCallKeyEnvelope` routes `NXEK` application
+    // plaintexts by magic/version/kind and the two u16 lengths; it then computes
+    // total = 18 + group_len + call_len + 96. Freeze those bytes here so an
+    // encoding change on the Rust side cannot silently break mobile routing.
+    let (mut a, mut b) = pair();
+    let key = a.export_call_key(GID, CALL, None).unwrap();
+    let envelope = a.call_key_envelope(GID, CALL, None).unwrap();
+
+    let (call_start, roster_start, key_start) = envelope_offsets(GID.len(), CALL.len());
+    let confirm_start = key_start + ENV_KEY_LEN;
+    assert_eq!(
+        envelope.len(),
+        ENV_HEADER_LEN + GID.len() + CALL.len() + ENV_ROSTER_LEN + ENV_KEY_LEN + ENV_CONFIRM_LEN
+    );
+    assert_eq!(envelope.len(), confirm_start + ENV_CONFIRM_LEN);
+    assert_eq!(&envelope[0..4], b"NXEK");
+    assert_eq!(envelope[4], 1, "ENVELOPE_VERSION");
+    assert_eq!(envelope[5], 1, "kind = call-key confirmation");
+    assert_eq!(
+        u64::from_be_bytes(envelope[6..14].try_into().unwrap()),
+        key.epoch(),
+        "epoch is u64_be at offset 6"
+    );
+    assert_eq!(
+        u16::from_be_bytes(envelope[14..16].try_into().unwrap()) as usize,
+        GID.len(),
+        "group_id_len is u16_be at offset 14"
+    );
+    assert_eq!(
+        u16::from_be_bytes(envelope[16..18].try_into().unwrap()) as usize,
+        CALL.len(),
+        "call_id_len is u16_be at offset 16"
+    );
+    assert_eq!(&envelope[ENV_HEADER_LEN..call_start], GID);
+    assert_eq!(&envelope[call_start..roster_start], CALL);
+    assert_eq!(
+        &envelope[roster_start..key_start],
+        key.roster_digest().as_slice()
+    );
+    assert_eq!(&envelope[key_start..confirm_start], key.key_bytes());
+
+    // The exact bytes also verify on the peer (same local derivation).
+    let peer = b.accept_call_key_envelope(GID, CALL, &envelope).unwrap();
+    assert_eq!(peer.key_bytes(), key.key_bytes());
+    assert_eq!(peer.epoch(), key.epoch());
+}
+
+#[test]
+fn envelope_field_binding_rejects_tampered_epoch_roster_and_ids() {
+    let (mut a, mut b) = pair();
+    let envelope = a.call_key_envelope(GID, CALL, None).unwrap();
+    let key = a.export_call_key(GID, CALL, None).unwrap();
+    let epoch = u64::from_be_bytes(envelope[6..14].try_into().unwrap());
+    let (call_start, roster_start, _) = envelope_offsets(GID.len(), CALL.len());
+
+    // Epoch field: a replay from another epoch is refused as stale/newer, never
+    // silently re-derived.
+    let mut bad_epoch = envelope.clone();
+    bad_epoch[13] ^= 0x01;
+    let tampered_epoch = u64::from_be_bytes(bad_epoch[6..14].try_into().unwrap());
+    assert_ne!(tampered_epoch, epoch);
+    let err = b
+        .accept_call_key_envelope(GID, CALL, &bad_epoch)
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::CallKeyEpochMismatch {
+                envelope_epoch,
+                current_epoch
+            } if envelope_epoch == tampered_epoch && current_epoch == epoch
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    // Roster digest: same epoch number, different member set (forked state).
+    let mut bad_roster = envelope.clone();
+    bad_roster[roster_start] ^= 0x01;
+    let err = b
+        .accept_call_key_envelope(GID, CALL, &bad_roster)
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::CallKeyEnvelopeMismatch),
+        "unexpected error: {err:?}"
+    );
+
+    // Group id / call id embedded in the envelope must equal the caller's
+    // binding even though the receiver's MLS state is otherwise correct.
+    let mut bad_group = envelope.clone();
+    bad_group[ENV_HEADER_LEN] ^= 0x01;
+    assert!(matches!(
+        b.accept_call_key_envelope(GID, CALL, &bad_group),
+        Err(Error::CallKeyEnvelopeMismatch)
+    ));
+    let mut bad_call = envelope.clone();
+    bad_call[call_start] ^= 0x01;
+    assert!(matches!(
+        b.accept_call_key_envelope(GID, CALL, &bad_call),
+        Err(Error::CallKeyEnvelopeMismatch)
+    ));
+
+    // The untampered envelope still verifies: rejected tampering must not have
+    // consumed the receiver's one valid acceptance path.
+    let ok = b.accept_call_key_envelope(GID, CALL, &envelope).unwrap();
+    assert_eq!(ok.key_bytes(), key.key_bytes());
+}
+
+#[test]
+fn duplicate_envelope_delivery_is_idempotent_at_the_same_epoch() {
+    let (mut a, mut b) = pair();
+    let envelope = a.call_key_envelope(GID, CALL, None).unwrap();
+    let first = b.accept_call_key_envelope(GID, CALL, &envelope).unwrap();
+    // At-least-once delivery/sync replay: the same control message verifies
+    // again and returns the same key instead of failing as "reused".
+    let second = b.accept_call_key_envelope(GID, CALL, &envelope).unwrap();
+    assert_eq!(first.key_bytes(), second.key_bytes());
+    assert_eq!(first.epoch(), second.epoch());
+    // Rebuilding the envelope at the same epoch is deterministic, so a resend
+    // after reconnect is byte-identical and costs the peer nothing.
+    let again = a.call_key_envelope(GID, CALL, None).unwrap();
+    assert_eq!(envelope, again);
+}
+
+#[test]
+fn envelope_from_a_newer_epoch_is_rejected_until_commits_are_processed() {
+    // Call-setup race in the direction not covered by the stale-key test: the
+    // sender already processed a commit and is at E+1, the receiver is still at
+    // E. The receiver must reject the envelope (not derive a mismatched key) and
+    // accept it after draining the MLS backlog.
+    let (mut a, mut b) = pair();
+    let epoch_1 = a.epoch(GID).unwrap();
+    let commit = b.self_update(GID).unwrap();
+    assert_eq!(b.epoch(GID).unwrap(), epoch_1 + 1);
+    let envelope_new = b.call_key_envelope(GID, CALL, None).unwrap();
+
+    let err = a
+        .accept_call_key_envelope(GID, CALL, &envelope_new)
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::CallKeyEpochMismatch {
+                envelope_epoch,
+                current_epoch
+            } if envelope_epoch == epoch_1 + 1 && current_epoch == epoch_1
+        ),
+        "unexpected error: {err:?}"
+    );
+    // The local derivation is also pinned: asking for the new epoch while the
+    // device is behind fails instead of "using the peer's key".
+    assert!(matches!(
+        a.export_call_key(GID, CALL, Some(epoch_1 + 1)),
+        Err(Error::CallKeyEpochMismatch { .. })
+    ));
+
+    // Backlog: commit first, then the same envelope verifies.
+    assert_eq!(process_commit(&mut a, &commit), epoch_1 + 1);
+    let accepted = a
+        .accept_call_key_envelope(GID, CALL, &envelope_new)
+        .unwrap();
+    let b_key = b.export_call_key(GID, CALL, Some(epoch_1 + 1)).unwrap();
+    assert_eq!(accepted.key_bytes(), b_key.key_bytes());
+}
+
+#[test]
+fn reconnect_after_missed_commit_rotates_and_old_envelope_stays_stale() {
+    // Reconnect path end to end: a live call, one side is killed, the other
+    // advances the MLS epoch (self-update/device change), the app relaunches,
+    // drains the commit backlog, re-derives at the new epoch and exchanges the
+    // new envelope while the pre-restart envelope stays rejected.
+    let dir = tmpdir();
+    let path = dir.path().join("a.state");
+    let storage_key = [9u8; 32];
+
+    let mut a = Client::create(b"device-a1", &path, &storage_key).unwrap();
+    let mut b = Client::new(b"device-b1").unwrap();
+    a.create_group(GID).unwrap();
+    let add = a.add_member(GID, &b.key_package().unwrap()).unwrap();
+    b.join_group(GID, &add.welcome).unwrap();
+
+    let epoch_1 = a.epoch(GID).unwrap();
+    let key_1_a = a.export_call_key(GID, CALL, Some(epoch_1)).unwrap();
+    let env_1 = b.call_key_envelope(GID, CALL, Some(epoch_1)).unwrap();
+    let key_1_b = a.accept_call_key_envelope(GID, CALL, &env_1).unwrap();
+    assert_eq!(key_1_a.key_bytes(), key_1_b.key_bytes());
+    let key_1_bytes = *key_1_a.key_bytes();
+    drop(a); // app killed / network lost; the call keeps running on B
+
+    let commit = b.self_update(GID).unwrap(); // epoch advances while A is gone
+
+    // Relaunch: MLS state comes back from the encrypted state file.
+    let mut a = Client::open(b"device-a1", &path, &storage_key).unwrap();
+    assert_eq!(process_commit(&mut a, &commit), epoch_1 + 1);
+    let epoch_2 = a.epoch(GID).unwrap();
+
+    // The pre-restart epoch is stale: explicit pinning is refused...
+    let err = a.export_call_key(GID, CALL, Some(epoch_1)).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::CallKeyEpochMismatch {
+                envelope_epoch,
+                current_epoch
+            } if envelope_epoch == epoch_1 && current_epoch == epoch_2
+        ),
+        "unexpected error: {err:?}"
+    );
+    // ...and the pre-restart envelope cannot be replayed to start media.
+    let err = a.accept_call_key_envelope(GID, CALL, &env_1).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::CallKeyEpochMismatch {
+                envelope_epoch,
+                current_epoch
+            } if envelope_epoch == epoch_1 && current_epoch == epoch_2
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    // Both sides rotate to the new epoch after the reconnect; the old key never
+    // comes back.
+    let key_2_a = a.export_call_key(GID, CALL, Some(epoch_2)).unwrap();
+    let key_2_b = b.export_call_key(GID, CALL, Some(epoch_2)).unwrap();
+    assert_eq!(key_2_a.key_bytes(), key_2_b.key_bytes());
+    assert_ne!(key_2_a.key_bytes(), &key_1_bytes);
+    // Fresh envelopes verify in both directions (caller and callee resend).
+    let env_2_b = b.call_key_envelope(GID, CALL, Some(epoch_2)).unwrap();
+    let accepted = a.accept_call_key_envelope(GID, CALL, &env_2_b).unwrap();
+    assert_eq!(accepted.key_bytes(), key_2_a.key_bytes());
+    let env_2_a = a.call_key_envelope(GID, CALL, Some(epoch_2)).unwrap();
+    let accepted = b.accept_call_key_envelope(GID, CALL, &env_2_a).unwrap();
+    assert_eq!(accepted.key_bytes(), key_2_b.key_bytes());
+}
+
+#[test]
+fn transport_encoding_is_base64url_of_the_raw_key_only() {
+    // The KeyProvider material is the RAW 32 key bytes on both platforms
+    // (`BaseKeyProvider.setKey(keyData:)` on iOS, `rtcKeyProvider.setSharedKey`
+    // on Android). base64url-without-padding exists only for the Swift → Kotlin
+    // transport (AnyDynamicObject/Intent extras cannot carry arbitrary binary),
+    // produced by `CryptoBridge.base64URLNoPadding` and decoded by
+    // `LiveKitE2EE.normalizeBase64URL` + Base64.NO_WRAP.
+    let raw = [0x11u8; 32];
+    let encoded = base64url_nopad(&raw);
+    assert_eq!(encoded.len(), 43, "base64url(no padding) of 32 bytes");
+    assert_eq!(
+        encoded, "ERERERERERERERERERERERERERERERERERERERERERE",
+        "frozen transport contract (docs/calls/E2EE.md §7.3)"
+    );
+    assert_eq!(base64url_nopad_decode(&encoded).unwrap(), raw);
+    // The transport string is not the key material: its UTF-8 bytes are 43, not
+    // 32. Android's stock `BaseKeyProvider.setSharedKey(String)` would pass
+    // exactly those 43 ASCII bytes to the frame cryptor (wrong key); the bridge
+    // must decode to raw bytes first.
+    assert_ne!(encoded.len(), raw.len());
+
+    // Real derived key: the SDK material is raw; the transport form decodes
+    // back to the same 32 bytes (so iOS → Android handoff is lossless).
+    let (mut a, _b) = pair();
+    let key = a.export_call_key(GID, CALL, None).unwrap();
+    let transport = base64url_nopad(key.key_bytes());
+    assert_eq!(transport.len(), 43);
+    assert_eq!(
+        base64url_nopad_decode(&transport).unwrap().as_slice(),
+        key.key_bytes()
+    );
+    assert_ne!(transport.as_bytes(), key.key_bytes());
+}
+
+// ---------------------------------------------------------------------------
+// 8. C ABI: the exact call sequence the iOS/Android hosts must run.
 // ---------------------------------------------------------------------------
 
 mod ffi_flow {

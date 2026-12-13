@@ -22,19 +22,25 @@ struct RootView: View {
     @State var feed = FeedStore()
 
     var body: some View {
-        Group {
-            switch session.phase {
-            case .launching:
-                SplashView()
-            case .signedOut:
-                LoginView(session: session)
-            case .signedIn:
-                if let chat = session.openChat {
-                    ChatView(session: session, chat: chat)
-                } else {
-                    tabs
+        ZStack {
+            Group {
+                switch session.phase {
+                case .launching:
+                    SplashView()
+                case .signedOut:
+                    LoginView(session: session)
+                case .signedIn:
+                    if let chat = session.openChat {
+                        ChatView(session: session, chat: chat)
+                    } else {
+                        tabs
+                    }
                 }
             }
+            // Звонок живёт поверх любого экрана: входящий виден и в чате, и в
+            // ленте, и в списке чатов. Состояние — из общего NXCallService
+            // через AndroidCallCenter, второго call flow в оболочке нет.
+            NXCallScreen()
         }
         .nxThemed()
         .onOpenURL { url in

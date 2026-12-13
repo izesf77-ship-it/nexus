@@ -111,6 +111,13 @@ targets:
         CODE_SIGNING_REQUIRED: "NO"
         CODE_SIGN_IDENTITY: ""
         DEVELOPMENT_TEAM: ""
+        # Общий слой звонка (ios/Nexus/CallsCore/**) компилируется и здесь, и в
+        # Swift-пакете Skip (таргет NexusCallCore). Этот флаг видит только
+        # Xcode-сборка приложения: по нему NXCallService.shared подключает
+        # iOS-платформу из CallsCore/PlatformIOS/NXCallPlatformIOS.swift.
+        # В Package.swift флага нет — Android и iOS-проход метаданных пакета
+        # собирают тот же файл без iOS-классов.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) NEXUS_IOS_APP"
         FRAMEWORK_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../build/NexusCrypto.xcframework/ios-arm64"
         SWIFT_OBJC_BRIDGING_HEADER: "Nexus/Nexus-Bridging-Header.h"
         HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../build/NexusCrypto.xcframework/ios-arm64/Headers"

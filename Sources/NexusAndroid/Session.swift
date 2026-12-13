@@ -77,6 +77,12 @@ public final class Session {
     private var crypto: CryptoBridge?
     var chat: MLSChat?
 
+    /// MLS-ядро текущего входа. Общему call flow (`NXCallService`) нужен
+    /// CryptoBridge как источник E2EE-ключа звонка: ключ по-прежнему выводит
+    /// только Rust-ядро. nil — вход не завершён; тогда звонки честно
+    /// невозможны (fail closed), а не идут без E2EE.
+    var callCryptoBridge: CryptoBridge? { crypto }
+
     public init(baseURL: URL) {
         self.baseURL = baseURL
         self.api = APIClient(baseURL: baseURL)
@@ -183,6 +189,10 @@ public final class Session {
         me = result.user
         chats = try await api.chats()
         serverNote = nil
+        // Только теперь у общего call flow есть всё: API-клиент, MLS-ядро
+        // (источник E2EE-ключа) и платформа Android (Kotlin LiveKit/аудио).
+        // Подключаем до signedIn: экран профиля сразу читает историю звонков.
+        await AndroidCallAppWiring.sessionDidSignIn(self)
         phase = .signedIn
     }
 
@@ -199,6 +209,11 @@ public final class Session {
         channelMessages = []
         pendingInvite = nil
         phase = .signedOut
+        // Общий call flow гасится вместе с сессией: активный звонок получает
+        // end/reject, медиа-клиент отключается, WS-поток звонков — стоп.
+        Task { @MainActor in
+            AndroidCallAppWiring.sessionDidSignOut()
+        }
     }
 
     public func reloadChats() async {

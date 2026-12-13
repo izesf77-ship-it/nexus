@@ -2,7 +2,23 @@
 //  LiveKitClient.swift
 //  NEXUS
 //
-//  Абстракция медиаканала звонка + адаптер официального LiveKit Swift SDK.
+//  iOS-адаптер медиаканала звонка к официальному LiveKit Swift SDK.
+//
+//  Общий контракт медиаканала — `NXCallMediaClient` из
+//  ios/Nexus/CallsCore/NXCallPlatform.swift: один и тот же протокол
+//  используют общий слой звонка (NXCallService) и Android-мост, поэтому
+//  `connect` получает серверный `callID`, а `updateE2EEKey` умеет ротацию
+//  MLS-эпохи на живом звонке. Этот файл остаётся iOS-слоем:
+//  Room/VideoView/AVAudioSession — Apple-only.
+//
+//  Конформанс к общему протоколу здесь НАМЕРЕННО не объявлен: его связывает
+//  app-only сборка платформы
+//  ios/Nexus/CallsCore/PlatformIOS/NXCallPlatformIOS.swift (этого сборочного
+//  файла нет в Package.swift). Так один и тот же тип не получает конформанс
+//  дважды. Мост shim сейчас принимает `connect(...,callID:)` и пробрасывает
+//  его в 4-аргументный connect ниже: iOS привязывает MLS-ключ по сырым байтам,
+//  а не по callID (см. CallsCore/README.md). Когда shim будет перенесён в
+//  адаптеры, конформанс и callID переедут сюда без изменения поведения.
 //
 //  SDK ставится только в iOS-приложение: ios/project.yml, пакет
 //  https://github.com/livekit/client-sdk-swift, точный пин 2.21.0 (последний
@@ -12,20 +28,19 @@
 //  тянет бинарный LiveKitWebRTC/RustLiveKitFFI и Apple-only API.
 //
 //  Здесь:
-//    * NXLiveKitCallClient — протокол, которым пользуется CallService;
 //    * NXUnavailableLiveKitClient — честная заглушка для сборки без SDK:
 //      каждый connect бросает ошибку с причиной, никакой имитации медиа;
 //    * NXLiveKitNativeClient — настоящий адаптер (Room/VideoView/
-//      localParticipant, микрофон/камера/динамик, E2EE), скомпилированный
-//      только при `canImport(LiveKit)`.
+//      localParticipant, микрофон/камера/динамик, E2EE + ротация ключа),
+//      скомпилированный только при `canImport(LiveKit)`;
+//    * NXLiveKitClientFactory — диагностика сборки (линкован ли SDK).
 //
 //  E2EE: SDK поддерживает insertable-streams шифрование. Connect принимает
-//  необязательный общий ключ (Data) от слоя звонка и в этом случае создаёт
-//  Room с EncryptionOptions + BaseKeyProvider(shared key). Ключ не логируется
-//  и не хранится в состоянии звонка: он живёт в провайдере ровно до
-//  disconnect. Сервер звонков в этой итерации прикладной ключ ещё не выдаёт
-//  (APICallLiveKit = url/token/room/identity), поэтому по умолчанию ключа нет
-//  и медиа защищено только DTLS-SRTP транспорта — UI говорит это прямо.
+//  общий ключ (Data) от слоя звонка и в этом случае создаёт Room с
+//  EncryptionOptions + BaseKeyProvider(shared key). Ключ не логируется и не
+//  хранится в состоянии звонка: он живёт в провайдере ровно до
+//  disconnect/ротации. Слой звонка обязан передать ключ и не подключаться
+//  без него (fail closed), поэтому plaintext-медиа здесь не появляется.
 //
 
 import Combine
@@ -51,46 +66,14 @@ enum NXCallMediaError: LocalizedError, Equatable {
     }
 }
 
-/// Медиаканал одного звонка. Реализации обязаны быть безопасны при вызове
-/// с главного потока; UI получает видео через `remoteVideoView()`.
-@MainActor
-protocol NXLiveKitCallClient: AnyObject {
-    /// Состояние соединения для UI. Вызывается при изменении.
-    var onStateChange: (@MainActor (NXCallMediaState) -> Void)? { get set }
-    /// Удалённое видео появилось/пропало: UI должен перерисовать область.
-    var onRemoteVideoChanged: (@MainActor () -> Void)? { get set }
-    /// Локальное превью изменилось (камера включена/повёрнута).
-    var onLocalVideoChanged: (@MainActor () -> Void)? { get set }
-    /// Подтверждение прикладного E2EE от SDK. `.active` выставляется только
-    /// после E2EEState.ok, `.failed` — когда SDK прямо сказал, что шифрование
-    /// трека не работает. Сервис звонка обязан прекратить такой звонок:
-    /// «наверное, зашифровано» — не E2EE.
-    var onE2EEStateChange: (@MainActor (NXCallE2EEState) -> Void)? { get set }
-    /// Шифрует ли SDK медиа на уровне приложения прямо сейчас.
-    var isE2EEActive: Bool { get }
-
-    /// `e2eeKey` — общий ключ звонка от слоя звонка (nil — E2EE не
-    /// включается, только DTLS-SRTP). Необязательный: сервер пока не выдаёт
-    /// ключ, но проводка готова и проверяется тестом.
-    func connect(url: URL, token: String, videoEnabled: Bool, e2eeKey: Data?) async throws
-    func disconnect() async
-    func setMicrophone(enabled: Bool) async throws
-    func setCamera(enabled: Bool) async throws
-    func flipCamera() async throws
-
-    func remoteVideoView() -> AnyView?
-    func localVideoView() -> AnyView?
-    /// Появился ли удалённый видеотрек. Нужно UI, чтобы отличить «видео
-    /// ещё не пришло» от «видео выключено».
-    var hasRemoteVideo: Bool { get }
-    var hasLocalVideo: Bool { get }
-}
-
 /// Заглушка для сборки без LiveKit. Ничего не изображает: connect сразу
 /// бросает ошибку с точной причиной, поэтому UI не может показать «говорите»,
 /// когда медиа физически нет.
+///
+/// Конформанс к NXCallMediaClient объявляет не этот файл, а app-only сборка
+/// платформы (PlatformIOS/NXCallPlatformIOS.swift): см. заголовок файла.
 @MainActor
-final class NXUnavailableLiveKitClient: NXLiveKitCallClient {
+final class NXUnavailableLiveKitClient {
     /// Текст, который видит человек. Должен совпадать с ios/CALLS.md.
     static let reason = "LiveKit Swift SDK не подключён к этой сборке: медиаканал недоступен, звонок невозможен. Подробности — ios/CALLS.md."
 
@@ -101,9 +84,19 @@ final class NXUnavailableLiveKitClient: NXLiveKitCallClient {
 
     var isE2EEActive: Bool { false }
 
+    /// Точка входа моста shim (PlatformIOS/NXCallPlatformIOS.swift): общий
+    /// NXCallMediaClient.connect(...,callID:) приходит сюда. iOS привязывает
+    /// MLS-ключ по сырым байтам e2eeKey, а не по callID, поэтому callID в
+    /// заглушке не используется; подпись сохраняется ради моста.
     func connect(url: URL, token: String, videoEnabled: Bool, e2eeKey: Data?) async throws {
         // Ключ не спасает сборку без SDK: E2EE — часть SDK, а не наша
         // надстройка. Ошибка та же, что и без ключа, без выдумок.
+        throw NXCallMediaError.unavailable(Self.reason)
+    }
+
+    /// Ротация E2EE-ключа в сборке без SDK физически невозможна: честная
+    /// ошибка вместо «старое медиа теперь под новым ключом».
+    func updateE2EEKey(_ key: Data) async throws {
         throw NXCallMediaError.unavailable(Self.reason)
     }
 
@@ -126,17 +119,12 @@ final class NXUnavailableLiveKitClient: NXLiveKitCallClient {
     var hasLocalVideo: Bool { false }
 }
 
-/// Фабрика: единственное место, где решается, есть ли настоящее медиа.
+/// Диагностика сборки медиаканала: влинкован ли LiveKit SDK. Сам выбор
+/// «настоящий клиент или честная заглушка» делает app-only сборка платформы
+/// (PlatformIOS/NXCallPlatformIOS.swift, NXCallIOSMedia.make(callID:)): у неё
+/// есть callID и общий протокол, а здесь дублировать вторую фабрику нельзя.
 @MainActor
 enum NXLiveKitClientFactory {
-    static func make() -> NXLiveKitCallClient {
-        #if canImport(LiveKit)
-        return NXLiveKitNativeClient()
-        #else
-        return NXUnavailableLiveKitClient()
-        #endif
-    }
-
     /// Для экрана ошибки/диагностики: есть ли SDK в этой сборке.
     static var isLinked: Bool {
         #if canImport(LiveKit)
@@ -243,9 +231,12 @@ private struct NXLiveKitVideoView: UIViewRepresentable {
 /// setCamera(enabled:captureOptions:publishOptions:),
 /// CameraCaptureOptions(position:), VideoView.track/isEnabled/mirrorMode,
 /// RoomDelegate (включая reconnect-события и E2EEState),
-/// EncryptionOptions/BaseKeyProvider.
+/// EncryptionOptions/BaseKeyProvider, BaseKeyProvider.setKey(keyData:).
+///
+/// Конформанс к NXCallMediaClient (как и видео-мост) добавляет app-only сборка
+/// платформы; здесь — реализация методов, включая ротацию E2EE-ключа.
 @MainActor
-final class NXLiveKitNativeClient: NSObject, NXLiveKitCallClient {
+final class NXLiveKitNativeClient: NSObject {
     var onStateChange: (@MainActor (NXCallMediaState) -> Void)?
     var onRemoteVideoChanged: (@MainActor () -> Void)?
     var onLocalVideoChanged: (@MainActor () -> Void)?
@@ -271,6 +262,12 @@ final class NXLiveKitNativeClient: NSObject, NXLiveKitCallClient {
 
     var isE2EEActive: Bool { e2eeActive }
 
+    /// Поднимает медиаканал. Точка входа моста shim
+    /// (PlatformIOS/NXCallPlatformIOS.swift): общий
+    /// NXCallMediaClient.connect(...,callID:) пробрасывается сюда.
+    /// На iOS callID не участвует в соединении: MLS-ключ привязывается
+    /// сырыми байтами `e2eeKey`; параметр нужен общему контракту (Android).
+    /// После переноса конформанса сюда shim перестанет быть нужен.
     func connect(url: URL, token: String, videoEnabled: Bool, e2eeKey: Data?) async throws {
         guard room == nil else { return }
         // Медиа поднимается только после того, как NXCallAudioSession
@@ -331,6 +328,46 @@ final class NXLiveKitNativeClient: NSObject, NXLiveKitCallClient {
         }
         didConnectOnce = true
         onStateChange?(.connected)
+    }
+
+    // MARK: - Ротация E2EE-ключа
+
+    /// Ротация E2EE-ключа живого звонка (сменилась MLS-эпоха). Новый материал
+    /// пишется в тот же BaseKeyProvider (shared key, индекс 0), комната НЕ
+    /// пересоздаётся и звонок не прерывается.
+    ///
+    /// SDK 2.21.0: `BaseKeyProvider.setKey(keyData:)` в shared-key режиме
+    /// копирует байты и делает `index` текущим (KeyProvider.swift,
+    /// setKey(keyData:participantId:index:)); отдельного throwing-API нет,
+    /// поэтому fail-closed здесь — это проверки состояния до записи: пустой
+    /// ключ, комната без E2EE-провайдера или уже отключённая комната дают
+    /// ошибку, а не тихий откат на старый ключ.
+    ///
+    /// После записи SDK пришлёт новое E2EEState.ok уже под новый ключ; до этого
+    /// не выдаём E2EE активным (isE2EEActive = false, состояние .inactive).
+    /// Короткий обрыв расшифровки в полёте — ожидаемое окно ротации, решение о
+    /// судьбе звонка принимает общий слой (см. docs/calls/E2EE.md §7.3).
+    func updateE2EEKey(_ key: Data) async throws {
+        guard !key.isEmpty else {
+            throw NXCallMediaError.failed("E2EE: пустой ключ ротации. Звонок не переключён на незашифрованное медиа.")
+        }
+        guard room != nil else {
+            throw NXCallMediaError.failed("E2EE: комната не подключена — ротировать ключ нечего.")
+        }
+        guard let provider = e2eeKeyProvider else {
+            // Connect без ключа не создаёт провайдер: такую комнату нельзя
+            // «дошифровать» на лету, это было бы выдачей DTLS-медиа за E2EE.
+            throw NXCallMediaError.failed("E2EE: провайдер ключа не создан — ротация невозможна.")
+        }
+        // Копию ключа стираем сразу после передачи SDK; в лог/состояние
+        // звонка байты не попадают.
+        var keyBytes = key
+        defer {
+            if !keyBytes.isEmpty { keyBytes.resetBytes(in: 0..<keyBytes.count) }
+        }
+        provider.setKey(keyData: keyBytes)
+        e2eeActive = false
+        onE2EEStateChange?(.inactive)
     }
 
     /// Собирает RoomOptions. Без ключа — обычная комната (DTLS-SRTP).

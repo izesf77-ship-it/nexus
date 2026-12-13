@@ -1,9 +1,11 @@
 package nexus.android
 
 import android.content.Context
+import android.media.AudioManager
 import android.util.Log
 import android.view.View
 import com.twilio.audioswitch.AudioDevice
+import com.twilio.audioswitch.AudioDeviceChangeListener
 import io.livekit.android.ConnectOptions
 import io.livekit.android.LiveKit
 import io.livekit.android.RoomOptions
@@ -110,6 +112,16 @@ object LiveKitCallSession {
     @Volatile
     private var speakerEnabled: Boolean = true
 
+    /**
+     * Фактический маршрут звука последнего живого звонка: speaker | earpiece |
+     * bluetooth | headphones. Нужен Swift-слою (`AndroidLiveKit.audioRoute()`),
+     * чтобы общий NXCallService показывал маршрут, а не последнюю нажатую
+     * кнопку. Меняется по AudioSwitch-событиям, а не по намерению вызвать
+     * setSpeakerEnabled.
+     */
+    @Volatile
+    private var currentRoute: String = "earpiece"
+
     @Volatile
     private var frontCamera: Boolean = true
 
@@ -136,6 +148,33 @@ object LiveKitCallSession {
      */
     private var e2eeKeyProvider: KeyProvider? = null
 
+    /**
+     * Слушатель AudioSwitch: подключили/вынули гарнитуру, появился Bluetooth —
+     * маршрут меняет система. Swift-слой обязан узнать о факте, поэтому каждое
+     * изменение уходит событием `audioRoute`, а не выводится из кнопки.
+     */
+    private val audioDeviceListener = object : AudioDeviceChangeListener {
+        override fun invoke(audioDevices: List<AudioDevice>, selectedAudioDevice: AudioDevice?) {
+            applyRouteFromDevice(selectedAudioDevice)
+        }
+    }
+
+    /**
+     * Потеря/возврат аудиофокуса (входящий GSM-звонок, будильник, другой
+     * мессенджер) — это системное прерывание. Событие `audioFocus` переводит
+     * общий NXCallService в состояние «звук приостановлен», микрофон глушится.
+     */
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focus ->
+        when (focus) {
+            AudioManager.AUDIOFOCUS_GAIN -> LiveKitBridge.postAudioFocus(true, callID)
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
+            -> LiveKitBridge.postAudioFocus(false, callID)
+            else -> Unit
+        }
+    }
+
     /** Конфиг последнего экрана — Activity читает имя собеседника для заголовка. */
     val displayName: String
         get() = config?.displayName ?: ""
@@ -147,6 +186,13 @@ object LiveKitCallSession {
     val isVideoCall: Boolean
         get() = config?.video == true
 
+    /**
+     * Фактический аудиомаршрут: speaker | earpiece | bluetooth | headphones.
+     * Swift-слой (`AndroidLiveKit.audioRoute()`) отдаёт его общему
+     * NXCallPlatformAudio.refreshRoute(), а не угадывает по кнопке.
+     */
+    fun audioRoute(): String = currentRoute
+
     /** Вызывается из onCreate Activity, до запроса разрешений. */
     fun configure(context: Context, scope: CoroutineScope, config: Config) {
         appContext = context.applicationContext
@@ -154,15 +200,21 @@ object LiveKitCallSession {
         this.config = config
         microphoneEnabled = false
         cameraEnabled = false
-        speakerEnabled = true
+        // Аудиозвонок начинается с уха (receiver), видеозвонок — с динамика:
+        // ровно то, что общий NXCallService кладёт в начальное состояние
+        // (NXCallSession.isSpeakerOn = kind == .video). Раньше оба вида
+        // стартовали с динамика, и UI расходился с фактическим маршрутом.
+        speakerEnabled = config.video
+        currentRoute = if (config.video) "speaker" else "earpiece"
         frontCamera = true
         e2eeActive = false
         e2eeRotationGrace = false
         e2eeKeyProvider = null
         connectStarted = false
         started.set(true)
-        LiveKitBridge.updateSnapshot("idle", true, false, false, true, false, 0)
+        LiveKitBridge.updateSnapshot("idle", true, false, false, speakerEnabled, false, 0)
         LiveKitBridge.postState("idle", callID = config.callID)
+        LiveKitBridge.postAudioRoute(currentRoute, config.callID)
     }
 
     /** Рендереры созданы в иерархии View — передаём их сессии. */
@@ -385,6 +437,10 @@ object LiveKitCallSession {
                 ConnectOptions(autoSubscribe = true, audio = false, video = false),
             )
             notifyState("connected", force = true)
+            // AudioSwitch стартует вместе с Room: только теперь доступны
+            // selectedAudioDevice и подписка на смену маршрута/фокуса.
+            current.audioSwitchHandler?.registerAudioDeviceChangeListener(audioDeviceListener)
+            current.audioSwitchHandler?.registerOnAudioFocusChangeListener(audioFocusListener)
             applySpeakerRoute(speakerEnabled)
             if (cfg.microphone) {
                 val micOk = current.localParticipant.setMicrophoneEnabled(true)
@@ -554,22 +610,44 @@ object LiveKitCallSession {
     /**
      * Маршрут звука: Speakerphone / Earpiece. Меняем и приоритет устройств, и
      * текущее устройство, потому что смена preferredDeviceList сама по себе не
-     * переключает уже активный маршрут.
+     * переключает уже активный маршрут. Фактический маршрут (включая
+     * Bluetooth/наушники) приходит отдельным событием AudioSwitch.
      */
     private fun applySpeakerRoute(speaker: Boolean) {
-        val handler = room?.audioSwitchHandler ?: return
-        try {
-            handler.preferredDeviceList = if (speaker) SPEAKER_FIRST else EARPIECE_FIRST
-            val devices = handler.availableAudioDevices
-            val target = if (speaker) {
-                devices.firstOrNull { it is AudioDevice.Speakerphone }
-            } else {
-                devices.firstOrNull { it is AudioDevice.Earpiece }
+        speakerEnabled = speaker
+        val handler = room?.audioSwitchHandler
+        if (handler != null) {
+            try {
+                handler.preferredDeviceList = if (speaker) SPEAKER_FIRST else EARPIECE_FIRST
+                val devices = handler.availableAudioDevices
+                val target = if (speaker) {
+                    devices.firstOrNull { it is AudioDevice.Speakerphone }
+                } else {
+                    devices.firstOrNull { it is AudioDevice.Earpiece }
+                }
+                if (target != null) handler.selectDevice(target)
+            } catch (e: Throwable) {
+                Log.w(TAG, "audio route failed", e)
             }
-            if (target != null) handler.selectDevice(target)
-        } catch (e: Throwable) {
-            Log.w(TAG, "audio route failed", e)
         }
+        // Пока AudioSwitch не выбрал устройство (или его нет), показываем
+        // намерение: speaker/earpiece. Как только система выберет гарнитуру,
+        // applyRouteFromDevice перезапишет маршрут фактом.
+        applyRouteFromDevice(handler?.selectedAudioDevice)
+    }
+
+    /** Единственная точка записи фактического аудиомаршрута + событие в Swift. */
+    private fun applyRouteFromDevice(device: AudioDevice?) {
+        val next = when (device) {
+            is AudioDevice.Speakerphone -> "speaker"
+            is AudioDevice.Earpiece -> "earpiece"
+            is AudioDevice.BluetoothHeadset -> "bluetooth"
+            is AudioDevice.WiredHeadset -> "headphones"
+            else -> if (speakerEnabled) "speaker" else "earpiece"
+        }
+        if (next == currentRoute) return
+        currentRoute = next
+        LiveKitBridge.postAudioRoute(next, callID)
     }
 
     private fun notifyState(next: String, force: Boolean = false) {
@@ -597,6 +675,7 @@ object LiveKitCallSession {
         if (!started.get()) return
         LiveKitBridge.postState(LiveKitBridge.roomState(), callID = callID)
         LiveKitBridge.postE2EE(LiveKitBridge.isE2EEActive(), callID)
+        LiveKitBridge.postAudioRoute(currentRoute, callID)
     }
 
     private fun finishSession(reason: String, message: String?) {
@@ -607,6 +686,10 @@ object LiveKitCallSession {
             eventJob = null
             unbindRemoteVideo()
             releaseLocalPreview()
+            // Слушатели AudioSwitch больше не нужны: маршрут/фокус умершего
+            // звонка не должен приходить в Swift как событие нового звонка.
+            room?.audioSwitchHandler?.unregisterAudioDeviceChangeListener(audioDeviceListener)
+            room?.audioSwitchHandler?.unregisterOnAudioFocusChangeListener(audioFocusListener)
             val current = room
             room = null
             if (current != null) {

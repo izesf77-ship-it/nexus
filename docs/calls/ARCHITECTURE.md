@@ -2,8 +2,11 @@
 
 Status: implemented in the backend, media plane staged in `deploy/calls/`
 (not deployed). Calls are **1:1 audio/video in direct chats**, transport
-encrypted by WebRTC DTLS-SRTP, **not** application-level E2EE (see
-[SECURITY.md](SECURITY.md)).
+encrypted by WebRTC DTLS-SRTP, **not** application-level E2EE in shipped builds
+(see [SECURITY.md](SECURITY.md)). The client call state machine is shared by iOS
+and Android: `ios/Nexus/CallsCore/NXCallService.swift` (target `NexusCallCore`
+in the Skip package, compiled into the iOS app by XcodeGen); platform adapters
+are bound in `ios/Nexus/CallsCore/PlatformIOS/NXCallPlatformIOS.swift`.
 
 ## 1. What the backend owns, and what it does not
 
@@ -360,6 +363,10 @@ claims:  {
 | `internal/mvp/server.go` | route registration (`/v1/calls/*`, `/v1/chats/{id}/calls`) |
 | `internal/mvp/calls_test.go`, `call_tokens_test.go` | DB/HTTP/WS/token tests |
 | `deploy/calls/` | staged LiveKit deployment (compose, config, Caddy snippet, runbook) |
+| `ios/Nexus/CallsCore/` | platform-neutral call core: domain, platform protocols, REST transport and the single `NXCallService` state machine (also the Skip `NexusCallCore` target) |
+| `ios/Nexus/CallsCore/PlatformIOS/NXCallPlatformIOS.swift` | iOS-only assembly binding LiveKit/CallKit/AVAudioSession adapters to the shared protocols (not in the Swift package) |
+| `ios/Nexus/Features/Calls/` | iOS implementations: LiveKit room adapter + E2EE key provider/rotation, CallKit manager, AVAudioSession owner, VoIP push (app-only) |
+| `Sources/NexusAndroid/`, `Android/` | Android media bridge (`AndroidLiveKit`/`AndroidLiveKitCallClient`) and call UI on the same shared core |
 | `docs/calls/` | this document, deployment and security notes |
 
 ## 10. Deliberate alpha limits / future work
@@ -367,11 +374,15 @@ claims:  {
 - **1:1 direct chats only.** `call_participants` is already N-participant
   shaped, but a group call needs partial-accept semantics, per-invitee busy
   handling and much more SFU capacity than the 2 vCPU host has.
-- **No E2EE in shipped calls yet.** Media is DTLS-SRTP only. The MLS-derived
-  per-call key primitive and its C ABI are implemented/tested in
-  `crates/nexus-crypto` and the delivery/rotation contract is specified in
-  [E2EE.md](E2EE.md), but the iOS/Android LiveKit adapters are not wired to it
-  and the backend never distributes media keys (see SECURITY.md §3).
+- **No E2EE claim for shipped calls yet.** Media is DTLS-SRTP only unless both
+  clients install the MLS-derived shared key. The per-call key primitive and its
+  C ABI are implemented/tested in `crates/nexus-crypto`; the iOS LiveKit adapter
+  now builds the room with that raw 32-byte key (`BaseKeyProvider`, fail-closed
+  without a key) and supports live rotation (`updateE2EEKey`), but the MLS
+  envelope handshake/peer-confirmed-epoch gate is not routed yet and the Android
+  client is still being wired to the shared core. The delivery/rotation contract
+  is specified in [E2EE.md](E2EE.md); it is not yet a shipped E2EE guarantee.
+  The backend never distributes media keys (see SECURITY.md §3).
 - **No call rate limiting yet** (abuse gap): a blocked account cannot call, but
   a normal account could start calls in a loop. Recommended next step: reuse
   `internal/abuse` with e.g. "call:day"/"call:min" rules.

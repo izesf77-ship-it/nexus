@@ -7,9 +7,11 @@
 //  на заблокированном экране, а звонок не попадает в системную историю.
 //
 //  Менеджер ничего не решает сам: CallKit-действия (ответ, сброс, mute)
-//  переводятся в методы NXCallService, который остаётся единственным
-//  владельцем состояния звонка. Отчёт в CallKit — отражение реального звонка,
-//  а не способ сделать его «успешным»:
+//  переводятся в методы NXCallService — единственного владельца состояния
+//  звонка (общий слой: ios/Nexus/CallsCore/NXCallService.swift). Платформенный
+//  контракт системного экрана — NXCallPlatformNotifications
+//  (ios/Nexus/CallsCore/NXCallPlatform.swift). Отчёт в CallKit — отражение
+//  реального звонка, а не способ сделать его «успешным»:
 //    * reportOutgoingCall(connectedAt:) отправляется только после медиа И
 //      подтверждённого E2EE (это делает сервис, менеджер лишь не дублирует);
 //    * reportCall(endedAt:reason:) обязателен на любом конце, иначе на
@@ -18,19 +20,25 @@
 //      второй answer/end не должен ни порождать второй REST-запрос, ни
 //      ломать аудиосессию.
 //
-//  Аудиосессией владеет NXCallAudioSession: здесь только пробрасываются
-//  окна provider(_:didActivate:) / provider(_:didDeactivate:), в которых
-//  LiveKit-движку разрешено включаться и в которых он обязан замолчать.
+//  Аудиосессией владеет NXCallAudioSession (CallAudioSession.swift): здесь
+//  только пробрасываются окна provider(_:didActivate:) / provider(_:didDeactivate:),
+//  в которых LiveKit-движку разрешено включаться и в которых он обязан замолчать.
 //
 //  Все методы менеджера дергаются с главного потока; CXProvider настроен на
-//  main-очередь. На платформах без CallKit (Skip/Android, урезанные сборки)
-//  остаётся no-op реализация с тем же API, чтобы общий код звонка собирался.
+//  main-очередь. Конформанс к общему протоколу связывает app-only сборка
+//  CallsCore/PlatformIOS/NXCallPlatformIOS.swift; для iOS-сборки без CallKit
+//  остаётся no-op реализация с тем же API, чтобы общий код собирался.
 //
 
 import Foundation
 
-/// Причина завершения звонка в терминах CallKit, но без зависимости от
-/// CallKit: общий код звонка не должен импортировать системный фреймворк.
+/// Причина завершения звонка в терминах CallKit, но без зависимости от самого
+/// CallKit. Общий слой звонка знает только платформенно-нейтральный
+/// `NXCallEndReason` (ios/Nexus/CallsCore/NXCallDomain.swift); этот enum —
+/// iOS-внутренний мост: app-only сборка платформы
+/// (CallsCore/PlatformIOS/NXCallPlatformIOS.swift) переводит `NXCallEndReason`
+/// в него, а `NXCallKitManager` — в `CXCallEndedReason`. Пока мост живёт в
+/// shim, enum и 3-аргументный reportEnded ниже обязаны оставаться здесь.
 enum NXCallKitEndReason: Equatable {
     case remoteEnded
     case unanswered
@@ -84,33 +92,24 @@ struct NXCallKitActionState {
     }
 }
 
-/// То, что сервис звонка ждёт от системного экрана. Протокол нужен тестам:
-/// машина звонка проверяется без CallKit и без права на системный экран.
-/// Возврат `false` из report* означает «системного экрана нет» — сервис
-/// продолжает звонок внутри приложения и не ждёт окна активации.
-@MainActor
-protocol NXCallKitReporting: AnyObject {
-    func reportIncoming(callID: String, peerName: String, hasVideo: Bool) -> Bool
-    func updateIncoming(callID: String, peerName: String, hasVideo: Bool?)
-    func reportOutgoing(callID: String, peerName: String, hasVideo: Bool) -> Bool
-    /// Только для исходящего: вызывается сервисом после медиа и E2EE.
-    func reportConnected(callID: String)
-    func reportEnded(callID: String, reason: NXCallKitEndReason)
-    /// Ответ из приложения идёт через CXAnswerCallAction, чтобы системный
-    /// экран и аудиосессия не остались в состоянии «звонит».
-    func requestAnswer(callID: String)
-    /// Синхронизация mute из приложения на системный экран.
-    func syncMuted(callID: String, muted: Bool)
-    func reset()
-}
-
 #if canImport(CallKit) && canImport(UIKit) && os(iOS)
 
 import AVFoundation
 import CallKit
 
+/// То, что сервис звонка ждёт от системного экрана, теперь объявлено в общем
+/// ядре как `NXCallPlatformNotifications`
+/// (ios/Nexus/CallsCore/NXCallPlatform.swift): тот же протокол использует
+/// Android. Конформанс `NXCallKitManager` к нему добавляет app-only сборка
+/// платформы (PlatformIOS/NXCallPlatformIOS.swift), поэтому здесь конформанс
+/// НЕ объявляется (иначе он был бы объявлен дважды). PushKit, фоновое время и
+/// foreground-наблюдатель живут в той же сборке платформы.
+///
+/// `reportEnded(callID:reason:)` ниже принимает iOS-внутренний
+/// `NXCallKitEndReason` и вызывается из моста shim; общий слой передаёт
+/// платформенно-нейтральный `NXCallEndReason`.
 @MainActor
-final class NXCallKitManager: NSObject, NXCallKitReporting {
+final class NXCallKitManager: NSObject {
     static let shared = NXCallKitManager()
 
     /// call_id сервера ↔ UUID CallKit. UUID нужен только системе; мост
@@ -264,6 +263,12 @@ final class NXCallKitManager: NSObject, NXCallKitReporting {
     /// Звонок закончился. Причина влияет только на отображение в системной
     /// истории вызовов iOS. Повторный отчёт для того же call_id — no-op:
     /// после первого отчёта маппинг удалён.
+    ///
+    /// Это iOS-внутренняя половина моста: общий слой вызывает
+    /// `NXCallPlatformNotifications.reportEnded(callID:reason:)` с
+    /// `NXCallEndReason`, app-only сборка платформы переводит её в
+    /// `NXCallKitEndReason` и приходит сюда. Тип причины и этот overload
+    /// обязаны оставаться, пока мост живёт в shim.
     func reportEnded(callID: String, reason: NXCallKitEndReason) {
         guard let uuid = callUUIDs[callID] else { return }
         preparedProvider().reportCall(with: uuid, endedAt: Date(), reason: Self.systemReason(reason))
@@ -312,7 +317,10 @@ final class NXCallKitManager: NSObject, NXCallKitReporting {
     /// Приложение потеряло звонок (сброс всех сессий, выход из аккаунта).
     func reset() {
         for callID in Array(callUUIDs.keys) {
-            reportEnded(callID: callID, reason: .remoteEnded)
+            // Тип указан явно: рядом есть второй overload reportEnded с
+            // NXCallEndReason (мост NXCallPlatformNotifications), и без
+            // уточнения `.remoteEnded` был бы неоднозначен.
+            reportEnded(callID: callID, reason: NXCallKitEndReason.remoteEnded)
         }
         forgetAll()
         provider?.invalidate()
@@ -472,11 +480,13 @@ extension NXCallKitManager: CXProviderDelegate {
 
 #else
 
-/// Платформа без CallKit (Skip/Android, урезанные сборки). API повторяет
-/// боевой, чтобы CallService собирался без #if в каждом вызове; методы
-/// действительно ничего не делают и нигде не выдают себя за системный звонок.
+/// Платформа без CallKit (урезанная iOS-сборка без системного экрана). API
+/// повторяет боевой, чтобы общий код звонка собирался без #if в каждом вызове;
+/// методы действительно ничего не делают и нигде не выдают себя за системный
+/// звонок. Конформанс к NXCallPlatformNotifications, как и у боевого класса,
+/// добавляет app-only сборка PlatformIOS/NXCallPlatformIOS.swift.
 @MainActor
-final class NXCallKitManager: NXCallKitReporting {
+final class NXCallKitManager {
     static let shared = NXCallKitManager()
 
     func reportIncoming(callID: String, peerName: String, hasVideo: Bool) -> Bool { false }

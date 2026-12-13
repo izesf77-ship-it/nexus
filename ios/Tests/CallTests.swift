@@ -3,16 +3,18 @@
 //  NEXUSTests
 //
 //  Тесты клиентской части звонков: декодирование серверного контракта и
-//  машина состояний. Живого backend/LiveKit здесь нет и быть не может,
-//  поэтому проверяется ровно то, что обещает клиент: без подтверждения
-//  сервера и без медиаканала «успешного» звонка не появляется, причина
-//  показывается настоящая, а CallKit получает connected только после медиа
-//  и подтверждённого E2EE.
+//  машина состояний общего ядра (ios/Nexus/CallsCore/NXCallService.swift).
+//  Живого backend/LiveKit здесь нет и быть не может, поэтому проверяется ровно
+//  то, что обещает клиент: без подтверждения сервера и без медиаканала
+//  «успешного» звонка не появляется, причина показывается настоящая, а CallKit
+//  получает connected только после медиа и подтверждённого E2EE.
 //
-//  CallKit и AVAudioSession в тестах заменены протоколами
-//  NXCallKitReporting/NXCallAudioSessionDriving: системный экран и живой
-//  аудиосеанс проверяются на устройстве (см. ios/CALLS.md), а здесь —
-//  порядок вызовов и отсутствие фальшивого «звонок идёт».
+//  Платформенные реализации заменены общими протоколами из
+//  ios/Nexus/CallsCore/NXCallPlatform.swift: NXCallMediaClient (медиа, явный
+//  callID), NXCallPlatformNotifications (системный экран) и
+//  NXCallPlatformAudio (аудиосессия и маршрут). Системный экран и живой
+//  аудиосеанс проверяются на устройстве (см. ios/CALLS.md), а здесь — порядок
+//  вызовов и отсутствие фальшивого «звонок идёт».
 //
 
 import Foundation
@@ -132,10 +134,11 @@ final class CallTests: XCTestCase {
     // MARK: - Медиа-клиент-запись
 
     /// Медиа-клиент, который ничего не изображает, но записывает, с каким
-    /// ключом его попросили подключиться и какие команды пришли: так
-    /// проверяется проводка E2EE, mute и CallKit без живого LiveKit.
+    /// callID/ключом его попросили подключиться и какие команды пришли: так
+    /// проверяется проводка общего контракта NXCallMediaClient (явный callID,
+    /// E2EE-ключ сырыми байтами), mute и CallKit без живого LiveKit.
     @MainActor
-    private final class RecordingMediaClient: NXLiveKitCallClient {
+    private final class RecordingMediaClient: NXCallMediaClient {
         var onStateChange: (@MainActor (NXCallMediaState) -> Void)?
         var onRemoteVideoChanged: (@MainActor () -> Void)?
         var onLocalVideoChanged: (@MainActor () -> Void)?
@@ -143,12 +146,15 @@ final class CallTests: XCTestCase {
         var isE2EEActive = false
 
         private(set) var connectedURL: URL?
+        private(set) var receivedCallID: String?
         private(set) var receivedE2EEKey: Data?
         private(set) var disconnectCount = 0
         private(set) var micChanges: [Bool] = []
 
-        func connect(url: URL, token: String, videoEnabled: Bool, e2eeKey: Data?) async throws {
+        func connect(url: URL, token: String, videoEnabled: Bool, callID: String,
+                     e2eeKey: Data?) async throws {
             connectedURL = url
+            receivedCallID = callID
             receivedE2EEKey = e2eeKey
             onStateChange?(.connecting)
             onStateChange?(.connected)
@@ -158,8 +164,14 @@ final class CallTests: XCTestCase {
         func setMicrophone(enabled: Bool) async throws { micChanges.append(enabled) }
         func setCamera(enabled: Bool) async throws {}
         func flipCamera() async throws {}
-        func remoteVideoView() -> AnyView? { nil }
-        func localVideoView() -> AnyView? { nil }
+
+        /// Ротация E2EE-ключа на живом звонке: записываем новый материал и не
+        /// пересоздаём клиент. Сервис пока не вызывает ротацию (MLS-handshake
+        /// ещё не подключён к MLSChat), но контракт обязан быть реализуемым.
+        func updateE2EEKey(_ key: Data) async throws {
+            receivedE2EEKey = key
+        }
+
         var hasRemoteVideo: Bool { false }
         var hasLocalVideo: Bool { false }
 
@@ -178,16 +190,23 @@ final class CallTests: XCTestCase {
 
     // MARK: - CallKit-заглушка
 
+    /// Системный экран-заглушка по общему контракту
+    /// NXCallPlatformNotifications. Push/foreground-наблюдатель здесь не нужны:
+    /// у протокола есть default no-op реализации, а тесты не вызывают attach.
     @MainActor
-    private final class RecordingCallKit: NXCallKitReporting {
+    private final class RecordingCallKit: NXCallPlatformNotifications {
         var incomingReports: [(callID: String, peerName: String, hasVideo: Bool)] = []
         var updateReports: [(callID: String, peerName: String, hasVideo: Bool?)] = []
         var outgoingReports: [(callID: String, peerName: String, hasVideo: Bool)] = []
         var connectedReports: [String] = []
-        var endedReports: [(callID: String, reason: NXCallKitEndReason)] = []
+        var endedReports: [(callID: String, reason: NXCallEndReason)] = []
         var requestedAnswers: [String] = []
         var muteSyncs: [(callID: String, muted: Bool)] = []
         var resetCount = 0
+        /// Фоновое время входящего звонка: платформа обязана отпустить его на
+        /// любом терминальном переходе, иначе приложение останется в фоне.
+        var beginBackgroundTaskCount = 0
+        var endBackgroundTaskCount = 0
         /// false — эмуляция «системного экрана нет» (нет права/симулятор).
         var reportsAvailable = true
 
@@ -206,14 +225,17 @@ final class CallTests: XCTestCase {
         }
 
         func reportConnected(callID: String) { connectedReports.append(callID) }
-        func reportEnded(callID: String, reason: NXCallKitEndReason) {
+        func reportEnded(callID: String, reason: NXCallEndReason) {
             endedReports.append((callID, reason))
         }
         func requestAnswer(callID: String) { requestedAnswers.append(callID) }
         func syncMuted(callID: String, muted: Bool) { muteSyncs.append((callID, muted)) }
         func reset() { resetCount += 1 }
 
-        var lastEndReason: NXCallKitEndReason? {
+        func beginRingingBackgroundTask() { beginBackgroundTaskCount += 1 }
+        func endRingingBackgroundTask() { endBackgroundTaskCount += 1 }
+
+        var lastEndReason: NXCallEndReason? {
             guard let last = endedReports.last else { return nil }
             return last.reason
         }
@@ -236,8 +258,12 @@ final class CallTests: XCTestCase {
 
     // MARK: - Аудиосессия-заглушка
 
+    /// Аудиосессия-заглушка по общему контракту NXCallPlatformAudio.
+    /// `callKitDidActivate/Deactivate` — не требования протокола, а iOS-хуки
+    /// CallKit-окна: тест эмулирует provider(_:didActivate:) и проверяет, что
+    /// сервис разрешает/гасит медиа только внутри этого окна.
     @MainActor
-    private final class RecordingAudioSession: NXCallAudioSessionDriving {
+    private final class RecordingAudioSession: NXCallPlatformAudio {
         var isCallKitAudioActive = false
         var currentRoute: NXCallAudioRoute = .receiver
         var onRouteChange: (@MainActor (NXCallAudioRoute) -> Void)?
@@ -299,7 +325,7 @@ final class CallTests: XCTestCase {
     // MARK: - Сборка сервиса
 
     private func makeService(_ transport: MockCallTransport,
-                             media: NXLiveKitCallClient? = nil,
+                             media: (any NXCallMediaClient)? = nil,
                              callKit: RecordingCallKit? = nil,
                              audio: RecordingAudioSession? = nil,
                              e2eeKeyProvider: @escaping NXCallE2EEKeyProvider = { _ in
@@ -318,14 +344,20 @@ final class CallTests: XCTestCase {
             unavailable.reportsAvailable = false
             resolvedCallKit = unavailable
         }
+        // Сервис собирается ровно так же, как iOS-приложение: через
+        // NXCallPlatform. Фабрика медиа получает callID (общий контракт), а
+        // заглушка без SDK остаётся честной заглушкой.
+        let platform = NXCallPlatform(
+            mediaFactory: { _ -> any NXCallMediaClient in
+                if let media { return media }
+                return NXUnavailableLiveKitClient()
+            },
+            audio: audio ?? RecordingAudioSession(),
+            notifications: resolvedCallKit,
+            haptics: NXCallPlatformHapticsNoop())
         return NXCallService(transport: transport,
-                             mediaFactory: {
-                                 if let media { return media }
-                                 return NXUnavailableLiveKitClient()
-                             },
+                             platform: platform,
                              e2eeKeyProvider: e2eeKeyProvider,
-                             callKit: resolvedCallKit,
-                             audio: audio ?? RecordingAudioSession(),
                              e2eeConfirmationTimeout: e2eeConfirmationTimeout,
                              audioActivationTimeout: audioActivationTimeout)
     }
@@ -436,18 +468,29 @@ final class CallTests: XCTestCase {
 
     // MARK: - Медиа
 
+    /// Заглушка без LiveKit проверяется через ОБЩИЙ контракт
+    /// NXCallMediaClient: сервис получает медиа именно как этот протокол,
+    /// поэтому важно, что conformance принимает callID и ротацию ключа.
     func testUnavailableLiveKitClientThrowsRealReason() async {
-        let client = NXUnavailableLiveKitClient()
+        let client: any NXCallMediaClient = NXUnavailableLiveKitClient()
         XCTAssertFalse(client.hasRemoteVideo)
         do {
             try await client.connect(url: URL(string: "wss://sfu.example")!,
                                      token: "x",
                                      videoEnabled: true,
+                                     callID: "call-1",
                                      e2eeKey: Data(repeating: 1, count: 32))
             XCTFail("connect без LiveKit не должен проходить успешно")
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("LiveKit Swift SDK не подключён"),
                           "причина должна объяснять отсутствие SDK: \(error.localizedDescription)")
+        }
+        do {
+            try await client.updateE2EEKey(Data(repeating: 2, count: 32))
+            XCTFail("ротация E2EE-ключа без LiveKit не должна проходить успешно")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("LiveKit Swift SDK не подключён"),
+                          "ротация без SDK обязана честно назвать причину: \(error.localizedDescription)")
         }
     }
 
@@ -455,8 +498,8 @@ final class CallTests: XCTestCase {
 
     /// Пин SDK проверяется не только в ios/project.yml: если XcodeGen или
     /// резолв пакета молча потеряет LiveKit, canImport(LiveKit) выключится,
-    /// фабрика вернёт заглушку — и звонки будут «тихо» падать без медиа.
-    /// Этот тест падает первым.
+    /// сборка платформы подставит заглушку — и звонки будут «тихо» падать без
+    /// медиа. Этот тест падает первым.
     func testLiveKitSDKIsLinkedIntoTheIOSBuild() {
         XCTAssertTrue(NXLiveKitClientFactory.isLinked,
                       "LiveKit SDK не влинкован: canImport(LiveKit) == false, ios/project.yml не применился")
@@ -464,9 +507,9 @@ final class CallTests: XCTestCase {
                        "обновите точный пин в ios/project.yml и константу в этом тесте вместе")
     }
 
-    /// Ключ E2EE из слоя звонка доходит до медиа-клиента, но в состояние
-    /// звонка (а значит и в UI) попадает только после E2EEState.ok от SDK.
-    /// Фаза active до подтверждения недопустима.
+    /// Ключ E2EE и явный callID из слоя звонка доходят до медиа-клиента, но в
+    /// состояние звонка (а значит и в UI) E2EE попадает только после
+    /// E2EEState.ok от SDK. Фаза active до подтверждения недопустима.
     func testE2EEKeyIsPassedToMediaClientAndNotToUIState() async throws {
         let transport = MockCallTransport()
         transport.acceptResult = .success(try decodeCall(
@@ -482,6 +525,8 @@ final class CallTests: XCTestCase {
         service.acceptIncoming()
 
         await waitUntil { media.connectedURL != nil }
+        XCTAssertEqual(media.receivedCallID, "call-e2ee",
+                       "callID обязан доходить до медиа-клиента явным параметром")
         XCTAssertEqual(media.receivedE2EEKey, key,
                        "общий ключ обязан дойти до медиа-клиента")
         XCTAssertFalse(service.session?.isE2EE ?? true,
@@ -520,7 +565,7 @@ final class CallTests: XCTestCase {
         XCTAssertTrue(service.failure?.message.contains("E2EE") == true,
                       "причина должна называть E2EE: \(service.failure?.message ?? "nil")")
         XCTAssertTrue(callKit.connectedReports.isEmpty)
-        XCTAssertEqual(callKit.lastEndReason, NXCallKitEndReason.failed,
+        XCTAssertEqual(callKit.lastEndReason, NXCallEndReason.failed,
                        "CallKit обязан узнать о провале звонка")
     }
 
@@ -542,7 +587,7 @@ final class CallTests: XCTestCase {
         XCTAssertTrue(service.failure?.message.contains("E2EE") == true)
         XCTAssertTrue(callKit.connectedReports.isEmpty,
                       "connected не должен уйти до подтверждённого E2EE")
-        XCTAssertEqual(callKit.lastEndReason, NXCallKitEndReason.failed)
+        XCTAssertEqual(callKit.lastEndReason, NXCallEndReason.failed)
     }
 
     /// SDK не подтвердил E2EE за отведённое время: звонок не выдаётся за
@@ -618,17 +663,21 @@ final class CallTests: XCTestCase {
         transport.rejectResult = .success(try decodeCall(
             callJSON(id: "call-11", status: "declined", endReason: "declined")))
         let audio = RecordingAudioSession()
-        let service = makeService(transport, audio: audio)
+        let callKit = RecordingCallKit()
+        let service = makeService(transport, callKit: callKit, audio: audio)
 
         let invite = try decodeCall(callJSON(id: "call-11"))
         service.handleRealtimeEvent(type: "call.invite", call: invite, fallbackChat: nil)
         XCTAssertEqual(service.phase, .incoming)
+        XCTAssertEqual(callKit.beginBackgroundTaskCount, 1)
 
         service.rejectIncoming()
         await waitUntil { service.phase == .ended }
         XCTAssertEqual(transport.rejectedIDs, ["call-11"])
         XCTAssertEqual(service.session?.endReason, "declined")
         XCTAssertEqual(NXCallText.endTitle(service.session!), "Вы отклонили звонок")
+        XCTAssertGreaterThanOrEqual(callKit.endBackgroundTaskCount, 1,
+                                    "отклонение обязано отпустить фоновое время звонка")
     }
 
     func testIncomingAcceptWithoutMediaFailsAndEndsServerCall() async throws {
@@ -684,6 +733,8 @@ final class CallTests: XCTestCase {
                                             callKit: callKit, audio: audio, media: media)
         XCTAssertEqual(callKit.outgoingReports.count, 1)
         XCTAssertEqual(callKit.firstOutgoingHasVideo ?? true, false)
+        XCTAssertEqual(media.receivedCallID, "call-1",
+                       "исходящий connect обязан получить серверный callID")
         XCTAssertTrue(callKit.connectedReports.isEmpty,
                       "connected до E2EE — фальшивое состояние системного экрана")
         await confirmE2EEAndWaitActive(service, media: media)
@@ -712,7 +763,7 @@ final class CallTests: XCTestCase {
         await waitUntil { service.phase == .failed && transport.endedIDs == ["call-2"] }
         XCTAssertTrue(callKit.connectedReports.isEmpty,
                       "CallKit не должен показывать connected для несостоявшегося медиа")
-        XCTAssertEqual(callKit.lastEndReason, NXCallKitEndReason.failed)
+        XCTAssertEqual(callKit.lastEndReason, NXCallEndReason.failed)
     }
 
     /// Ответ из приложения не идёт напрямую в REST, пока системный экран жив:
@@ -731,6 +782,8 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(callKit.incomingReports.count, 1)
         XCTAssertEqual(audio.preparedVideos.count, 1,
                        "категория подготавливается до отчёта о входящем")
+        XCTAssertEqual(callKit.beginBackgroundTaskCount, 1,
+                       "входящий звонок обязан взять фоновое время до ответа")
 
         service.acceptIncoming()
         XCTAssertEqual(callKit.requestedAnswers, ["call-30"])
@@ -745,6 +798,8 @@ final class CallTests: XCTestCase {
         service.systemAnswer(callID: "call-30")
         await waitUntil { media.connectedURL != nil }
         XCTAssertEqual(transport.acceptedIDs, ["call-30"])
+        XCTAssertEqual(callKit.endBackgroundTaskCount, 1,
+                       "после серверного accept фоновое время входящего звонка отпускается")
         await confirmE2EEAndWaitActive(service, media: media)
     }
 
@@ -805,7 +860,7 @@ final class CallTests: XCTestCase {
         service.startCall(chat: try makeChat(), kind: .audio)
         await waitUntil(2) { service.phase == .ended }
         XCTAssertEqual(service.session?.endReason, "timeout")
-        XCTAssertEqual(callKit.lastEndReason, NXCallKitEndReason.unanswered,
+        XCTAssertEqual(callKit.lastEndReason, NXCallEndReason.unanswered,
                        "неответ — unanswered, а не «соединение»")
         XCTAssertGreaterThanOrEqual(audio.deactivationCount, 1)
     }
@@ -824,7 +879,7 @@ final class CallTests: XCTestCase {
                                             endReason: "hangup"))
         service.handleRealtimeEvent(type: "call.end", call: ended, fallbackChat: nil)
         await waitUntil { service.phase == .ended }
-        XCTAssertEqual(callKit.lastEndReason, NXCallKitEndReason.remoteEnded)
+        XCTAssertEqual(callKit.lastEndReason, NXCallEndReason.remoteEnded)
         await waitUntil { media.disconnectCount >= 1 }
         XCTAssertGreaterThanOrEqual(audio.deactivationCount, 1,
                                     "после конца звонка аудиосессию обязаны погасить")
@@ -988,7 +1043,7 @@ final class CallTests: XCTestCase {
         media.onStateChange?(.failed("Соединение с LiveKit потеряно"))
         await waitUntil { service.phase == .failed && transport.endedIDs == ["call-1"] }
         XCTAssertTrue(service.failure?.message.contains("LiveKit") == true)
-        XCTAssertEqual(callKit.lastEndReason, NXCallKitEndReason.failed)
+        XCTAssertEqual(callKit.lastEndReason, NXCallEndReason.failed)
         XCTAssertGreaterThanOrEqual(audio.deactivationCount, 1)
     }
 

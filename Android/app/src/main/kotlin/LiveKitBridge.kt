@@ -224,6 +224,14 @@ object LiveKitBridge {
     fun isSpeakerEnabled(): Boolean = speakerEnabled
 
     /**
+     * Фактический маршрут звука: speaker | earpiece | bluetooth | headphones.
+     * Swift-слой переводит его в NXCallAudioRoute для общего call flow, поэтому
+     * UI показывает устройство вывода, а не последнюю нажатую кнопку.
+     */
+    @JvmStatic
+    fun audioRoute(): String = LiveKitCallSession.audioRoute()
+
+    /**
      * true только после того, как SDK подтвердил E2EEState.OK для живого трека.
      * «Ключ передан» ≠ «медиа шифруется» — UI/состояние звонка не должны
      * считать звонок E2EE по факту наличия ключа.
@@ -303,6 +311,30 @@ object LiveKitBridge {
 
     internal fun postCameraSwitched(front: Boolean, callID: String? = null) {
         val payload = StringBuilder("{\"type\":\"cameraSwitched\",\"front\":").append(front)
+        if (!callID.isNullOrBlank()) payload.append(",\"callID\":").append(jsonQuote(callID))
+        payload.append('}')
+        postEvent(payload.toString())
+    }
+
+    /**
+     * Фактический маршрут звука (AudioSwitch): speaker/earpiece/bluetooth/
+     * headphones. Общий NXCallService обновляет по нему audioRoute сессии,
+     * поэтому Bluetooth-гарнитура в UI — это факт системы, а не кнопка.
+     */
+    internal fun postAudioRoute(route: String, callID: String? = null) {
+        val payload = StringBuilder("{\"type\":\"audioRoute\",\"route\":").append(jsonQuote(route))
+        if (!callID.isNullOrBlank()) payload.append(",\"callID\":").append(jsonQuote(callID))
+        payload.append('}')
+        postEvent(payload.toString())
+    }
+
+    /**
+     * Системный аудиофокус: false — звук приостановлен (GSM-звонок/другой
+     * плеер), true — вернулся. Swift-слой переводит это в
+     * NXCallAudioInterruption, и общий сервис глушит микрофон на время.
+     */
+    internal fun postAudioFocus(focused: Boolean, callID: String? = null) {
+        val payload = StringBuilder("{\"type\":\"audioFocus\",\"focused\":").append(focused)
         if (!callID.isNullOrBlank()) payload.append(",\"callID\":").append(jsonQuote(callID))
         payload.append('}')
         postEvent(payload.toString())

@@ -1,6 +1,8 @@
 import Foundation
 import SkipFuse
 import SwiftUI
+import NexusCore
+import NexusCallCore
 
 /// A logger for the NexusAndroid module.
 let logger: Logger = Logger(subsystem: "com.nexus.messenger.android", category: "NexusAndroid")
@@ -14,6 +16,48 @@ let logger: Logger = Logger(subsystem: "com.nexus.messenger.android", category: 
 
     public var body: some View {
         RootView()
+    }
+}
+
+// MARK: - Подключение общего слоя звонка
+
+/// Единственная точка, где Android-приложение подключает общий NXCallService
+/// (NexusCallCore) к реальной платформе: медиа — Kotlin LiveKit Activity,
+/// аудио — Kotlin AudioSwitch, уведомления — no-op (системного экрана звонка на
+/// Android нет), E2EE — MLS-ключ из общего CryptoBridge.
+///
+/// Вызывается из Session после входа (MlsCrypto уже открыт) и при выходе из
+/// аккаунта. Никакого второго call flow здесь нет: attach лишь передаёт
+/// платформенные реализации и провайдер ключа.
+@MainActor
+enum AndroidCallAppWiring {
+    /// После входа: API-клиент + MLS E2EE + Android-платформа + WS-события.
+    static func sessionDidSignIn(_ session: Session) {
+        let platform = AndroidCallPlatform.make()
+        // Ключ звонка выводит Rust MLS-ядро (CryptoBridge, протокол
+        // NXCallKeyProviding). Адаптер — прямой проброс без копирования:
+        // сырые 32 байта уходят в медиа-клиент, который сам кодирует их в
+        // base64url для Kotlin. Провайдера нет — звонок обязан провалиться
+        // (fail closed), а не идти без E2EE.
+        let keyProvider: (any NXCallE2EEKeyProviding)?
+        if let bridge = session.callCryptoBridge {
+            keyProvider = NXCallKeyProviderAdapter(bridge)
+        } else {
+            keyProvider = nil
+        }
+        NXCallService.shared.attach(api: session.api,
+                                    me: session.me,
+                                    keyProvider: keyProvider,
+                                    platform: platform)
+        AndroidCallCenter.shared.bind(to: session)
+        AndroidCallCenter.shared.startRealtime(api: session.api)
+    }
+
+    /// Выход из аккаунта: активный звонок завершается на сервере, медиа
+    /// гасится, WS-поток останавливается. Никаких «висящих» звонков.
+    static func sessionDidSignOut() {
+        AndroidCallCenter.shared.stopRealtime()
+        Task { await NXCallService.shared.detach() }
     }
 }
 
@@ -34,8 +78,13 @@ let logger: Logger = Logger(subsystem: "com.nexus.messenger.android", category: 
         logger.debug("onLaunch")
     }
 
+    /// Возврат приложения на передний план: shared call flow перепроверяет
+    /// звонок по REST — пока процесс спал, WS-события могли потеряться.
     /* SKIP @bridge */public func onResume() {
         logger.debug("onResume")
+        Task { @MainActor in
+            AndroidCallNotifications.shared.notifyForeground()
+        }
     }
 
     /* SKIP @bridge */public func onPause() {

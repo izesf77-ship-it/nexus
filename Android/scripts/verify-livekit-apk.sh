@@ -3,8 +3,8 @@
 # Проверяет, что Android-APK действительно содержит LiveKit Android SDK,
 # WebRTC/FFI native-библиотеки, E2EE-классы frame cryptor и нужные разрешения,
 # что arm64-сборка не разъехалась на другие ABI, и что исходный контракт
-# звонка (Swift-фасад -> Kotlin bridge -> E2EE Room) не потерял ключ/call_id/
-# fail-closed поведение при следующих правках.
+# звонка (Swift-фасад -> Kotlin bridge -> E2EE Room -> общий NXCallService)
+# не потерял ключ/call_id/fail-closed поведение при следующих правках.
 #
 # Использование:
 #   bash Android/scripts/verify-livekit-apk.sh path/to/app-release.apk
@@ -169,11 +169,27 @@ if grep -nE 'print\([^)]*e2eeKey|Log\.[a-z]+\([^)]*e2eeKey|println\([^)]*e2eeKey
 fi
 echo "ok wiring: E2EE key is not logged"
 
-# Blocker documentation guard: the shared NXCallService call flow is NOT part of
-# the Android target yet (see Android/LIVEKIT.md §10). If Package.swift starts
-# compiling it, the wiring above must be revisited instead of silently drifting.
-if grep -q 'Features/Calls' "$REPO_ROOT/Package.swift"; then
-    echo "warn: Features/Calls is now in Package.swift — revisit Android/LIVEKIT.md §10 and the call-flow wiring"
+# Shared call core bridge guard: Package.swift now compiles the platform-neutral
+# NXCallService (NexusCallCore) for Android, and the Android app must go through
+# it instead of starting calls from the Kotlin bridge directly. If that target
+# ever disappears, the old per-platform adapter path is the only thing left and
+# Android/LIVEKIT.md §10 must be revisited.
+if grep -q 'CallsCore/NXCallService.swift' "$REPO_ROOT/Package.swift"; then
+    echo "ok wiring: Package.swift compiles the shared NXCallService for Android"
+    require_source "$SWIFT_DIR/AndroidLiveKitCallClient.swift" 'NXCallMediaClient' \
+        "Android media adapter implements the shared NXCallMediaClient"
+    require_source "$SWIFT_DIR/AndroidCallPlatform.swift" 'NXCallPlatform(' \
+        "Android builds the shared NXCallPlatform"
+    require_source "$SWIFT_DIR/AndroidCallPlatform.swift" 'systemEnd(callID:' \
+        "native call Activity end is routed to the shared call state machine"
+    require_source "$SWIFT_DIR/NexusAndroidApp.swift" 'NXCallService.shared.attach(' \
+        "Android app attaches the shared call service"
+    require_source "$SWIFT_DIR/NexusAndroidApp.swift" 'NXCallKeyProviderAdapter' \
+        "Android E2EE key provider is the MLS CryptoBridge adapter"
+    require_source "$SWIFT_DIR/ChatView.swift" 'NXCallService.shared.startCall' \
+        "Android chat UI starts calls through the shared call core"
+else
+    echo "warn: shared NXCallService is not listed in Package.swift — Android/LIVEKIT.md §10 wiring must be revisited"
 fi
 
 echo "LiveKit packaging: OK ($APK)"

@@ -11,6 +11,15 @@
 //    * без системного экрана (CallKit недоступен или отчёт не удался) сессию
 //      активируем сами и так же сами освобождаем.
 //
+//  Платформенный контракт общего ядра — NXCallPlatformAudio
+//  (ios/Nexus/CallsCore/NXCallPlatform.swift):
+//    isMediaAudioReady, onRouteChange, onInterruption, prepareForCall,
+//    activateForMedia, deactivateForMedia, refreshRoute, setSpeaker.
+//  Конформанс объявляет app-only сборка PlatformIOS/NXCallPlatformIOS.swift
+//  (пустым расширением), чтобы один и тот же тип не получил его дважды; здесь
+//  остаются реализации, а `isCallKitAudioActive`/`currentRoute`/`callKitDid*` —
+//  iOS-внутренние хуки для CallKitManager.
+//
 //  Почему это важно: если SDK сам активирует сессию раньше CallKit, звук
 //  звонка глохнет или уходит в разговорный динамик мимо системного экрана,
 //  а на заблокированном устройстве звонок может остаться без звука вовсе.
@@ -23,45 +32,13 @@
 
 import Foundation
 
-/// Что сервис звонка ждёт от аудиосеанса. Протокол существует ради тестов:
-/// машину звонка можно прогнать без CallKit, AVAudioSession и живого LiveKit.
-/// На платформах без AVFoundation остаётся no-op реализация с тем же API.
-@MainActor
-protocol NXCallAudioSessionDriving: AnyObject {
-    /// Живое окно CallKit (didActivate…didDeactivate).
-    var isCallKitAudioActive: Bool { get }
-    /// Аудиосессия активирована и LiveKit-движку разрешено играть/писать:
-    /// либо окном CallKit, либо ручной активацией без системного экрана.
-    var isMediaAudioReady: Bool { get }
-    var currentRoute: NXCallAudioRoute { get }
-    var onRouteChange: (@MainActor (NXCallAudioRoute) -> Void)? { get set }
-    var onInterruption: (@MainActor (NXCallAudioInterruption) -> Void)? { get set }
-
-    /// Настраивает категорию/режим до отчёта CallKit. Не активирует сессию.
-    func prepareForCall(isVideo: Bool)
-    /// CallKit активировал сессию: только здесь разрешаем движок LiveKit.
-    func callKitDidActivate(isVideo: Bool)
-    /// CallKit забрал сессию (конец звонка или прерывание).
-    func callKitDidDeactivate()
-    /// Резервный путь без активного CallKit: настраиваем и активируем сессию
-    /// сами, движок разрешаем; при ошибке бросаем — звонок не изображаем.
-    func activateForMedia(isVideo: Bool) throws
-    /// Освобождает сессию, если её активировал сам сервис; сессию,
-    /// активированную CallKit, освобождает система.
-    func deactivateForMedia()
-    @discardableResult func refreshRoute() -> NXCallAudioRoute
-    /// Переключение динамик/разговорный динамик/внешнее устройство.
-    /// Возвращает фактический маршрут после переключения.
-    @discardableResult func setSpeaker(enabled: Bool) throws -> NXCallAudioRoute
-}
-
 #if canImport(AVFoundation) && canImport(CallKit) && os(iOS)
 
 import AVFoundation
 import CallKit
 
 @MainActor
-final class NXCallAudioSession: NXCallAudioSessionDriving {
+final class NXCallAudioSession {
     static let shared = NXCallAudioSession()
 
     private(set) var isCallKitAudioActive = false
@@ -357,12 +334,13 @@ final class NXCallAudioSession: NXCallAudioSessionDriving {
 
 #else
 
-/// Платформа без AVFoundation/CallKit (Skip/Android, урезанные сборки).
-/// Методы действительно ничего не делают, но и не выдают себя за звук:
-/// сервис звонка на такой платформе не сможет поднять медиа и завершит его
-/// честной ошибкой.
+/// Платформа без AVFoundation/CallKit (урезанная iOS-сборка). Методы
+/// действительно ничего не делают, но и не выдают себя за звук: сервис звонка
+/// на такой платформе не сможет поднять медиа и завершит его честной ошибкой.
+/// Конформанс к NXCallPlatformAudio, как и у боевого класса, добавляет app-only
+/// сборка PlatformIOS/NXCallPlatformIOS.swift.
 @MainActor
-final class NXCallAudioSession: NXCallAudioSessionDriving {
+final class NXCallAudioSession {
     static let shared = NXCallAudioSession()
 
     private(set) var isCallKitAudioActive = false

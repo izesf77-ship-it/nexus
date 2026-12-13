@@ -35,7 +35,8 @@ import SkipFuse
 /// них заполнены.
 struct AndroidLiveKitEvent {
     /// state | error | microphone | camera | cameraSwitched | speaker |
-    /// participants | remoteVideo | speaking | e2ee | ended
+    /// audioRoute | audioFocus | participants | remoteVideo | speaking | e2ee |
+    /// ended
     let type: String
     /// idle | connecting | connected | reconnecting | disconnected
     var state: String?
@@ -49,6 +50,12 @@ struct AndroidLiveKitEvent {
     /// Для remoteVideo: появилось/пропало удалённое видео.
     /// Для e2ee: true — SDK подтвердил шифрование (E2EEState.OK), false — потерял.
     var active: Bool?
+    /// Для audioRoute: speaker | earpiece | bluetooth | headphones — фактический
+    /// маршрут звука из Kotlin AudioSwitch, а не последняя нажатая кнопка.
+    var route: String?
+    /// Для audioFocus: true — системный аудиофокус вернулся, false — звук
+    /// приостановлен (GSM-звонок/другой плеер).
+    var focused: Bool?
     var participant: String?
     /// Для participants: сколько удалённых участников в комнате.
     var remote: Int?
@@ -299,6 +306,19 @@ enum AndroidLiveKit {
         #endif
     }
 
+    /// Фактический маршрут звука из Kotlin AudioSwitch:
+    /// speaker | earpiece | bluetooth | headphones ("" — маршрута ещё нет).
+    /// Swift-слой переводит его в NXCallAudioRoute для общего call flow.
+    static func audioRoute() -> String {
+        #if os(Android)
+        guard let bridge else { return "" }
+        let value: String? = try? bridge.audioRoute()
+        return value ?? ""
+        #else
+        return ""
+        #endif
+    }
+
     /// true только после E2EEState.OK от SDK. «Ключ передан» ≠ «E2EE работает».
     static func isE2EEActive() -> Bool {
         #if os(Android)
@@ -361,6 +381,8 @@ enum AndroidLiveKit {
                 enabled: item["enabled"] as? Bool,
                 front: item["front"] as? Bool,
                 active: item["active"] as? Bool,
+                route: item["route"] as? String,
+                focused: item["focused"] as? Bool,
                 participant: item["participant"] as? String,
                 remote: item["remote"] as? Int,
                 identities: item["identities"] as? [String],

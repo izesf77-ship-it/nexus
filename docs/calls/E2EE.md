@@ -1,31 +1,42 @@
 # NEXUS calls: MLS-derived end-to-end media encryption
 
-Status: **crypto primitive complete and tested; iOS bridge contract exposed;
-mobile SDK wiring still missing — calls are not E2EE yet.** The Rust core
-derives a per-call LiveKit E2EE key from the MLS epoch exporter and exposes it
-through the C ABI (`crates/nexus-crypto`, tests in
+Status: **key schedule, C ABI, iOS bridge and both platform media paths are
+implemented; the shared call-core lifecycle wiring is incomplete and no
+two-device proof exists — calls must still be described as DTLS-SRTP only.**
+The Rust core derives a per-call LiveKit E2EE key from the MLS epoch exporter and
+exposes it through the C ABI (`crates/nexus-crypto`, tests in
 `crates/nexus-crypto/tests/call_keys.rs`). `ios/Nexus/Crypto/CryptoBridge.swift`
-now binds the complete ABI (derive with epoch binding, envelope build/verify,
-retire, zeroization, envelope filtering) and defines the fail-closed provider
-contract used by both platforms. What is still missing is the call-layer wiring:
-iOS `NXCallService`/`MLSChat` do not yet perform the envelope handshake,
-rotation or retirement, and the Android Kotlin LiveKit bridge has no E2EE path
-at all. Therefore a shipped call today is still DTLS-SRTP only and every UI
-surface must keep saying that. See [SECURITY.md](SECURITY.md) for the current
-(non-E2EE) media plane and [ARCHITECTURE.md](ARCHITECTURE.md) for the call
-signalling model.
+binds the complete ABI (derive with epoch binding, envelope build/verify, retire,
+zeroization, envelope routing helper) and defines the fail-closed provider
+contract; it is compiled into the shared `NexusCore` target, so the same Swift
+implementation is the MLS client for both iOS and Android. Both media adapters
+exist and install **raw 32-byte** keys into their pinned LiveKit SDKs: iOS
+`ios/Nexus/Features/Calls/LiveKitClient.swift`
+(`BaseKeyProvider(isSharedKey: true)` + `setKey(keyData:)`, "E2EE active" only
+after `E2EEState.ok`) and the Android Kotlin path
+`Android/app/src/main/kotlin/LiveKitE2EE.kt`, `LiveKitBridge.kt`,
+`LiveKitCallSession.kt`, driven from
+`Sources/NexusAndroid/AndroidLiveKit.swift` + `AndroidLiveKitCallClient.swift`.
+What is NOT done: the shared call core (landed uncommitted, source-level) exports
+the connect key and retires it, but does not yet send or route the MLS envelope,
+gate activation on peer confirmation, or rotate on MLS epoch change (§7.4); and
+`MLSChat` does not yet route `NXEK` application plaintexts to the call layer
+(§5.1, §7.5). Cross-platform KeyProvider interop, on-device media encryption and
+log/DB hygiene are unproven (§8.2). Therefore every call UI must keep saying that
+media is DTLS-SRTP and **not** E2EE until the checklist in §8.4 is complete.
 
 This document is the integration contract for the mobile teams. It states the
 key schedule, the threat model, the key-delivery envelope, the lifecycle
 (rotation/reconnect/retirement), the cross-platform KeyProvider encoding, the
-fail-closed provider interface, and exactly what is proven by tests versus what
-still needs devices, credentials and an Xcode/Android build.
+fail-closed provider interface, the exact lifecycle calls the shared call core
+must make and what the Android adapter consumes, and exactly what is proven by
+tests versus what still needs devices, credentials and an Xcode/Android build.
 
 Scope of the change: only `crates/nexus-crypto/**`,
-`ios/Nexus/Crypto/CryptoBridge.swift` and `docs/calls/**`. No backend, LiveKit
-deployment, other `ios/` file or `Android/` change is part of it. Notably the
-**backend never distributes, stores or sees a media key**: it only keeps
-carrying the same opaque MLS ciphertext it already carries for chat.
+`ios/Nexus/Crypto/CryptoBridge.swift` (call-key section) and `docs/calls/**`.
+No backend, LiveKit deployment, other `ios/` file or `Android/` change is part of
+it. Notably the **backend never distributes, stores or sees a media key**: it
+only keeps carrying the same opaque MLS ciphertext it already carries for chat.
 
 ---
 
@@ -415,14 +426,17 @@ The envelope is delivered exactly like a chat message plaintext:
   magic on the plaintext, and calls `nexus_accept_call_key_envelope`. It must
   **not** append the envelope to the chat history or render it.
 
-Concretely on iOS this is the existing `MLSChat` path: chat payloads travel as
-`type: "mls_application"` with hex ciphertext (`ios/Nexus/Core/MLSChat.swift`);
-the call-key envelope is one more application-message plaintext kind that must
-be recognised before the JSON/UTF-8 chat-message branch. No server change is
-required, but this client-side filtering **must** be added together with the
-mobile integration (§7). A future version may add a dedicated control-message
-type/outbox event so envelopes are not persisted as message rows; that is a
-backend change and is out of scope here (see §8.3 for the gap).
+Concretely, chat payloads travel as `type: "mls_application"` with hex
+ciphertext (`ios/Nexus/Core/MLSChat.swift`, compiled for iOS and the Android Skip
+target). The call-key envelope is one more application-message plaintext kind: it
+must be recognised on the `NXEK` magic **before** the JSON/UTF-8 chat-message
+branch, routed to the calling device's call layer, and never appended to history
+or rendered. That hook is **not implemented yet** (§7.5, blocker §8.3): until it
+lands, an envelope plaintext is dropped as an undecodable chat payload, so the
+handshake can never complete even though both media adapters can already install
+a key. No server change is required; a future version may add a dedicated
+control-message type/outbox event so envelopes are not persisted as (opaque,
+undecryptable) message rows; that is a backend change and out of scope here.
 
 Ordering: commits are processed before application messages by the existing
 history loop (`mls_commit` first, then `mls_application`), and MLS messages carry
@@ -437,11 +451,14 @@ line of defence.
 2. Ensure the MLS group for `chat_id` is usable (epoch exists, ≥2 members —
    `MLSChat.groupIsUsable` on iOS today). If not, the call cannot be E2EE: end
    it with an explicit error, do not publish media.
-3. `nexus_export_call_key(handle, group_id=chat_id, call_id, NULL, &key,
-   &epoch)`; then `nexus_call_key_envelope(...)` (same derivation).
+3. Derive and build the confirmation from the same epoch:
+   `nexus_export_call_key(handle, group_id=chat_id, call_id, NULL, &key, &epoch)`
+   then `nexus_call_key_envelope(...)`. In Swift this is
+   `exportCallKeyMaterial(groupId:callId:expectedEpoch: nil)` followed by
+   `callKeyEnvelope(..., expectedEpoch: material.epoch)` (§6.6, §7.4).
 4. Hand the raw 32-byte key to the platform `KeyProvider`/frame cryptor (both
    SDKs consume the raw bytes; only the Swift→Kotlin *transport* uses base64url,
-   §7.2) and create the room **with E2EE enabled**, then connect (order
+   §7.2/§7.3) and create the room **with E2EE enabled**, then connect (order
    matters: the SDK must not publish a single unencrypted frame; see
    §7.1/§7.2).
 5. Send the envelope through MLS (step before or right after connect; it must be
@@ -544,6 +561,12 @@ the risk is only that the same `call_id` could be re-derived while the call row
 is already terminal — the server never accepts media for that call id again in
 this prototype (ended rooms are not reusable; auto_create/room deletion gap is in
 SECURITY.md §4), and call ids are unique per call attempt.
+
+Status: **neither call layer calls `retire_call_key` yet.** The CryptoBridge API
+(`retireCallKey(callId:) throws`) and the C ABI (`nexus_retire_call_key`) are
+implemented and tested; the shared call core has to invoke it from its single
+terminal-state helper on both outgoing and incoming sides (exact contract §7.4).
+This is part of the blocker in §8.3, not a gap in the key schedule.
 
 ### 5.8 Why not JWT / REST / WS metadata / push / DB
 
@@ -675,7 +698,7 @@ never the envelope bytes, never a Base64/hex/Data description of the key).
   ByteArray. Never log/store the bytes or the transport string; do not keep the
   key in `Config` beyond `connect()`.
 
-### 6.6 iOS `CryptoBridge` surface (implemented in this task)
+### 6.6 iOS `CryptoBridge` surface (implemented in `CryptoBridge.swift`)
 
 `ios/Nexus/Crypto/CryptoBridge.swift` is compiled into the shared `NexusCore`
 target, so the same Swift implementation is the only component that talks to
@@ -708,12 +731,16 @@ the Android transport encoding of the same bytes (a Swift `String` cannot be
 zeroized — hand it over and drop it). `CryptoBridge.zeroize(&data)` wipes a
 mutable `Data` copy after the SDK took it.
 
-The C ABI itself was already complete (`nexus_export_call_key`,
-`nexus_call_key_envelope`, `nexus_accept_call_key_envelope`,
-`nexus_retire_call_key`, `nexus_secure_buf_free`); this task added **no new C
-symbols**, and the synced header copies stay byte-identical
-(`crates/nexus-crypto/include/nexus_crypto.h` ==
-`Sources/NexusCryptoBridge/nexus_crypto.h`).
+No new C symbols were needed: the four call-key symbols and
+`nexus_secure_buf_free` already exist and the synced header copies are
+byte-identical (`crates/nexus-crypto/include/nexus_crypto.h` ==
+`Sources/NexusCryptoBridge/nexus_crypto.h`). The Swift bridge has no standalone
+test target in this repository (there is no macOS/iOS runner in this
+environment): the ABI sequence it drives is exercised end-to-end by
+`tests/call_keys.rs` (`ffi_flow::ffi_call_key_sequence` and
+`ffi_flow::ffi_negative_paths_fail_closed`), and the Swift wrapper itself is
+source-reviewed only, which is why the two-device proof is still marked pending
+in §8.2.
 
 The provider contract is also expressed as a protocol so the call layer can be
 wired against an interface instead of the concrete bridge:
@@ -733,161 +760,120 @@ extension CryptoBridge: NXCallKeyProviding {}
 
 ## 7. Mobile integration contract
 
-The Rust core **and** the shared Swift bridge (`CryptoBridge`) are ready. The
-remaining work is in the call layers, which are outside this task's write scope:
-iOS `CallService`/`MLSChat`/`LiveKitClient` + the provider closure in
-`NexusApp.swift`, and the Android Kotlin LiveKit bridge. The points below are
-exact and ordered.
+The Rust core and the shared Swift bridge (`CryptoBridge`, compiled into
+`NexusCore` for both iOS and Android) are ready, and both media adapters can
+already consume the raw 32-byte key. What is missing is the call-layer lifecycle:
+the envelope handshake, the peer-confirmation gate, rotation on MLS epoch changes
+and retirement on terminal states. That logic belongs in the shared call core
+(`NXCallService`, being split into a platform-neutral target) and has to run once,
+not once per platform. §7.4 is the exact ordered contract; §7.5 is the honest
+per-component status matrix. Until those boxes are checked, calls are DTLS-SRTP
+only.
 
 ### 7.1 iOS (LiveKit Swift SDK, pinned in `ios/project.yml`)
 
-Current state: `NXLiveKitNativeClient.connect(url:token:videoEnabled:e2eeKey:
-Data?)` already builds `BaseKeyProvider(isSharedKey: true)`, calls
-`provider.setKey(keyData:)`, passes
-`RoomOptions(encryptionOptions: EncryptionOptions(keyProvider: provider))` and
-only sets `isE2EEActive` after `RoomDelegate.didUpdateE2EEState == .ok`
-(`ios/Nexus/Features/Calls/LiveKitClient.swift`). `NXCallService` already fails
-closed when the provider returns nil/empty
-(`ios/Nexus/Features/Calls/CallService.swift`). What is missing:
+Current state at branch `release-alpha` @ `0b2aad9`:
 
-1. **Key provider hook**: `CallService` takes
-   `NXCallE2EEKeyProvider = @MainActor (APICall) -> Data?` (default `{ _ in
-   nil }`) and the composition root (`NexusApp.swift`, two `attach` call sites)
-   passes `crypto.exportCallKey(groupId:callId:)` — the raw 32 bytes. That is
-   the **correct material for the iOS SDK** (`BaseKeyProvider.setKey(keyData:)`
-   stores them as provided), so the encoding needs no change; only the epoch
-   binding/rotation/retire hooks are missing. Keep it fail-closed: the call
-   service must abort with a visible E2EE error when the closure returns nil,
-   never connect unencrypted. (The provider type itself should eventually become
-   a throwing `NXCallKeyProviding` so the epoch and the error class are visible;
-   the `Data?` signature is a compatibility layer.)
-2. **CryptoBridge methods — DONE in this task** (§6.6):
-   `exportCallKeyMaterial(groupId:callId:expectedEpoch:) throws`,
-   `callKeyEnvelope(...) throws -> Data`,
-   `acceptCallKeyEnvelope(...) throws -> NXCallKeyMaterial`,
-   `retireCallKey(callId:) throws`, plus `parseCallKeyEnvelope`/`isCallKeyEnvelope`
-   and the Android transport helpers
-   `exportCallKeyBase64URL`/`acceptCallKeyEnvelopeBase64URL`.
-   All FFI buffers are released with `nexus_secure_buf_free`; the key material
-   object zeroizes on deinit; unknown core errors map to `NXCallKeyError.core`.
-3. **Envelope delivery/filtering** (`ios/Nexus/Core/MLSChat.swift`): after
-   `crypto.process` returns an application plaintext, call
-   `CryptoBridge.isCallKeyEnvelope(processed.1)` **before** the JSON/UTF-8 chat
-   branch; if true, parse it with `parseCallKeyEnvelope` to get `callId`/`epoch`,
-   hand the bytes to the active `CallService`, and do **not** append it to
-   `messages`/history (it must also never be rendered, stored or logged). On
-   call start/rotation send the envelope with
-   `CryptoBridge.callKeyEnvelope(...)` through the existing
-   `type: "mls_application"` path (`api.sendEnvelope` uses the same MLS
-   ciphertext as chat).
-4. **Allocating the epoch check**: pass the epoch the device saw when the call
-   was accepted (`nexus_export_call_key` with `NULL` gives it back) as
-   `expectedEpoch` on re-derivation; never ignore an epoch-mismatch error.
-5. **Group id**: the MLS group id is the chat id used by `MLSChat`
-   (`groupId = chat.id`, UTF-8 bytes). Pass it to the core unchanged; `call_id`
-   is `APICall.callId`. Neither is secret; neither is the key.
-6. **Rotation/reconnect**: hook the MLS `didChangeEpoch`/commit processing to
-   re-run the envelope handshake for the live call; hook the call state machine
-   (already centralized in `CallService`) for `retireCallKey` on terminal
-   states. On app relaunch during a call, recreate `CallService`/room from
-   `GET /v1/calls/{id}` and re-derive (§5.6).
-7. **UI**: keep the "E2EE нет / DTLS-SRTP" text until `isE2EEActive &&
-   envelopeVerified`; then switch all call screens to "E2EE" in the same
-   release. Never claim E2EE from "key delivered" alone.
-
-Pinned SDK: `ios/project.yml` exactly `2.21.0`
-(`github.com/livekit/client-sdk-swift`). The adapter already uses the
-non-deprecated `EncryptionOptions`; 2.21.0's `BaseKeyProvider` has both
-`setKey(key:participantId:index:)` (UTF-8 of the string) and
-`setKey(keyData:participantId:index:)` (bytes stored as provided). Options
-default to PBKDF2, salt `"LKFrameEncryptionKey"`, key ring 16,
-`ratchetWindowSize = 0`, AES-128. Both platforms feed the SDK the same **raw
-32-byte** key; only the Swift→Kotlin transport is base64url. Keep these defaults
-so iOS and Android agree (§7.2/§7.3).
+- `CryptoBridge` exposes the complete call-key surface (§6.6) and is compiled into
+  `NexusCore`; it is the only component that talks to the MLS core on both
+  platforms.
+- `ios/Nexus/Features/Calls/LiveKitClient.swift` (`NXLiveKitNativeClient`) builds
+  the room with E2EE when it receives a key:
+  `BaseKeyProvider(isSharedKey: true)`, `provider.setKey(keyData: keyBytes)` on a
+  local mutable copy that is wiped right after, then
+  `RoomOptions(encryptionOptions: EncryptionOptions(keyProvider: provider))`. The
+  key is not logged and is not kept in session/UI state. E2EE is reported active
+  only after `RoomDelegate.didUpdateE2EEState == .ok`; an empty key or an SDK
+  E2EE failure is a visible media failure, never a plaintext fallback.
+- `ios/Nexus/Features/Calls/CallService.swift` (`NXCallService`) has the current
+  key path: `NXCallE2EEKeyProvider = @MainActor (APICall) -> Data?`, called
+  immediately before media connect; a missing/empty key ends the call with an
+  explicit "unencrypted call is not allowed" error, and the call is not activated
+  until the SDK confirms E2EE (`e2eeConfirmationTimeout`, default 8 s).
+  `NexusApp.swift` passes
+  `crypto.exportCallKey(groupId: call.chatId, callId: call.id)` at its two
+  `attach` call sites.
+- Missing (this is the gap, not a design change): that closure carries no epoch,
+  does not send or verify the MLS envelope, does not rotate on an epoch change and
+  does not call `retireCallKey`. Replace it with the epoch-aware provider
+  contract in §7.4 (or the shared-core adapter over it). `NXLiveKitCallClient`
+  also needs an `updateE2EEKey(Data)` method for the rotation step; it must reuse
+  the live `BaseKeyProvider` (`setKey(keyData:)`, index 0) and stay fail-closed if
+  the SDK rejects the key.
+- Group id is the chat id (`groupId = chat.id`, UTF-8 bytes), `call_id` is
+  `APICall.callId`; neither is secret, neither is the key.
 
 ### 7.2 Android (pinned LiveKit Android SDK 2.32.0)
 
-Current state: the Android call layer does not derive keys itself — the shared
-Swift `CryptoBridge` is the only MLS client on both platforms. The Kotlin media
-bridge needs the key handed to it; whatever Kotlin code is added must follow this
-contract (task-12 owns the Kotlin bridge; files under `Android/**` are outside
-this task's write scope):
+Current state: the Android media plane **is implemented** (source-level; an APK
+build and a two-device run are still pending, §8.2) and follows the same contract
+as iOS. The call-crypto/Android boundary is:
 
-1. **Key transport Swift → Kotlin**: `AndroidLiveKit.launchCall(...)` gains
-   `callID: String` and `e2eeKeyBase64URL: String`; the Swift call layer builds
-   the latter with
-   `CryptoBridge.exportCallKeyBase64URL(groupId:callId:)` = base64url without
-   padding of the raw 32-byte key. `LiveKitBridge.launchCall` validates the call
-   id (`1..=128` UTF-8 bytes, same bound as Rust), decodes the string and
-   requires exactly 32 bytes, then passes it to `LiveKitCallSession.Config` as a
-   ByteArray (or Intent extra for the Activity). Missing/blank/undecodable key =
-   fail closed: post `error` + `ended(reason=e2ee_key_missing)` and **do not
-   create a room**. Base64url is only transport: strings cross
-   `AnyDynamicObject`/Intent extras safely, arbitrary binary does not.
-2. **Provider options must match iOS 2.21.0**: both SDKs default to PBKDF2,
-   salt `"LKFrameEncryptionKey"`, magic `"LK-ROCKS"`, `keyRingSize = 16`,
-   `failureTolerance = -1`, GCM, AES-128. The one *different* default is the
-   ratchet window: iOS 2.21.0 uses `0` ("disable automatic ratcheting for the
-   default shared key mode"), Android 2.32.0 defaults to `16`. The Android
-   provider must be built with explicit matching options:
-   `BaseKeyProvider(ratchetSalt = "LKFrameEncryptionKey", uncryptedMagicBytes =
-   "LK-ROCKS", ratchetWindowSize = 0, enableSharedKey = true, failureTolerance =
-   -1, keyRingSize = 16, discardFrameWhenCryptorNotReady = false,
-   keyDerivationAlgorithm = PBKDF2, keySize = KeyProviderKeySize.BITS_128)`.
-3. **Install the raw 32 bytes** (the stock string API is unusable for binary
-   key material): `BaseKeyProvider.setSharedKey(key: String, keyIndex)` calls
-   `key.toByteArray()` (UTF-8) on 2.32.0, so a base64url/serialized string would
-   put ~43 bytes of ASCII into the frame cryptor instead of the 32 key bytes.
-   `BaseKeyProvider.rtcKeyProvider` is public in 2.32.0, so the bridge decodes
-   the transport string and installs the raw bytes directly:
-   ```kotlin
-   val rawKey: ByteArray = base64URLDecode(config.e2eeKeyBase64URL) // strict, must be 32 bytes
-   val keyProvider = BaseKeyProvider(/* options from step 2 */)
-   val installed = try {
-       keyProvider.rtcKeyProvider.setSharedKey(0, rawKey)
-   } finally {
-       rawKey.fill(0) // wipe our copy; the SDK keeps its own
-   }
-   if (!installed) return failClosed("E2EE: KeyProvider отверг ключ")
-   ```
-   This mirrors iOS `BaseKeyProvider.setKey(keyData:)`, which stores the provided
-   bytes as-is: both SDKs then run their identical PBKDF2/salt/GCM derivation
-   over the same 32 bytes and derive the same AES key.
-4. **Room creation and key order**: E2EE options must exist on the room and the
-   key must be installed before `connect` (a frame published before the key is
-   set cannot be decrypted by the peer). Verified against the 2.32.0 source:
-   `io.livekit.android.RoomOptions` has `e2eeOptions: E2EEOptions?`:
-   ```kotlin
-   val roomOptions = RoomOptions(e2eeOptions = E2EEOptions(keyProvider = keyProvider))
-   val room = LiveKit.create(context, options = roomOptions)
-   room.connect(url, token, ConnectOptions(autoSubscribe = true, audio = false, video = false))
-   ```
-   Expose `E2EEState` to the Swift layer as an event (only `OK` may flip the UI
-   to "E2EE"); `MISSING_KEY`/`ENCRYPTION_FAILED`/`DECRYPTION_FAILED` are fatal
-   for the call — never "retry without E2EE". Key-set ≠ E2EE working.
-5. **Rotation/reconnect**: on an MLS epoch change while the call is live the
-   Swift side derives the new key, verifies the envelope, then calls a new
-   `AndroidLiveKit.setE2EEKey(base64URL)` bridge method which runs
-   `keyProvider.rtcKeyProvider.setSharedKey(0, newRawBytes)` on the live session.
-   v1 uses `keyIndex = 0` and overwrites (§7.3); a short media gap during
-   rotation is expected and must not trigger an unencrypted fallback.
-6. **No secrets in Logcat**: never log the Intent extra, the transport string or
-   the `ByteArray`; hide/redact the key field in any `Config.toString()` (a
-   Kotlin `data class` prints its properties). Error events may carry the
-   `NXCallKeyError` class/name only.
-7. **Envelope routing**: the shared Swift `MLSChat` (the same file is compiled on
-   Android) filters `NXEK` plaintexts once step 3 of §7.1 is wired there; the
-   Kotlin call screen needs the verified key handoff from that shared Swift call
-   layer (`setE2EEKey`/`failClosed` above are that boundary).
+- `Android/app/src/main/kotlin/LiveKitE2EE.kt` — validates the call id
+  (`1..=128` UTF-8 bytes, the same bound as the Rust core), strictly decodes the
+  base64url transport string to exactly 32 raw key bytes (`Base64.decode` after
+  `-`/`_` normalisation + padding), zeroizes its temporary `ByteArray`, and
+  builds `BaseKeyProvider` with options that match iOS 2.21.0 exactly
+  (`ratchetSalt = "LKFrameEncryptionKey"`, magic `"LK-ROCKS"`,
+  `ratchetWindowSize = 0`, `enableSharedKey = true`, `failureTolerance = -1`,
+  `keyRingSize = 16`, `discardFrameWhenCryptorNotReady = false`, PBKDF2,
+  `KeyProviderKeySize.BITS_128`). The raw bytes are installed with
+  `provider.rtcKeyProvider.setSharedKey(KEY_INDEX /* 0 */, material)` and the
+  local copy is zeroized. The stock `BaseKeyProvider.setSharedKey(String)` is
+  deliberately not used: it UTF-8s the string (~43 bytes instead of the 32 key
+  bytes), which would silently break interop with iOS.
+- `LiveKitBridge.kt` — `launchCall(url, token, callID, video, microphone, camera,
+  displayName, e2eeKeyBase64URL)` and `setE2EEKey(base64url)`; missing, blank or
+  undecodable key = fail closed: `error` + `ended(reason = e2ee_key_missing)` and
+  no room is created. Also exposes `isE2EEActive()` (true only after
+  `E2EEState.OK`) and the event queue.
+- `LiveKitCallSession.kt` — creates the room with
+  `RoomOptions(e2eeOptions = E2EEOptions(keyProvider = provider))`, keeps the
+  provider for the live call, and `setE2EEKey(base64url)` installs the rotated key
+  into the same frame cryptor
+  (`rtcKeyProvider.setSharedKey(0, bytes)`) without recreating the room. A short
+  rotation grace window tolerates `DECRYPTION_FAILED` from in-flight old-epoch
+  frames until the next `E2EEState.OK`; outside rotation an E2EE error is fatal
+  for the call.
+- `Sources/NexusAndroid/AndroidLiveKit.swift` — the Swift bridge:
+  `launchCall(... e2eeKeyBase64URL: String)` / `launchCall(... e2eeKey: Data?)`
+  (raw 32 bytes, encoded only for the bridge hop via
+  `AndroidLiveKitE2EE.base64URL`), `setE2EEKey(base64url)` /
+  `setE2EEKey(Data?)`, `isE2EEActive()`, event draining.
+- `Sources/NexusAndroid/AndroidLiveKitCallClient.swift` — the shared-call-core
+  media client: `init(callID:)`, `connect(url:token:videoEnabled:e2eeKey: Data?)`
+  (throws `e2eeKeyMissing` for nil/wrong length and never opens the room
+  unencrypted), `rotateE2EEKey(_ key: Data) throws` (fails closed if the SDK
+  rejects the new-epoch key), `onE2EEStateChange` only after `E2EEState.OK`, and
+  `onCallEnded` for terminal Kotlin events.
 
-Blocked/remaining for Android: the Kotlin changes and the
-`Sources/NexusAndroid/AndroidLiveKit.swift` launch signature (it must pass
-`callID` + `e2eeKeyBase64URL`; the old 6-argument `launchCall` call would fail at
-runtime against the new Kotlin signature) are outside this task's write scope and
-belong to task-12. Until they land, Android calls are DTLS-SRTP only and no
-cross-platform E2EE claim can be made.
+Remaining for Android is wiring, not crypto: the shared call core (task-17) takes
+over the same lifecycle as iOS, the Android media client is selected by the
+factory with `callID`, and `rotateE2EEKey` is called from the rotation step in
+§7.4. Kotlin never derives keys and never logs the transport string or the raw
+bytes.
 
 ### 7.3 LiveKit `KeyProvider` semantics (shared-key mode)
+
+Verified setting-by-setting against the two pinned SDK tags
+(`client-sdk-swift` 2.21.0, `client-sdk-android` v2.32.0) and the actual call
+sites in this repository. Everything is **source-verified only** — two devices
+are still needed to prove the two SDK builds derive the same AES key (§8.2).
+
+| Setting | iOS 2.21.0 (call site: `LiveKitClient.makeRoomOptions`) | Android 2.32.0 (call site: `LiveKitE2EE.buildOptions`) |
+|---|---|---|
+| shared-key mode | `BaseKeyProvider(isSharedKey: true)` | `BaseKeyProvider(enableSharedKey = true, ...)` |
+| key material | `provider.setKey(keyData: raw32)` — bytes stored as provided | `provider.rtcKeyProvider.setSharedKey(0, raw32)` after strict base64url decode |
+| current key index | `setKey(keyData:)` in shared mode installs at the current index (0) and makes it current → outgoing frames stamped 0 | frame cryptors use `keyProvider.getLatestKeyIndex(...)`, which is `0` in shared-key mode (the non-shared `setKey` map is not populated) → index 0 |
+| key derivation | PBKDF2 (default) over the raw key material | `FrameCryptorKeyDerivationAlgorithm.PBKDF2` (explicit) |
+| ratchet salt / magic | `"LKFrameEncryptionKey"` / `"LK-ROCKS"` (defaults) | same strings (explicit) |
+| ratchet window | `0` (default: automatic ratchet disabled; the MLS epoch is the rotation source) | `0` (explicit; SDK default is `16`) |
+| key ring size | `16` (default) | `16` (explicit) |
+| failure tolerance | `-1` (default) | `-1` (explicit) |
+| discard frame when cryptor not ready | `false` (default) | `false` (explicit) |
+| AES-GCM key size | `.bits128` (`KeyProviderOptions` default) | `KeyProviderKeySize.BITS_128` (explicit; SDK default) |
+| rotation | overwrite index 0 via `setKey(keyData:)` on the live provider | overwrite index 0 via `rtcKeyProvider.setSharedKey(0, bytes)` on the live provider |
+| E2EE confirmation | `RoomDelegate.didUpdateE2EEState == .ok` | `RoomEvent.TrackE2EEStateEvent(E2EEState.OK)` |
 
 - **Shared vs per-participant**: the design uses shared-key mode
   (`BaseKeyProvider(isSharedKey: true)` on iOS; shared-key install through
@@ -909,22 +895,27 @@ cross-platform E2EE claim can be made.
 - **Key index / rotation (v1 rule: index 0)**: both platforms install the key
   at index `0` and, on rotation, overwrite index `0` with the new-epoch key.
   iOS's `BaseKeyProvider.setKey(keyData:)` in shared-key mode sets the current
-  index itself; Android installs through
+  index itself (0); Android installs through
   `provider.rtcKeyProvider.setSharedKey(0, rawBytes)` (the public low-level
   provider, §7.2) because the stock `setSharedKey(String)` cannot carry binary
-  material and 2.32.0 exposes no public "current key index" switch. Overwriting
-  index 0 is deterministic on both SDKs, and the rotation window is an accepted
-  short media gap (frames are lost, never leaked). Do **not** mix indices: if a
-  future SDK upgrade enables a verified per-epoch index on both platforms, the
-  key index becomes `epoch % 16` and old indices may stay in the ring for
-  in-flight frames — never re-add a retired key.
-- **Key size**: v1 uses the SDK default AES-128 on both platforms (PBKDF2 is
-  applied to the raw key material; the key size is a frame-cryptor option, not
-  the 32-byte MLS key length). A 128-bit peer and a 256-bit peer cannot decrypt
-  each other. If 256-bit is required, set it explicitly and simultaneously on
-  both: iOS `KeyProviderOptions(sharedKey: true, ..., keySize: .bits256)` +
-  `BaseKeyProvider(options:)`, Android `BaseKeyProvider(ratchetWindowSize = 0,
-  keySize = KeyProviderKeySize.BITS_256)`. Never ship one side changed.
+  material. This is the exact index Android uses: the frame cryptors created on
+  `connect` take `keyProvider.getLatestKeyIndex(identity)`, which is `0` in
+  shared-key mode because only the non-shared `setKey` path populates the
+  per-participant index map. Overwriting index 0 is therefore deterministic on
+  both SDKs, and the rotation window is an accepted short media gap (frames are
+  lost, never leaked). Do **not** mix indices: if a future SDK upgrade enables a
+  verified per-epoch index on both platforms, the key index becomes `epoch % 16`
+  and old indices may stay in the ring for in-flight frames — never re-add a
+  retired key.
+- **Key size**: v1 uses AES-128 GCM on both platforms (`KeyProviderOptions`
+  default `.bits128` on iOS, explicit `KeyProviderKeySize.BITS_128` on Android).
+  PBKDF2 is applied to the raw key material; the key size is a frame-cryptor
+  option, not the 32-byte MLS key length. A 128-bit peer and a 256-bit peer
+  cannot decrypt each other. If 256-bit is required, set it explicitly and
+  simultaneously on both: iOS `KeyProviderOptions(sharedKey: true, ...,
+  keySize: .bits256)` + `BaseKeyProvider(options:)`, Android
+  `BaseKeyProvider(ratchetWindowSize = 0, keySize =
+  KeyProviderKeySize.BITS_256)`. Never ship one side changed.
 - **Cross-platform material summary**: the SDK material is the **raw 32-byte
   MLS call key** on both platforms — iOS
   `BaseKeyProvider.setKey(keyData: rawKey)` stores it as provided; Android
@@ -937,18 +928,150 @@ cross-platform E2EE claim can be made.
 - **E2EE confirmation**: expose "encryption active" (`E2EEState.ok` /
   `E2eeManager` equivalent) to the call state machine. Key-set ≠ E2EE working.
 
+### 7.4 Exact lifecycle contract for the shared call core
+
+The shared call core owns the whole sequence on both platforms; only the media
+client and the E2EE provider implementations are platform-specific. The Rust/FFI
+results behind each step are proven in §8.1; this section is the integration
+checklist.
+
+Provider surface (already implemented in `CryptoBridge.swift` and visible from
+`NexusCore` on iOS and Android):
+
+```swift
+protocol NXCallKeyProviding {                       // CryptoBridge conforms
+    func exportCallKeyMaterial(groupId: String, callId: String,
+                               expectedEpoch: UInt64?) throws -> NXCallKeyMaterial
+    func callKeyEnvelope(groupId: String, callId: String,
+                         expectedEpoch: UInt64?) throws -> Data
+    func acceptCallKeyEnvelope(groupId: String, callId: String,
+                               envelope: Data) throws -> NXCallKeyMaterial
+    func retireCallKey(callId: String) throws
+}
+```
+
+`NXCallKeyMaterial` carries the raw 32-byte key, the MLS `epoch` and the
+`callId`; it zeroizes in `deinit`/`zeroize()`, is not printable, and offers
+`withRawKeyBytes {}` (iOS SDK), `base64URLKeyString` (Android transport only) and
+`copyRawKeyAndZeroize() -> Data`. `CryptoBridge.isCallKeyEnvelope(_:)` /
+`parseCallKeyEnvelope(_:) -> NXCallKeyEnvelope?` (groupId, callId, epoch)
+recognise the `NXEK` plaintext for routing; verification stays in
+`acceptCallKeyEnvelope`. `NXCallKeyError` is a closed enum; its strings are
+metadata and contain no key material.
+
+Shared-core status (uncommitted work on `0b2aad9`, task-17): the
+platform-neutral `NexusCallCore` target over `ios/Nexus/CallsCore/` now contains
+the single call state machine and the E2EE boundary: `NXCallE2EEKeyProviding`
+with `NXCallKeyProviderAdapter` (production path over `CryptoBridge` /
+`NXCallKeyProviding`), plus the legacy
+`NXCallE2EEKeyProvider = (APICall) -> Data?` closure kept as a compatibility
+path — it yields a raw key with `epoch = 0` only and cannot run the MLS
+envelope/rotation/retire lifecycle (acceptable only while the UI does not claim
+E2EE beyond the SDK-confirmed state). `NXCallService` derives the
+connect key through `exportCallKeyMaterial` (raw 32 bytes,
+`copyRawKeyAndZeroize`, `Data` wiped after connect), records
+`installedE2EEKeyEpoch`, calls `retireCallKey` from every terminal helper
+(including before the first derivation), and exposes
+`handleCallKeyPayload(_:envelope:) -> Bool` as the single entry point for the
+`MLSChat` routing hook. Still missing in that target: sending the envelope over
+MLS, requiring `peerConfirmedEpoch` for activation, rotation on epoch change and
+a real iOS `updateE2EEKey` (the protocol method exists with a default-throwing
+implementation). This status is source-level: Swift cannot be compiled in this
+environment (§8.2).
+
+Lifecycle (the same code runs in the shared core on iOS and Android):
+
+1. **Export before connect.** After the call exists on the server (`call_id`
+   known) and before any media:
+   `material = exportCallKeyMaterial(groupId: chat.id, callId: call.id,
+   expectedEpoch: nil)`. Pass the raw key to the media client together with
+   `callID`; wipe the `Data` after the SDK copied it
+   (`CryptoBridge.zeroize(&data)`). No key = end the call fail-closed; never
+   connect without E2EE.
+2. **Send the envelope once per epoch.**
+   `envelope = callKeyEnvelope(..., expectedEpoch: material.epoch)`; send it as
+   the plaintext of an MLS application message in the call's chat group
+   (`crypto.encrypt(groupId: chat.id, plaintext: envelope)` → the existing
+   `mls_application` send path). Wipe the envelope `Data` after `encrypt`.
+3. **Accept the peer envelope (fail-closed confirmation).** When the call layer
+   receives an `NXEK` plaintext (routing hook §5.1), call
+   `acceptCallKeyEnvelope(groupId: chatId, callId: envelope.callId,
+   envelope: bytes)`. It returns the *locally derived* key and the MLS epoch; an
+   envelope whose key/tag/epoch/roster does not match is refused and its bytes
+   are never adopted. Require `accepted.epoch == installedEpoch`; a newer epoch
+   is an epoch race: sync MLS commits and resend (bounded retries), never run two
+   epochs at once. `.envelopeMismatch`/`.confirmationFailed` → sync, retry ≤3,
+   then end the call; `.epochMismatch` → rotation path (step 5).
+4. **Gate "E2EE active".** The call may be marked secure only when the media SDK
+   reports E2EE active *and* the peer envelope for the installed epoch has been
+   verified (`peerConfirmed`). A key that was merely installed is not E2EE. If
+   either side never confirms within the call-service timeout, end the call with
+   an explicit E2EE error.
+5. **Rotate on epoch change while live.** Hook every processed MLS commit of the
+   call's chat group. Re-derive with `expectedEpoch: nil`; if the returned
+   `epoch == installedEpoch`, nothing to do (an idempotent resend is optional).
+   Otherwise build the envelope at the new epoch, send it through MLS, install the
+   new key in the live media client (iOS `BaseKeyProvider.setKey(keyData:)` via
+   the media protocol's `updateE2EEKey`; Android
+   `AndroidLiveKitCallClient.rotateE2EEKey`), set `peerConfirmed = false` for the
+   new epoch and wait for the peer's new-epoch envelope before re-marking the call
+   secure. Old-epoch frames in flight are lost, never decrypted with the new key
+   (§5.5).
+6. **Reconnect/relaunch.** After the MLS client reopens and the backlog is drained
+   (commits first), compare the group epoch with `installedEpoch`: same →
+   re-export (idempotent), resend the envelope, re-accept the peer's; newer →
+   rotation path (step 5); device removed / epoch unknown → end the call.
+   Recreate the room with the key installed before connecting again (§5.6).
+7. **Retire on every terminal transition.** In the single terminal helper
+   (end/reject/cancel/timeout/failed/media failure, including before any key was
+   derived) call `try? provider.retireCallKey(callId: call.id)` on both the
+   outgoing and the incoming side. It is idempotent and tombstones the call id for
+   the process lifetime (Rust registry, §3.7); a retired call can never export or
+   accept a key again.
+8. **Never fall back.** Every `NXCallKeyError` is fatal for the encrypted call
+   (`.epochMismatch` = rotate, `.envelopeMismatch`/`.confirmationFailed` = sync +
+   bounded retry, everything else = end). There is no path that connects media
+   without E2EE (§2.6), and no key/envelope/transport string may enter logs, UI
+   state, persistence, analytics or signalling (§6.5).
+
+Android adapter contract: the shared call core calls the media-client protocol,
+never the Kotlin bridge directly. `AndroidLiveKitCallClient.connect(...,
+e2eeKey: Data?)` for the initial key and `rotateE2EEKey(_ key: Data) throws` for
+rotation; both encode to base64url only for the Swift→Kotlin hop and the Kotlin
+side installs the decoded raw bytes with `rtcKeyProvider.setSharedKey(0, bytes)`.
+The media-client factory must pass `callID` at construction because the Android
+adapter needs it before `connect`.
+
+### 7.5 Current mobile status matrix
+
+| Component | File | Status at `0b2aad9` |
+|---|---|---|
+| Rust key schedule + C ABI + tests | `crates/nexus-crypto/**` | **done** — 83/85 tests (§8.1) |
+| iOS call-key bridge (FFI, material, envelope routing helper, provider protocol) | `ios/Nexus/Crypto/CryptoBridge.swift` | **done**, source-reviewed only (no Swift test runner in this environment) |
+| iOS initial-key media path (raw 32 bytes, fail-closed, SDK E2EE confirmation) | `ios/Nexus/Features/Calls/LiveKitClient.swift`, `CallService.swift`, `NexusApp.swift` | **done for the initial key only**; no epoch binding, envelope, rotation or retire |
+| iOS live rotation hook | `ios/Nexus/Features/Calls/LiveKitClient.swift` | **missing** `updateE2EEKey(Data)` (task-20) |
+| Android Kotlin E2EE media path (raw bytes over base64url transport, fail-closed, live rotation) | `Android/app/src/main/kotlin/LiveKitE2EE.kt`, `LiveKitBridge.kt`, `LiveKitCallSession.kt` | **implemented (source-level)**; APK build and two-device proof pending |
+| Android Swift bridge + shared media client | `Sources/NexusAndroid/AndroidLiveKit.swift`, `AndroidLiveKitCallClient.swift` | **done** — connect with `callID` + raw key, `rotateE2EEKey`, E2EE state events |
+| Shared call core (`NexusCallCore` target) | `ios/Nexus/CallsCore/**` (`NXCallE2EE.swift`, `NXCallService.swift`, `NXCallPlatform.swift`, …) | **landed uncommitted (task-17, source-level)**: provider adapter, connect-time export + `installedE2EEKeyEpoch`, `handleCallKeyPayload` entry point, `retireCallKey` on every terminal helper; envelope send / `peerConfirmedEpoch` gate / rotation still not connected; iOS `updateE2EEKey` uses the default-throwing implementation |
+| MLS envelope routing (`NXEK` filter before the chat branch) | `ios/Nexus/Core/MLSChat.swift` | **missing** — hard blocker for the handshake; `NXCallService.handleCallKeyPayload` is ready but never called (§8.3) |
+| Two-device E2EE call / cross-platform interop / log and DB evidence | devices + credentials | **not done** (§8.2) |
+
 ## 8. What is proven, what is untested, what blocks it
 
 ### 8.1 Proven by `cargo test -p nexus-crypto` (this branch)
 
-Full suite: **77 tests, 0 failed** (9 unit tests in `src/call.rs`, 19
-integration tests in `tests/call_keys.rs`, 49 other crate tests). The CI variant
-runs `cargo test -p nexus-crypto --features test-faults --all-targets`:
-**79 tests, 0 failed** (the fault-injection feature adds two persistence tests).
+Full suite: **83 tests, 0 failed** — 9 unit tests in `src/call.rs`, 25 integration
+tests in `tests/call_keys.rs`, and 49 other crate tests (`attachments`, `groups`,
+`persistence`, `platform_crypto`, `scenarios`). The CI variant
+`cargo test -p nexus-crypto --features test-faults --all-targets` runs
+**85 tests, 0 failed** (the fault-injection feature adds two persistence tests).
 Both commands pass on this Windows checkout; `cargo clippy -p nexus-crypto
---all-targets -- -D warnings` is also clean for the changed files.
+--all-targets -- -D warnings` is clean and the changed files are rustfmt-clean.
+The Swift/Android layers cannot be compiled or tested in this environment (§8.2),
+so "implemented" for them means source-reviewed against the pinned SDK tags, not
+executed.
 
-The new executable evidence (test names):
+Executable evidence (test names):
 
 | Test | Property |
 |---|---|
@@ -973,122 +1096,157 @@ The new executable evidence (test names):
 | `ffi_flow::ffi_negative_paths_fail_closed` | ABI negatives: non-member, null handle, tampered envelope (wrong key), envelope to an outsider, retire-before-derive; no key is ever written to an output buffer on error |
 | `call::tests::context_and_confirmation_match_frozen_cross_platform_vectors` | the exporter context encoding and confirmation tag are frozen byte-for-byte (hex KAT) — a cross-platform/version-skew regression fails this test |
 | `call::tests::registry_retire_before_any_derivation_blocks_later_use` | the lifecycle registry tombstones a call id even when no key was derived |
+| `envelope_wire_layout_is_frozen_for_the_mobile_parsers` | v1 envelope layout (magic/version/kind/epoch/u16 lengths/roster/key/tag offsets, total length) matches the offsets `CryptoBridge.parseCallKeyEnvelope` hardcodes |
+| `envelope_field_binding_rejects_tampered_epoch_roster_and_ids` | flipping the epoch, roster digest, group id or call id inside the envelope is rejected with the documented error class |
+| `duplicate_envelope_delivery_is_idempotent_at_the_same_epoch` | an at-least-once duplicate of the same envelope verifies again and returns the same key; a resend is byte-identical |
+| `envelope_from_a_newer_epoch_is_rejected_until_commits_are_processed` | the receiver-behind setup race: envelope from E+1 is refused at E, accepted after the backlog commit |
+| `reconnect_after_missed_commit_rotates_and_old_envelope_stays_stale` | app killed mid-call, peer advances the epoch, relaunch + backlog drain re-derives at E+1; pre-restart envelope/key stay rejected |
+| `transport_encoding_is_base64url_of_the_raw_key_only` | frozen base64url(no padding) transport vector; 32 raw bytes ↔ 43-char string decodes losslessly and the string is not the SDK material |
 
 The negatives required by the call-E2EE goal are all covered: **wrong key**
 (tampered envelope/AES-GCM frame), **non-participant** (outsider + member of a
-different MLS group), **stale epoch** (old expected epoch + old envelope),
-**removed device** (no exporter for the new epoch), and **no key in
-logs/DB/signalling** (scan of `Debug`, state file, wire ciphertext, error
-strings and a simulated backend record).
+different MLS group), **stale epoch** (old expected epoch + old envelope, both
+directions of the setup race), **removed device** (no exporter for the new
+epoch), **retired call** (including retired-before-derivation) and **no key in
+logs/DB/signalling** (scan of `Debug`, state file, wire ciphertext, error strings
+and a simulated backend record). There is no API that returns a key on failure,
+so there is no plaintext path in the core; the "no plaintext fallback" property
+in the shipped app is enforced by the call layers (§7.4) and remains unproven on
+devices (§8.2).
 
 Security properties argued in §2 and enforced by the tests: domain separation
 (label + context), call/group/epoch/roster binding, membership authorization,
 forward secrecy on removal/rotation, fail-closed validation, memory lifetime
-(redacted `Debug`, zeroize-on-drop, secure buffer free).
+(redacted `Debug`, zeroize-on-drop, secure buffer free, exporter-output heap
+wiped), and a byte-stable cross-platform wire/transport format.
 
 ### 8.2 Not tested here (needs devices/credentials/CI runners)
 
-- Real LiveKit SDK E2EE: iOS (Swift) and Android (Kotlin) `KeyProvider`
-  accepting the key, frame cryptor encrypt/decrypt, iPhone↔Android interop, key
-  rotation during live media, reconnection, data-channel encryption.
-- SDK interop of the decided KeyProvider contract (**raw 32-byte** SDK material,
-  base64url only as the Swift→Kotlin transport, `ratchetWindowSize = 0`,
-  AES-128 default, key index 0) — the source-level contract is pinned and
-  documented in §7.2/§7.3, but only a two-device call proves the two SDK builds
+- Real LiveKit SDK E2EE on iOS (Swift) and Android (Kotlin): the pinned
+  `KeyProvider` accepting the raw 32-byte material, frame cryptor
+  encrypt/decrypt, iPhone↔Android interop, key rotation during live media,
+  reconnection, data-channel encryption. Source-level contract is verified for
+  both pinned tags (§7.3 table); only a two-device call proves both SDK builds
   derive the same AES key.
+- SDK builds: no macOS runner, no Xcode, no Android SDK/toolchain and no Apple/
+  Google signing or devices in this environment. The Swift bridge, the new
+  `NexusCallCore` target/state machine and the Kotlin/Swift media path are
+  source-reviewed, not compiled here. If the two SDK builds do not interoperate,
+  the fallback is a custom `KeyProvider` on both platforms (allowed by LiveKit
+  for MLS/rotation) fed from the same Rust API.
+- The `CryptoBridge` call-key section has no Swift test target here: the ABI
+  sequence it runs is covered end-to-end by the Rust FFI tests, and the Swift
+  wrapper is source-reviewed.
 - Backend/SFU cannot decrypt: follows from the design (the key never reaches
   them) and from the envelope test, but a deployed-call packet/trace check on the
   VPS would make it operational evidence.
-- Absence of key material in platform logs/crash reports: needs code review of
-  the mobile integration plus a runtime check (no `os_log`/Logcat grep), not
-  possible in this repo-only environment.
+- Absence of key material in platform logs/crash reports: needs a runtime device
+  check (no `os_log`/Logcat grep) in addition to the source-level redaction.
 - SFU room participant limits/enforcement under E2EE (token scoping is tested in
   the Go suite; media-room behaviour needs LiveKit).
 - Real signalling path: the call events do not carry an MLS epoch today; the
   integration derives the expected epoch locally and the envelope handshake
   resolves races. A future backend `mls_epoch` field could shorten the race
-  window (not required, and not part of this task).
-- Xcode/Android builds: no macOS runner, no Android SDK/toolchain, no Apple/
-  Google signing or devices in this environment.
+  window (not required).
+- Other devices of the same two accounts that are members of the direct-chat MLS
+  group can derive the same call key (§2.5). This is the same principal, not a
+  leak, but per-device call scoping would need the per-call group variant (§3.8).
 
 ### 8.3 Blockers before users may be told calls are E2EE
 
-1. **Mobile call-layer wiring is not implemented** (the Rust core and the shared
-   Swift `CryptoBridge` are done). iOS still lacks: the `NXEK` filter + envelope
-   sending in `MLSChat`, the envelope handshake/`expectedEpoch` handling and
-   rotation/retire hooks in `CallService`, and the epoch-aware provider on the
-   existing raw-bytes closure in `NexusApp`. Android still lacks the whole
-   Kotlin E2EE path (§7.2, task-12 owns it). This is the gating blocker.
-2. **Cross-platform KeyProvider interop must be proven on devices.** The
-   contract is decided and source-verified (§7.2), but only a real
-   iPhone↔Android call proves that the two SDK builds (iOS 2.21.0 / Android
-   2.32.0) run the same frame-cryptor KDF over the same raw 32-byte material. If
-   they do not interoperate, the fallback is a custom `KeyProvider` on both
-   platforms (allowed by LiveKit for MLS/rotation) fed from the same Rust API.
-3. **Control-message delivery gap**: using `type: "mls_application"` for the
-   envelope means the server persists it as an (opaque, undecryptable) message
-   row and clients must filter it from history. Before wider rollout add a
-   dedicated control message type/outbox event or a server-side discard rule
+1. **Shared call-core lifecycle wiring is partially landed but the handshake is
+   not connected** (gating blocker; the Rust core, C ABI, iOS bridge and both
+   media adapters are done). Now landed uncommitted in `ios/Nexus/CallsCore/`
+   (source-level): provider adapter, connect-time key export + epoch record,
+   `retire_call_key` from every terminal helper, and the
+   `handleCallKeyPayload` entry point. Still missing, per §7.4: sending the
+   envelope over MLS; requiring `peerConfirmedEpoch` for activation (the current
+   code deliberately does not gate on it, so a call can be marked secure from the
+   SDK state alone); rotation on every MLS commit while live; a real iOS
+   `updateE2EEKey(Data)`; and a compile/CI check of `NexusCallCore`.
+2. **`MLSChat` does not route `NXEK` plaintexts** (§5.1): the envelope would be
+   dropped as an undecodable chat payload and the handshake can never complete.
+   This hook is outside the crypto/`CryptoBridge` scope and must be assigned
+   together with the shared-core work; it must also guarantee the envelope is
+   never appended to history/rendered/logged.
+3. **Cross-platform KeyProvider interop and on-device media encryption are
+   unproven.** The contract is source-verified (§7.3) but only a real
+   iPhone↔Android call proves the two SDK builds derive the same frame key and
+   that `E2EEState.OK` is reported for both.
+4. **Control-message delivery gap**: using `type: "mls_application"` means the
+   server persists the envelope as an opaque (undecryptable) message row and
+   clients must filter it from history. Before wider rollout, add a dedicated
+   control message type/outbox event or a server-side discard rule
    (`internal/mvp`, out of scope here).
-4. **Removed-device path needs LiveKit token revocation / room removal** for
-   full immediate exclusion (SECURITY.md §4): without it the removed device keeps
-   a joinable room for ≤10 min, though it cannot decrypt new-epoch media.
-5. **No device/credential access in this environment** for the LiveKit SFU,
-   APNs/FCM or store builds; no media-plane deployment is part of this change.
-6. Until 1–2 are done and verified, the UI must keep the current honest text:
+5. **Removed-device path needs LiveKit token revocation / room removal** for full
+   immediate exclusion (`SECURITY.md` §4): without it a removed device keeps a
+   joinable room for ≤10 min, though it cannot decrypt new-epoch media.
+6. **No device/credential access in this environment** for LiveKit SFU,
+   APNs/FCM or store builds.
+7. Until 1–3 are done and verified, the UI must keep the current honest text:
    media is WebRTC DTLS-SRTP and **not** E2EE.
 
-### 8.4 Enablement checklist (when mobile integration starts)
+### 8.4 Enablement checklist
 
+- [x] Rust: call-key derivation, envelope v1, lifecycle registry, frozen
+      cross-platform context/confirmation/wire/transport vectors, no-key-in-logs/
+      state/wire/metadata test, C-ABI flow + negative tests (83/85 tests).
 - [x] iOS: `CryptoBridge` exposes the four FFI calls (epoch-pinned), secure-frees
-      buffers, zeroizes key material, and exposes `NXEK` envelope
-      detection/routing helpers + the fail-closed `NXCallKeyProviding` contract.
-- [x] Rust: retire-before-derivation tombstone; frozen cross-platform
-      context/confirmation vectors; no-key-in-logs/state/wire/metadata test.
-- [ ] iOS: `NXCallE2EEKeyProvider` (or its throwing replacement) returns the raw
-      MLS key and aborts with `NXCallKeyError` on derivation failure;
-      `CallService` ends the call on error.
-- [ ] iOS: `MLSChat` filters `NXEK` from history and sends envelopes over
-      `mls_application`; `CallService` runs the envelope handshake and only then
-      flips `isE2EE`/UI.
-- [ ] Android: Kotlin bridge builds the room with
-      `RoomOptions(e2eeOptions = …)` + matching `BaseKeyProvider` options,
-      decodes the base64url transport to raw 32 bytes and installs them via
-      `rtcKeyProvider.setSharedKey(0, bytes)` before connect; exposes E2EE state
-      and never logs the key (§7.2).
-- [ ] Envelope is filtered out of chat history on both platforms.
-- [ ] Key handshake verified before media: both sides reach the same epoch and
-      `accept_call_key_envelope` succeeds before `isE2EEActive`/UI flips to
-      "E2EE".
+      buffers, zeroizes key material, detects/routes `NXEK`, and defines the
+      fail-closed `NXCallKeyProviding` contract; compiled into `NexusCore` for
+      both platforms.
+- [x] iOS: initial raw 32-byte key path into `BaseKeyProvider` with fail-closed
+      media start and SDK E2EE confirmation (`LiveKitClient`/`CallService`/
+      `NexusApp`).
+- [x] Android: Kotlin E2EE media path — strict base64url→raw-32 decode,
+      `BaseKeyProvider` options matching iOS, install via
+      `rtcKeyProvider.setSharedKey(0, bytes)` before connect, live rotation via
+      `setE2EEKey`, fail-closed `e2ee_key_missing`, E2EE state events; Swift
+      bridge + shared media client wired (`AndroidLiveKit*.swift`).
+- [ ] Shared call core completes §7.4: landed uncommitted is the export-before-
+      connect path, `installedE2EEKeyEpoch`, `handleCallKeyPayload`, retire on
+      every terminal helper and the no-fallback gate; still missing is the
+      envelope send over MLS, the `peerConfirmedEpoch` activation gate, rotation
+      on epoch change and the real iOS `updateE2EEKey`.
+- [ ] `MLSChat` routes `NXEK` to the call core before the JSON/UTF-8 branch and
+      never persists/renders/logs it.
+- [ ] iOS media client gets `updateE2EEKey(Data)` (live `setKey(keyData:)`).
 - [ ] Two-device (iOS↔iOS, iOS↔Android) audio and video call with LiveKit E2EE
-      active; SFU-side capture shows undecryptable frames; logs grepped for key
-      material (none).
+      active; SFU-side capture shows undecryptable frames; logs/DB grepped for
+      key material (none).
 - [ ] Rotation test: add a device to the chat MLS group mid-call → both sides
-      rotate (index 0 overwrite, media gap allowed) and recover; removed device
-      loses new-epoch media.
-- [ ] Reconnect test: airplane mode/relaunch mid-call → key re-derived,
-      handshake re-run, media recovers, no plaintext window.
+      rotate (index 0 overwrite, short media gap allowed) and recover; a removed
+      device loses new-epoch media.
+- [ ] Reconnect test: airplane mode/relaunch mid-call → key re-derived, handshake
+      re-run, media recovers, no plaintext window.
 - [ ] Call end retires the key (also for calls that never derived one); the same
       call id cannot be reused.
-- [ ] UI copy changed everywhere only after all of the above; SECURITY.md §3 and
-      ARCHITECTURE.md §10 updated at the same time.
+- [ ] UI copy changed everywhere only after all of the above; SECURITY.md and
+      ARCHITECTURE.md updated at the same time.
 
 ## 9. Files, references, change list
 
-Changed in this task (uncommitted, branch `release-alpha` @ `0af5c0c`; only the
-three scoped paths are touched):
+This task (call-key lifecycle verification, branch `release-alpha` @ `0b2aad9`,
+changes left uncommitted) touched only the scoped paths. Mobile code referenced
+above had already landed at `0b2aad9` and was **not** modified here.
 
 | Path | Change |
 |---|---|
-| `crates/nexus-crypto/src/call.rs` | lifecycle registry: `retired_calls` tombstone so a call retired before its first derivation can never get a key; zeroize decoded key/tag on malformed-envelope error paths; zeroize the confirmation scratch copy; two new unit tests (retire tombstone, frozen context/confirmation KAT) |
-| `crates/nexus-crypto/tests/call_keys.rs` | 5 new tests (19 total): other-group non-participant, forked roster at equal epoch, retire-before-derivation, no-key-in-logs/state/wire/backend-metadata, ABI negative paths |
-| `ios/Nexus/Crypto/CryptoBridge.swift` | full call-key ABI surface: epoch-pinned derive/build/verify, retire, `NXCallKeyError` classification, zeroizing `NXCallKeyMaterial` with raw 32-byte accessors, base64url Android transport helpers (string only between Swift and Kotlin; the SDKs get raw bytes), `NXEK` envelope parser for the MLS application path, `NXCallKeyProviding` fail-closed protocol |
-| `docs/calls/E2EE.md` | this document: status, §6.6 iOS bridge surface, §7.1–7.3 exact remaining wiring + cross-platform encoding, §8 proof/blockers/checklist, this list |
+| `crates/nexus-crypto/src/call.rs` | zeroize the MLS exporter output heap buffer (`Zeroizing<Vec<u8>>`) so the derived-key allocation is wiped on every path (including a wrong-length exporter result); no key-schedule/wire/format change |
+| `crates/nexus-crypto/tests/call_keys.rs` | +6 tests (25 in the file; 83 crate-wide / 85 with `test-faults`): frozen v1 envelope wire layout for the mobile parsers; field-binding tamper (epoch/roster/group id/call id); at-least-once duplicate idempotency; newer-epoch setup race; reconnect-after-missed-commit rotation; frozen base64url transport contract |
+| `docs/calls/E2EE.md` | status rewritten to current reality (both media paths exist; lifecycle wiring and device proof pending); §5.1/§5.7 status notes; §6.6 wording; §7.1/§7.2 current iOS/Android state; §7.3 source-verified cross-platform KeyProvider parity matrix; new §7.4 exact lifecycle contract for the shared call core + Android adapter and §7.5 status matrix; §8 proof/blockers/checklist; this list |
 
-No C ABI/header change was needed: the four call-key symbols and
-`nexus_secure_buf_free` already exist and the synced header copies are
-byte-identical. No Android bridge, no iOS call UI/`CallService`/`NexusApp` edit is
-part of this task; those are listed as remaining integration steps in §7.
+Not touched: `CryptoBridge.swift` already had the complete call-key surface and
+needed no code change; no Android bridge, no iOS call UI/`CallService`/
+`NexusApp`, no `Package.swift`, no backend. Mobile artifacts referenced above are
+`Android/app/src/main/kotlin/LiveKitE2EE.kt`, `LiveKitBridge.kt`,
+`LiveKitCallSession.kt`, `Sources/NexusAndroid/AndroidLiveKit.swift`,
+`Sources/NexusAndroid/AndroidLiveKitCallClient.swift`, `ios/Nexus/CallsCore/**`
+(shared call core, landed uncommitted by task-17 after this doc pass — its status
+in §7.4/§7.5 is source-level, since Swift cannot be compiled here), and the iOS
+`ios/Nexus/Crypto/CryptoBridge.swift`,
+`ios/Nexus/Features/Calls/LiveKitClient.swift`,
+`ios/Nexus/Features/Calls/CallService.swift`, `ios/Nexus/App/NexusApp.swift`.
 
 References:
 
@@ -1098,15 +1256,18 @@ References:
   (rotation/MLS explicitly supported via a custom key provider).
 - Pinned iOS SDK source (2.21.0):
   [`BaseKeyProvider`/`KeyProviderOptions`](https://github.com/livekit/client-sdk-swift/blob/2.21.0/Sources/LiveKit/E2EE/KeyProvider.swift)
-  — PBKDF2 default, `ratchetWindowSize = 0`, `setKey(keyData:)` stores raw bytes,
-  `setKey(key:)` is UTF-8 of the string, `setCurrentKeyIndex` exists.
+  — PBKDF2 default, `ratchetWindowSize = 0`, key ring 16, `.bits128` default,
+  `setKey(keyData:)` stores raw bytes and sets the current shared-key index,
+  `setKey(key:)` is UTF-8 of the string.
 - Pinned Android SDK source (2.32.0):
   [`BaseKeyProvider`/`KeyProviderKeySize`](https://github.com/livekit/client-sdk-android/blob/v2.32.0/livekit-android-sdk/src/main/java/io/livekit/android/e2ee/KeyProvider.kt)
   — public `rtcKeyProvider`, `setSharedKey(key: String)` calls
   `key.toByteArray()` (UTF-8), `rtcKeyProvider.setSharedKey(index, ByteArray)` is
   the raw-bytes path; [`E2EEOptions`/defaults](https://github.com/livekit/client-sdk-android/blob/v2.32.0/livekit-android-sdk/src/main/java/io/livekit/android/e2ee/E2EEOptions.kt)
-  — PBKDF2, `ratchetWindowSize = 16`, `keyRingSize = 16`, AES-128 default; and
-  [`io.livekit.android.RoomOptions`](https://github.com/livekit/client-sdk-android/blob/v2.32.0/livekit-android-sdk/src/main/java/io/livekit/android/RoomOptions.kt)
+  — PBKDF2, `ratchetWindowSize` default 16, key ring 16, AES-128 default;
+  [`E2EEManager`](https://github.com/livekit/client-sdk-android/blob/v2.32.0/livekit-android-sdk/src/main/java/io/livekit/android/e2ee/E2EEManager.kt)
+  — frame cryptors take `keyProvider.getLatestKeyIndex(...)` (0 in shared-key
+  mode); [`io.livekit.android.RoomOptions`](https://github.com/livekit/client-sdk-android/blob/v2.32.0/livekit-android-sdk/src/main/java/io/livekit/android/RoomOptions.kt)
   — the E2EE field is `e2eeOptions: E2EEOptions?`.
 - [ADR-0005 MLS](../adr/0005-mls.md), [SECURITY.md](SECURITY.md) (current media
   plane), [ARCHITECTURE.md](ARCHITECTURE.md) (call signalling/state machine),

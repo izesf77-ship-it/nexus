@@ -66,14 +66,27 @@ Consequences that must be reflected in the product/UI:
 
 - **Do not label calls "E2EE"** in the app or marketing. The mobile call screen
   should not claim end-to-end encryption; it may say "encrypted in transit".
+- **Fail-closed is a design property, not an E2EE claim.** A call without the
+  MLS-derived key does not connect (no plaintext fallback), and an SDK E2EE
+  rejection ends the call instead of degrading it.
 - The backend does not distribute E2EE keys. LiveKit's insertable-streams E2EE
-  needs a shared key between participants; the **design and crypto primitive are
-  now implemented and tested** in the Rust core and C ABI (per-call key from the
-  MLS epoch exporter, delivered as an MLS application-message envelope), but the
-  iOS/Android call layers do not call it yet, so shipped calls remain DTLS-only.
-  See [E2EE.md](E2EE.md) for the scheme, threat model, integration contract and
-  the list of blockers. Nothing in the backend issues, stores or transports a
-  media key.
+  needs a shared key between participants; the per-call key primitive from the
+  MLS epoch exporter and its C ABI are implemented and tested in the Rust core,
+  and the iOS media adapter now consumes that raw 32-byte key
+  (`BaseKeyProvider(isSharedKey: true)`) **fail-closed**: without a key the call
+  layer refuses to connect and ends the call with an explicit error instead of
+  falling back to plaintext, and the call is not reported active until the SDK
+  confirms E2EE (`E2EEState.ok`). The adapter also supports live key rotation
+  (`updateE2EEKey` → `BaseKeyProvider.setKey` on the live provider). What is
+  still missing for a shipped E2EE guarantee: the MLS-envelope handshake and the
+  peer-confirmed-epoch activation gate are not routed through the chat layer yet,
+  and the Android media client is still being wired into the shared call core.
+  Until those boxes are checked, calls must not be labelled E2EE in product/UI;
+  media is DTLS-SRTP plus, on a client that already has the MLS key,
+  application-level encryption without the full rotation/confirmation lifecycle.
+  See [E2EE.md](E2EE.md) §7.4/§7.5 for the scheme, threat model, integration
+  contract and the honest status matrix. Nothing in the backend issues, stores
+  or transports a media key.
 
 Mitigations already in place that reduce the exposure of a compromised SFU:
 

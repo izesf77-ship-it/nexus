@@ -1,19 +1,42 @@
 //
-//  CallModels.swift
-//  NEXUS
+//  NXCallDomain.swift
+//  NEXUS / NexusCallCore
 //
-//  Модели экрана звонка: фаза, собеседник, состояние медиа и текст причин.
-//  Здесь нет сети и нет SwiftUI — только данные, которые CallService
-//  переключает, а CallScreens рисует.
+//  Платформенно-нейтральный домен звонка: фаза, собеседник, состояние медиа и
+//  E2EE, аудиомаршрут, ошибка, сессия и человеческий текст причин.
+//
+//  ЭТОТ ФАЙЛ СОБИРАЕТСЯ ДВАЖДЫ:
+//    * iOS-приложение (XcodeGen, ios/project.yml) берёт его из папки
+//      ios/Nexus/** в один модуль `Nexus`, где всё internal;
+//    * Skip-пакет (Package.swift) собирает те же байты в модуль
+//      `NexusCallCore` — для Android и для iOS-прохода метаданных.
+//  Поэтому здесь нет UIKit/CallKit/PushKit/AVFoundation/LiveKit/SwiftUI и нет
+//  обращений к iOS-классам: только Foundation и типы общего NexusCore.
+//
+//  Импорт NexusCore нужен только в пакетной сборке. В приложении те же файлы
+//  компилируются вместе с NexusCore (Core/API.swift и т.д.) в один модуль,
+//  поэтому `canImport(NexusCore)` там false и импорт не нужен.
 //
 
 import Foundation
+#if canImport(FoundationNetworking)
+// На Linux и Android URLError/URLSession живут в отдельном модуле.
+import FoundationNetworking
+#endif
+#if canImport(NexusCore)
+import NexusCore
+#endif
 
 // MARK: - Фаза
 
 /// Состояние звонка на этом устройстве. Отдельно от APICall.status: сервер
 /// говорит, что звонок ringing/active, а фаза описывает, что видит человек
 /// (например, «connecting» — уже приняли, но медиа ещё не поднялось).
+///
+/// Исходные данные сервера не размазываются по фазам: declined/busy/timeout —
+/// это причина завершения (`endReason`/`status` + NXCallText), а не отдельные
+/// состояния; reconnecting у медиаканала остаётся connecting, пока комната не
+/// подтвердит восстановление.
 enum NXCallPhase: String, Equatable {
     case idle
     /// Исходящий: запрос на создание ушёл или сервер уже звонит собеседнику.
@@ -150,7 +173,7 @@ enum NXCallMediaState: Equatable {
     }
 }
 
-// MARK: - Аудио
+// MARK: - E2EE и аудио
 
 /// Подтверждение прикладного E2EE от SDK. `active` выставляется только после
 /// `E2EEState.ok`, а не по факту «ключ передали»: передача ключа ещё не
@@ -200,6 +223,15 @@ enum NXCallAudioRoute: String, Equatable {
 enum NXCallAudioInterruption: Equatable {
     case began
     case ended(shouldResume: Bool)
+}
+
+/// Причина завершения звонка на уровне системы/уведомлений. Платформенно
+/// нейтральная (на iOS её переводит в CXCallEndedReason адаптер CallKit).
+enum NXCallEndReason: Equatable {
+    case remoteEnded
+    case unanswered
+    case declined
+    case failed
 }
 
 // MARK: - Ошибка
@@ -419,5 +451,19 @@ enum NXCallText {
             }
         }
         return error.localizedDescription
+    }
+}
+
+// MARK: - Лог
+
+/// Отдельный namespace, чтобы сообщения о звонках было легко отфильтровать и
+/// они никогда не содержали токенов: сюда передаются только причины.
+enum NXCallLog {
+    static func info(_ message: String) {
+        NexusLog.info("call: \(message)")
+    }
+
+    static func error(_ message: String) {
+        NexusLog.error("call: \(message)")
     }
 }

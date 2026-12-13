@@ -34,35 +34,45 @@ build gate CI (раздел 7).
 ```
 SwiftUI (Fuse, нативный Swift)            Kotlin / Android
 ──────────────────────────────            ─────────────────────────────────
-APICall.livekit {url, token}   ─────────► AndroidLiveKit.launchCall(
-APICall.id = callID                          url, token, callID,
-CryptoBridge.exportCallKey(...)               video/mic/camera/displayName,
-  = 32-байтный MLS-ключ                       e2eeKeyBase64URL) -> Boolean
-  (общий NexusCore, C ABI)                └► LiveKitBridge (object, @JvmStatic)
-                                              ├─ fail closed: нет callID/ключа →
-                                              │  error + ended(e2ee_key_missing),
-                                              │  Activity не открывается
-                                              └► Intent → LiveKitCallActivity
-                                                   ├─ fail closed и для adb-запуска
-                                                   ├─ разрешения в рантайме
-                                                   ├─ LiveKitCallService (FGS)
-                                                   └─ LiveKitCallSession
-                                                        ├─ LiveKitE2EE.buildOptions(key)
-                                                        │   BaseKeyProvider(BITS_128)
-                                                        │   rtcKeyProvider.setSharedKey(0, raw)
-                                                        ├─ LiveKit.create(ctx, RoomOptions(
-                                                        │      e2eeOptions = ...))
-                                                        ├─ room.connect(url, token)
-                                                        ├─ setMicrophoneEnabled / setCameraEnabled
-                                                        ├─ SurfaceViewRenderer remote+local
-                                                        ├─ audioSwitchHandler
-                                                        ├─ RoomEvent'ы (Connected/Reconnecting/
-                                                        │  TrackSubscribed/TrackE2EEStateEvent/…)
-                                                        └─ JSON-очередь событий
+NXCallService (общий NexusCallCore — единственная state machine;
+  android UI зовёт его из ChatView/Profile/NXCallScreen)
+  ├─ APICall.livekit {url, token}, callID = APICall.id
+  ├─ E2EE-ключ: CryptoBridge (MLS exporter, общий NexusCore) через
+  │  NXCallKeyProviderAdapter — сырые 32 байта доходят до медиа-клиента
+  └─ NXCallPlatform(
+        mediaFactory: AndroidLiveKitCallClient(callID:),
+        audio: AndroidCallAudio, notifications: AndroidCallNotifications)
+       │
+       ▼
+AndroidLiveKit.launchCall(url, token, callID, …,
+                          e2eeKeyBase64URL) -> Boolean
+                                          └► LiveKitBridge (object, @JvmStatic)
+                                               ├─ fail closed: нет callID/ключа →
+                                               │  error + ended(e2ee_key_missing),
+                                               │  Activity не открывается
+                                               └► Intent → LiveKitCallActivity
+                                                    ├─ fail closed и для adb-запуска
+                                                    ├─ разрешения в рантайме
+                                                    ├─ LiveKitCallService (FGS)
+                                                    └─ LiveKitCallSession
+                                                         ├─ LiveKitE2EE.buildOptions(key)
+                                                         │   BaseKeyProvider(BITS_128)
+                                                         │   rtcKeyProvider.setSharedKey(0, raw)
+                                                         ├─ LiveKit.create(ctx, RoomOptions(
+                                                         │      e2eeOptions = ...))
+                                                         ├─ room.connect(url, token)
+                                                         ├─ setMicrophoneEnabled / setCameraEnabled
+                                                         ├─ SurfaceViewRenderer remote+local
+                                                         ├─ audioSwitchHandler (route/focus)
+                                                         ├─ RoomEvent'ы (Connected/Reconnecting/
+                                                         │  TrackSubscribed/TrackE2EEStateEvent/…)
+                                                         └─ JSON-очередь событий
 Swift опрашивает           ◄──────────── LiveKitBridge.takeEvents()
-AndroidLiveKit.drainEvents()/pollEvents()
-AndroidLiveKitCallClient (адаптер медиаканала: onStateChange/
-  onRemoteVideoChanged/onLocalVideoChanged/onE2EEStateChange/onCallEnded)
+AndroidLiveKit.drainEvents()
+AndroidLiveKitCallClient (реализация общего NXCallMediaClient:
+  onStateChange(NXCallMediaState)/onRemoteVideoChanged/onLocalVideoChanged/
+  onE2EEStateChange(NXCallE2EEState); платформенные хуки onCallEnded,
+  onAudioRouteChanged, onAudioInterruption)
 ```
 
 Почему Activity, а не SwiftUI-экран: SwiftUI в Fuse рендерится нативно и не
@@ -240,8 +250,14 @@ Swift-часть (`Sources/NexusAndroid/`):
 
 | Файл | Роль |
 |---|---|
-| `AndroidLiveKit.swift` | `AndroidLiveKit` + `AndroidLiveKitEvent`: `launchCall(url:token:callID:…:e2eeKeyBase64URL:)`, raw-key convenience `e2eeKey: Data?`, `launchCall(livekit:callID:kind:…)` из серверного `APICallLiveKit`, `isE2EEActive()`, управление и события |
-| `AndroidLiveKitCallClient.swift` | медиа-адаптер одного звонка: `connect` → настоящий Android-экран через `AndroidLiveKit.launchCall`, опрос событий, колбэки той же формы, что у iOS `NXLiveKitCallClient` (`onStateChange`/`onRemoteVideoChanged`/`onLocalVideoChanged`/`onE2EEStateChange` + `onCallEnded`), управление mute/camera/flip/speaker/disconnect; `remoteVideoView()/localVideoView() → nil`, потому что видео рисует Activity |
+| `AndroidLiveKit.swift` | `AndroidLiveKit` + `AndroidLiveKitEvent`: `launchCall(url:token:callID:…:e2eeKeyBase64URL:)`, raw-key convenience `e2eeKey: Data?`, `launchCall(livekit:callID:kind:…)` из серверного `APICallLiveKit`, управление, `isE2EEActive()`, `audioRoute()`, события (JSON → struct) |
+| `AndroidLiveKitCallClient.swift` | реализация общего `NXCallMediaClient` для одного звонка: `connect(url:token:videoEnabled:callID:e2eeKey:)` → настоящий Android-экран через `AndroidLiveKit.launchCall`, опрос событий → общий `NXCallMediaState`/`NXCallE2EEState`, `updateE2EEKey`/`rotateE2EEKey`, mute/camera/flip/disconnect; платформенные хуки `onCallEnded`/`onAudioRouteChanged`/`onAudioInterruption`; видео рисует Activity |
+| `AndroidCallPlatform.swift` | сборка `NXCallPlatform`: mediaFactory (`AndroidLiveKitCallClient(callID:)`), `NXCallPlatformAudio` поверх Kotlin AudioSwitch (speaker/earpiece/BT, аудиофокус → прерывание), `NXCallPlatformNotifications` (системного экрана нет: report* → false; lifecycle → возврат из фона перепроверяет звонок по REST), haptics no-op |
+| `AndroidCallCenter.swift` | `@Observable`-адаптер над `NXCallStateObserving` (Combine на Android нет): копия фазы/сессии/ошибки/таймера + действия (`accept`/`reject`/`hangup`/`toggleMute`/`toggleSpeaker`/`toggleCamera`/`flipCamera`) + WS-события `call.*` в общий сервис + история звонков |
+| `AndroidCallScreen.swift` | единственная поверхность звонка: входящий (`Ответить`/`Отклонить`), исходящий/connecting, активный (mute/speaker/camera/flip/end), терминальная карточка; висит поверх RootView, пока сервис не вернётся в idle |
+| `NexusAndroidApp.swift` | `AndroidCallAppWiring`: единственная точка `NXCallService.shared.attach(api:me:keyProvider:platform:)` с `NXCallKeyProviderAdapter(CryptoBridge)`; `AndroidCallCenter.bind/startRealtime` при входе, `detach` при выходе, foreground-hook из `onResume` |
+| `Session.swift` | после входа отдаёт общему call flow API-клиент и MLS-ядро (`callCryptoBridge`), при выходе гасит звонок |
+| `ChatView.swift` / `ProfileView.swift` | кнопки аудио/видеозвонка в шапке чата и «перезвонить» в истории звонков профиля — только через `NXCallService.shared.startCall` |
 
 Событие (JSON-строка в очереди; Swift парсит в `AndroidLiveKitEvent`; поле
 `callID` есть у всех событий сессии — Swift отбрасывает события чужого звонка):
@@ -254,7 +270,9 @@ Swift-часть (`Sources/NexusAndroid/`):
 | `microphone` | `enabled`, `callID` | микрофон включён/выключен |
 | `camera` | `enabled`, `callID` | камера включена/выключена |
 | `cameraSwitched` | `front`, `callID` | переключение фронт/тыл |
-| `speaker` | `enabled`, `callID` | динамик/наушник |
+| `speaker` | `enabled`, `callID` | динамик/наушник (намерение кнопки) |
+| `audioRoute` | `route` = speaker/earpiece/bluetooth/headphones, `callID` | фактический маршрут AudioSwitch: подключили/вынули гарнитуру, Bluetooth |
+| `audioFocus` | `focused`, `callID` | системный аудиофокус потерян/возвращён (GSM-звонок, будильник) |
 | `participants` | `remote`, `callID` | участник вошёл/вышел |
 | `remoteVideo` | `active`, `participant`, `callID` | удалённое видео появилось/исчезло |
 | `speaking` | `identities`, `callID` | активные говорящие |
@@ -337,7 +355,15 @@ KeyProviderKeySize.BITS_128)`, `FrameCryptorKeyProvider.setSharedKey(I,[B)`,
   `RoomOptions(e2eeOptions=…)`, наблюдает `TrackE2EEStateEvent`, отражает
   reconnect/remote video/lifecycle; `LiveKitE2EE` кладёт сырой ключ в
   `FrameCryptorKeyProvider`, использует `BITS_128` и затирает ключ; «plaintext
-  fallback» (`LiveKit.create(ctx)` без E2EE) и логирование ключа — ошибка.
+  fallback» (`LiveKit.create(ctx)` без E2EE) и логирование ключа — ошибка;
+- **общий call flow** (task-17/task-18): `Package.swift` действительно компилирует
+  `CallsCore/NXCallService.swift` для Android; адаптер объявляет
+  `NXCallMediaClient`; платформа собирает `NXCallPlatform(`; завершение родного
+  экрана уходит в `systemEnd(callID:)`; приложение делает
+  `NXCallService.shared.attach(` с `NXCallKeyProviderAdapter`; чат-UI зовёт
+  `NXCallService.shared.startCall`. Если общий таргет когда-нибудь уберут из
+  `Package.swift`, скрипт печатает предупреждение вместо «тихого» дрейфа.
+
 
 Скрипт прогнан локально на последнем CI-APK (build 7, commit `9558c8d`;
 aapt2-часть пропущена — в этой среде нет Android build-tools): все native/dex/
@@ -349,6 +375,37 @@ wiring-проверки прошли, `LiveKit packaging: OK`. В последн
 AGP 9/compileSdk 37.1, упаковка APK, JitPack-резолвинг в Gradle), компиляцию
 изменённых Swift-файлов Android-таргета (Swift-тулчейна здесь нет) и работу
 медиа/E2EE на устройствах. Это закрывает CI (раздел 8).
+
+### 7.4 Проверки подключения общего call flow (task-18)
+
+Полного Swift/Kotlin-тулчейна и Android SDK в этой среде нет, поэтому вместо
+сборки прогнаны статические и контрактные проверки на реальных исходниках:
+
+1. **QA-верификатор общего ядра и мобильной стыковки** (независимый скрипт QA):
+   `node scripts/calls/verify-mobile-call-core.mjs` → `44 passed, 0 failed,
+   1 info/skipped`, `STATIC RESULT: OK`. Android-часть проверяет именно эту
+   задачу: адаптер объявляет `NXCallMediaClient`, `connect` принимает
+   `callID:` + `e2eeKey:`, зовёт `AndroidLiveKit.launchCall(callID:e2eeKey:)`,
+   fail-closed без ключа, нет второй state machine, UI зовёт
+   `NXCallService.shared.startCall`, приложение делает `attach(... platform:
+   keyProvider:)` с `NXCallKeyProviderAdapter`, есть входящий/активный экран.
+2. **Скрипт CI-проверки LiveKit-контракта** прогнан на последнем реальном APK
+   (build 7): native/dex-части APK и весь блок `wiring:` по исходникам прошли,
+   `LiveKit packaging: OK` (aapt2-часть пропущена — build-tools в среде нет).
+3. **Синтаксический разбор** изменённых Swift/Kotlin-файлов (tree-sitter
+   грамматики, не type-check): 42 Swift-файла `Sources/NexusAndroid/**` +
+   `ios/Nexus/CallsCore/**` и 12 Kotlin-файлов — 0 ошибок синтаксиса.
+4. **Сверка контрактов**: члены `NXCallMediaClient`/`NXCallPlatformAudio`/
+   `NXCallPlatformNotifications` и вызываемые `NXCallService.*`/`AndroidLiveKit.*`
+   методы сверены с объявлениями в `ios/Nexus/CallsCore/**` и
+   `Sources/NexusAndroid/**` (все обязательные реализации присутствуют;
+   `beginRingingBackgroundTask`/`endRingingBackgroundTask` — default-реализации
+   протокола).
+
+Что закрывает только CI/устройство: тип-чек Swift-компиляции, Kotlin/AGP-сборку,
+реальный invoke `AnyDynamicObject`-моста, WS-доставку `call.invite` на Android
+runtime (URLSessionWebSocketTask в Swift SDK для Android) и медиа/E2EE на двух
+устройствах.
 
 ## 8. Что должен показать CI (точный ожидаемый результат)
 
@@ -364,8 +421,13 @@ AGP 9/compileSdk 37.1, упаковка APK, JitPack-резолвинг в Gradl
 1. `Assemble APK` — успех. Риски, которые ловит именно CI: JitPack-резолвинг
    `audioswitch` (если Skip задаёт `RepositoriesMode` иначе — см. §3),
    Kotlin-метаданные `kotlinx-coroutines-android:1.10.2`, компиляция
-   `Sources/NexusAndroid/*.swift` для Android-триплета (новые
-   `AndroidLiveKitCallClient.swift`/изменённый `AndroidLiveKit.swift`).
+   `Sources/NexusAndroid/*.swift` для Android-триплета (адаптер
+   `AndroidLiveKitCallClient.swift`, платформа `AndroidCallPlatform.swift`,
+   UI-адаптер `AndroidCallCenter.swift`, экран `AndroidCallScreen.swift`,
+   wiring `NexusAndroidApp.swift`/`Session.swift`, кнопки в `ChatView`/
+   `ProfileView`) и Kotlin-сборка изменённых `LiveKitBridge.kt`/
+   `LiveKitCallSession.kt`.
+
 2. `Verify LiveKit media packaging` — успех, а в логе — строки
    `ok dex: io/livekit/android/e2ee/BaseKeyProvider`, `ok wiring: …` и
    `LiveKit packaging: OK`.
@@ -403,83 +465,53 @@ adb shell am start -n com.nexus.messenger.android/nexus.android.LiveKitCallActiv
 Логи: `adb logcat -s NexusLiveKitBridge NexusLiveKitSession NexusLiveKitE2EE
 NexusLiveKitService`.
 
-## 10. Почему `NXCallService` пока НЕ в Android-таргете (точный Skip-блокер)
+## 10. Общий call flow подключён на Android (task-17/task-18)
 
-Требование «позвать AndroidLiveKit.launchCall из общего call flow и отразить
-room state обратно в `NXCallService`» в текущей структуре репозитория
-выполнить буквально нельзя. Причина — не runtime, а состав таргетов SwiftPM:
+Раньше `NXCallService` жил только в iOS-модуле, и Android держал собственный
+адаптер «на будущее». Теперь общий слой — отдельный SwiftPM-таргет
+`NexusCallCore` (`Package.swift`), `NexusAndroid` зависит от него, а
+`CallsClient.swift` лежит в общем `NexusCore`. Android больше не изобретает
+вторую state machine:
 
-1. **Общий call flow не компилируется Skip'ом.** `NXCallService`,
-   `NXCallModels`, `CallScreens`, `LiveKitClient`, `NXCallKitManager`,
-   `NXVoIPPush` лежат в `ios/Nexus/Features/Calls/**`. Корневой `Package.swift`
-   (Skip-пакет) их не упоминает: таргет `NexusAndroid` собирает только
-   `Sources/NexusAndroid`, а единственный общий таргет `NexusCore` явно
-   перечисляет файлы `ios/Nexus/Core/*` — `Features/Calls` там нет. Значит
-   Skip Fuse никогда не компилирует `NXCallService` для Android, и импортировать
-   его из `Sources/NexusAndroid` невозможно.
-2. **Сетевые call-эндпоинты тоже iOS-only.** `APIClient.createCall/
-   acceptCall/endCall/…` живут в `ios/Nexus/Core/CallsClient.swift`, которого
-   нет в списке sources `NexusCore` (в отличие от `Core/API.swift` и
-   `Core/Models.swift`, которые общие). Т.е. одного «включить Calls в таргет»
-   мало — нужен и `CallsClient.swift` (он компилируется только под Apple:
-   `import FoundationNetworking` допустим, но файл вне таргета).
-3. **Apple-only API.** Даже добавленные в таргет, calls-файлы не соберутся для
-   Android: `CallScreens` — SwiftUI-экраны; `NXCallKitManager` — CallKit;
-   `NXVoIPPushManager` — PushKit/AVAudioSession; `LiveKitClient` —
-   `AVFoundation`, `LiveKit.swift` SDK (iOS-only бинарный), `UIViewRepresentable`
-   + `VideoView` для видео; `Haptics`. Всё это требует `#if os(Android)`
-   медиации и Android-реализаций, а не просто добавления в `Package.swift`.
-4. **Видео-поверхность.** Общие экраны звонка рисуют видео через
-   `NXCallService.remoteVideoView() -> AnyView?`, а iOS-адаптер оборачивает
-   UIKit `VideoView`. В Fuse-SwiftUI вставить `SurfaceViewRenderer` нельзя в
-   принципе (см. §1), поэтому Android-видео обязано жить в Activity. Это не
-   заглушка, а единственный реальный путь; `AndroidLiveKitCallClient` честно
-   возвращает `nil` из `remoteVideoView()`.
-5. **`Package.swift` — корневой файл, вне скоупа этой задачи**
-   (`Android/**`, `Sources/NexusAndroid/**`), поэтому правку таргетов делает
-   отдельная задача.
+1. `AndroidLiveKitCallClient` реализует общий `NXCallMediaClient`
+   (`connect(url:token:videoEnabled:callID:e2eeKey:)`, `updateE2EEKey`,
+   mute/camera/flip/disconnect). Фаза/таймеры/сервер — у `NXCallService`.
+2. `NXCallService.shared.attach(api:me:keyProvider:platform:)` вызывается один
+   раз из `NexusAndroidApp.swift` → `AndroidCallAppWiring.sessionDidSignIn`
+   после входа: `NXCallKeyProviderAdapter(CryptoBridge)` даёт MLS-ключ звонка,
+   `AndroidCallPlatform` — mediaFactory/audio/notifications.
+3. UI — только методы сервиса: кнопки аудио/видеозвонка в `ChatView`,
+   входящий/активный `NXCallScreen` поверх `RootView`, «перезвонить» в истории
+   звонков `ProfileView`.
+4. Терминальные переходы: `retireCallKey` делает общий сервис; живой
+   Android-экран, закрытый кнопкой/back, присылает `onCallEnded` →
+   `systemEnd(callID:)` → end/reject на сервере.
+5. Аудио/lifecycle: фактический маршрут (speaker/earpiece/Bluetooth/наушники)
+   и системный аудиофокус приходят из Kotlin (`audioRoute`/`audioFocus`),
+   возврат из фона (`NexusAndroidAppDelegate.onResume`) перепроверяет звонок по
+   REST, а входящий звонок приходит WS-событием `call.invite` (общий
+   `RealtimeClient` из `NexusCore`, разбор — в `AndroidCallCenter`).
 
-**Обход, реализованный здесь (минимальный реальный путь):** вся медиа-часть
-Android'а — настоящая и самодостаточная (Kotlin Room + Activity), а Swift-
-адаптер `AndroidLiveKitCallClient` уже имеет форму медиа-клиента
-`NXCallService`: `connect(url:token:videoEnabled:e2eeKey:) → launchCall`,
-`onStateChange(AndroidCallMediaState)` (case-в-case зеркало
-`NXCallMediaState`), `onRemoteVideoChanged`/`onLocalVideoChanged`/
-`onE2EEStateChange`, `onCallEnded(reason:message:)`, методы mute/camera/flip/
-speaker/disconnect. Это не вторая state machine: фазы/таймеров/сервера в
-адаптере нет, он только транслирует события комнаты.
+Что по-прежнему не проверено локально и остаётся вне этой задачи:
 
-**Точный порт-план для отдельной задачи (когда можно менять корень):**
-
-1. `Package.swift`: вынести платформонезависимую часть звонка в отдельный
-   таргет или добавить calls-файлы в таргеты Android-сборки. Минимальный
-   вариант: перенести `CallModels.swift` в `Sources/` (общий пакет) и
-   добавить `CallService.swift`/`CallsClient.swift` в `NexusAndroid`-таргет
-   через `#if os(Android)`-медиацию (SwiftPM `path:` требует файлы внутри
-   пути таргета — либо новый таргет с общим путём, либо перенос файлов).
-2. Разорвать Apple-зависимости: `CallKit`/`VoIPPush`/`Haptics`/
-   `AVAudioSession` — за `#if os(iOS)`; `CallScreens` — iOS-only; для Android
-   экран звонка остаётся Activity (уже есть).
-3. `NXLiveKitClientFactory.make()` на Android возвращает
-   `AndroidLiveKitCallClient(callID:)`; для этого добавить `callID` в фабрику
-   или в `NXLiveKitCallClient.connect` (сейчас протокол его не передаёт — это
-   единственное расхождение формы API, помечено в шапке адаптера).
-4. E2EE-провайдер: на Android тот же `CryptoBridge.exportCallKey(groupId:
-   callId:)` из общего `NexusCore` (уже компилируется под Android) —
-   подключение как на iOS (`NXCallService.shared.attach(... e2eeKeyProvider:)`).
-   Ключ отдаётся в адаптер только на время connect; fail closed уже реализован.
-5. Терминальный `nexus_retire_call_key(call_id)` — вызвать из общего call flow
-   на любом терминальном переходе (адapter отдаёт `onCallEnded`, этого
-   достаточно для хука); сейчас это делает только iOS-сторона
-   (docs/calls/E2EE.md §5.4).
-6. После порта — device-тест iPhone↔Android: одинаковая MLS-эпоха, одинаковый
-   `keySize`, аудио/видео в обе стороны, wrong-key нegative, reconnect,
-   hangup.
+* **сборка APK** (`android-apk` CI) — Swift-тулчейна/Skip/Android SDK в этой
+  среде нет, поэтому Swift-компиляция новых файлов — CI-гейт;
+* **входящий звонок в фоне**: нужен FCM-получатель (серверный push-пакет есть,
+  Android-клиента нет); пока процесс жив, звонок приходит по WS и показывается
+  внутри приложения. Системного экрана входящего звонка (аналог CallKit) на
+  Android нет — по контракту `NXCallPlatformNotifications.reportIncoming`
+  возвращает false, и звонок идёт в приложении;
+* **E2EE-handshake-конверт**: роутинг `NXCallEnvelope` в `ios/Nexus/Core/
+  MLSChat.swift` — задача общего слоя (README CallsCore «MLSChat»), Android её
+  не решает;
+* **device-тест iPhone↔Android**: одинаковый MLS-ключ/эпоха, аудио/видео в обе
+  стороны, wrong-key negative, reconnect, hangup.
 
 ## 11. Что осталось для реального аудио/видео
 
 1. **CI-сборка APK** (раздел 8) — единственное, что доказывает Skip/Gradle/
-   Swift-компиляцию новых файлов.
+   Swift/Kotlin-компиляцию новых файлов (локальный тип-чек в этой среде
+   невозможен, см. §7.4).
 2. **iOS-совместимость E2EE**: iOS-адаптер должен использовать тот же размер
    ключа (128 бит) и сырые байты; сейчас Android приведён к дефолту
    iOS-адаптера 2.21.0. Проверить на двух устройствах, что кадры расшифровываются
@@ -487,18 +519,25 @@ speaker/disconnect. Это не вторая state machine: фазы/тайме�
 3. **Серверный контракт**: `POST /v1/calls/{id}/accept`/`create` должен
    отдавать `livekit.url` + `livekit.token`; ключ сервер не отдаёт (и не
    должен — он выводится из MLS). Без токена звонок честно не начнётся.
-4. **Общий call flow на Android** — раздел 10 (блокер и порт-план).
-5. **Проверка на устройствах**: два телефона, реальный LiveKit SFU: звук в обе
-   стороны, echo/AEC, видео, переключение камеры, динамик, фон/блокировка
-   экрана (FGS), потеря сети/reconnect, E2EE (frame cryptor state).
+4. **Входящий звонок в фоне (FCM)**: нужен Android-получатель push и
+   foreground/notification-поверхность входящего звонка. Сейчас входящий
+   приходит WS-событием, пока процесс жив (`AndroidCallCenter.startRealtime`),
+   и показывается `NXCallScreen` внутри приложения; `reportIncoming` в
+   `NXCallPlatformNotifications` честно возвращает false.
+5. **MLS-handshake-конверт**: роутинг `NXCallEnvelope` из `MLSChat.swift` —
+   общий слой (README CallsCore «MLSChat»); на Android это тот же
+   `NexusCore.MLSChat`, отдельного кода в `Sources/NexusAndroid` не нужно.
+6. **Ротация E2EE-ключа**: `AndroidLiveKitCallClient.updateE2EEKey` реализован
+   (Kotlin `setE2EEKey` ставит новый ключ в тот же frame cryptor), но общий
+   `NXCallService` пока не зовёт его при смене MLS-эпохи — это задача
+   lifecycle-слоя общего ядра.
+7. **Проверка на устройствах:** два телефона, реальный LiveKit SFU: звук в обе
+   стороны, echo/AEC, видео, переключение камеры, динамик/маршрут
+   (Bluetooth/наушники), фон/блокировка экрана (FGS), потеря
+   сети/reconnect, E2EE (frame cryptor state), входящий звонок по WS.
    В этой среде нет устройства и инструментов сборки.
-6. **Осознанно не сделано:** CallKit-аналог (ConnectionService/self-managed),
-   BT-гарнитура (`BLUETOOTH_CONNECT`), screen share, group calls, приём
-   звонка из push/WS на Android (общий call flow, раздел 10). E2EE **сделан**
-   на уровне ключа/frame cryptor; MLS-envelope и retire — в общем слое.
-7. **Альтернатива на будущее:** официальный `skip-livekit` (Lite-модуль,
-   `bridging: true`, Android deps: `io.livekit:livekit-android:2.24.0` +
-   `livekit-android-camerax`, JitPack). Подключение требует правок
-   `Package.swift` и перевода экрана звонка на `LiveKitRoomManager`/
-   `LiveKitRoomView`; для Android это заменило бы наш Kotlin-слой, но не
-   решает проблему общего `NXCallService` (раздел 10).
+8. **Осознанно не сделано:** CallKit-аналог (ConnectionService/self-managed),
+   BT-кнопки гарнитуры (`BLUETOOTH_CONNECT`), screen share, group calls,
+   вибро-хаптика звонка (haptics — no-op). E2EE **сделан** на уровне
+   ключа/frame cryptor; MLS-envelope и retire — в общем слое.
+
