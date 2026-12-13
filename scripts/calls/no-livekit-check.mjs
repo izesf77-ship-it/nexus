@@ -74,5 +74,11 @@ main()
     fs.writeFileSync(OUT, JSON.stringify(result, null, 2));
     // eslint-disable-next-line no-console
     console.log(JSON.stringify(result, null, 2));
-    process.exit(result.ok ? 0 : 1);
+    // Do NOT force process.exit() here. On Windows with a piped stdout a forced
+    // exit can race libuv's async-close bookkeeping and crash the process with
+    // `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)` / exit
+    // -1073740791 (0xC0000409) *after* the result JSON was already written and
+    // all six fail-closed checks had passed. Let the loop drain naturally and
+    // report the verdict through the exit code instead.
+    process.exitCode = result.ok ? 0 : 1;
   });

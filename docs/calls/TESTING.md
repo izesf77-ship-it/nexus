@@ -18,20 +18,22 @@ build artifacts were verified from source/packaging with
 and the server side of a real call can be diagnosed with
 `scripts/calls/diagnose-mobile-call.ps1` (see [В§14](#14-diagnostic-runbook-for-a-real-device-call)).
 
-Tested snapshot (see [Results](#results-this-environment)):
+Tested snapshot (see [Results](#results-this-environment); the current pass is
+the stage-12 NXEK / peer-confirmed E2EE verification in [В§17](#17-stage-12-nxek--peer-confirmed-e2ee-verification-this-qa-pass)):
 
 | | |
 |---|---|
-| Branch / commit | `release-alpha` @ `2294e48` (shared call core + Android call UI + MLS call keys are committed; only this doc has local edits after the commit; see [В§13](#13-mobile-shared-call-core-verification-executed)) |
+| Branch / commit | `release-alpha` @ `560284d` + the uncommitted stage-12 tree (11 modified product files under `ios/` and `Sources/NexusAndroid/`, 3 new test files under `ios/Tests/`, this harness addition and this doc; `git status` lists them in [В§17.1](#171-what-was-verified-and-how)) |
 | Date | 2026-12-13 |
 | Host | Windows 11, Windows PowerShell 5.1 (no `pwsh` on this host), headless Microsoft Edge |
-| Browser E2E result | **10/10 phases executed, 231/231 steps passed, 0 failed, 0 skipped** (~41 s, final run `20261213T051751-2fd072` on HEAD `2294e48`; an identical 10/10 green run on the pre-commit tree is captured in `mobileqa-e2e-calls-run4.console.log`) |
-| Backend Go tests | `internal/mvp` (calls/LiveKit/signalling) **8/8 call tests PASS**; full `go test -p 1 ./...` PASS except `internal/email` (Windows file-mode assertion, pre-existing, unrelated) |
-| Rust tests | `cargo test -p nexus-crypto --features test-faults --all-targets`: **85 passed, 0 failed** |
+| Browser E2E result | **10/10 phases executed, 231/231 steps passed, 0 failed, 0 skipped** (~51 s, final stage-12 run `20261213T094042-4336c5` on commit `27bf7b5` + the uncommitted harness fix; 10/10 no-leak steps EXECUTED) |
+| Backend Go tests | `internal/mvp` on the stage-12 tree: **99 passed, 0 failed, 0 skipped** (includes the 8 call/LiveKit/signalling tests) |
+| Rust tests | `cargo test -p nexus-crypto --features test-faults --all-targets`: **85 passed, 0 failed**; plain variant: **83 passed, 0 failed** (difference is exactly the 2 `#[cfg(feature = "test-faults")]` persistence tests вЂ” [В§17.3](#173-83-vs-85-rust-test-count-explained)) |
 | MLS harness | `scripts/e2e-mls.ps1`: **5/5 E2E tests PASS** |
 | Production probe | `GET /healthz` 200 `{"status":"ok"}`, unauth `GET /v1/calls/{id}` 401, `GET /livekit/` 200 |
 | Mobile build artifacts | APK/IPA hashes match `dist/SHA256SUMS.txt`; LiveKit frameworks/native libs and call/CallKit/E2EE symbols present |
-| Mobile static verification | **44/45 checks PASS, 0 FAIL, 1 INFO** вЂ” shared core + iOS binding + Android UI/bridge wiring (task-17/18/20 changes); the single INFO is `MLSChat` NXEK envelope routing, see [В§13](#13-mobile-shared-call-core-verification-executed) |
+| Mobile static verification | **45/45 checks PASS, 0 FAIL, 0 INFO** вЂ” shared core + iOS binding + Android UI/bridge wiring + `MLSChat` NXEK routing now PASS; see [В§13](#13-mobile-shared-call-core-verification-executed) |
+| Stage-12 static NXEK/E2EE verifier | **28 checks PASS, 0 FAIL, 3 INFO/BLOCKED** вЂ” send/receive, not-in-history, mandatory peer gate, wrong/wrong-call/wrong-group/stale/duplicate/early envelopes, SDK failure gate, rotation success/failure, retire on terminal, reconnect-no-stale-key, no key/plaintext leaks; the 3 INFO rows are **not passes** (Swift/Kotlin local execution and physical devices are BLOCKED), see [В§17](#17-stage-12-nxek--peer-confirmed-e2ee-verification-this-qa-pass) |
 | Devices | **NONE** вЂ” physical iOS/Android audio/video/E2EE/CallKit tests BLOCKED |
 
 Components exercised in the full browser/backend run:
@@ -109,6 +111,8 @@ Not proven by this harness (deliberate, see [В§8](#8-what-is-not-covered-block
 | `scripts/calls/keygen/` | standalone Rust helper: two in-memory MLS clients derive + confirm the same call key (`nexus-crypto`, path dependency only) |
 | `scripts/calls/package.json` | pinned harness npm dependencies (`livekit-client 2.26.3`, `playwright-core 1.57.0`) |
 | `scripts/calls/verify-mobile-call-core.mjs` | static verification of the shared iOS/Android call core: one state machine, explicit `callID`/E2EE key in the media contract, fail-closed gates, Android Kotlin bridge/E2EE options, iOS platform binding, no key logging, build-artifact payloads (see [В§13](#13-mobile-shared-call-core-verification-executed)) |
+| `scripts/calls/verify-stage12-e2ee.mjs` | **stage-12** static verification of the NXEK / peer-confirmed E2EE lifecycle: send/receive routing before the chat branch on both platforms, never-in-history, mandatory SDK+peer gate, wrong/wrong-call/wrong-group/stale/duplicate/early envelope handling, bounded retry, rotation success/failure, retire on terminal, reconnect re-derive/resend, and no key/envelope in logs/UI state/persistence/REST/WS/server code (see [В§17](#17-stage-12-nxek--peer-confirmed-e2ee-verification-this-qa-pass)) |
+| `scripts/calls/e2e-stage12.ps1` | **stage-12** orchestrator: runs the static verifier, both Rust variants, `go test ./internal/mvp`, the MLS E2E harness, the browser calls E2E harness and the read-only DB/REST/log hygiene diagnostic; writes `stage12-summary.json` with explicit `EXECUTED_PASS` / `EXECUTED_FAIL` / `SKIPPED` / `BLOCKED` rows (never counts a skip as a pass) |
 | `scripts/calls/diagnose-mobile-call.ps1` | read-only post-call diagnostics for a real device/server call: LiveKit JWT claims+HMAC+room/identity binding, SFU room participants, API call GET, DB metadata/key-column scan, log scan for JWT/NXEK/key material (see [В§14](#14-diagnostic-runbook-for-a-real-device-call)) |
 
 All runtime artifacts (downloads, npm install, binary builds, logs) go to
@@ -657,16 +661,16 @@ shared-call-core / MLS-call-key changes):
 | `ios/project.yml` | `SWIFT_ACTIVE_COMPILATION_CONDITIONS = NEXUS_IOS_APP` (Xcode-only platform binding) |
 | `crates/nexus-crypto/src/call.rs`, `tests/call_keys.rs` | MLS call-key lifecycle + negatives (see В§16 result and [E2EE.md](E2EE.md)) |
 
-Last executed result (`.tools/call-harness/logs/mobile-call-core-report.json`,
-2026-12-13, after task-17/18/19/20 changes landed and all four agents reported
-completed): **44 checks PASS, 0 FAIL, 1 INFO**. Grouped:
+Last executed result (`.tools/call-harness/logs/mobile-call-core-report.json` on
+the stage-12 tree, 2026-12-13, after task-22/23/24/25 changes landed and all four
+agents reported completed): **45 checks PASS, 0 FAIL, 0 INFO**. Grouped:
 
 | Group | Pass | Fail | What was proven |
 |---|---|---|---|
 | `core.*` | 8 | 0 | `NexusCallCore` target exists; Android depends on it; `CallsClient` shared; domain/platform/E2EE/transport/service all in the shared target; no Apple-only file in it; exactly one `NXCallService`, one phase enum, one media protocol |
 | `media.*` | 4 | 0 | `NXCallMediaClient.connect(url:token:videoEnabled:callID:e2eeKey:)`; factory keyed by `callID`; `updateE2EEKey` rotation in the contract |
 | `service.*` | 8 | 0 | service calls `mediaFactory(callID)` and `connect(..., callID: callID, e2eeKey: key)`; nil key в†’ `mediaFailure` (fail closed); active phase gated on SDK-confirmed E2EE; key retirement; envelope handshake present; no direct networking in the state machine |
-| `e2ee.*` | 2 | 0 (+1 INFO) | no key logging in Swift/Kotlin; `CryptoBridge` exposes export/envelope/accept/retire + `NXCallKeyProviding`; INFO: `MLSChat` NXEK routing not found (contract currently delivered through the provider closure; envelope handshake exists in the state machine) |
+| `e2ee.*` | 3 | 0 | no key logging in Swift/Kotlin; `CryptoBridge` exposes export/envelope/accept/retire + `NXCallKeyProviding`; **`MLSChat` routes `NXEK` call-key envelopes out of the chat message stream before the JSON/UTF-8 branch (was INFO, now PASS)** |
 | `ios.*` | 4 | 0 | iOS binds `NXLiveKitNativeClient`/`NXUnavailableLiveKitClient` to the shared media protocol, `NXCallAudioSession` to the audio protocol, `NXCallKitManager` to notifications; factory `make(callID:)`; app attaches the service with the MLS key provider; call UI drives `NXCallService.shared` |
 | `android.*` | 16 | 0 | Kotlin bridge is real and fail-closed (callID + base64url key validation, 32-byte check before room creation, `setE2EEKey` rotation, Activity handoff, KeyProvider options matching iOS, SurfaceViewRenderer video); `AndroidLiveKitCallClient` now conforms to `NXCallMediaClient`, connects with `callID` + key, launches the real bridge and maps room events to the **shared** `NXCallMediaState`/`NXCallE2EEState`; Android UI starts calls via `NXCallService.shared.startCall`, the app attaches the shared service with `NXCallPlatform`/MLS key provider, and an incoming/active call surface exists вЂ” no second state machine |
 | `artifacts.*` | 2 | 0 | `dist/` APK contains `liblivekit_ffi.so`, `liblkjingle_peerconnection_so.so`, `libnexus_crypto.so`, `libNexusAndroid.so` and the `LiveKitBridge`/`LiveKitCallActivity`/`LiveKitE2EE` class markers; IPA contains `LiveKitWebRTC.framework`, `RustLiveKitFFI.framework` and the `NXCallService`/`NXLiveKitNativeClient`/`NXCallKitManager`/`BaseKeyProvider` symbols. **Both artifacts predate the task-18/20 wiring** вЂ” rebuild on CI before device tests |
@@ -755,7 +759,10 @@ running cluster and leaves it alone.
 
 ---
 
-## 16. Executed-vs-skipped summary for this QA pass
+## 16. Executed-vs-skipped summary for the previous (task-21) QA pass
+
+> Historical pass on HEAD `2294e48`. The current stage-12 pass (NXEK routing,
+> peer-confirmed E2EE, rotation/retire/reconnect) is in В§17 below.
 
 | Area | Status | Evidence |
 |---|---|---|
@@ -770,4 +777,240 @@ running cluster and leaves it alone.
 | Android shared-call flow | **EXECUTED PASS (source)** — adapter conformance, callID+key connect, UI startCall/app attach/incoming surface, single shared state (task-18 landed; see В§13) | `mobile-call-core-report.json` (`android.*` 16/16 PASS) |
 | Physical iOS/Android call (audio/video/CallKit/PushKit/E2EE/router) | **BLOCKED** вЂ” no devices, Xcode, Android SDK, Apple/Google credentials | В§8, В§9 matrix |
 | Device-to-device E2EE media | **BLOCKED** вЂ” no devices; only the browser mechanism is proven | В§8, В§9 |
+
+---
+
+## 17. Stage-12 NXEK / peer-confirmed E2EE verification (this QA pass)
+
+Stage 12 wired the call-key handshake into the real chat clients: the v1 `NXEK`
+control envelope travels as the plaintext of an MLS application message, the
+chat layer routes it to the call layer **before** the JSON/UTF-8 branch, and the
+shared call core opens `isE2EE` / the `active` phase only after the peer
+envelope for the installed epoch has been verified **and** the media SDK reports
+E2EE active. This section records what was executed on this host for that work,
+what was only source-verified, and what remains BLOCKED.
+
+An important honesty note up front: **there is no Swift or Kotlin toolchain,
+Xcode, Android SDK, physical phone or Apple/Google credential on this host.**
+The static verifier and the Linux Swift 6.1 typecheck written by the
+implementation agent are source-level evidence; the Swift/Kotlin unit tests are
+compiled and executed by the iOS CI workflow, and real device behaviour remains
+**BLOCKED** (В§8, В§9). The browser two-client E2E proves the server/media-plane
+mechanism, not a phone.
+
+### 17.1 What was verified and how
+
+```powershell
+# One-shot stage-12 QA: static verifier + Rust (both variants) + Go internal/mvp
+# + MLS E2E + browser calls E2E + read-only DB/REST/log hygiene diagnostic.
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\calls\e2e-stage12.ps1 `
+  -CargoTargetDir .tools\stage12-qa\cargo-target `
+  -ReportDir .tools\call-harness\logs\stage12
+
+# Static NXEK/E2EE source verifier alone (CI friendly; exits 1 on FAIL):
+node scripts\calls\verify-stage12-e2ee.mjs
+node scripts\calls\verify-stage12-e2ee.mjs --json-only
+```
+
+The orchestrator writes `stage12-summary.json` with one row per phase and the
+status `EXECUTED_PASS` / `EXECUTED_FAIL` / `SKIPPED` / `BLOCKED`. A skipped or
+blocked row is **never** counted as a pass; if anything could not run, the final
+line says `EXECUTED_PASS_WITH_SKIPS` and lists the exact blocker. `-RequireAll`
+turns any skip into a failure.
+
+Tree this pass verified (uncommitted on top of `release-alpha` @ `560284d`, by
+the four stage-12 agents; `git status`):
+
+- `M ios/Nexus/Core/MLSChat.swift` (NXEK routing, send path, epoch hooks)
+- `M ios/Nexus/CallsCore/NXCallService.swift`, `NXCallE2EE.swift`, `NXCallPlatform.swift`
+  (peer-confirmed gate, early-envelope queue, rotation, timeout, retire)
+- `M ios/Nexus/App/NexusApp.swift` (provider + `callKeySender` wiring, app-side NXEK routing, epoch notifications)
+- `M ios/Tests/CallTests.swift` (15 new lifecycle tests; 48 total)
+- `M Sources/NexusAndroid/{Session,AndroidCallCenter,AndroidCallPlatform,NexusAndroidApp,AndroidCallScreen}.swift`
+  (Android `callKeySender`, live call-chat routing into the shared `MLSChat`, E2EE UI gate)
+- `?? ios/Tests/MLSChatRoutingTests.swift` (9 tests), `?? ios/Tests/CallE2EEProviderTests.swift` (5 tests)
+- `?? scripts/calls/verify-stage12-e2ee.mjs`, `?? scripts/calls/e2e-stage12.ps1`, `M docs/calls/TESTING.md` (this QA pass)
+- No Go/Rust product source changed by stage 12 (`crates/`, `internal/` untouched).
+
+Static verifier scope: `MLSChat`, the shared call core, `CryptoBridge`, the iOS
+app wiring, the Android/Skip session/call-center/platform wiring, the Kotlin
+bridge, the Rust core, `ios/Tests/**` and the iOS CI wiring. It checks the
+required behaviour (not just identifier presence), with the important ones:
+
+- routing happens **before** the chat JSON/UTF-8 branch, on the iOS history
+  decrypt path, the iOS live decrypt path, and the Android live call-chat path;
+- the envelope is filtered from history/UI/cache regardless of the handler's
+  result (valid NXEK and malformed NXEK-magic both return "consumed, not chat");
+- the gate needs `sdkE2EEConfirmed` **and** `confirmedPeerE2EEKeyEpoch == installedE2EEKeyEpoch`;
+  a merely installed key never sets `isE2EE`;
+- wrong call/group, stale epoch, duplicate, early envelope, provider rejection,
+  SDK failure, rotation success/failure, retire on every terminal path and
+  reconnect re-derive/resend are explicit, bounded, fail-closed code paths;
+- no envelope/key bytes in Swift/Kotlin log calls, UI state, persistence, REST/WS
+  payloads or server code (the Go server has no NXEK/key knowledge at all).
+
+### 17.2 Results on the final stage-12 tree
+
+| Phase | Result | Evidence (git-ignored `.tools/`) |
+|---|---|---|
+| Static NXEK/E2EE source verifier | **28 PASS, 0 FAIL, 3 INFO/BLOCKED** | `logs/stage12/stage12-e2ee-report.json` |
+| Rust crypto suite, CI variant (`--features test-faults --all-targets`) | **EXECUTED PASS вЂ” 85 passed, 0 failed, 0 ignored** | `logs/stage12/phase-rust-feature.log` |
+| Rust crypto suite, plain variant (`--all-targets`) | **EXECUTED PASS вЂ” 83 passed, 0 failed, 0 ignored** | `logs/stage12/phase-rust-plain.log` |
+| Go `internal/mvp` (calls, LiveKit tokens, signalling, WS, server surface) | **EXECUTED PASS вЂ” 99 passed, 0 failed, 0 skipped** | `logs/stage12/phase-go-mvp.log` |
+| MLS two-client E2E harness (`scripts/e2e-mls.ps1`, real HTTP+WS+PostgreSQL) | **EXECUTED PASS вЂ” 5/5 `TestE2E*`** | `logs/stage12/phase-mls-e2e.log` |
+| Browser two-client calls E2E (real LiveKit, real browsers, real MLS-derived E2EE media) | **EXECUTED PASS вЂ” 10/10 phases, 231/231 steps, 0 failed, 0 skipped**; run `20261213T094042-4336c5`; the no-leak phase's 10/10 steps EXECUTED | `logs/stage12/browser/two-client-calls-report.json`, `phase-browser-e2e.log` |
+| Read-only DB/REST/WS/log hygiene diagnostic (post-browser-run artefacts) | **EXECUTED PASS вЂ” 4 PASS, 0 FAIL, 4 SKIPPED**: `db.schema`, `db.metadata`, `db.outbox`, `logs.hygiene` PASS; `token.*`, `api.*`, `room.participants` SKIPPED (no captured device token / live room on this host) | `logs/stage12/mobile-call-diagnose.json`, `phase-diagnose.log` |
+| Static mobile call-core verifier (`verify-mobile-call-core.mjs`) | **EXECUTED PASS вЂ” 45/45 checks, 0 FAIL, 0 INFO** (NXEK routing check moved from INFO to PASS) | `logs/mobile-call-core-report.json` |
+| Swift unit tests `ios/Tests/**` (48 `CallTests` + 9 `MLSChatRoutingTests` + 5 `CallE2EEProviderTests` cases) | **NOT EXECUTED on this host вЂ” BLOCKED** (no Swift/xcodebuild). The tests are wired into `NexusTests` (`ios/project.yml sources: [Tests]`) and iOS CI runs `xcodebuild build-for-testing` + `xcodebuild test-without-building`; the implementation agent's one-module Linux Swift 6.1 typecheck of core+tests exited 0 (`.tools/e2elifecycle/EVIDENCE.md`) вЂ” source-level, not CI runtime | `.github/workflows/ios-unsigned-ipa.yml`; `.tools/e2elifecycle/typecheck-*.log` |
+| Physical iOS/Android call (audio/video/CallKit/E2EE, two devices) | **BLOCKED** вЂ” see В§17.6 | вЂ” |
+
+The 3 INFO/BLOCKED rows in the static verifier are exactly: Swift/Kotlin unit
+tests not executed locally, physical-device behaviour, and the hand-off of the
+runtime phases to the orchestrator. They are reported as INFO/BLOCKED вЂ” never
+as PASS.
+
+### 17.3 83 vs 85 Rust test count explained
+
+Both counts are real and both are green; they are different commands:
+
+| Command | Tests | Result |
+|---|---|---|
+| `cargo test -p nexus-crypto --all-targets` | **83** | 83 passed, 0 failed |
+| `cargo test -p nexus-crypto --features test-faults --all-targets` (CI) | **85** | 85 passed, 0 failed |
+
+The two extra tests are the fault-injection cases in
+`crates/nexus-crypto/tests/persistence.rs`, each gated by
+`#[cfg(feature = "test-faults")]`:
+`failed_commit_rolls_back_encrypt` and
+`failed_commit_rolls_back_process_and_retry_succeeds`. There is **no failing
+test and no code defect** behind the "83 vs 85" number.
+
+A separate earlier observation was `cargo test ... --features test-faults
+--all-targets` exiting non-zero with *all visible test binaries ok*. That was an
+environment failure, not a test failure: the shared `target/` directory was on a
+nearly-full disk while several agents built concurrently, and `rustc` failed to
+allocate/write the `nexus_crypto` archive (`Недостаточно места` / `os error
+112`, `memory allocation ... failed`) and crashed before the test binaries ran,
+so the remaining targets reported invalid metadata. Re-running on a freed disk
+with an isolated `CARGO_TARGET_DIR` produced the **85/85** result above; the
+full log is `logs/stage12/phase-rust-feature.log`. No test names failed.
+
+### 17.4 Behaviour matrix: what proves stage 12 on this host
+
+Legend: **STATIC PASS** = source-level check in
+`scripts/calls/verify-stage12-e2ee.mjs` (executable, exit 1 on FAIL);
+**CI-GATED** = XCTest case exists in `ios/Tests/**` and is compiled/run by iOS
+CI, not executed on this host; **RUNTIME** = executed on this host.
+
+| Requirement | Static check(s) | Test / runtime evidence | Status |
+|---|---|---|---|
+| NXEK send: raw v1 envelope encrypted into `type: mls_application`, once per epoch, errors terminal | `nxek.send_api`, `nxek.send_once`, `nxek.sender_ios`, `nxek.sender_android` | `testEnvelopeIsSentOnceAndGateStaysClosed`, `testEnvelopeSenderFailureEndsCall` (CI-GATED) | STATIC PASS + CI-GATED |
+| NXEK receive: routed after MLS decrypt and before chat JSON/UTF-8 on iOS history, iOS live and Android live paths | `nxek.receive_ios`, `nxek.receive_android`, `nxek.route_filter` | `MLSChatRoutingTests.testEnvelopeIsRoutedWithParsedHeaderAndNeverFallsThroughToChat` etc. (CI-GATED) | STATIC PASS + CI-GATED |
+| Envelope never appears in history/UI/cache | `history.nxek_not_message`, `history.no_envelope_state` | `testMalformedNxekPlaintextIsDroppedNotRenderedAsText`; browser no-leak phase confirms the server only ever holds opaque MLS ciphertext | STATIC PASS + RUNTIME (server/transport) |
+| Peer gate mandatory (SDK-confirmed E2EE **and** verified peer envelope for the installed epoch; key alone is not E2EE) | `gate.peer_mandatory`, `gate.timeouts`, `gate.sdk_failure` | `testGateBlocksActiveUntilSDKConfirmsE2EE`, `testLegacyKeyProviderCannotPassPeerGate`, `testHandshakeTimeoutFailsClosedAndRetiresKey` | STATIC PASS + CI-GATED |
+| Wrong call / wrong group envelope rejected and filtered | `envelope.binding` | `testWrongCallAndGroupEnvelopesAreRejected` | STATIC PASS + CI-GATED |
+| Stale epoch rejected; newer epoch triggers rotation; duplicate idempotent; early envelope bounded/TTL and drained at session start | `envelope.epochs`, `envelope.early_queue`, `envelope.bounded_retry` | `testStaleEpochEnvelopeIsRejected`, `testDuplicatePeerEnvelopeIsIdempotent`, `testEarlyPeerEnvelopeIsQueuedAndDrainedOnSessionStart`, `testAcceptEpochMismatchFailsClosed` | STATIC PASS + CI-GATED |
+| SDK failure gate (E2EE failed/inactive closes the gate; call ends fail-closed, no plaintext fallback) | `gate.sdk_failure`, `gate.peer_mandatory` | `testE2EEFailureFromSDKEndsCall`, `testMissingE2EEKeyFailsClosedAndNeverConnects` | STATIC PASS + CI-GATED |
+| Rotation success/failure: re-export, re-send, `media.updateE2EEKey`, peer re-confirmation; SDK/peer failure terminal | `rotation.hooks`, `rotation.rekey_media` | `testEpochRotationUpdatesMediaKeyAndReconfirms`, `testRotationFailureEndsCallWithoutStaleKey`, `testRotationTimeoutFailsCall` | STATIC PASS + CI-GATED |
+| Retire key on every terminal transition (hangup/reject/cancel/timeout/failure/dismiss/detach), one shared path on both platforms | `retire.terminal` | `testHangupRetiresCallKey`, `testRejectIncomingRetiresCallKey`, `testHandshakeTimeoutFailsClosedAndRetiresKey` | STATIC PASS + CI-GATED |
+| Reconnect / foreground: re-derive current epoch, resend envelope idempotently, never confirm stale key | `reconnect.no_stale` | `ensureE2EEHandshake()` path; `testStaleEpochEnvelopeIsRejected`; Rust `reconnect_after_missed_commit_rotates_and_old_envelope_stays_stale` (RUNTIME) | STATIC PASS + RUNTIME (Rust) + CI-GATED |
+| No key/plaintext in DB/REST/WS/logs | `leak.no_key_logs`, `leak.no_key_state`, `leak.opaque_transport` | Rust `call_key_never_reaches_logs_state_or_backend_metadata` (RUNTIME); browser no-leak phase 10/10 steps (RUNTIME); diagnose `db.*` + `logs.hygiene` PASS (RUNTIME) | STATIC PASS + RUNTIME |
+| Call UI claims E2EE only from the service-gated state | `ui.gate_only` | `testCallKitConnectedOnlyAfterMediaAndE2EE`; Android screen reads `session.isE2EE` | STATIC PASS + CI-GATED |
+| Cross-device E2EE media, CallKit, device audio routing | вЂ” | вЂ” | **BLOCKED** (no devices) |
+
+### 17.5 Harness fix in this pass (flaky no-LiveKit control check)
+
+The browser harness runs a small pre-phase fail-closed control
+(`scripts/calls/no-livekit-check.mjs`) against an API instance started without
+LiveKit configuration. On one full stage-12 orchestration run that control
+check's Node process crashed **after** writing a valid all-PASS result:
+
+```
+Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), file src\win\async.c, line 94
+FAIL: no-livekit check failed (exit -1073740791)
+```
+
+The crash was in `process.exit()` racing libuv's async-close bookkeeping on
+Windows with a piped stdout вЂ” the six fail-closed checks themselves had already
+passed and `no-livekit-check.json` was valid (`"ok": true`). The main two-client
+driver in the same run was also green (10/10 phases, 231/231 steps). The fix is
+in `scripts/calls/no-livekit-check.mjs`: report the verdict through
+`process.exitCode` and let the event loop drain instead of forcing
+`process.exit()`. After the fix a full harness run finished with exit code 0
+(`20261213T093136-02a1e9`), and the next orchestrator run passed the browser
+phase. No test assertion was weakened or skipped by this change.
+
+### 17.6 Exact blockers (not covered on this host)
+
+- **Physical iPhones/Android phones:** no audio/video call, no CallKit/PushKit,
+  no AVAudioSession routing, no camera/mic, no cross-device MLS handshake; no
+  device can be claimed as proof. Two-device matrix: В§9.
+- **No Xcode / macOS / iOS simulator / Android SDK / emulator:** the iOS app
+  target, LiveKit/CallKit frameworks and the Skip/Kotlin Android build cannot be
+  compiled here; `xcodebuild test` is CI-only. The Swift 6.1 typecheck that was
+  done is a one-module Linux approximation (source-level).
+- **No signed build / no Apple or Google credentials:** no APNs/FCM delivery, no
+  TestFlight/Play installs.
+- **No production call / no captured device token:** the diagnostic's REST
+  token/api/room checks SKIPPED for exactly this reason (DB and log hygiene ran).
+- **Android background incoming calls** (FCM client) are not implemented; the
+  call works only while the app process/WS is alive. Server-side FCM plumbing
+  exists but stays disabled without credentials.
+
+Residual implementation risks documented by the Android agent (not device-proof,
+MVP limitations): the base64url key string used for the Swift-to-Kotlin hop
+necessarily lives briefly in Java memory as an `Immutable String` (not
+zeroizable; not logged; documented in `docs/calls/E2EE.md` В§7.2/В§7.3); live
+decrypt during a call caches decrypted chat messages in memory, and if the
+process is killed before the next history load those messages cannot be
+re-decrypted (MLS replay); Android incoming calls in the background need the
+missing FCM client.
+
+### 17.7 Artifacts produced by this pass
+
+All under the git-ignored `.tools/` tree:
+
+| Path | Content |
+|---|---|
+| `.tools/call-harness/logs/stage12/stage12-summary.json` | orchestrator verdict + one row per phase |
+| `.tools/call-harness/logs/stage12/stage12-e2ee-report.json` | static NXEK/E2EE verifier report (28/0/3) |
+| `.tools/call-harness/logs/stage12/phase-rust-feature.log`, `phase-rust-plain.log` | full cargo logs (83/85 explanation) |
+| `.tools/call-harness/logs/stage12/phase-go-mvp.log` | `go test ./internal/mvp -v` |
+| `.tools/call-harness/logs/stage12/phase-mls-e2e.log` | MLS two-client harness |
+| `.tools/call-harness/logs/stage12/browser/` | browser E2E: `two-client-calls-report.json`, per-page console logs, API/SFU logs |
+| `.tools/call-harness/logs/stage12/mobile-call-diagnose.json` | DB/REST/log hygiene diagnostic |
+| `.tools/e2elifecycle/EVIDENCE.md`, `typecheck-core.log`, `typecheck-tests.log` | implementation agent's Linux Swift 6.1 typecheck (source-level) |
+
+### 17.8 Open documentation follow-up (outside this task's write scope)
+
+`docs/calls/E2EE.md` В§7.5 and В§8.3 still describe the `MLSChat` NXEK routing,
+the peer-confirmed activation gate and `retire_call_key` as missing, and its
+В§8.1 wording around 83/85 is easy to misread. The code now implements them (see
+this section, `stage12-e2ee-report.json`). `E2EE.md` should be updated to match
+reality; this QA task's write scope is `scripts/calls/**` + this file only.
+
+### 17.9 Pre-existing unrelated flake found during this QA pass (not stage 12)
+
+The `internal/mvp` suite contains a timing-sensitive test that is **not**
+related to stage 12 (`internal/` and `crates/` were not touched by the stage-12
+commit at all): `TestConcurrentRegistrationsSameEmail`
+(`internal/mvp/registration_test.go`). Under load the losing concurrent verify
+can return HTTP `410 already_used` ("this registration is already complete")
+instead of the expected `409 email_taken`, which fails the assertion.
+
+- Repro (dedicated migrated test DB; the tests truncate it):
+  `go test ./internal/mvp -run TestConcurrentRegistrationsSameEmail -count=12 -v`
+  → observed **3 failures / 12 runs** on this host (2026-12-13); the same test
+  passed in the full-suite runs otherwise.
+- Impact: the first `go.mvp` phase of one orchestration run failed on this test
+  only (98 passed / 1 failed, `phase-go-mvp.log`). The orchestrator retries the
+  suite once by default (`-GoRetries 1`) and records **every** attempt
+  (`attempts` in `stage12-summary.json`); the phase passes only when a full
+  re-run passes, and a first-attempt flake stays visible in the summary/logs.
+- This is a pre-existing product/test concurrency race in the registration
+  verify path (a `410 already_used` can win over the intended `409
+  email_taken` under concurrent requests), **not** an E2EE/calls regression and
+  **not** part of the stage-12 acceptance criteria. It should be fixed by the
+  backend owner and the test made deterministic; it is reported here rather
+  than hidden.
 
