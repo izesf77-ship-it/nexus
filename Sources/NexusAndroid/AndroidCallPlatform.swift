@@ -16,7 +16,12 @@
 //      сервис `LiveKitCallService` из Kotlin Activity. Lifecycle observer —
 //      единственная живая часть: возврат из фона перепроверяет звонок по REST);
 //    * NXCallPlatformHaptics        ← no-op (вибрация звонка не реализована и
-//      не выдумывается).
+//      не выдумывается);
+//    * callKeySender                ← `Session.sendCallKeyEnvelope`: NXEK-конверт
+//      MLS-ключа уходит собеседнику MLS-сообщением в чат звонка (ключ на сервере
+//      не появляется; см. docs/calls/E2EE.md §5.1/§7.4). Статические хуки
+//      MLSChat.callKeyEnvelopeHandler/mlsEpochChangedHandler ставит сам
+//      NXCallService.attach, Android их не регистрирует.
 //
 //  Push/lifecycle/фон по умолчанию no-op в протоколе; Android-звонок живёт в
 //  foreground service/Activity, поэтому Java-уведомления о входящем звонке
@@ -164,6 +169,18 @@ final class AndroidCallNotifications: NXCallPlatformNotifications {
 /// `NXCallService.shared.attach(... platform:)` из NexusAndroidApp.swift).
 @MainActor
 enum AndroidCallPlatform {
+    /// Отправка NXEK-конверта ключа звонка (callKeySender общего сервиса).
+    ///
+    /// `groupId` — MLS-группа звонка (для 1:1 = chatID; сам callID уже внутри
+    /// конверта). APIChat резолвит и конверт отправляет `Session`: сервис не
+    /// владеет MLS-состоянием и REST-перепиской. Ошибка не превращается в
+    /// «продолжаем без E2EE» — сервис завершит звонок fail-closed.
+    static func makeCallKeySender(session: Session) -> NXCallKeyEnvelopeSender {
+        { envelope, groupId in
+            try await session.sendCallKeyEnvelope(envelope, groupId: groupId)
+        }
+    }
+
     static func make() -> NXCallPlatform {
         let audio = AndroidCallAudio.shared
         return NXCallPlatform(

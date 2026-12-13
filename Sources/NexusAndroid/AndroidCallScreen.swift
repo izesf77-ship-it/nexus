@@ -15,8 +15,10 @@
 //  `LiveKitCallActivity` (SurfaceViewRenderer), который открывается медиа-
 //  клиентом на connecting: пока он на экране, эта карточка под ним и не нужна.
 //
-//  E2EE в подписи честная: «E2EE» показывается только когда SDK подтвердил
-//  шифрование трека (session.isE2EE), а не когда ключ просто передали.
+//  E2EE в подписи честная: «E2EE» показывается только когда общий сервис
+//  подтвердил шифрование (session.isE2EE = SDK E2EEState.OK И верифицированный
+//  NXEK-конверт собеседника для установленной эпохи), а не когда ключ просто
+//  передали.
 //
 
 import SwiftUI
@@ -72,7 +74,7 @@ struct AndroidIncomingCallCard: View {
 
             AndroidCallPeerTitle()
 
-            Text("Звонок защищён MLS: без общего ключа медиа не поднимается.")
+            Text("Без общего MLS-ключа медиа не поднимается; E2EE подтвердится после проверки обеих сторон.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(p.textTertiary)
                 .multilineTextAlignment(.center)

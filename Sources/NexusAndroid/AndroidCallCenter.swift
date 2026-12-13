@@ -13,8 +13,9 @@
 //  Здесь НЕТ второго состояния звонка: все поля — копия наблюдаемых полей
 //  сервиса (фаза/сессия/ошибка/работа/таймер), действия — прямой вызов
 //  NXCallService. Единственная собственная работа: приём-передача WS-событий
-//  `call.*` (у Android ещё нет общего realtime-слоя) и история звонков для
-//  экрана профиля.
+//  `call.*` (у Android ещё нет общего realtime-слоя), live-роутинг MLS-конвертов
+//  ключа звонка в `MLSChat` (иначе во время звонка они не дошли бы до сервиса:
+//  переписка на Android читается через REST) и история звонков для профиля.
 //
 
 import Foundation
@@ -116,10 +117,40 @@ final class AndroidCallCenter: NXCallStateObserving {
     private func applyRealtime(_ event: RealtimeEvent) async {
         // Пейлоад — APICall без LiveKit-токена (outbox долговечный): токен
         // берётся REST-запросом уже внутри NXCallService.
-        guard event.type.hasPrefix("call."), let call = event.call else { return }
-        NXCallService.shared.handleRealtimeEvent(type: event.type,
-                                                 call: call,
-                                                 fallbackChat: fallbackChat(for: call))
+        if event.type.hasPrefix("call."), let call = event.call {
+            NXCallService.shared.handleRealtimeEvent(type: event.type,
+                                                     call: call,
+                                                     fallbackChat: fallbackChat(for: call))
+            return
+        }
+        await routeLiveCallKeyPayload(event)
+    }
+
+    /// NXEK-конверт ключа звонка едет обычным MLS-сообщением в чат звонка
+    /// (docs/calls/E2EE.md §5.1). Android читает переписку через REST, а экран
+    /// звонка перекрывает чат, поэтому без этого live-роутинга конверт не
+    /// дошёл бы до MLSChat/`NXCallService` до конца разговора — handshake
+    /// всегда падал бы по таймауту. Здесь нет обработки ключей: сообщение
+    /// отдаётся в `MLSChat.decode`, который сам направляет NXEK в call-слой
+    /// (хуки ставит `NXCallService.attach`), а обычные сообщения сохраняет
+    /// `Session.ingestLiveCallMessage`.
+    ///
+    /// Роутим только сообщения MLS-чата текущего звонка и только пока звонок
+    /// жив (входящий/исходящий/соединение/разговор): чужая переписка идёт
+    /// прежним REST-путём и не расходует MLS-ключи в обход экрана чата.
+    @MainActor
+    private func routeLiveCallKeyPayload(_ event: RealtimeEvent) async {
+        guard let payload = event.payload, let appSession else { return }
+        let chatID = event.chatId ?? payload.chatId
+        guard !chatID.isEmpty,
+              let callChatID = NXCallService.shared.session?.chatID,
+              callChatID == chatID else { return }
+        switch NXCallService.shared.phase {
+        case .incoming, .outgoing, .connecting, .active:
+            await appSession.ingestLiveCallMessage(payload, chatId: chatID)
+        case .idle, .ended, .failed:
+            return
+        }
     }
 
     @MainActor

@@ -78,6 +78,14 @@ public final class Session {
     private var crypto: CryptoBridge?
     var chat: MLSChat?
 
+    /// Сообщения, расшифрованные из live WS-потока во время звонка.
+    /// Android читает переписку через REST, а MLS не позволяет расшифровать
+    /// одно и то же сообщение повторно; без этого кэша следующая загрузка
+    /// истории (после закрытия экрана звонка) не смогла бы восстановить
+    /// сообщения, которые пришли, пока звонок перекрывал чат.
+    /// chatId → messageId → сообщение. Живёт только в памяти.
+    private var liveDecodedMessages: [String: [String: ChatMessage]] = [:]
+
     /// MLS-ядро текущего входа. Общему call flow (`NXCallService`) нужен
     /// CryptoBridge как источник E2EE-ключа звонка: ключ по-прежнему выводит
     /// только Rust-ядро. nil — вход не завершён; тогда звонки честно
@@ -204,6 +212,7 @@ public final class Session {
         me = nil
         chats = []
         messages = []
+        liveDecodedMessages = [:]
         openChat = nil
         composer = ""
         channel = nil
@@ -279,11 +288,102 @@ public final class Session {
             if chat.type == "system" {
                 messages = page.messages.compactMap(Self.systemMessage(chatId: chat.id))
             } else {
-                messages = chatCore.decode(page.messages, chat: chat)
+                let decoded = chatCore.decode(page.messages, chat: chat)
+                messages = mergeLiveDecoded(decoded, chatId: chat.id, page: page.messages)
             }
         } catch {
             self.error = Session.describe(error)
         }
+    }
+
+    // MARK: - E2EE-ключ звонка (MLS-конверт)
+
+    /// APIChat MLS-группы звонка по `groupId` (= chatId MLS-группы).
+    ///
+    /// Свежий direct-чат мог появиться на сервере уже после последнего
+    /// `reloadChats` (звонок из профиля создаёт диалог), поэтому при промахе
+    /// список чатов обновляется один раз. `nil` — отправить конверт некуда;
+    /// вызывающий обязан бросить ошибку, а не продолжать звонок без E2EE.
+    @MainActor
+    func callKeyChat(groupId: String) async -> APIChat? {
+        if let open = openChat, open.id == groupId { return open }
+        if let known = chats.first(where: { $0.id == groupId }) { return known }
+        guard phase == .signedIn else { return nil }
+        await reloadChats()
+        return chats.first(where: { $0.id == groupId })
+    }
+
+    /// `callKeySender` общего NXCallService: готовый NXEK-конверт уходит
+    /// собеседнику только MLS-сообщением в чат звонка. Ключ и конверт не
+    /// логируются и не сохраняются в сессии; ошибка отправки не глотается —
+    /// без подтверждённого конверта звонок обязан завершиться fail-closed.
+    @MainActor
+    func sendCallKeyEnvelope(_ envelope: Data, groupId: String) async throws {
+        guard let mls = chat else { throw ChatCryptoError.cryptoUnavailable }
+        guard let target = await callKeyChat(groupId: groupId) else {
+            throw ChatCryptoError.groupNotReady("чат звонка не найден в списке чатов")
+        }
+        _ = try await mls.sendCallKeyEnvelope(envelope, to: target)
+    }
+
+    /// Live-роутинг MLS-сообщений чата звонка: Android читает переписку через
+    /// REST, поэтому во время звонка (экран звонка перекрывает чат) входящий
+    /// NXEK-конверт иначе не дошёл бы до `NXCallService`.
+    ///
+    /// `MLSChat.decode` сам направляет NXEK-конверты в call-слой (статические
+    /// хуки ставит `NXCallService.attach`), поэтому здесь нет второй логики
+    /// ключей. Обычные сообщения, попутно расшифрованные здесь, сохраняются:
+    /// MLS не расшифрует их повторно, и следующая загрузка истории не должна
+    /// их потерять.
+    ///
+    /// Возврат: true — сообщение относилось к MLS-переписке чата звонка.
+    @MainActor
+    @discardableResult
+    func ingestLiveCallMessage(_ item: APIMessage, chatId: String) async -> Bool {
+        guard phase == .signedIn, let chatCore = chat else { return false }
+        guard let target = await callKeyChat(groupId: chatId), target.type != "system" else {
+            return false
+        }
+        let decoded = chatCore.decode([item], chat: target)
+        guard !decoded.isEmpty else { return true }
+        var cache = liveDecodedMessages[chatId] ?? [:]
+        for message in decoded { cache[message.id] = message }
+        // Кэш ограничен: живёт только чтобы пережить следующий REST-перечитыв.
+        if cache.count > 100 {
+            let keep = cache.values.sorted { $0.seq > $1.seq }.prefix(100)
+            cache = Dictionary(uniqueKeysWithValues: keep.map { ($0.id, $0) })
+        }
+        liveDecodedMessages[chatId] = cache
+        if openChat?.id == chatId {
+            var merged = messages
+            let known = Set(merged.map(\.id))
+            for message in decoded where !known.contains(message.id) {
+                merged.append(message)
+            }
+            merged.sort { $0.seq < $1.seq }
+            messages = merged
+        }
+        return true
+    }
+
+    /// Дополняет историю из REST сообщениями, которые уже были расшифрованы в
+    /// live-потоке: повторно MLS их не расшифрует, а REST отдаёт шифротекст.
+    /// Сообщения, удалённые на сервере, не воскрешаются.
+    private func mergeLiveDecoded(_ decoded: [ChatMessage], chatId: String,
+                                  page: [APIMessage]) -> [ChatMessage] {
+        guard let cache = liveDecodedMessages[chatId], !cache.isEmpty else { return decoded }
+        let pageIDs = Set(page.map(\.id))
+        let deletedIDs = Set(page.filter { $0.deletedAt != nil }.map(\.id))
+        var result = decoded
+        var seen = Set(result.map(\.id))
+        for message in cache.values
+        where pageIDs.contains(message.id) && !deletedIDs.contains(message.id)
+                && !seen.contains(message.id) {
+            result.append(message)
+            seen.insert(message.id)
+        }
+        result.sort { $0.seq < $1.seq }
+        return result
     }
 
     private static func systemMessage(chatId: String) -> (APIMessage) -> ChatMessage? {

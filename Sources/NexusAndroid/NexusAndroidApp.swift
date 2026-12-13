@@ -48,6 +48,7 @@ enum AndroidCallAppWiring {
         NXCallService.shared.attach(api: session.api,
                                     me: session.me,
                                     keyProvider: keyProvider,
+                                    callKeySender: AndroidCallPlatform.makeCallKeySender(session: session),
                                     platform: platform)
         AndroidCallCenter.shared.bind(to: session)
         AndroidCallCenter.shared.startRealtime(api: session.api)

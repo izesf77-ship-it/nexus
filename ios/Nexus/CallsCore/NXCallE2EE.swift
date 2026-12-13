@@ -105,8 +105,24 @@ final class NXCallKeyProviderAdapter: NXCallE2EEKeyProviding {
     }
 }
 
-/// Старый вид провайдера: замыкание `(APICall) -> Data?`. Оставлен, потому что
-/// NexusApp подключает ключ одним замыканием, а тесты подменяют его без
-/// протокола. Общий сервис использует его напрямую (не оборачивая в
-/// NXCallE2EEKeyProviding): у замыкания нет эпохи, envelope и retire.
+/// Старый вид провайдера: замыкание `(APICall) -> Data?`. Оставлен для
+/// source-совместимости: iOS/Android-сборки переходят на протокольный
+/// NXCallE2EEKeyProviding, но старый вызов продолжает компилироваться.
+///
+/// Важно: у замыкания нет эпохи, envelope и retire, поэтому peer-confirmed
+/// handshake с ним невозможен — звонок, собранный только на легаси-ключе,
+/// провалится по handshake-таймауту (fail closed), а не притворится E2EE.
 typealias NXCallE2EEKeyProvider = @MainActor (APICall) -> Data?
+
+/// Отправка готового NXEK-конверта через MLS-сообщение чата.
+///
+/// `Data` — envelope v1 (docs/calls/E2EE.md §4.1), `String` — groupId MLS
+/// (для личного диалога это `chatID`; `callID` уже внутри конверта). Замыкание
+/// даёт app/Android-слой: общий сервис не владеет MLS-состоянием и не умеет
+/// `crypto.encrypt`/REST, поэтому только передаёт готовые байты.
+///
+/// Ошибка означает «конверт не ушёл», и для звонка это terminal fail-closed:
+/// собеседник не сможет подтвердить эпоху, а без подтверждённой эпохи нет
+/// E2EE. Конверт и его байты нельзя логировать, кэшировать в UI/сессии или
+/// передавать куда-либо, кроме MLS.
+typealias NXCallKeyEnvelopeSender = @MainActor (Data, String) async throws -> Void

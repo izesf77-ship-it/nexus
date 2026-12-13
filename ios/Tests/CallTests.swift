@@ -148,8 +148,11 @@ final class CallTests: XCTestCase {
         private(set) var connectedURL: URL?
         private(set) var receivedCallID: String?
         private(set) var receivedE2EEKey: Data?
+        private(set) var updateE2EEKeyCalls: [Data] = []
         private(set) var disconnectCount = 0
         private(set) var micChanges: [Bool] = []
+        /// Ошибка, которой SDK «не принял» новый ключ при ротации.
+        var updateE2EEKeyError: Error?
 
         func connect(url: URL, token: String, videoEnabled: Bool, callID: String,
                      e2eeKey: Data?) async throws {
@@ -166,9 +169,12 @@ final class CallTests: XCTestCase {
         func flipCamera() async throws {}
 
         /// Ротация E2EE-ключа на живом звонке: записываем новый материал и не
-        /// пересоздаём клиент. Сервис пока не вызывает ротацию (MLS-handshake
-        /// ещё не подключён к MLSChat), но контракт обязан быть реализуемым.
+        /// пересоздаём клиент. `isE2EEActive` SDK в тесте остаётся true (как у
+        /// реального frame cryptor после setKey), поэтому гейт после ротации
+        /// требует только новый peer-конверт.
         func updateE2EEKey(_ key: Data) async throws {
+            if let updateE2EEKeyError { throw updateE2EEKeyError }
+            updateE2EEKeyCalls.append(key)
             receivedE2EEKey = key
         }
 
@@ -186,6 +192,169 @@ final class CallTests: XCTestCase {
             isE2EEActive = false
             onE2EEStateChange?(.failed(reason))
         }
+    }
+
+    // MARK: - E2EE-провайдер и транспорт конвертов (mock)
+
+    /// Полный mock протокольного E2EE-провайдера: экспорт ключа, сборка
+    /// NXEK-конверта, проверка конверта собеседника и retire. Тесты гоняют
+    /// сервис по настоящему контракту NXCallE2EEKeyProviding, а не по
+    /// легаси-замыканию (у легаси нет эпохи/envelope, и handshake с ним
+    /// обязан проваливаться fail-closed).
+    @MainActor
+    private final class MockCallKeyProvider: NXCallE2EEKeyProviding {
+        var key = Data(repeating: 7, count: 32)
+        var epoch: UInt64 = 1
+        /// epoch, которую «выведет» проверка конверта; nil = текущая epoch.
+        var acceptEpoch: UInt64?
+        var exportError: Error?
+        var envelopeError: Error?
+        var acceptError: Error?
+
+        private(set) var exportedEpochs: [UInt64?] = []
+        private(set) var envelopeBuilds: [(groupId: String, callId: String,
+                                           expectedEpoch: UInt64?)] = []
+        private(set) var acceptedEnvelopeCount = 0
+        private(set) var retireCallIDs: [String] = []
+
+        func exportCallKeyMaterial(groupId: String, callId: String,
+                                   expectedEpoch: UInt64?) throws -> NXCallKeyMaterial {
+            if let exportError { throw exportError }
+            exportedEpochs.append(expectedEpoch)
+            return NXCallKeyMaterial(rawKey: [UInt8](key), epoch: epoch, callId: callId)
+        }
+
+        func callKeyEnvelope(groupId: String, callId: String,
+                             expectedEpoch: UInt64?) throws -> Data {
+            if let envelopeError { throw envelopeError }
+            envelopeBuilds.append((groupId, callId, expectedEpoch))
+            return CallTests.makeEnvelopeBytes(groupId: groupId,
+                                               callId: callId,
+                                               epoch: expectedEpoch ?? epoch)
+        }
+
+        func acceptCallKeyEnvelope(groupId: String, callId: String,
+                                   envelope: Data) throws -> NXCallKeyMaterial {
+            if let acceptError { throw acceptError }
+            acceptedEnvelopeCount += 1
+            return NXCallKeyMaterial(rawKey: [UInt8](key),
+                                     epoch: acceptEpoch ?? epoch,
+                                     callId: callId)
+        }
+
+        func retireCallKey(callId: String) {
+            retireCallIDs.append(callId)
+        }
+    }
+
+    /// Записывающий callKeySender: фиксирует, какие байты и в какой чат ушли.
+    /// Ошибка sender-а эмулирует «MLS-сообщение не отправилось».
+    @MainActor
+    private final class RecordingCallKeySender {
+        private(set) var sent: [(bytes: Data, chatID: String)] = []
+        var error: Error?
+        /// Дополнительное действие после успешной отправки (например,
+        /// эмуляция немедленного ответа собеседника).
+        var onSend: ((Data, String) -> Void)?
+
+        func send(_ bytes: Data, chatID: String) async throws {
+            if let error { throw error }
+            sent.append((bytes, chatID))
+            onSend?(bytes, chatID)
+        }
+    }
+
+    /// Минимальный v1 NXEK-wire (docs/calls/E2EE.md §4.1): header
+    /// magic/version/kind, epoch big-endian, u16-длины id, сами id и 96 байт
+    /// roster/key/confirmation. Криптографию здесь не проверяем — для тестов
+    /// важны call/group/epoch, которые маршрутизирует сервис; содержимое
+    /// конверта проверяет mock-провайдер.
+    static func makeEnvelopeBytes(groupId: String, callId: String, epoch: UInt64) -> Data {
+        let group = Array(groupId.utf8)
+        let call = Array(callId.utf8)
+        var out: [UInt8] = Array("NXEK".utf8) + [1, 1]
+        for shift in stride(from: 56, through: 0, by: -8) {
+            out.append(UInt8((epoch >> UInt64(shift)) & 0xFF))
+        }
+        out.append(UInt8((group.count >> 8) & 0xFF))
+        out.append(UInt8(group.count & 0xFF))
+        out.append(UInt8((call.count >> 8) & 0xFF))
+        out.append(UInt8(call.count & 0xFF))
+        out.append(contentsOf: group)
+        out.append(contentsOf: call)
+        out.append(contentsOf: [UInt8](repeating: 0xAA, count: 96))
+        return Data(out)
+    }
+
+    /// Доставляет «конверт собеседника» для установленной эпохи через
+    /// настоящий entry point сервиса (handleCallKeyPayload), не подменяя гейт.
+    @discardableResult
+    private func deliverPeerEnvelope(_ service: NXCallService,
+                                     callID: String? = nil,
+                                     chatID: String? = nil,
+                                     epoch: UInt64? = nil) -> Bool {
+        guard let resolvedCallID = callID ?? service.session?.callID,
+              let resolvedChatID = chatID ?? service.session?.chatID,
+              !resolvedCallID.isEmpty, !resolvedChatID.isEmpty else { return false }
+        let resolvedEpoch = epoch ?? service.installedE2EEKeyEpoch
+        let bytes = Self.makeEnvelopeBytes(groupId: resolvedChatID,
+                                           callId: resolvedCallID,
+                                           epoch: resolvedEpoch)
+        guard let envelope = CryptoBridge.parseCallKeyEnvelope(bytes) else { return false }
+        return service.handleCallKeyPayload(bytes, envelope: envelope)
+    }
+
+    /// Собирает сервис как iOS-приложение: протокольный провайдер (mock) и
+    /// sender конвертов идут в init. Легаси-замыкание включается только явно.
+    private func makeService(_ transport: MockCallTransport,
+                             media: (any NXCallMediaClient)? = nil,
+                             callKit: RecordingCallKit? = nil,
+                             audio: RecordingAudioSession? = nil,
+                             keyProvider: MockCallKeyProvider? = nil,
+                             callKeySender: NXCallKeyEnvelopeSender? = nil,
+                             legacyKeyProvider: NXCallE2EEKeyProvider? = nil,
+                             e2eeConfirmationTimeout: TimeInterval = 8,
+                             earlyEnvelopeTTL: TimeInterval = 15,
+                             audioActivationTimeout: TimeInterval = 3) -> NXCallService {
+        // Без явной CallKit-заглушки считаем, что системного экрана нет:
+        // тест не должен зависеть от реального CallKit в тестовом хосте и от
+        // того, распознан ли XCTest. Аудиосессию тогда активируем вручную.
+        let resolvedCallKit: RecordingCallKit
+        if let callKit {
+            resolvedCallKit = callKit
+        } else {
+            let unavailable = RecordingCallKit()
+            unavailable.reportsAvailable = false
+            resolvedCallKit = unavailable
+        }
+        // Протокольный провайдер — основной путь. Легаси-замыкание несовместимо
+        // с peer-confirmed handshake, поэтому включается только при явной
+        // передаче legacyKeyProvider (тест fail-closed легаси-пути).
+        let resolvedKeyProvider: (any NXCallE2EEKeyProviding)?
+        if legacyKeyProvider != nil {
+            resolvedKeyProvider = nil
+        } else {
+            resolvedKeyProvider = keyProvider ?? MockCallKeyProvider()
+        }
+        // Сервис собирается ровно так же, как iOS-приложение: через
+        // NXCallPlatform. Фабрика медиа получает callID (общий контракт), а
+        // заглушка без SDK остаётся честной заглушкой.
+        let platform = NXCallPlatform(
+            mediaFactory: { _ -> any NXCallMediaClient in
+                if let media { return media }
+                return NXUnavailableLiveKitClient()
+            },
+            audio: audio ?? RecordingAudioSession(),
+            notifications: resolvedCallKit,
+            haptics: NXCallPlatformHapticsNoop())
+        return NXCallService(transport: transport,
+                             platform: platform,
+                             e2eeKeyProvider: legacyKeyProvider,
+                             keyProvider: resolvedKeyProvider,
+                             callKeySender: callKeySender,
+                             e2eeConfirmationTimeout: e2eeConfirmationTimeout,
+                             earlyCallKeyEnvelopeTTL: earlyEnvelopeTTL,
+                             audioActivationTimeout: audioActivationTimeout)
     }
 
     // MARK: - CallKit-заглушка
@@ -324,44 +493,6 @@ final class CallTests: XCTestCase {
 
     // MARK: - Сборка сервиса
 
-    private func makeService(_ transport: MockCallTransport,
-                             media: (any NXCallMediaClient)? = nil,
-                             callKit: RecordingCallKit? = nil,
-                             audio: RecordingAudioSession? = nil,
-                             e2eeKeyProvider: @escaping NXCallE2EEKeyProvider = { _ in
-                                 Data(repeating: 9, count: 32)
-                             },
-                             e2eeConfirmationTimeout: TimeInterval = 8,
-                             audioActivationTimeout: TimeInterval = 3) -> NXCallService {
-        // Без явной CallKit-заглушки считаем, что системного экрана нет:
-        // тест не должен зависеть от реального CallKit в тестовом хосте и от
-        // того, распознан ли XCTest. Аудиосессию тогда активируем вручную.
-        let resolvedCallKit: RecordingCallKit
-        if let callKit {
-            resolvedCallKit = callKit
-        } else {
-            let unavailable = RecordingCallKit()
-            unavailable.reportsAvailable = false
-            resolvedCallKit = unavailable
-        }
-        // Сервис собирается ровно так же, как iOS-приложение: через
-        // NXCallPlatform. Фабрика медиа получает callID (общий контракт), а
-        // заглушка без SDK остаётся честной заглушкой.
-        let platform = NXCallPlatform(
-            mediaFactory: { _ -> any NXCallMediaClient in
-                if let media { return media }
-                return NXUnavailableLiveKitClient()
-            },
-            audio: audio ?? RecordingAudioSession(),
-            notifications: resolvedCallKit,
-            haptics: NXCallPlatformHapticsNoop())
-        return NXCallService(transport: transport,
-                             platform: platform,
-                             e2eeKeyProvider: e2eeKeyProvider,
-                             e2eeConfirmationTimeout: e2eeConfirmationTimeout,
-                             audioActivationTimeout: audioActivationTimeout)
-    }
-
     /// Доводит исходящий звонок до состояния «сервер принял, медиа
     /// подключилось, E2EE ещё не подтверждён» и возвращает его.
     private func startOutgoingToConnecting(_ service: NXCallService,
@@ -388,13 +519,19 @@ final class CallTests: XCTestCase {
         await waitUntil { media.connectedURL != nil }
     }
 
-    /// Подтверждает E2EE и ждёт реальную активную фазу.
+    /// Доводит E2EE-handshake до конца: проверяет, что без подтверждения
+    /// собеседника фаза активной не становится, доставляет peer-конверт,
+    /// подтверждает E2EE от SDK и ждёт active. Именно так ведёт себя
+    /// продакшн-путь; тесты не обходят гейт ни в одном месте.
     private func confirmE2EEAndWaitActive(_ service: NXCallService,
                                           media: RecordingMediaClient) async {
         XCTAssertEqual(service.phase, .connecting,
                        "active до подтверждения E2EE — фальшивый успех")
+        deliverPeerEnvelope(service)
         media.confirmE2EE()
         await waitUntil { service.phase == .active }
+        XCTAssertTrue(service.session?.isE2EE == true,
+                      "active без подтверждённого peer+SDK — фальшивый E2EE")
     }
 
     // MARK: - Контракт сервера
@@ -516,7 +653,9 @@ final class CallTests: XCTestCase {
             callJSON(id: "call-e2ee", status: "active", withLiveKit: true)))
         let media = RecordingMediaClient()
         let key = Data((0..<32).map { UInt8($0) })
-        let service = makeService(transport, media: media, e2eeKeyProvider: { _ in key })
+        let provider = MockCallKeyProvider()
+        provider.key = key
+        let service = makeService(transport, media: media, keyProvider: provider)
 
         service.handleRealtimeEvent(type: "call.invite",
                                     call: try decodeCall(callJSON(id: "call-e2ee")),
@@ -549,7 +688,7 @@ final class CallTests: XCTestCase {
                                   media: media,
                                   callKit: callKit,
                                   audio: audio,
-                                  e2eeKeyProvider: { _ in nil })
+                                  legacyKeyProvider: { _ in nil })
 
         service.handleRealtimeEvent(type: "call.invite",
                                     call: try decodeCall(callJSON(id: "call-plain")),
@@ -611,6 +750,429 @@ final class CallTests: XCTestCase {
         XCTAssertTrue(service.failure?.message.contains("E2EE") == true,
                       "причина должна называть E2EE: \(service.failure?.message ?? "nil")")
         XCTAssertTrue(callKit.connectedReports.isEmpty)
+    }
+
+    // MARK: - E2EE lifecycle: peer-confirmed гейт, конверты, ротация
+
+    /// Входящий звонок до «сервер принял + медиа подключено» (E2EE ещё не
+    /// подтверждён). Системного экрана нет — accept идёт напрямую.
+    private func startIncomingToConnecting(_ service: NXCallService,
+                                           transport: MockCallTransport,
+                                           media: RecordingMediaClient,
+                                           callID: String = "call-in",
+                                           chatID: String = "chat-1") async throws {
+        transport.acceptResult = .success(try decodeCall(
+            callJSON(id: callID, chatID: chatID, status: "active", withLiveKit: true)))
+        service.handleRealtimeEvent(
+            type: "call.invite",
+            call: try decodeCall(callJSON(id: callID, chatID: chatID)),
+            fallbackChat: nil)
+        service.acceptIncoming()
+        await waitUntil { media.connectedURL != nil }
+    }
+
+    /// Конверт уходит в MLS-группу чата ровно один раз после экспорта ключа;
+    /// до peer-подтверждения и E2EEState.ok звонок остаётся connecting.
+    func testEnvelopeIsSentOnceAndGateStaysClosed() async throws {
+        let transport = MockCallTransport()
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let sender = RecordingCallKeySender()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider,
+                                  callKeySender: { try await sender.send($0, chatID: $1) })
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+
+        await waitUntil { sender.sent.count == 1 }
+        XCTAssertEqual(service.sentCallKeyEnvelopeCount, 1,
+                       "конверт ключа обязан уйти ровно один раз на эпоху")
+        XCTAssertEqual(sender.sent.first?.chatID, "chat-1",
+                       "конверт уходит в MLS-группу чата, не в REST/WS")
+        let header = try XCTUnwrap(sender.sent.first.flatMap {
+            CryptoBridge.parseCallKeyEnvelope($0.bytes)
+        })
+        XCTAssertEqual(header.callId, "call-1")
+        XCTAssertEqual(header.groupId, "chat-1")
+        XCTAssertEqual(header.epoch, 1)
+
+        // Ключ установлен и медиа подключено, но подтверждений ещё нет.
+        XCTAssertEqual(service.phase, .connecting)
+        XCTAssertFalse(service.session?.isE2EE ?? true)
+        XCTAssertNil(service.confirmedPeerE2EEKeyEpoch)
+        media.confirmE2EE()
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(service.phase, .connecting,
+                       "SDK-подтверждение без peer-подтверждения не активирует звонок")
+        XCTAssertFalse(service.session?.isE2EE ?? true)
+
+        deliverPeerEnvelope(service)
+        await waitUntil { service.phase == .active }
+        XCTAssertEqual(service.confirmedPeerE2EEKeyEpoch, 1)
+        XCTAssertTrue(service.session?.isE2EE == true)
+    }
+
+    /// Гейт обратной стороны: peer-конверт проверен, но SDK E2EE не
+    /// подтвердил — active по-прежнему запрещён.
+    func testGateBlocksActiveUntilSDKConfirmsE2EE() async throws {
+        let transport = MockCallTransport()
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+
+        deliverPeerEnvelope(service)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(service.phase, .connecting,
+                       "peer-конверт без E2EEState.ok не делает звонок активным")
+        XCTAssertEqual(service.confirmedPeerE2EEKeyEpoch, 1)
+        XCTAssertFalse(service.session?.isE2EE ?? true)
+
+        media.confirmE2EE()
+        await waitUntil { service.phase == .active }
+        XCTAssertTrue(service.session?.isE2EE == true)
+    }
+
+    /// Handshake-таймаут: не подтвердили ни собеседник, ни SDK. Терминальный
+    /// провал с явной причиной, серверный конец, retire; plaintext-фолбэка нет.
+    func testHandshakeTimeoutFailsClosedAndRetiresKey() async throws {
+        let transport = MockCallTransport()
+        transport.endResult = .success(try decodeCall(
+            callJSON(id: "call-1", status: "ended", endReason: "failed")))
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let callKit = RecordingCallKit()
+        let service = makeService(transport, media: media, callKit: callKit, audio: audio,
+                                  keyProvider: provider,
+                                  e2eeConfirmationTimeout: 0.2)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: callKit, audio: audio, media: media)
+
+        await waitUntil { service.phase == .failed && transport.endedIDs == ["call-1"] }
+        XCTAssertTrue(service.failure?.message.contains("E2EE handshake timeout") == true,
+                      "причина обязана называть handshake timeout: \(service.failure?.message ?? "nil")")
+        XCTAssertFalse(service.session?.isE2EE ?? true)
+        XCTAssertEqual(provider.retireCallIDs, ["call-1"],
+                       "на терминальном провале ключ звонка обязан быть ретирован")
+        XCTAssertTrue(callKit.connectedReports.isEmpty,
+                      "CallKit не должен получить connected без подтверждённого E2EE")
+    }
+
+    /// Дубликат peer-конверта (at-least-once доставка MLS) идемпотентен:
+    /// проверяется повторно, но не рвёт активный звонок и не сбрасывает гейт.
+    func testDuplicatePeerEnvelopeIsIdempotent() async throws {
+        let transport = MockCallTransport()
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+
+        media.confirmE2EE()
+        XCTAssertTrue(deliverPeerEnvelope(service))
+        await waitUntil { service.phase == .active }
+        XCTAssertTrue(deliverPeerEnvelope(service),
+                      "повторный конверт — служебный NXEK, consumed")
+        XCTAssertEqual(provider.acceptedEnvelopeCount, 2,
+                       "повтор проверяется провайдером, а не принимается вслепую")
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(service.phase, .active)
+        XCTAssertTrue(service.session?.isE2EE == true)
+        XCTAssertNil(service.failure)
+        XCTAssertEqual(provider.retireCallIDs, [])
+    }
+
+    /// Конверт, пришедший до старта сессии, буферизуется (bounded TTL) и
+    /// дренируется на старте медиа: звонок не теряет подтверждение из-за
+    /// порядка message.new / call.invite.
+    func testEarlyPeerEnvelopeIsQueuedAndDrainedOnSessionStart() async throws {
+        let transport = MockCallTransport()
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider)
+
+        // Сессии ещё нет: конверт приходит «в пустоту» и не должен потеряться.
+        let earlyBytes = Self.makeEnvelopeBytes(groupId: "chat-1",
+                                                callId: "call-in", epoch: 1)
+        let earlyHeader = try XCTUnwrap(CryptoBridge.parseCallKeyEnvelope(earlyBytes))
+        XCTAssertTrue(service.handleCallKeyPayload(earlyBytes, envelope: earlyHeader))
+        XCTAssertNil(service.confirmedPeerE2EEKeyEpoch,
+                     "без сессии конверт нельзя применять")
+
+        try await startIncomingToConnecting(service, transport: transport,
+                                            media: media, callID: "call-in")
+        await waitUntil { service.confirmedPeerE2EEKeyEpoch == 1 }
+        media.confirmE2EE()
+        await waitUntil { service.phase == .active }
+        XCTAssertTrue(service.session?.isE2EE == true)
+    }
+
+    /// Чужой call_id и чужая MLS-группа гейт не подтверждают. Это всё равно
+    /// служебный NXEK (consumed, не история чата), но звонок не рвётся.
+    func testWrongCallAndGroupEnvelopesAreRejected() async throws {
+        let transport = MockCallTransport()
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+        media.confirmE2EE()
+
+        let wrongCall = Self.makeEnvelopeBytes(groupId: "chat-1",
+                                               callId: "call-other", epoch: 1)
+        XCTAssertTrue(service.handleCallKeyPayload(
+            wrongCall, envelope: try XCTUnwrap(CryptoBridge.parseCallKeyEnvelope(wrongCall))))
+        let wrongGroup = Self.makeEnvelopeBytes(groupId: "chat-other",
+                                                callId: "call-1", epoch: 1)
+        XCTAssertTrue(service.handleCallKeyPayload(
+            wrongGroup, envelope: try XCTUnwrap(CryptoBridge.parseCallKeyEnvelope(wrongGroup))))
+        XCTAssertNil(service.confirmedPeerE2EEKeyEpoch,
+                     "чужой конверт не подтверждает текущий звонок")
+        XCTAssertEqual(service.phase, .connecting)
+
+        // Настоящий конверт после мусора всё равно подтверждает и активирует.
+        deliverPeerEnvelope(service)
+        await waitUntil { service.phase == .active }
+    }
+
+    /// Stale-эпоха отклоняется молча (конверт consumed), а правильная эпоха
+    /// подтверждает звонок: старый ключ не может «подтвердить» новый.
+    func testStaleEpochEnvelopeIsRejected() async throws {
+        let transport = MockCallTransport()
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        provider.epoch = 2
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+        XCTAssertEqual(service.installedE2EEKeyEpoch, 2)
+        media.confirmE2EE()
+
+        let stale = Self.makeEnvelopeBytes(groupId: "chat-1",
+                                           callId: "call-1", epoch: 1)
+        XCTAssertTrue(service.handleCallKeyPayload(
+            stale, envelope: try XCTUnwrap(CryptoBridge.parseCallKeyEnvelope(stale))))
+        XCTAssertNil(service.confirmedPeerE2EEKeyEpoch,
+                     "stale epoch не подтверждает установленный ключ")
+        XCTAssertEqual(service.phase, .connecting)
+
+        deliverPeerEnvelope(service) // epoch = installed = 2
+        await waitUntil { service.phase == .active }
+        XCTAssertEqual(service.confirmedPeerE2EEKeyEpoch, 2)
+    }
+
+    /// Провайдер вывел ключ другой эпохи: это рассинхронизация MLS, и звонок
+    /// завершается fail-closed, а не продолжается на несовпавшем ключе.
+    func testAcceptEpochMismatchFailsClosed() async throws {
+        let transport = MockCallTransport()
+        transport.endResult = .success(try decodeCall(
+            callJSON(id: "call-1", status: "ended", endReason: "failed")))
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        provider.acceptEpoch = 9
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider,
+                                  e2eeConfirmationTimeout: 0.2)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+        deliverPeerEnvelope(service)
+
+        await waitUntil { service.phase == .failed && transport.endedIDs == ["call-1"] }
+        XCTAssertTrue(service.failure?.message.contains("E2EE") == true)
+        XCTAssertFalse(service.session?.isE2EE ?? true)
+        XCTAssertTrue(provider.retireCallIDs.contains("call-1"))
+    }
+
+    /// Ротация: MLS-эпоха выросла → новый ключ уходит в живой медиа-SDK, новый
+    /// конверт отправлен, E2EE снова активно только после peer+SDK.
+    func testEpochRotationUpdatesMediaKeyAndReconfirms() async throws {
+        let transport = MockCallTransport()
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let sender = RecordingCallKeySender()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider,
+                                  callKeySender: { try await sender.send($0, chatID: $1) })
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+        await confirmE2EEAndWaitActive(service, media: media)
+        XCTAssertEqual(service.installedE2EEKeyEpoch, 1)
+
+        let newKey = Data(repeating: 8, count: 32)
+        provider.key = newKey
+        provider.epoch = 2
+        service.handleMLSEpochChanged(chatId: "chat-1", epoch: 2)
+
+        await waitUntil { media.updateE2EEKeyCalls.count == 1 }
+        XCTAssertEqual(media.updateE2EEKeyCalls.first, newKey,
+                       "новый ключ обязан уйти в живой медиа-SDK")
+        XCTAssertEqual(service.installedE2EEKeyEpoch, 2)
+        XCTAssertNil(service.confirmedPeerE2EEKeyEpoch,
+                     "новая эпоха требует нового подтверждения собеседника")
+        XCTAssertFalse(service.session?.isE2EE ?? true,
+                       "после ротации E2EE не активно, пока peer не подтвердил")
+        await waitUntil { sender.sent.count == 2 }
+        let lastHeader = try XCTUnwrap(sender.sent.last.flatMap {
+            CryptoBridge.parseCallKeyEnvelope($0.bytes)
+        })
+        XCTAssertEqual(lastHeader.epoch, 2)
+
+        deliverPeerEnvelope(service, epoch: 2)
+        await waitUntil { service.session?.isE2EE == true }
+        XCTAssertEqual(service.confirmedPeerE2EEKeyEpoch, 2)
+        XCTAssertEqual(service.phase, .active, "ротация не рвёт идущий звонок")
+        XCTAssertEqual(provider.retireCallIDs, [])
+    }
+
+    /// SDK не умеет/не принял ротацию ключа: продолжать на старом ключе
+    /// запрещено — терминальный провал с серверным концом и retire.
+    func testRotationFailureEndsCallWithoutStaleKey() async throws {
+        let transport = MockCallTransport()
+        transport.endResult = .success(try decodeCall(
+            callJSON(id: "call-1", status: "ended", endReason: "failed")))
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+        await confirmE2EEAndWaitActive(service, media: media)
+
+        media.updateE2EEKeyError = NXCallMediaCapabilityError.unsupported("ротацию ключа")
+        provider.epoch = 2
+        service.handleMLSEpochChanged(chatId: "chat-1", epoch: 2)
+
+        await waitUntil { service.phase == .failed && transport.endedIDs == ["call-1"] }
+        XCTAssertTrue(service.failure?.message.contains("E2EE") == true)
+        XCTAssertFalse(service.session?.isE2EE ?? true)
+        XCTAssertTrue(provider.retireCallIDs.contains("call-1"))
+        await waitUntil { media.disconnectCount >= 1 }
+    }
+
+    /// Собеседник не подтвердил новую эпоху: bounded ожидание и fail-closed,
+    /// а не тихое продолжение на неподтверждённом ключе.
+    func testRotationTimeoutFailsCall() async throws {
+        let transport = MockCallTransport()
+        transport.endResult = .success(try decodeCall(
+            callJSON(id: "call-1", status: "ended", endReason: "failed")))
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider,
+                                  e2eeConfirmationTimeout: 0.2)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+        await confirmE2EEAndWaitActive(service, media: media)
+
+        provider.epoch = 2
+        service.handleMLSEpochChanged(chatId: "chat-1", epoch: 2)
+        await waitUntil { service.installedE2EEKeyEpoch == 2 }
+
+        await waitUntil { service.phase == .failed && transport.endedIDs == ["call-1"] }
+        XCTAssertTrue(service.failure?.message.contains("E2EE rotation") == true,
+                      "причина обязана называть rotation: \(service.failure?.message ?? "nil")")
+        XCTAssertFalse(service.session?.isE2EE ?? true)
+        XCTAssertTrue(provider.retireCallIDs.contains("call-1"))
+    }
+
+    /// Конверт не отправился (MLS-сообщение упало): handshake невозможен,
+    /// звонок завершается fail-closed.
+    func testEnvelopeSenderFailureEndsCall() async throws {
+        let transport = MockCallTransport()
+        transport.endResult = .success(try decodeCall(
+            callJSON(id: "call-1", status: "ended", endReason: "failed")))
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let sender = RecordingCallKeySender()
+        sender.error = NXCallMediaCapabilityError.unsupported("отправку конверта")
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider,
+                                  callKeySender: { try await sender.send($0, chatID: $1) })
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+
+        await waitUntil { service.phase == .failed && transport.endedIDs == ["call-1"] }
+        XCTAssertTrue(service.failure?.message.contains("E2EE") == true)
+        XCTAssertEqual(provider.retireCallIDs, ["call-1"])
+        XCTAssertFalse(service.session?.isE2EE ?? true)
+    }
+
+    /// Легаси-замыкание не умеет envelope/epoch: оно не может пройти
+    /// peer-confirmed гейт и притвориться E2EE — только fail-closed таймаут.
+    func testLegacyKeyProviderCannotPassPeerGate() async throws {
+        let transport = MockCallTransport()
+        transport.endResult = .success(try decodeCall(
+            callJSON(id: "call-1", status: "ended", endReason: "failed")))
+        let media = RecordingMediaClient()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  legacyKeyProvider: { _ in Data(repeating: 9, count: 32) },
+                                  e2eeConfirmationTimeout: 0.2)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+        media.confirmE2EE()
+
+        await waitUntil { service.phase == .failed && transport.endedIDs == ["call-1"] }
+        XCTAssertTrue(service.failure?.message.contains("E2EE handshake timeout") == true,
+                      "легаси-ключ без envelope обязан провалиться по таймауту: \(service.failure?.message ?? "nil")")
+        XCTAssertFalse(service.session?.isE2EE ?? true)
+    }
+
+    /// Терминальные переходы ретируют ключ: hangup активного звонка.
+    func testHangupRetiresCallKey() async throws {
+        let transport = MockCallTransport()
+        transport.endResult = .success(try decodeCall(
+            callJSON(id: "call-1", status: "ended", endReason: "hangup")))
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+        await confirmE2EEAndWaitActive(service, media: media)
+        XCTAssertEqual(provider.retireCallIDs, [])
+
+        service.endActiveCall()
+        await waitUntil { service.phase == .ended }
+        XCTAssertTrue(provider.retireCallIDs.contains("call-1"),
+                      "hangup обязан ретировать ключ звонка")
+    }
+
+    /// Терминальные переходы ретируют ключ: reject входящего.
+    func testRejectIncomingRetiresCallKey() async throws {
+        let transport = MockCallTransport()
+        transport.rejectResult = .success(try decodeCall(
+            callJSON(id: "call-in", status: "declined", endReason: "declined")))
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, audio: audio, keyProvider: provider)
+
+        service.handleRealtimeEvent(type: "call.invite",
+                                    call: try decodeCall(callJSON(id: "call-in")),
+                                    fallbackChat: nil)
+        service.rejectIncoming()
+        await waitUntil { service.phase == .ended }
+        XCTAssertTrue(provider.retireCallIDs.contains("call-in"),
+                      "reject обязан ретировать ключ звонка")
     }
 
     // MARK: - Машина состояний

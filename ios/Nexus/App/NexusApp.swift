@@ -171,6 +171,17 @@ final class AppSession: ObservableObject {
     /// закрытием, иначе при медленной сети человек возвращается на OTP.
     private var entryTask: Task<Void, Error>?
 
+    /// MLSChat для служебных MLS-конвертов звонка (NXEK). Переписка на этом
+    /// экране исторически шифруется inline, но конверт ключа звонка обязан
+    /// идти тем же MLS-путём, что и текст. Экземпляр принадлежит app-слою:
+    /// общий сервис звонка (iOS+Android) MLS-состоянием не владеет и получает
+    /// только замыкание отправки (`callKeySender`). Привязка к api+crypto+user
+    /// проверяется при выдаче, поэтому после recovery/смены device id конверт
+    /// не уйдёт старым MLS-состоянием.
+    private var callKeyMLSChat: MLSChat?
+    private var callKeyMLSChatUserID: String?
+    private var callKeyMLSChatCrypto: CryptoBridge?
+
     var userId: String? { me?.id }
     var myName: String { me?.displayName ?? "Вы" }
 
@@ -226,8 +237,9 @@ final class AppSession: ObservableObject {
             AppearanceSync.shared.isSignedIn = true
             startRealtime()
             // Звонки подключаются к уже готовой сессии: до этого кнопки
-            // звонка честно отвечают, что сессия не готова.
-            NXCallService.shared.attach(api: api, me: me, e2eeKeyProvider: { [weak self] call in self?.crypto?.exportCallKey(groupId: call.chatId, callId: call.id) })
+            // звонка честно отвечают, что сессия не готова. E2EE-провайдер —
+            // полноценный MLS (epoch/envelope/retire), не легаси-замыкание.
+            attachCalls(me: me)
             Task { await AppearanceSync.shared.pull() }
         } catch is SessionExpiredError {
             // Сервер отказал: токен отозван или истёк. Это единственный случай,
@@ -245,11 +257,102 @@ final class AppSession: ObservableObject {
                 me = profile
                 applyChats(cache.cachedChats())
                 phase = .signedIn
-                NXCallService.shared.attach(api: api, me: profile, e2eeKeyProvider: { [weak self] call in self?.crypto?.exportCallKey(groupId: call.chatId, callId: call.id) })
+                attachCalls(me: profile)
             } else {
                 phase = .signedOut
             }
         }
+    }
+
+    // MARK: - Подключение звонков (E2EE-проводка)
+
+    /// Подключает звонки к готовой сессии. Оба пути bootstrap (онлайн и
+    /// офлайн-кэш) обязаны передать один и тот же E2EE-контракт:
+    ///
+    ///   * `NXCallKeyProviderAdapter` — полный MLS-провайдер общего ядра
+    ///     (epoch, NXEK-envelope, retire). Легаси-замыкание `(APICall) -> Data?`
+    ///     больше не используется: у него нет эпохи, peer-confirmed handshake
+    ///     с ним невозможен и звонок завершится fail-closed;
+    ///   * `callKeySender` — отправка NXEK-конверта MLS-сообщением чата.
+    ///     В байтах конверта лежит key material: sender их не логирует и не
+    ///     кладёт в состояние/кэш, а сразу отдаёт MLSChat.
+    ///
+    /// Статические хуки (`MLSChat.callKeyEnvelopeHandler` /
+    /// `mlsEpochChangedHandler`) регистрирует сам NXCallService в attach();
+    /// app их не трогает, чтобы Android и iOS шли одним путём.
+    private func attachCalls(me: APIUser?) {
+        var keyProvider: (any NXCallE2EEKeyProviding)?
+        if let crypto {
+            keyProvider = NXCallKeyProviderAdapter(crypto)
+        }
+        NXCallService.shared.attach(
+            api: api,
+            me: me,
+            keyProvider: keyProvider,
+            callKeySender: { [weak self] envelope, chatId in
+                guard let self else {
+                    throw NXError.mls("Отправка ключа звонка: сессия недоступна")
+                }
+                try await self.sendCallKeyEnvelope(envelope, chatId: chatId)
+            })
+    }
+
+    /// Резолвит APIChat по chatId для MLSChat. Общий сервис звонка передаёт
+    /// только groupId/chatId: в терминальных переходах и VoIP-push APIChat
+    /// может не быть, а MLS-группа адресуется именно chatId. Порядок: живое
+    /// состояние → кэш → сеть; выдумывать чат нельзя — без MLS-группы конверт
+    /// не отправить, и звонок обязан завершиться fail-closed.
+    private func resolveChat(chatId: String) async -> APIChat? {
+        if let chat = chatModels[chatId] { return chat }
+        if let cached = cache.cachedChats().first(where: { $0.id == chatId }) {
+            return cached
+        }
+        return (try? await api.chats())?.first(where: { $0.id == chatId })
+    }
+
+    /// Отправляет NXEK-конверт в MLS-группу чата. Ошибка означает, что
+    /// handshake не состоится: сервис завершает звонок fail-closed, а не
+    /// продолжает без подтверждённого E2EE.
+    private func sendCallKeyEnvelope(_ envelope: Data, chatId: String) async throws {
+        guard let chat = await resolveChat(chatId: chatId) else {
+            throw NXError.mls("E2EE-конверт ключа: чат \(chatId) не найден")
+        }
+        guard let mlsChat = sharedCallKeyMLSChat() else {
+            throw NXError.mls("E2EE-конверт ключа: MLS-слой сессии не готов")
+        }
+        // Байты конверта — key material: не логируем и не сохраняем.
+        _ = try await mlsChat.sendCallKeyEnvelope(envelope, to: chat)
+    }
+
+    /// Один MLSChat на текущую связку api+crypto+userId. Именно app владеет
+    /// экземпляром: общий сервис звонка MLS-состоянием не владеет и на
+    /// Android тоже не может — там экземпляр создаёт Android-слой. Смена
+    /// идентичности устройства (recovery/rotate) даёт новый CryptoBridge, и
+    /// экземпляр пересоздаётся, чтобы конверт не ушёл старым MLS-состоянием.
+    private func sharedCallKeyMLSChat() -> MLSChat? {
+        guard let crypto, let userId else { return nil }
+        if let callKeyMLSChat,
+           callKeyMLSChatUserID == userId,
+           callKeyMLSChatCrypto === crypto {
+            return callKeyMLSChat
+        }
+        let created = MLSChat(api: api, crypto: crypto, userId: userId)
+        callKeyMLSChat = created
+        callKeyMLSChatUserID = userId
+        callKeyMLSChatCrypto = crypto
+        return created
+    }
+
+    /// Единственная точка уведомления слоя звонка о смене MLS-эпохи чата:
+    /// активный звонок обязан ротировать NXEK-ключ, иначе он продолжил бы со
+    /// старым ключом (в сервисе это fail-closed). `previous == nil` — группы
+    /// не было (welcome), `current == nil` — группы/эпохи больше нет.
+    /// `mlsEpochChangedHandler` регистрирует NXCallService.attach; app только
+    /// сообщает факт смены эпохи и никогда не трогает key material.
+    private func notifyMLSEpochChanged(chatId: String, previous: UInt64?) {
+        let current = crypto?.epoch(groupId: chatId)
+        guard previous != current else { return }
+        MLSChat.notifyEpochChanged(chatId: chatId, previous: previous, current: current)
     }
 
     /// Первый refresh после запуска часто попадает в момент, когда сеть ещё
@@ -1232,6 +1335,13 @@ final class AppSession: ObservableObject {
               let processed = crypto?.process(groupId: chatId, message: data),
               processed.0 == 0
         else { return nil }
+        // NXEK-конверт E2EE звонка — служебная нагрузка MLS, а не сообщение
+        // чата: уходит в слой звонка через static-хук, который регистрирует
+        // NXCallService.attach, и НИКОГДА не попадает в историю/UI/кэш (в
+        // конверте key material, docs/calls/E2EE.md §5.1).
+        if MLSChat.routeDecryptedApplicationPlaintext(processed.1, chatId: chatId) {
+            return nil
+        }
         // Version 2 is a JSON descriptor; version 1 was the bare UTF-8 text.
         // A plain message that happens to start with "{" fails to decode and
         // falls through to the text branch instead of disappearing.
@@ -1258,12 +1368,17 @@ final class AppSession: ObservableObject {
             if !crypto.joinGroup(groupId: chatId, welcome: welcome) {
                 NexusLog.error("join_group: \(CryptoBridge.lastError())")
             } else {
+                // Welcome создал группу: появился epoch, а с ним и новый
+                // MLS-ключ звонка — идущий звонок обязан ротироваться.
+                notifyMLSEpochChanged(chatId: chatId, previous: nil)
                 rememberPeerFromMembers(chatId)
             }
             return
         }
         if let commit {
+            let previousEpoch = crypto.epoch(groupId: chatId)
             _ = crypto.process(groupId: chatId, message: commit)
+            notifyMLSEpochChanged(chatId: chatId, previous: previousEpoch)
             rememberPeerFromMembers(chatId)
         }
     }
@@ -1532,6 +1647,7 @@ final class AppSession: ObservableObject {
                 return true
             }
 
+            let previousEpoch = crypto.epoch(groupId: chat.id)
             let known = Set(crypto.memberLeaves(groupId: chat.id).map(\.identity))
             var addition: (commit: String, welcome: String)?
             // Один лист на устройство. Сервер выдаёт keypackage по одному и
@@ -1547,6 +1663,8 @@ final class AppSession: ObservableObject {
                 self.error = "У собеседника нет свободного ключа устройства"
                 return false
             }
+            // add_member двигает epoch: активный звонок обязан ротировать ключ.
+            notifyMLSEpochChanged(chatId: chat.id, previous: previousEpoch)
             pendingAdds[key] = addition
             _ = try await api.addChatMember(chatId: chat.id, userId: userId,
                                             commit: addition.commit, welcome: addition.welcome)
@@ -1567,7 +1685,11 @@ final class AppSession: ObservableObject {
         do {
             let ids = Set(member.deviceIds ?? [])
             for leaf in crypto.memberLeaves(groupId: chat.id) where ids.contains(leaf.identity) {
+                let epochBeforeRemove = crypto.epoch(groupId: chat.id)
                 guard let commit = crypto.removeMember(groupId: chat.id, leafIndex: leaf.leafIndex) else { continue }
+                // remove_member двигает локальную epoch ещё до отправки commit:
+                // ключ звонка обязан ротироваться до продолжения разговора.
+                notifyMLSEpochChanged(chatId: chat.id, previous: epochBeforeRemove)
                 _ = try await api.sendEnvelope(chatId: chat.id,
                                                clientMsgId: UUID().uuidString.lowercased(),
                                                type: "mls_commit",
@@ -1593,7 +1715,11 @@ final class AppSession: ObservableObject {
                 let ids = Set(roster.first(where: { $0.userId == myId })?.deviceIds ?? [])
                 if !ids.isEmpty {
                     for leaf in crypto.memberLeaves(groupId: chat.id) where ids.contains(leaf.identity) {
+                        let epochBeforeRemove = crypto.epoch(groupId: chat.id)
                         guard let commit = crypto.removeMember(groupId: chat.id, leafIndex: leaf.leafIndex) else { continue }
+                        // Свой лист удалён: epoch сменилась, ключ звонка на этом
+                        // устройстве больше не действителен.
+                        notifyMLSEpochChanged(chatId: chat.id, previous: epochBeforeRemove)
                         _ = try await api.sendEnvelope(chatId: chat.id,
                                                        clientMsgId: UUID().uuidString.lowercased(),
                                                        type: "mls_commit",
@@ -2008,16 +2134,23 @@ final class AppSession: ObservableObject {
         // было KeyPackage. Тогда её нужно дополнить, а не создавать заново:
         // create_group для существующей группы вернёт ошибку.
         if crypto.epoch(groupId: chat.id) == nil {
+            let previousEpoch = crypto.epoch(groupId: chat.id)
             guard crypto.createGroup(chat.id) else {
                 throw NXError.mls("create_group: \(CryptoBridge.lastError())")
             }
+            notifyMLSEpochChanged(chatId: chat.id, previous: previousEpoch)
         }
 
         guard let peerId = chat.peer?.id else {
             throw NXError.mls("у диалога нет собеседника")
         }
         let keyPackage = try await api.keyPackageWithDevice(userId: peerId)
+        let previousAddEpoch = crypto.epoch(groupId: chat.id)
         var addition = crypto.addMember(groupId: chat.id, keyPackage: keyPackage.package)
+        if addition != nil {
+            // add_member двигает epoch сразу, ещё до отправки commit.
+            notifyMLSEpochChanged(chatId: chat.id, previous: previousAddEpoch)
+        }
         if addition == nil {
             let failure = CryptoBridge.lastError()
             let roster = crypto.members(groupId: chat.id)
@@ -2037,8 +2170,10 @@ final class AppSession: ObservableObject {
             // Группа потерялась между create_group и add_member (сбой
             // записи состояния). Пробуем пересоздать и добавить ещё раз.
             if failure.contains("unknown group") {
+                let previousRetryEpoch = crypto.epoch(groupId: chat.id)
                 _ = crypto.createGroup(chat.id)
                 addition = crypto.addMember(groupId: chat.id, keyPackage: keyPackage.package)
+                notifyMLSEpochChanged(chatId: chat.id, previous: previousRetryEpoch)
             }
             guard addition != nil else {
                 throw NXError.mls("add_member: \(CryptoBridge.lastError())")
@@ -2084,9 +2219,11 @@ final class AppSession: ObservableObject {
             // читаться у обеих сторон. Поэтому создаёт группу только тот,
             // кто вправе звать, остальные входят по welcome.
             guard manager else { throw NXError.mls("ждём приглашения в группу") }
+            let previousEpoch = crypto.epoch(groupId: chat.id)
             guard crypto.createGroup(chat.id) else {
                 throw NXError.mls("create_group: \(CryptoBridge.lastError())")
             }
+            notifyMLSEpochChanged(chatId: chat.id, previous: previousEpoch)
         }
         let expected = max(chat.memberCount ?? 0, 1)
         if crypto.members(groupId: chat.id).count >= expected { return }
@@ -2099,9 +2236,13 @@ final class AppSession: ObservableObject {
         for member in roster where member.userId != userId {
             let devices = Set(member.deviceIds ?? [])
             if !devices.isDisjoint(with: known) { continue }
+            let epochBeforeAdd = crypto.epoch(groupId: chat.id)
             guard let kp = try? await api.keyPackageWithDevice(userId: member.userId),
                   !known.contains(kp.deviceId),
                   let addition = crypto.addMember(groupId: chat.id, keyPackage: kp.package) else { continue }
+            // Каждый add_member двигает epoch: активный звонок обязан
+            // ротировать NXEK-ключ сразу, не дожидаясь остального ростера.
+            notifyMLSEpochChanged(chatId: chat.id, previous: epochBeforeAdd)
             _ = try await api.sendEnvelope(chatId: chat.id,
                                            clientMsgId: UUID().uuidString.lowercased(),
                                            type: "mls_commit",
