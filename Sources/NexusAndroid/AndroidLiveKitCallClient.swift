@@ -42,6 +42,7 @@
 //
 
 import Foundation
+import NexusCallCore
 #if os(Android)
 import SkipFuse
 #endif

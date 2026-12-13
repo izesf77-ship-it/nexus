@@ -14,6 +14,7 @@ import FoundationNetworking
 #endif
 import Observation
 import NexusCore
+import NexusCallCore
 import NexusCryptoBridge
 
 @Observable

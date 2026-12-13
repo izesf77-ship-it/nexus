@@ -12,6 +12,7 @@
 
 import SwiftUI
 import NexusCore
+import NexusCallCore
 
 struct RootView: View {
     @State var session = Session(baseURL: NexusConfig.apiURL)
