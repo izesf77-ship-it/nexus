@@ -79,7 +79,7 @@ final class AndroidCallCenter: NXCallStateObserving {
     }
 
     var peerName: String { peer?.displayName ?? "Собеседник" }
-    var peerAvatarURL: URL? { peer?.avatarURL }
+    var peerAvatarURL: String? { peer?.avatarURL }
     var peerVerified: Bool { peer?.verified ?? false }
     var peerHandle: String? { peer?.handle }
 

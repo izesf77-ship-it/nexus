@@ -632,7 +632,7 @@ public final class Session {
         // после перезапуска не пыталась расшифровать его заново и не ставила
         // ложный барьер read receipt.
         var handled = handledEnvelopeIDs[chatId] ?? []
-        handled.insert(message.id)
+        handled.formUnion(decoded.map(\.id))
         handledEnvelopeIDs[chatId] = handled
         historyCache?.save(decodedHistory, handled: handledEnvelopeIDs)
     }
