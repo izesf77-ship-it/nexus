@@ -100,14 +100,7 @@ fn new_client(identity: &[u8]) -> TestClient {
 
 fn create_group(client: &TestClient, group_id: &[u8]) -> u64 {
     let mut epoch = 0u64;
-    let rc = unsafe {
-        nexus_create_group(
-            client.0,
-            group_id.as_ptr(),
-            group_id.len(),
-            &mut epoch,
-        )
-    };
+    let rc = unsafe { nexus_create_group(client.0, group_id.as_ptr(), group_id.len(), &mut epoch) };
     assert_eq!(rc, 0, "create_group: {}", last_error());
     epoch
 }
@@ -153,28 +146,15 @@ fn join_group(client: &TestClient, group_id: &[u8], welcome: &[u8]) -> u64 {
 
 fn members_json(client: &TestClient, group_id: &[u8]) -> serde_json::Value {
     let mut out = empty_buf();
-    let rc = unsafe {
-        nexus_members_json(
-            client.0,
-            group_id.as_ptr(),
-            group_id.len(),
-            &mut out,
-        )
-    };
+    let rc = unsafe { nexus_members_json(client.0, group_id.as_ptr(), group_id.len(), &mut out) };
     assert_eq!(rc, 0, "members_json: {}", last_error());
     serde_json::from_slice(&take_buf(out)).expect("members_json must be valid JSON")
 }
 
 fn member_leaves_json(client: &TestClient, group_id: &[u8]) -> serde_json::Value {
     let mut out = empty_buf();
-    let rc = unsafe {
-        nexus_member_leaves_json(
-            client.0,
-            group_id.as_ptr(),
-            group_id.len(),
-            &mut out,
-        )
-    };
+    let rc =
+        unsafe { nexus_member_leaves_json(client.0, group_id.as_ptr(), group_id.len(), &mut out) };
     assert_eq!(rc, 0, "member_leaves_json: {}", last_error());
     serde_json::from_slice(&take_buf(out)).expect("member_leaves_json must be valid JSON")
 }
@@ -323,7 +303,10 @@ fn two_member_roster_has_raw_identities_and_leaf_parity() {
         for (_, identity, bytes, _) in &parsed {
             assert_eq!(bytes.as_slice(), identity.as_bytes());
         }
-        let indexes = parsed.iter().map(|(leaf, _, _, _)| *leaf).collect::<Vec<_>>();
+        let indexes = parsed
+            .iter()
+            .map(|(leaf, _, _, _)| *leaf)
+            .collect::<Vec<_>>();
         assert_eq!(indexes, [0, 1], "{name}: distinct, ordered MLS leaves");
 
         // The leaf endpoint must describe the same leaves/identities. It only
@@ -383,14 +366,8 @@ fn roster_reads_fail_with_an_error_instead_of_an_empty_roster() {
     let missing_group = b"roster-group-that-does-not-exist";
 
     let mut out = empty_buf();
-    let rc = unsafe {
-        nexus_members_json(
-            a.0,
-            missing_group.as_ptr(),
-            missing_group.len(),
-            &mut out,
-        )
-    };
+    let rc =
+        unsafe { nexus_members_json(a.0, missing_group.as_ptr(), missing_group.len(), &mut out) };
     assert_ne!(rc, 0, "unknown group must not look like an empty roster");
     assert!(
         last_error().contains("unknown group"),
@@ -400,26 +377,14 @@ fn roster_reads_fail_with_an_error_instead_of_an_empty_roster() {
 
     let mut out = empty_buf();
     let rc = unsafe {
-        nexus_member_leaves_json(
-            a.0,
-            missing_group.as_ptr(),
-            missing_group.len(),
-            &mut out,
-        )
+        nexus_member_leaves_json(a.0, missing_group.as_ptr(), missing_group.len(), &mut out)
     };
     assert_ne!(rc, 0);
     assert!(last_error().contains("unknown group"));
 
     // A null handle is an error too, never a fabricated empty roster.
     let mut out = empty_buf();
-    let rc = unsafe {
-        nexus_members_json(
-            std::ptr::null_mut(),
-            GID.as_ptr(),
-            GID.len(),
-            &mut out,
-        )
-    };
+    let rc = unsafe { nexus_members_json(std::ptr::null_mut(), GID.as_ptr(), GID.len(), &mut out) };
     assert_ne!(rc, 0);
     assert!(last_error().contains("null client"));
 }

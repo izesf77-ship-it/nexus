@@ -2,29 +2,29 @@
 //  CallLifecycleTests.swift
 //  NEXUSTests
 //
-//  Р–РёР·РЅРµРЅРЅС‹Р№ С†РёРєР» РїРѕРґРєР»СЋС‡РµРЅРёСЏ РѕР±С‰РµРіРѕ СЃРµСЂРІРёСЃР° Р·РІРѕРЅРєР° Рє СЃРµСЃСЃРёРё:
-//  attach/detach/re-attach, РїРѕРєРѕР»РµРЅРёРµ РїРѕРґРєР»СЋС‡РµРЅРёСЏ (generation token) Рё РіРѕРЅРєРё,
-//  С‚РѕС‡РЅС‹Рµ РїСЂРёС‡РёРЅС‹ РѕС‚РєР°Р·Р° РґРѕ РїРѕРґРєР»СЋС‡РµРЅРёСЏ.
+//  Жизненный цикл подключения общего сервиса звонка к сессии:
+//  attach/detach/re-attach, поколение подключения (generation token) и гонки,
+//  точные причины отказа до подключения.
 //
-//  Root cause, РєРѕС‚РѕСЂС‹Р№ СЌС‚Рё С‚РµСЃС‚С‹ Р·Р°РєСЂС‹РІР°СЋС‚: РЅР° СЂРµР°Р»СЊРЅРѕРј iPhone startCall()
-//  РІРёРґРµР» transport == nil Рё РїРѕРєР°Р·С‹РІР°Р» generic В«РЎРµСЃСЃРёСЏ РµС‰С‘ РЅРµ РіРѕС‚РѕРІР°. Р’РѕР№РґРёС‚Рµ
-//  Р·Р°РЅРѕРІРѕВ» вЂ” С…РѕС‚СЏ С‡РµР»РѕРІРµРє РЅРёРєСѓРґР° РЅРµ РІС‹С…РѕРґРёР», РїСЂРѕСЃС‚Рѕ СЃРµСЂРІРёСЃ Р·РІРѕРЅРєР° РЅРµ Р±С‹Р»
-//  РїРѕРґРєР»СЋС‡С‘РЅ Рє СЃРµСЃСЃРёРё РЅР° РѕРґРЅРѕРј РёР· РїСѓС‚РµР№ РІС…РѕРґР°/РІРѕСЃСЃС‚Р°РЅРѕРІР»РµРЅРёСЏ. Р—РґРµСЃСЊ
-//  РїСЂРѕРІРµСЂСЏРµС‚СЃСЏ РєРѕРЅС‚СЂР°РєС‚:
-//    * attach() вЂ” РµРґРёРЅСЃС‚РІРµРЅРЅР°СЏ С‚РѕС‡РєР° РїРѕРґРєР»СЋС‡РµРЅРёСЏ Рє СЃРµСЃСЃРёРё; РѕРЅ РёРґРµРјРїРѕС‚РµРЅС‚РµРЅ,
-//      Р°РєС‚РёРІРЅС‹Р№ Р·РІРѕРЅРѕРє РЅРµ СЃР±СЂР°СЃС‹РІР°РµС‚ Рё РЅРµ РѕСЃС‚Р°РІР»СЏРµС‚ СЃС‚Р°СЂС‹Р№ С‚СЂР°РЅСЃРїРѕСЂС‚;
-//    * РґРѕ attach() startCall() РѕС‚РєР°Р·С‹РІР°РµС‚ СЃСЂР°Р·Сѓ Рё С‚РѕС‡РЅРѕ (В«СЃРµСЂРІРёСЃ Р·РІРѕРЅРєРѕРІ РµС‰С‘
-//      РЅРµ РїРѕРґРєР»СЋС‡С‘РЅВ», Р° РЅРµ В«РІРѕР№РґРёС‚Рµ Р·Р°РЅРѕРІРѕВ»), РЅРёС‡РµРіРѕ РЅРµ РЅР°С‡РёРЅР°СЏ (РЅРё СЃРµСЃСЃРёРё,
-//      РЅРё РјРµРґРёР°, РЅРё Р°СѓРґРёРѕСЃРµСЃСЃРёРё);
-//    * detach() СЃРёРЅС…СЂРѕРЅРЅРѕ (РґРѕ РїРµСЂРІРѕРіРѕ await) СЂРІС‘С‚ СЃРµСЃСЃРёСЋ: in-flight detach РЅРµ
-//      РјРѕР¶РµС‚ РѕР±РЅСѓР»РёС‚СЊ С‚СЂР°РЅСЃРїРѕСЂС‚, РїРѕСЃС‚Р°РІР»РµРЅРЅС‹Р№ Р±РѕР»РµРµ РїРѕР·РґРЅРёРј attach();
-//    * peer-confirmed E2EE-РіРµР№С‚ Рё NXEK-РєРѕРЅРІРµСЂС‚ СЂР°Р±РѕС‚Р°СЋС‚ С‚Р°Рє Р¶Рµ, РєР°Рє СЂР°РЅСЊС€Рµ, вЂ”
-//      С‚РµСЃС‚С‹ РІ СЌС‚РѕРј С„Р°Р№Р»Рµ РїСЂРѕС…РѕРґСЏС‚ С‡РµСЂРµР· attach-РїСѓС‚СЊ Рё РіРµР№С‚ РЅРµ РѕР±С…РѕРґСЏС‚.
+//  Root cause, который эти тесты закрывают: на реальном iPhone startCall()
+//  видел transport == nil и показывал generic «Сессия ещё не готова. Войдите
+//  заново» вЂ” хотя человек никуда не выходил, просто сервис звонка не был
+//  подключён к сессии на одном из путей входа/восстановления. Здесь
+//  проверяется контракт:
+//    * attach() вЂ” единственная точка подключения к сессии; он идемпотентен,
+//      активный звонок не сбрасывает и не оставляет старый транспорт;
+//    * до attach() startCall() отказывает сразу и точно («сервис звонков ещё
+//      не подключён», а не «войдите заново»), ничего не начиная (ни сессии,
+//      ни медиа, ни аудиосессии);
+//    * detach() синхронно (до первого await) рвёт сессию: in-flight detach не
+//      может обнулить транспорт, поставленный более поздним attach();
+//    * peer-confirmed E2EE-гейт и NXEK-конверт работают так же, как раньше, вЂ”
+//      тесты в этом файле проходят через attach-путь и гейт не обходят.
 //
-//  РџР»Р°С‚С„РѕСЂРјРµРЅРЅС‹Рµ СЂРµР°Р»РёР·Р°С†РёРё Р·Р°РјРµРЅРµРЅС‹ РїСЂРѕС‚РѕРєРѕР»Р°РјРё РёР·
-//  ios/Nexus/CallsCore/NXCallPlatform.swift; Р¶РёРІРѕРіРѕ backend/LiveKit Р·РґРµСЃСЊ РЅРµС‚
-//  Рё Р±С‹С‚СЊ РЅРµ РјРѕР¶РµС‚, РїРѕСЌС‚РѕРјСѓ РїСЂРѕРІРµСЂСЏРµС‚СЃСЏ СЂРѕРІРЅРѕ РєРѕРЅС‚СЂР°РєС‚ Р¶РёР·РЅРµРЅРЅРѕРіРѕ С†РёРєР»Р°,
-//  Р° РЅРµ Р·РІСѓРє РЅР° СѓСЃС‚СЂРѕР№СЃС‚РІРµ.
+//  Платформенные реализации заменены протоколами из
+//  ios/Nexus/CallsCore/NXCallPlatform.swift; живого backend/LiveKit здесь нет
+//  и быть не может, поэтому проверяется ровно контракт жизненного цикла,
+//  а не звук на устройстве.
 //
 
 import Foundation
@@ -34,12 +34,12 @@ import XCTest
 @MainActor
 final class CallLifecycleTests: XCTestCase {
 
-    // MARK: - JSON-С…РµР»РїРµСЂС‹
+    // MARK: - JSON-хелперы
 
     private func makeChat(id: String = "chat-1") throws -> APIChat {
         let json = """
         {"id":"\(id)","type":"direct","title":null,
-         "peer":{"id":"u2","username":"boris","display_name":"Р‘РѕСЂРёСЃ","avatar_url":null,"verified":true},
+         "peer":{"id":"u2","username":"boris","display_name":"Борис","avatar_url":null,"verified":true},
          "unread_count":0,"last_seq":0,"last_message":null,"created_at":null}
         """
         return try JSONDecoder().decode(APIChat.self, from: Data(json.utf8))
@@ -47,7 +47,7 @@ final class CallLifecycleTests: XCTestCase {
 
     private func makeUser(id: String = "u-1") throws -> APIUser {
         let json = """
-        {"id":"\(id)","username":"alice","display_name":"РђР»РёСЃР°","bio":null,
+        {"id":"\(id)","username":"alice","display_name":"Алиса","bio":null,
          "avatar_url":null,"official":false,"verified":true,"blocked":false,
          "created_at":null}
         """
@@ -97,10 +97,10 @@ final class CallLifecycleTests: XCTestCase {
             if condition() { return }
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
-        XCTFail("СѓСЃР»РѕРІРёРµ РЅРµ РЅР°СЃС‚СѓРїРёР»Рѕ Р·Р° \(timeout) СЃ", file: file, line: line)
+        XCTFail("условие не наступило за \(timeout) с", file: file, line: line)
     }
 
-    // MARK: - РўСЂР°РЅСЃРїРѕСЂС‚-Р·Р°РіР»СѓС€РєР°
+    // MARK: - Транспорт-заглушка
 
     private final class MockCallTransport: NXCallTransport {
         var createResult: Result<APICall, Error> = .failure(APIError(code: "http_404", detail: nil))
@@ -120,23 +120,23 @@ final class CallLifecycleTests: XCTestCase {
         private(set) var endedIDs: [String] = []
         private(set) var historyRequests = 0
 
-        /// Р—Р°РґРµСЂР¶РєР°/СЃРёРіРЅР°Р» РґР»СЏ РіРѕРЅРєРё detach: cancelCall В«РІРёСЃРёС‚В» РІ await, РїРѕРєР°
-        /// С‚РµСЃС‚ РЅРµ СѓСЃРїРµРµС‚ РІС‹РїРѕР»РЅРёС‚СЊ attach РЅРѕРІРѕРіРѕ РїРѕРєРѕР»РµРЅРёСЏ.
+        /// Задержка/сигнал для гонки detach: cancelCall «висит» в await, пока
+        /// тест не успеет выполнить attach нового поколения.
         var cancelDelayNanoseconds: UInt64 = 0
         private(set) var cancelStarted = false
 
-        /// Р—Р°РґРµСЂР¶РєР°/СЃРёРіРЅР°Р» create РґР»СЏ РіРѕРЅРєРё: РѕС‚РІРµС‚ СЃС‚Р°СЂРѕРіРѕ РїРѕРєРѕР»РµРЅРёСЏ РїСЂРёС…РѕРґРёС‚
-        /// СѓР¶Рµ РїРѕСЃР»Рµ РІС‹С…РѕРґР° РёР· Р°РєРєР°СѓРЅС‚Р° Рё РЅРѕРІРѕРіРѕ РІС…РѕРґР°.
+        /// Задержка/сигнал create для гонки: ответ старого поколения приходит
+        /// уже после выхода из аккаунта и нового входа.
         var createDelayNanoseconds: UInt64 = 0
         private(set) var createStarted = false
 
-        /// Р—Р°РґРµСЂР¶РєР°/СЃРёРіРЅР°Р» reject. РўРѕР»СЊРєРѕ РґР»СЏ РџР•Р Р’РћР“Рћ reject (РµРіРѕ С€Р»С‘С‚ СЏРІРЅС‹Р№
-        /// rejectIncoming), С‡С‚РѕР±С‹ detach() РѕС‚РїСЂР°РІРёР» СЃРІРѕР№ РІС‚РѕСЂРѕР№ reject РјРіРЅРѕРІРµРЅРЅРѕ.
+        /// Задержка/сигнал reject. Только для ПЕРВОГО reject (его шлёт явный
+        /// rejectIncoming), чтобы detach() отправил свой второй reject мгновенно.
         var rejectDelayNanoseconds: UInt64 = 0
         private(set) var rejectStarted = false
 
-        /// Р—Р°РґРµСЂР¶РєР° РёСЃС‚РѕСЂРёРё: РѕС‚РІРµС‚ СЃС‚Р°СЂРѕРіРѕ РїРѕРєРѕР»РµРЅРёСЏ РґРѕР»Р¶РµРЅ РїСЂРёР№С‚Рё СѓР¶Рµ РїРѕСЃР»Рµ
-        /// РІС‹С…РѕРґР° РёР· Р°РєРєР°СѓРЅС‚Р° Рё РЅРѕРІРѕРіРѕ РІС…РѕРґР°.
+        /// Задержка истории: ответ старого поколения должен прийти уже после
+        /// выхода из аккаунта и нового входа.
         var historyDelayNanoseconds: UInt64 = 0
         private(set) var historyStarted = false
 
@@ -197,7 +197,7 @@ final class CallLifecycleTests: XCTestCase {
         }
     }
 
-    // MARK: - РњРµРґРёР°-РєР»РёРµРЅС‚-Р·Р°РїРёСЃСЊ
+    // MARK: - Медиа-клиент-запись
 
     @MainActor
     private final class RecordingMediaClient: NXCallMediaClient {
@@ -227,17 +227,17 @@ final class CallLifecycleTests: XCTestCase {
         var hasRemoteVideo: Bool { false }
         var hasLocalVideo: Bool { false }
 
-        /// Р­РјСѓР»РёСЂСѓРµС‚ E2EEState.ok РѕС‚ SDK: РєР»СЋС‡ РїРµСЂРµРґР°РЅ в‰  E2EE РїРѕРґС‚РІРµСЂР¶РґС‘РЅ.
+        /// Эмулирует E2EEState.ok от SDK: ключ передан ≠ E2EE подтверждён.
         func confirmE2EE() {
             isE2EEActive = true
             onE2EEStateChange?(.active)
         }
     }
 
-    // MARK: - Key provider (MLS-РєРѕРЅС‚СЂР°РєС‚ Р±РµР· Р¶РёРІРѕРіРѕ Rust-СЏРґСЂР°)
+    // MARK: - Key provider (MLS-контракт без живого Rust-ядра)
 
-    /// РџРѕР»РЅС‹Р№ mock `NXCallE2EEKeyProviding`: export/envelope/accept/retire.
-    /// Р“РµР№С‚ РїСЂРѕРІРµСЂСЏРµС‚ РёРјРµРЅРЅРѕ СЌС‚РѕС‚ РєРѕРЅС‚СЂР°РєС‚, РїРѕСЌС‚РѕРјСѓ С‚РµСЃС‚ РЅРµ РїРѕРґРјРµРЅСЏРµС‚ РµРіРѕ.
+    /// Полный mock `NXCallE2EEKeyProviding`: export/envelope/accept/retire.
+    /// Гейт проверяет именно этот контракт, поэтому тест не подменяет его.
     @MainActor
     private final class MockCallKeyProvider: NXCallE2EEKeyProviding {
         var key = Data(repeating: 0x11, count: 32)
@@ -270,7 +270,7 @@ final class CallLifecycleTests: XCTestCase {
         }
     }
 
-    /// Р—Р°РїРёСЃС‹РІР°СЋС‰РёР№ sender NXEK-РєРѕРЅРІРµСЂС‚РѕРІ: РєР°РЅР°Р» MLS-СЃРѕРѕР±С‰РµРЅРёСЏ РІ С‡Р°С‚.
+    /// Записывающий sender NXEK-конвертов: канал MLS-сообщения в чат.
     @MainActor
     private final class RecordingCallKeySender {
         private(set) var sent: [(bytes: Data, chatID: String)] = []
@@ -280,8 +280,8 @@ final class CallLifecycleTests: XCTestCase {
         }
     }
 
-    /// РњРёРЅРёРјР°Р»СЊРЅС‹Р№ v1 NXEK-wire (docs/calls/E2EE.md В§4.1): РјР°РіРёСЏ/РІРµСЂСЃРёСЏ/РІРёРґ,
-    /// epoch, u16-РґР»РёРЅС‹ id, id Рё 96 Р±Р°Р№С‚ roster/key/confirmation.
+    /// Минимальный v1 NXEK-wire (docs/calls/E2EE.md §4.1): магия/версия/вид,
+    /// epoch, u16-длины id, id и 96 байт roster/key/confirmation.
     static func makeEnvelopeBytes(groupId: String, callId: String, epoch: UInt64) -> Data {
         let group = Array(groupId.utf8)
         let call = Array(callId.utf8)
@@ -299,8 +299,8 @@ final class CallLifecycleTests: XCTestCase {
         return Data(out)
     }
 
-    /// Р”РѕСЃС‚Р°РІР»СЏРµС‚ В«РєРѕРЅРІРµСЂС‚ СЃРѕР±РµСЃРµРґРЅРёРєР°В» С‡РµСЂРµР· РЅР°СЃС‚РѕСЏС‰РёР№ entry point СЃРµСЂРІРёСЃР°,
-    /// РЅРµ РїРѕРґРјРµРЅСЏСЏ peer-confirmed РіРµР№С‚.
+    /// Доставляет «конверт собеседника» через настоящий entry point сервиса,
+    /// не подменяя peer-confirmed гейт.
     @discardableResult
     private func deliverPeerEnvelope(_ service: NXCallService,
                                      epoch: UInt64? = nil) -> Bool {
@@ -314,11 +314,11 @@ final class CallLifecycleTests: XCTestCase {
         return service.handleCallKeyPayload(bytes, envelope: envelope)
     }
 
-    // MARK: - CallKit / Р°СѓРґРёРѕ-Р·Р°РіР»СѓС€РєРё
+    // MARK: - CallKit / аудио-заглушки
 
     @MainActor
     private final class RecordingCallKit: NXCallPlatformNotifications {
-        /// false вЂ” СЃРёСЃС‚РµРјРЅРѕРіРѕ СЌРєСЂР°РЅР° РЅРµС‚: СЃРµСЂРІРёСЃ Р°РєС‚РёРІРёСЂСѓРµС‚ Р°СѓРґРёРѕ СЃР°Рј.
+        /// false вЂ” системного экрана нет: сервис активирует аудио сам.
         var reportsAvailable = false
         private(set) var incomingReports: [String] = []
         private(set) var outgoingReports: [String] = []
@@ -378,7 +378,7 @@ final class CallLifecycleTests: XCTestCase {
         }
     }
 
-    // MARK: - РЎР±РѕСЂРєР° СЃРµСЂРІРёСЃР°
+    // MARK: - Сборка сервиса
 
     private func makePlatform(media: RecordingMediaClient,
                               callKit: RecordingCallKit,
@@ -389,8 +389,8 @@ final class CallLifecycleTests: XCTestCase {
                        haptics: NXCallPlatformHapticsNoop())
     }
 
-    /// РЎРµСЂРІРёСЃ, СЃРѕР±СЂР°РЅРЅС‹Р№ РєР°Рє production-СЃРёРЅРіР»С‚РѕРЅ: Р±РµР· С‚СЂР°РЅСЃРїРѕСЂС‚Р°, С‚Рѕ РµСЃС‚СЊ РґРѕ
-    /// attach() РѕРЅ С‡РµСЃС‚РЅРѕ В«РЅРµ РїРѕРґРєР»СЋС‡С‘РЅ Рє СЃРµСЃСЃРёРёВ».
+    /// Сервис, собранный как production-синглтон: без транспорта, то есть до
+    /// attach() он честно «не подключён к сессии».
     private func makeUnattachedService(media: RecordingMediaClient,
                                        callKit: RecordingCallKit,
                                        audio: RecordingAudioSession) -> NXCallService {
@@ -400,9 +400,9 @@ final class CallLifecycleTests: XCTestCase {
 
     // MARK: - attach в†’ startCall
 
-    /// Р“Р»Р°РІРЅС‹Р№ СЃС†РµРЅР°СЂРёР№: РїРѕСЃР»Рµ attach() С‚РѕС‚ Р¶Рµ startCall(), РєРѕС‚РѕСЂС‹Р№ РЅР° СЂРµР°Р»СЊРЅРѕРј
-    /// СѓСЃС‚СЂРѕР№СЃС‚РІРµ РїР°РґР°Р» СЃ В«РЎРµСЃСЃРёСЏ РµС‰С‘ РЅРµ РіРѕС‚РѕРІР°В», РґРѕС…РѕРґРёС‚ РґРѕ СЃРµСЂРІРµСЂР° С‡РµСЂРµР·
-    /// С‚СЂР°РЅСЃРїРѕСЂС‚ РїРѕРґРєР»СЋС‡С‘РЅРЅРѕР№ СЃРµСЃСЃРёРё Рё РіРѕС‚РѕРІРёС‚ Р°СѓРґРёРѕСЃРµСЃСЃРёСЋ.
+    /// Главный сценарий: после attach() тот же startCall(), который на реальном
+    /// устройстве падал с «Сессия ещё не готова», доходит до сервера через
+    /// транспорт подключённой сессии и готовит аудиосессию.
     func testAttachEnablesStartCallOnLiveTransport() async throws {
         let transport = MockCallTransport()
         transport.createResult = .success(try decodeCall(callJSON(id: "call-attach-1")))
@@ -431,18 +431,18 @@ final class CallLifecycleTests: XCTestCase {
 
         service.startCall(chat: try makeChat(), kind: .audio)
         XCTAssertEqual(service.phase, .outgoing,
-                       "РїРѕРґРєР»СЋС‡С‘РЅРЅС‹Р№ СЃРµСЂРІРёСЃ РѕР±СЏР·Р°РЅ РЅР°С‡РёРЅР°С‚СЊ Р·РІРѕРЅРѕРє, Р° РЅРµ РїРѕРєР°Р·С‹РІР°С‚СЊ РѕС€РёР±РєСѓ СЃРµСЃСЃРёРё")
+                       "подключённый сервис обязан начинать звонок, а не показывать ошибку сессии")
         await waitUntil { service.session?.callID == "call-attach-1" }
         XCTAssertEqual(transport.createdChatIDs, ["chat-1"])
         XCTAssertEqual(audio.preparedVideos, [false],
-                       "Р°СѓРґРёРѕСЃРµСЃСЃРёСЏ РіРѕС‚РѕРІРёС‚СЃСЏ С‚РѕР»СЊРєРѕ РїРѕСЃР»Рµ РїСЂРѕРІРµСЂРєРё РїРѕРґРєР»СЋС‡РµРЅРёСЏ")
+                       "аудиосессия готовится только после проверки подключения")
     }
 
-    // MARK: - startCall РґРѕ attach
+    // MARK: - startCall до attach
 
-    /// Р”Рѕ attach() startCall() РѕР±СЏР·Р°РЅ РѕС‚РєР°Р·Р°С‚СЊ СЃСЂР°Р·Сѓ, С‚РѕС‡РЅРѕР№ РїСЂРёС‡РёРЅРѕР№
-    /// (В«СЃРµСЂРІРёСЃ Р·РІРѕРЅРєРѕРІ РµС‰С‘ РЅРµ РїРѕРґРєР»СЋС‡С‘РЅВ»), РЅРµ РЅР°С‡РёРЅР°СЏ РЅРё РјРµРґРёР°, РЅРё Р°СѓРґРёРѕ,
-    /// РЅРё REST-Р·Р°РїСЂРѕСЃР°, вЂ” Рё РќР• РїСЂРѕСЃРёС‚СЊ В«РІРѕР№С‚Рё Р·Р°РЅРѕРІРѕВ»: СЃРµСЃСЃРёСЏ РІРѕСЃСЃС‚Р°РЅР°РІР»РёРІР°РµС‚СЃСЏ.
+    /// До attach() startCall() обязан отказать сразу, точной причиной
+    /// («сервис звонков ещё не подключён»), не начиная ни медиа, ни аудио,
+    /// ни REST-запроса, вЂ” и НЕ просить «войти заново»: сессия восстанавливается.
     func testStartCallBeforeAttachFailsPreciselyAndStartsNoMedia() throws {
         let transport = MockCallTransport()
         transport.createResult = .success(try decodeCall(callJSON(id: "call-should-not-exist")))
@@ -454,30 +454,30 @@ final class CallLifecycleTests: XCTestCase {
         service.startCall(chat: try makeChat(), kind: .audio)
 
         XCTAssertEqual(service.phase, .failed)
-        XCTAssertEqual(service.failure?.title, "Р—РІРѕРЅРєРё РЅРµРґРѕСЃС‚СѓРїРЅС‹")
+        XCTAssertEqual(service.failure?.title, "Звонки недоступны")
         let message = try XCTUnwrap(service.failure?.message)
-        XCTAssertTrue(message.contains("РЅРµ РїРѕРґРєР»СЋС‡С‘РЅ"),
-                      "РїСЂРёС‡РёРЅР° РѕР±СЏР·Р°РЅР° РЅР°Р·С‹РІР°С‚СЊ РЅРµРїРѕРґРєР»СЋС‡С‘РЅРЅС‹Р№ СЃРµСЂРІРёСЃ Р·РІРѕРЅРєРѕРІ: \(message)")
-        XCTAssertFalse(message.contains("Р’РѕР№РґРёС‚Рµ Р·Р°РЅРѕРІРѕ") || message.contains("Р’РѕР№РґРёС‚Рµ СЃРЅРѕРІР°"),
-                       "РґРѕ attach() СЃРµСЃСЃРёСЏ РІРѕСЃСЃС‚Р°РЅР°РІР»РёРІР°РµС‚СЃСЏ вЂ” РїСЂРѕСЃРёС‚СЊ РІС…РѕРґ РЅРµР»СЊР·СЏ: \(message)")
+        XCTAssertTrue(message.contains("не подключён"),
+                      "причина обязана называть неподключённый сервис звонков: \(message)")
+        XCTAssertFalse(message.contains("Войдите заново") || message.contains("Войдите снова"),
+                       "до attach() сессия восстанавливается вЂ” просить вход нельзя: \(message)")
         XCTAssertNil(service.session)
-        XCTAssertTrue(transport.createdChatIDs.isEmpty, "РґРѕ РїРѕРґРєР»СЋС‡РµРЅРёСЏ СЃРµСЃСЃРёРё REST-Р·Р°РїСЂРѕСЃ РЅРµ СѓС…РѕРґРёС‚")
-        XCTAssertTrue(audio.preparedVideos.isEmpty, "РґРѕ РїРѕРґРєР»СЋС‡РµРЅРёСЏ СЃРµСЃСЃРёРё Р°СѓРґРёРѕСЃРµСЃСЃРёСЏ РЅРµ РіРѕС‚РѕРІРёС‚СЃСЏ")
-        XCTAssertNil(media.connectedCallID, "РґРѕ РїРѕРґРєР»СЋС‡РµРЅРёСЏ СЃРµСЃСЃРёРё РјРµРґРёР° РЅРµ РїРѕРґРЅРёРјР°РµС‚СЃСЏ")
+        XCTAssertTrue(transport.createdChatIDs.isEmpty, "до подключения сессии REST-запрос не уходит")
+        XCTAssertTrue(audio.preparedVideos.isEmpty, "до подключения сессии аудиосессия не готовится")
+        XCTAssertNil(media.connectedCallID, "до подключения сессии медиа не поднимается")
         XCTAssertNil(service.testingTransport)
 
-        // Р’С‚РѕСЂРѕР№ РїСѓС‚СЊ СЃС‚Р°СЂС‚Р° Р·РІРѕРЅРєР° (РёР· РїСЂРѕС„РёР»СЏ) РѕР±СЏР·Р°РЅ РѕС‚РєР°Р·Р°С‚СЊ С‚Р°Рє Р¶Рµ С‚РѕС‡РЅРѕ.
+        // Второй путь старта звонка (из профиля) обязан отказать так же точно.
         service.dismiss()
         service.startCall(with: try makeUser(), kind: .audio, existingChat: nil)
         XCTAssertEqual(service.phase, .failed)
-        XCTAssertTrue(service.failure?.message.contains("РЅРµ РїРѕРґРєР»СЋС‡С‘РЅ") == true,
-                      "startCall(with:) РґРѕ attach() РѕР±СЏР·Р°РЅ РЅР°Р·РІР°С‚СЊ РЅР°СЃС‚РѕСЏС‰СѓСЋ РїСЂРёС‡РёРЅСѓ")
+        XCTAssertTrue(service.failure?.message.contains("не подключён") == true,
+                      "startCall(with:) до attach() обязан назвать настоящую причину")
         XCTAssertTrue(transport.createdChatIDs.isEmpty)
         XCTAssertNil(media.connectedCallID)
     }
 
-    /// РљР°СЂС‚РѕС‡РєР° В«СЃРµСЂРІРёСЃ РµС‰С‘ РЅРµ РїРѕРґРєР»СЋС‡С‘РЅВ» вЂ” РЅРµ С‚РµСЂРјРёРЅР°Р»СЊРЅР°СЏ РѕС€РёР±РєР°: РєР°Рє С‚РѕР»СЊРєРѕ
-    /// attach() РїРѕРґРєР»СЋС‡РёР» СЃРµСЃСЃРёСЋ, РѕРЅР° РёСЃС‡РµР·Р°РµС‚ Рё Р·РІРѕРЅРѕРє РјРѕР¶РЅРѕ РїРѕРІС‚РѕСЂРёС‚СЊ.
+    /// Карточка «сервис ещё не подключён» вЂ” не терминальная ошибка: как только
+    /// attach() подключил сессию, она исчезает и звонок можно повторить.
     func testAttachHealsNotReadyFailureWithoutAutoCalling() async throws {
         let transport = MockCallTransport()
         transport.createResult = .success(try decodeCall(callJSON(id: "call-healed")))
@@ -492,18 +492,18 @@ final class CallLifecycleTests: XCTestCase {
 
         service.attach(api: makeAPI(), me: try makeUser(), transport: transport)
 
-        XCTAssertEqual(service.phase, .idle, "attach СЃРЅРёРјР°РµС‚ СѓСЃС‚Р°СЂРµРІС€СѓСЋ РєР°СЂС‚РѕС‡РєСѓ В«РЅРµ РїРѕРґРєР»СЋС‡С‘РЅВ»")
+        XCTAssertEqual(service.phase, .idle, "attach снимает устаревшую карточку «не подключён»")
         XCTAssertNil(service.failure)
-        XCTAssertTrue(transport.createdChatIDs.isEmpty, "attach РЅРµ РЅР°С‡РёРЅР°РµС‚ Р·РІРѕРЅРѕРє СЃР°Рј")
+        XCTAssertTrue(transport.createdChatIDs.isEmpty, "attach не начинает звонок сам")
 
         service.startCall(chat: try makeChat(), kind: .audio)
         await waitUntil { service.session?.callID == "call-healed" }
         XCTAssertEqual(transport.createdChatIDs, ["chat-1"],
-                       "РїРѕСЃР»Рµ attach РїРѕРІС‚РѕСЂРЅРѕРµ РЅР°Р¶Р°С‚РёРµ РѕР±СЏР·Р°РЅРѕ РґРѕР№С‚Рё РґРѕ СЃРµСЂРІРµСЂР°")
+                       "после attach повторное нажатие обязано дойти до сервера")
     }
 
-    /// РџРѕСЃР»Рµ СЂРµР°Р»СЊРЅРѕРіРѕ РІС‹С…РѕРґР° (detach) РїСЂРѕСЃРёС‚СЊ РІРѕР№С‚Рё вЂ” РїСЂР°РІРёР»СЊРЅРѕ Рё СЌС‚Рѕ
-    /// РµРґРёРЅСЃС‚РІРµРЅРЅС‹Р№ СЃР»СѓС‡Р°Р№ С‚Р°РєРѕРіРѕ С‚РµРєСЃС‚Р°.
+    /// После реального выхода (detach) просить войти вЂ” правильно и это
+    /// единственный случай такого текста.
     func testStartCallAfterDetachReportsSignedOut() async throws {
         let transport = MockCallTransport()
         let media = RecordingMediaClient()
@@ -521,15 +521,15 @@ final class CallLifecycleTests: XCTestCase {
         service.startCall(chat: try makeChat(), kind: .audio)
         XCTAssertEqual(service.phase, .failed)
         let message = try XCTUnwrap(service.failure?.message)
-        XCTAssertTrue(message.contains("Р’РѕР№РґРёС‚Рµ"),
-                      "РїРѕСЃР»Рµ СЂРµР°Р»СЊРЅРѕРіРѕ РІС‹С…РѕРґР° РїСЂРёС‡РёРЅРѕР№ РѕР±СЏР·Р°РЅ Р±С‹С‚СЊ РІС…РѕРґ: \(message)")
+        XCTAssertTrue(message.contains("Войдите"),
+                      "после реального выхода причиной обязан быть вход: \(message)")
         XCTAssertTrue(transport.createdChatIDs.isEmpty,
-                      "РїРѕСЃР»Рµ РІС‹С…РѕРґР° Р·РІРѕРЅРѕРє РЅРµ РґРѕР»Р¶РµРЅ СѓР№С‚Рё СЃРѕ СЃС‚Р°СЂС‹Рј С‚СЂР°РЅСЃРїРѕСЂС‚РѕРј")
+                      "после выхода звонок не должен уйти со старым транспортом")
     }
 
-    /// detach() СЃСЂР°Р·Сѓ РїРѕСЃР»Рµ attach() (Р±РµР· РѕР¶РёРґР°РЅРёР№ РјРµР¶РґСѓ РІС‹Р·РѕРІР°РјРё) РѕР±СЏР·Р°РЅ
-    /// Р·Р°РєРѕРЅС‡РёС‚СЊСЃСЏ detached: СЂРµР°Р»СЊРЅС‹Р№ РІС‹С…РѕРґ СЃРёР»СЊРЅРµРµ С‚РѕР»СЊРєРѕ С‡С‚Рѕ РїРѕСЃС‚Р°РІР»РµРЅРЅРѕРіРѕ
-    /// РїРѕРґРєР»СЋС‡РµРЅРёСЏ, Рё С‚СЂР°РЅСЃРїРѕСЂС‚ РЅРµ РёРјРµРµС‚ РїСЂР°РІР° РѕСЃС‚Р°С‚СЊСЃСЏ РІ СЃРµСЂРІРёСЃРµ.
+    /// detach() сразу после attach() (без ожиданий между вызовами) обязан
+    /// закончиться detached: реальный выход сильнее только что поставленного
+    /// подключения, и транспорт не имеет права остаться в сервисе.
     func testDetachImmediatelyAfterAttachLeavesDetached() async throws {
         let transport = MockCallTransport()
         let media = RecordingMediaClient()
@@ -547,14 +547,14 @@ final class CallLifecycleTests: XCTestCase {
         XCTAssertFalse(service.isAttached)
         XCTAssertNil(service.testingTransport)
         XCTAssertEqual(service.attachmentGeneration, 2,
-                       "detach РѕР±СЏР·Р°РЅ РЅР°С‡Р°С‚СЊ РЅРѕРІРѕРµ РїРѕРєРѕР»РµРЅРёРµ РїРѕРґРєР»СЋС‡РµРЅРёСЏ")
+                       "detach обязан начать новое поколение подключения")
     }
 
-    // MARK: - detach: РѕС‡РёСЃС‚РєР°
+    // MARK: - detach: очистка
 
-    /// detach() СЂРІС‘С‚ РІСЃС‘, С‡С‚Рѕ РїСЂРёРЅР°РґР»РµР¶Р°Р»Рѕ СЃРµСЃСЃРёРё: С‚СЂР°РЅСЃРїРѕСЂС‚, me, MLS-РїСЂРѕРІР°Р№РґРµСЂ,
-    /// sender РєРѕРЅРІРµСЂС‚РѕРІ, РёСЃС‚РѕСЂРёСЋ, РјРµРґРёР°; Р°РєС‚РёРІРЅС‹Р№ Р·РІРѕРЅРѕРє Р·Р°РІРµСЂС€Р°РµС‚СЃСЏ РЅР° СЃРµСЂРІРµСЂРµ,
-    /// РєР»СЋС‡ СЂРµС‚РёСЂСѓРµС‚СЃСЏ, CallKit/Р°СѓРґРёРѕ РіР°СЃСЏС‚СЃСЏ.
+    /// detach() рвёт всё, что принадлежало сессии: транспорт, me, MLS-провайдер,
+    /// sender конвертов, историю, медиа; активный звонок завершается на сервере,
+    /// ключ ретируется, CallKit/аудио гасятся.
     func testDetachClearsTransportProviderSenderAndEndsCall() async throws {
         let transport = MockCallTransport()
         transport.acceptResult = .success(try decodeCall(
@@ -579,7 +579,7 @@ final class CallLifecycleTests: XCTestCase {
         XCTAssertNotNil(service.testingCallKeySender)
         XCTAssertNotNil(service.testingMe)
 
-        // Р’С…РѕРґСЏС‰РёР№ РїСЂРёРЅСЏС‚ Рё РјРµРґРёР° РїРѕРґРєР»СЋС‡РµРЅРѕ: detach РґРѕР»Р¶РµРЅ РїРѕРіР°СЃРёС‚СЊ Р¶РёРІРѕР№ Р·РІРѕРЅРѕРє.
+        // Входящий принят и медиа подключено: detach должен погасить живой звонок.
         service.handleRealtimeEvent(type: "call.invite",
                                     call: try decodeCall(callJSON(id: "call-detach")),
                                     fallbackChat: nil)
@@ -594,28 +594,28 @@ final class CallLifecycleTests: XCTestCase {
         XCTAssertEqual(service.attachmentState, .signedOut)
         XCTAssertFalse(service.isAttached)
         XCTAssertGreaterThan(service.attachmentGeneration, generationBeforeDetach,
-                             "detach РѕР±СЏР·Р°РЅ РЅР°С‡Р°С‚СЊ РЅРѕРІРѕРµ РїРѕРєРѕР»РµРЅРёРµ РїРѕРґРєР»СЋС‡РµРЅРёСЏ")
-        XCTAssertNil(service.testingTransport, "detach РЅРµ РёРјРµРµС‚ РїСЂР°РІР° РѕСЃС‚Р°РІР»СЏС‚СЊ СЃС‚Р°СЂС‹Р№ С‚СЂР°РЅСЃРїРѕСЂС‚")
+                             "detach обязан начать новое поколение подключения")
+        XCTAssertNil(service.testingTransport, "detach не имеет права оставлять старый транспорт")
         XCTAssertNil(service.testingMe)
-        XCTAssertNil(service.testingKeyProvider, "detach РѕР±СЏР·Р°РЅ РѕС‡РёС‰Р°С‚СЊ MLS-РїСЂРѕРІР°Р№РґРµСЂР°")
-        XCTAssertNil(service.testingCallKeySender, "detach РѕР±СЏР·Р°РЅ РѕС‡РёС‰Р°С‚СЊ sender РєРѕРЅРІРµСЂС‚РѕРІ")
+        XCTAssertNil(service.testingKeyProvider, "detach обязан очищать MLS-провайдера")
+        XCTAssertNil(service.testingCallKeySender, "detach обязан очищать sender конвертов")
         XCTAssertEqual(service.phase, .idle)
         XCTAssertNil(service.session)
         XCTAssertTrue(service.history.isEmpty)
         XCTAssertEqual(transport.endedIDs, ["call-detach"],
-                       "Р¶РёРІРѕР№ Р·РІРѕРЅРѕРє РѕР±СЏР·Р°РЅ Р·Р°РІРµСЂС€РёС‚СЊСЃСЏ РЅР° СЃРµСЂРІРµСЂРµ")
+                       "живой звонок обязан завершиться на сервере")
         await waitUntil { media.disconnectCount >= 1 }
         XCTAssertGreaterThanOrEqual(audio.deactivationCount, 1,
-                                    "Р°СѓРґРёРѕСЃРµСЃСЃРёСЏ РѕР±СЏР·Р°РЅР° РѕСЃРІРѕР±РѕРґРёС‚СЊСЃСЏ РїРѕСЃР»Рµ РІС‹С…РѕРґР°")
+                                    "аудиосессия обязана освободиться после выхода")
         XCTAssertTrue(provider.retireCallIDs.contains("call-detach"),
-                      "РєР»СЋС‡ Р·РІРѕРЅРєР° РѕР±СЏР·Р°РЅ Р±С‹С‚СЊ СЂРµС‚РёСЂРѕРІР°РЅ РїСЂРё РІС‹С…РѕРґРµ")
+                      "ключ звонка обязан быть ретирован при выходе")
     }
 
-    // MARK: - attach/detach РіРѕРЅРєРё
+    // MARK: - attach/detach гонки
 
-    /// attach() РІРѕ РІСЂРµРјСЏ СѓР¶Рµ РЅР°С‡Р°РІС€РµРіРѕСЃСЏ detach(): СЃРёРЅС…СЂРѕРЅРЅР°СЏ С‡Р°СЃС‚СЊ detach
-    /// РІС‹РїРѕР»РЅРёР»Р°СЃСЊ РґРѕ await, Р° РµРіРѕ С…РІРѕСЃС‚ (Р·Р°РІРµСЂС€РµРЅРёРµ СЃС‚Р°СЂРѕРіРѕ Р·РІРѕРЅРєР°) РЅРµ РёРјРµРµС‚
-    /// РїСЂР°РІР° СЃРЅСЏС‚СЊ С‚СЂР°РЅСЃРїРѕСЂС‚/РїСЂРѕРІР°Р№РґРµСЂР° РЅРѕРІРѕР№ СЃРµСЃСЃРёРё.
+    /// attach() во время уже начавшегося detach(): синхронная часть detach
+    /// выполнилась до await, а его хвост (завершение старого звонка) не имеет
+    /// права снять транспорт/провайдера новой сессии.
     func testAttachDuringInFlightDetachKeepsNewSession() async throws {
         let slowOld = MockCallTransport()
         slowOld.createResult = .success(try decodeCall(callJSON(id: "call-old")))
@@ -634,43 +634,43 @@ final class CallLifecycleTests: XCTestCase {
         service.startCall(chat: try makeChat(), kind: .audio)
         await waitUntil { service.session?.callID == "call-old" }
 
-        // detach СѓС…РѕРґРёС‚ РІ await РЅР° cancelCall СЃС‚Р°СЂРѕРіРѕ Р·РІРѕРЅРєР°.
+        // detach уходит в await на cancelCall старого звонка.
         let detachTask = Task { @MainActor in
             await service.detach()
         }
         await waitUntil { slowOld.cancelStarted }
 
-        // Р‘С‹СЃС‚СЂС‹Р№ РїРѕРІС‚РѕСЂРЅС‹Р№ РІС…РѕРґ, РїРѕРєР° detach РµС‰С‘ РЅРµ Р·Р°РІРµСЂС€РёР»СЃСЏ.
+        // Быстрый повторный вход, пока detach ещё не завершился.
         service.attach(api: makeAPI(),
                        me: try makeUser(),
                        keyProvider: provider,
                        transport: fresh)
         XCTAssertTrue(service.isAttached)
         XCTAssertEqual(service.attachmentGeneration, 3,
-                       "attach РІРѕ РІСЂРµРјСЏ detach РѕР±СЏР·Р°РЅ РЅР°С‡Р°С‚СЊ РЅРѕРІРѕРµ РїРѕРєРѕР»РµРЅРёРµ")
+                       "attach во время detach обязан начать новое поколение")
 
         await detachTask.value
 
         XCTAssertTrue(service.isAttached,
-                      "С…РІРѕСЃС‚ detach РЅРµ РёРјРµРµС‚ РїСЂР°РІР° СЃРЅРёРјР°С‚СЊ РЅРѕРІРѕРµ РїРѕРґРєР»СЋС‡РµРЅРёРµ")
+                      "хвост detach не имеет права снимать новое подключение")
         XCTAssertEqual(service.attachmentState, .attached)
         XCTAssertNotNil(service.testingTransport)
         XCTAssertNotNil(service.testingKeyProvider,
-                        "С…РІРѕСЃС‚ detach РЅРµ РёРјРµРµС‚ РїСЂР°РІР° РѕС‡РёС‰Р°С‚СЊ РїСЂРѕРІР°Р№РґРµСЂР° РЅРѕРІРѕР№ СЃРµСЃСЃРёРё")
+                        "хвост detach не имеет права очищать провайдера новой сессии")
 
         service.startCall(chat: try makeChat(), kind: .audio)
         await waitUntil { service.session?.callID == "call-new" }
         XCTAssertEqual(fresh.createdChatIDs, ["chat-1"],
-                       "РЅРѕРІС‹Р№ Р·РІРѕРЅРѕРє РѕР±СЏР·Р°РЅ СѓР№С‚Рё РІ С‚СЂР°РЅСЃРїРѕСЂС‚ РЅРѕРІРѕР№ СЃРµСЃСЃРёРё")
+                       "новый звонок обязан уйти в транспорт новой сессии")
         XCTAssertEqual(slowOld.createdChatIDs, ["chat-1"],
-                       "РІ С‚СЂР°РЅСЃРїРѕСЂС‚Рµ СЃС‚Р°СЂРѕР№ СЃРµСЃСЃРёРё РЅРµ РґРѕР»Р¶РЅРѕ Р±С‹С‚СЊ РЅРѕРІРѕРіРѕ Р·РІРѕРЅРєР°")
+                       "в транспорте старой сессии не должно быть нового звонка")
         XCTAssertEqual(slowOld.cancelledIDs, ["call-old"],
-                       "СЃС‚Р°СЂС‹Р№ Р·РІРѕРЅРѕРє РѕР±СЏР·Р°РЅ Р·Р°РІРµСЂС€РёС‚СЊСЃСЏ СЂРѕРІРЅРѕ РѕРґРёРЅ СЂР°Р·")
+                       "старый звонок обязан завершиться ровно один раз")
     }
 
-    /// РћС‚РІРµС‚ createCall СЃС‚Р°СЂРѕРіРѕ РїРѕРєРѕР»РµРЅРёСЏ, РїСЂРёС€РµРґС€РёР№ СѓР¶Рµ РїРѕСЃР»Рµ detach Рё РЅРѕРІРѕРіРѕ
-    /// РІС…РѕРґР°, РЅРµ РёРјРµРµС‚ РїСЂР°РІР° РїРµСЂРµРїРёСЃР°С‚СЊ РЅРѕРІСѓСЋ СЃРµСЃСЃРёСЋ Рё РЅРµ РґРѕР»Р¶РµРЅ РѕСЃС‚Р°РІРёС‚СЊ
-    /// Р·РІРѕРЅРѕРє Р·РІРµРЅСЏС‰РёРј РЅР° СЃРµСЂРІРµСЂРµ.
+    /// Ответ createCall старого поколения, пришедший уже после detach и нового
+    /// входа, не имеет права переписать новую сессию и не должен оставить
+    /// звонок звенящим на сервере.
     func testInFlightCreateFromOldSessionCannotHijackNewSession() async throws {
         let slowOld = MockCallTransport()
         slowOld.createResult = .success(try decodeCall(callJSON(id: "call-old-create")))
@@ -687,26 +687,26 @@ final class CallLifecycleTests: XCTestCase {
         service.attach(api: makeAPI(), me: try makeUser(), transport: slowOld)
         service.startCall(chat: try makeChat(), kind: .audio)
         await waitUntil { slowOld.createStarted }
-        XCTAssertNil(service.session?.callID, "СЃРµСЂРІРµСЂРЅС‹Р№ call_id РµС‰С‘ РЅРµ РїРѕР»СѓС‡РµРЅ")
+        XCTAssertNil(service.session?.callID, "серверный call_id ещё не получен")
 
-        // Р’С‹С…РѕРґ РёР· Р°РєРєР°СѓРЅС‚Р°, РїРѕРєР° create РІРёСЃРёС‚ РІ РѕС‚РІРµС‚Рµ СЃРµСЂРІРµСЂР°, Р·Р°С‚РµРј РЅРѕРІС‹Р№ РІС…РѕРґ.
+        // Выход из аккаунта, пока create висит в ответе сервера, затем новый вход.
         await service.detach()
         service.attach(api: makeAPI(), me: try makeUser(), transport: fresh)
         service.startCall(chat: try makeChat(), kind: .audio)
         await waitUntil { service.session?.callID == "call-new-create" }
 
-        // РЎС‚Р°СЂС‹Р№ РѕС‚РІРµС‚ РїСЂРёС…РѕРґРёС‚ СѓР¶Рµ РїРѕСЃР»Рµ РЅРѕРІРѕРіРѕ РІС…РѕРґР°.
+        // Старый ответ приходит уже после нового входа.
         try? await Task.sleep(nanoseconds: 400_000_000)
         XCTAssertEqual(service.session?.callID, "call-new-create",
-                       "РѕС‚РІРµС‚ СЃС‚Р°СЂРѕРіРѕ create РЅРµ РёРјРµРµС‚ РїСЂР°РІР° РїРµСЂРµРїРёСЃР°С‚СЊ РЅРѕРІСѓСЋ СЃРµСЃСЃРёСЋ")
+                       "ответ старого create не имеет права переписать новую сессию")
         XCTAssertEqual(service.phase, .outgoing)
         XCTAssertEqual(slowOld.cancelledIDs, ["call-old-create"],
-                       "СЃС‚Р°СЂС‹Р№ Р·РІРѕРЅРѕРє РѕР±СЏР·Р°РЅ Р±С‹С‚СЊ РїРѕРіР°С€РµРЅ РЅР° СЃРµСЂРІРµСЂРµ, Р° РЅРµ Р·РІРµРЅРµС‚СЊ")
+                       "старый звонок обязан быть погашен на сервере, а не звенеть")
         XCTAssertEqual(fresh.createdChatIDs, ["chat-1"])
     }
 
-    /// РћС‚РІРµС‚ reject СЃС‚Р°СЂРѕРіРѕ РїРѕРєРѕР»РµРЅРёСЏ РЅРµ РёРјРµРµС‚ РїСЂР°РІР° Р·Р°РєСЂС‹С‚СЊ РєР°СЂС‚РѕС‡РєРѕР№
-    /// В«РѕС‚РєР»РѕРЅС‘РЅВ» РЅРѕРІС‹Р№ РІС…РѕРґСЏС‰РёР№ Р·РІРѕРЅРѕРє РЅРѕРІРѕР№ СЃРµСЃСЃРёРё.
+    /// Ответ reject старого поколения не имеет права закрыть карточкой
+    /// «отклонён» новый входящий звонок новой сессии.
     func testInFlightRejectFromOldSessionCannotCloseNewIncomingCall() async throws {
         let oldTransport = MockCallTransport()
         oldTransport.rejectResult = .success(try decodeCall(
@@ -726,7 +726,7 @@ final class CallLifecycleTests: XCTestCase {
         service.rejectIncoming()
         await waitUntil { oldTransport.rejectStarted }
 
-        // РџРѕРєР° СЃС‚Р°СЂС‹Р№ reject Р»РµС‚РёС‚, СЃРµСЃСЃРёСЏ РјРµРЅСЏРµС‚СЃСЏ Рё РїСЂРёС…РѕРґРёС‚ РЅРѕРІС‹Р№ РІС…РѕРґСЏС‰РёР№.
+        // Пока старый reject летит, сессия меняется и приходит новый входящий.
         await service.detach()
         service.attach(api: makeAPI(), me: try makeUser(), transport: freshTransport)
         service.handleRealtimeEvent(type: "call.invite",
@@ -737,15 +737,15 @@ final class CallLifecycleTests: XCTestCase {
 
         try? await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertEqual(service.phase, .incoming,
-                       "С…РІРѕСЃС‚ СЃС‚Р°СЂРѕРіРѕ reject РЅРµ РёРјРµРµС‚ РїСЂР°РІР° Р·Р°РєСЂС‹С‚СЊ РЅРѕРІС‹Р№ РІС…РѕРґСЏС‰РёР№")
+                       "хвост старого reject не имеет права закрыть новый входящий")
         XCTAssertEqual(service.session?.callID, "call-new-in")
         XCTAssertEqual(oldTransport.rejectedIDs, ["call-old-in", "call-old-in"],
-                       "detach РѕС‚РїСЂР°РІРёР» СЃРІРѕР№ reject СЃС‚Р°СЂРѕРіРѕ Р·РІРѕРЅРєР°")
+                       "detach отправил свой reject старого звонка")
     }
 
-    /// Р‘С‹СЃС‚СЂР°СЏ РїРѕСЃР»РµРґРѕРІР°С‚РµР»СЊРЅРѕСЃС‚СЊ attach в†’ detach в†’ attach: РєР°Р¶РґРѕРµ РїРѕРєРѕР»РµРЅРёРµ
-    /// РІРёРґРЅРѕ РїРѕ generation, СЃС‚Р°СЂС‹Р№ С‚СЂР°РЅСЃРїРѕСЂС‚ РЅРµ РїСЂРѕС‚РµРєР°РµС‚, РїРѕРІС‚РѕСЂРЅС‹Р№ detach
-    /// РёРґРµРјРїРѕС‚РµРЅС‚РµРЅ Рё РЅРµ РїР»РѕРґРёС‚ REST-Р·Р°РїСЂРѕСЃРѕРІ.
+    /// Быстрая последовательность attach в†’ detach в†’ attach: каждое поколение
+    /// видно по generation, старый транспорт не протекает, повторный detach
+    /// идемпотентен и не плодит REST-запросов.
     func testQuickAttachDetachAttachAndDoubleDetachIsIdempotent() async throws {
         let firstTransport = MockCallTransport()
         firstTransport.createResult = .success(try decodeCall(callJSON(id: "call-first")))
@@ -777,22 +777,22 @@ final class CallLifecycleTests: XCTestCase {
         XCTAssertEqual(secondTransport.cancelledIDs, ["call-second"])
         let generationsAfterFirstDetach = service.attachmentGeneration
 
-        // РџРѕРІС‚РѕСЂРЅС‹Р№ detach: СЃРµСЃСЃРёРё СѓР¶Рµ РЅРµС‚, РЅРёС‡РµРіРѕ РЅРµ РїСЂРѕРёСЃС…РѕРґРёС‚ Рё РЅРёС‡РµРіРѕ РЅРµ С€Р»С‘С‚СЃСЏ.
+        // Повторный detach: сессии уже нет, ничего не происходит и ничего не шлётся.
         await service.detach()
         XCTAssertEqual(service.attachmentGeneration, generationsAfterFirstDetach + 1)
         XCTAssertEqual(firstTransport.cancelledIDs, ["call-first"])
         XCTAssertEqual(secondTransport.cancelledIDs, ["call-second"])
         XCTAssertTrue(secondTransport.endedIDs.isEmpty,
-                      "РїРѕРІС‚РѕСЂРЅС‹Р№ detach РЅРµ РґРѕР»Р¶РµРЅ СЃР»Р°С‚СЊ РІС‚РѕСЂРѕР№ РєРѕРЅРµС† Р·РІРѕРЅРєР°")
+                      "повторный detach не должен слать второй конец звонка")
         XCTAssertNil(service.testingTransport)
         XCTAssertEqual(service.attachmentState, .signedOut)
     }
 
     // MARK: - re-attach (refresh / foreground / offline restore)
 
-    /// РџРѕРІС‚РѕСЂРЅС‹Р№ attach (token refresh / РІРѕР·РІСЂР°С‚ РёР· С„РѕРЅР°) Р·Р°РјРµРЅСЏРµС‚ С‚СЂР°РЅСЃРїРѕСЂС‚, РЅРѕ
-    /// РЅРµ СЃР±СЂР°СЃС‹РІР°РµС‚ Р¶РёРІРѕР№ Р·РІРѕРЅРѕРє: СЃРµСЂРІРµСЂРЅС‹Рµ Р·Р°РїСЂРѕСЃС‹ Р¶РёРІРѕРіРѕ Р·РІРѕРЅРєР° РёРґСѓС‚ СѓР¶Рµ
-    /// С‡РµСЂРµР· РЅРѕРІС‹Р№ С‚СЂР°РЅСЃРїРѕСЂС‚, СЃС‚Р°СЂРѕРіРѕ РІ СЃРµСЂРІРёСЃРµ РЅРµ РѕСЃС‚Р°С‘С‚СЃСЏ.
+    /// Повторный attach (token refresh / возврат из фона) заменяет транспорт, но
+    /// не сбрасывает живой звонок: серверные запросы живого звонка идут уже
+    /// через новый транспорт, старого в сервисе не остаётся.
     func testReattachAfterRefreshKeepsActiveCallAndUsesNewTransport() async throws {
         let oldTransport = MockCallTransport()
         oldTransport.createResult = .success(try decodeCall(
@@ -810,7 +810,7 @@ final class CallLifecycleTests: XCTestCase {
         service.startCall(chat: try makeChat(), kind: .audio)
         await waitUntil { service.session?.callID == "call-refresh" }
 
-        // В«Token refresh / foregroundВ»: attach РІС‹Р·С‹РІР°РµС‚СЃСЏ СЃРЅРѕРІР° СЃ РЅРѕРІС‹Рј api.
+        // «Token refresh / foreground»: attach вызывается снова с новым api.
         service.attach(api: makeAPI(),
                        me: try makeUser(),
                        keyProvider: provider,
@@ -819,26 +819,26 @@ final class CallLifecycleTests: XCTestCase {
         XCTAssertTrue(service.isAttached)
         XCTAssertEqual(service.attachmentGeneration, 2)
         XCTAssertEqual(service.session?.callID, "call-refresh",
-                       "РїРѕРІС‚РѕСЂРЅС‹Р№ attach РЅРµ РёРјРµРµС‚ РїСЂР°РІР° СЃР±СЂР°СЃС‹РІР°С‚СЊ Р¶РёРІРѕР№ Р·РІРѕРЅРѕРє")
+                       "повторный attach не имеет права сбрасывать живой звонок")
         XCTAssertEqual(service.phase, .outgoing)
 
-        // РЎРѕР±РµСЃРµРґРЅРёРє РїСЂРёРЅСЏР»; WS-СЃРѕР±С‹С‚РёРµ Р±РµР· С‚РѕРєРµРЅР° вЂ” СЃРІРµР¶РёР№ С‚РѕРєРµРЅ РґРѕР±РёСЂР°РµС‚СЃСЏ
-        // REST-РѕРїСЂРѕСЃРѕРј СѓР¶Рµ С‡РµСЂРµР· С‚СЂР°РЅСЃРїРѕСЂС‚ РЅРѕРІРѕР№ СЃРµСЃСЃРёРё.
+        // Собеседник принял; WS-событие без токена вЂ” свежий токен добирается
+        // REST-опросом уже через транспорт новой сессии.
         let accepted = try decodeCall(callJSON(id: "call-refresh", status: "active"))
         service.handleRealtimeEvent(type: "call.accept", call: accepted, fallbackChat: nil)
 
         await waitUntil { media.connectedCallID == "call-refresh" }
         XCTAssertTrue(newTransport.fetchCallIDs.contains("call-refresh"),
-                      "Р¶РёРІРѕР№ Р·РІРѕРЅРѕРє РїРѕСЃР»Рµ refresh РѕР±СЏР·Р°РЅ С…РѕРґРёС‚СЊ С‡РµСЂРµР· РЅРѕРІС‹Р№ С‚СЂР°РЅСЃРїРѕСЂС‚")
+                      "живой звонок после refresh обязан ходить через новый транспорт")
         XCTAssertTrue(oldTransport.fetchCallIDs.isEmpty,
-                      "СЃС‚Р°СЂС‹Р№ С‚СЂР°РЅСЃРїРѕСЂС‚ РЅРµ РґРѕР»Р¶РµРЅ РїРѕР»СѓС‡Р°С‚СЊ Р·Р°РїСЂРѕСЃС‹ РЅРѕРІРѕРіРѕ РїРѕРєРѕР»РµРЅРёСЏ")
+                      "старый транспорт не должен получать запросы нового поколения")
         XCTAssertEqual(media.receivedE2EEKey?.count ?? 0, 32,
-                       "E2EE-РєР»СЋС‡ РѕР±СЏР·Р°РЅ РґРѕР№С‚Рё РґРѕ РјРµРґРёР° Рё РїРѕСЃР»Рµ РїРѕРІС‚РѕСЂРЅРѕРіРѕ attach")
+                       "E2EE-ключ обязан дойти до медиа и после повторного attach")
     }
 
-    /// РџРѕРІС‚РѕСЂРЅС‹Р№ attach РЅРµ РґСѓР±Р»РёСЂСѓРµС‚ MLSChat-С…СѓРєРё: detach РІРѕР·РІСЂР°С‰Р°РµС‚ СЂРѕРІРЅРѕ С‚РѕРіРѕ
-    /// РїСЂРµРґС‹РґСѓС‰РµРіРѕ РІР»Р°РґРµР»СЊС†Р°, РєРѕС‚РѕСЂС‹Р№ Р±С‹Р» РґРѕ РїРµСЂРІРѕРіРѕ attach, Р° РЅРµ СЃРѕР±СЃС‚РІРµРЅРЅС‹Р№
-    /// РІР»РѕР¶РµРЅРЅС‹Р№ РѕР±СЂР°Р±РѕС‚С‡РёРє.
+    /// Повторный attach не дублирует MLSChat-хуки: detach возвращает ровно того
+    /// предыдущего владельца, который был до первого attach, а не собственный
+    /// вложенный обработчик.
     func testReattachDoesNotDuplicateE2EERoutingHandlers() async throws {
         let savedEnvelopeHook = MLSChat.callKeyEnvelopeHandler
         let savedEpochHook = MLSChat.mlsEpochChangedHandler
@@ -863,24 +863,24 @@ final class CallLifecycleTests: XCTestCase {
                        keyProvider: provider, transport: MockCallTransport())
         XCTAssertEqual(service.attachmentGeneration, 2)
 
-        // РҐСѓРє РїСЂРёРЅР°РґР»РµР¶РёС‚ СЃРµСЂРІРёСЃСѓ (Р±РµР· СЃРµСЃСЃРёРё РѕС‚РІРµС‡Р°РµС‚ false), Р° РЅРµ РїСЂРµР¶РЅРµРјСѓ true.
+        // Хук принадлежит сервису (без сессии отвечает false), а не прежнему true.
         XCTAssertEqual(MLSChat.callKeyEnvelopeHandler?(Data([0x01]), probe), false,
-                       "attach РѕР±СЏР·Р°РЅ Р·Р°РјРµРЅРёС‚СЊ MLSChat.callKeyEnvelopeHandler СЃРІРѕРёРј")
+                       "attach обязан заменить MLSChat.callKeyEnvelopeHandler своим")
         XCTAssertNotNil(MLSChat.mlsEpochChangedHandler)
 
         await service.detach()
 
         XCTAssertEqual(MLSChat.callKeyEnvelopeHandler?(Data([0x01]), probe), true,
-                       "detach РѕР±СЏР·Р°РЅ РІРµСЂРЅСѓС‚СЊ РїСЂРµР¶РЅРёР№ callKeyEnvelopeHandler")
+                       "detach обязан вернуть прежний callKeyEnvelopeHandler")
         MLSChat.mlsEpochChangedHandler?("chat-1", 2)
         XCTAssertEqual(previousEpochHookCalls, 1,
-                       "РґРІРѕР№РЅРѕР№ attach РЅРµ РґРѕР»Р¶РµРЅ СЃС‚Р°РІРёС‚СЊ РІР»РѕР¶РµРЅРЅС‹Рµ С…СѓРєРё")
+                       "двойной attach не должен ставить вложенные хуки")
     }
 
-    // MARK: - РџРѕРєРѕР»РµРЅРёРµ РїРѕРґРєР»СЋС‡РµРЅРёСЏ: РёСЃС‚РѕСЂРёСЏ
+    // MARK: - Поколение подключения: история
 
-    /// РћС‚РІРµС‚ РёСЃС‚РѕСЂРёРё СЃС‚Р°СЂРѕРіРѕ РїРѕРєРѕР»РµРЅРёСЏ РЅРµ РёРјРµРµС‚ РїСЂР°РІР° РїРѕРїР°СЃС‚СЊ РІ РЅРѕРІСѓСЋ СЃРµСЃСЃРёСЋ:
-    /// generation token РѕС‚Р±СЂР°СЃС‹РІР°РµС‚ РµРіРѕ РїРѕСЃР»Рµ detach/attach.
+    /// Ответ истории старого поколения не имеет права попасть в новую сессию:
+    /// generation token отбрасывает его после detach/attach.
     func testStaleHistoryResponseDoesNotLeakIntoNewSession() async throws {
         let staleTransport = MockCallTransport()
         staleTransport.historyResult = .success(try historyPage(ids: ["call-stale"]))
@@ -903,20 +903,20 @@ final class CallLifecycleTests: XCTestCase {
 
         let staleResult = await staleLoad.value
         XCTAssertEqual(staleResult.map(\.id), ["call-stale"],
-                       "caller РїРѕР»СѓС‡Р°РµС‚ СЃРІРѕР№ РѕС‚РІРµС‚ РєР°Рє РµСЃС‚СЊ")
+                       "caller получает свой ответ как есть")
         XCTAssertTrue(service.history.isEmpty,
-                      "РёСЃС‚РѕСЂРёСЏ РїСЂРѕС€Р»РѕРіРѕ РїРѕРєРѕР»РµРЅРёСЏ РЅРµ РґРѕР»Р¶РЅР° РїРѕРїР°СЃС‚СЊ РІ РЅРѕРІСѓСЋ СЃРµСЃСЃРёСЋ")
+                      "история прошлого поколения не должна попасть в новую сессию")
 
         let freshResult = await service.loadHistory()
         XCTAssertEqual(freshResult.map(\.id), ["call-fresh"])
         XCTAssertEqual(service.history.map(\.id), ["call-fresh"])
     }
 
-    // MARK: - E2EE: РіРµР№С‚ РЅРµ РѕР±С…РѕРґРёС‚СЃСЏ Р¶РёР·РЅРµРЅРЅС‹Рј С†РёРєР»РѕРј
+    // MARK: - E2EE: гейт не обходится жизненным циклом
 
-    /// Р–РёР·РЅРµРЅРЅС‹Р№ С†РёРєР» РЅРµ РјРµРЅСЏРµС‚ E2EE-РєРѕРЅС‚СЂР°РєС‚: РїРѕСЃР»Рµ attach Рё СЃ РїРѕРґРєР»СЋС‡С‘РЅРЅС‹Рј
-    /// РјРµРґРёР° С„Р°Р·Р° active РІСЃС‘ СЂР°РІРЅРѕ РЅРµРґРѕСЃС‚СѓРїРЅР°, РїРѕРєР° SDK РЅРµ РїРѕРґС‚РІРµСЂРґРёР» E2EE Рё
-    /// СЃРѕР±РµСЃРµРґРЅРёРє РЅРµ РїРѕРґС‚РІРµСЂРґРёР» С‚Сѓ Р¶Рµ MLS-СЌРїРѕС…Сѓ С‡РµСЂРµР· NXEK-РєРѕРЅРІРµСЂС‚.
+    /// Жизненный цикл не меняет E2EE-контракт: после attach и с подключённым
+    /// медиа фаза active всё равно недоступна, пока SDK не подтвердил E2EE и
+    /// собеседник не подтвердил ту же MLS-эпоху через NXEK-конверт.
     func testAttachedLifecycleKeepsPeerConfirmedE2EEGateClosed() async throws {
         let transport = MockCallTransport()
         transport.createResult = .success(try decodeCall(
@@ -946,30 +946,30 @@ final class CallLifecycleTests: XCTestCase {
         await waitUntil { sender.sent.count == 1 }
 
         XCTAssertEqual(service.phase, .connecting,
-                       "Р°РєС‚РёРІРЅС‹Р№ Р·РІРѕРЅРѕРє РґРѕ РїРѕРґС‚РІРµСЂР¶РґС‘РЅРЅРѕРіРѕ E2EE вЂ” С„Р°Р»СЊС€РёРІС‹Р№ СѓСЃРїРµС…")
+                       "активный звонок до подтверждённого E2EE вЂ” фальшивый успех")
         XCTAssertFalse(service.session?.isE2EE ?? true,
-                       "РєР»СЋС‡ РїРµСЂРµРґР°РЅ вЂ” СЌС‚Рѕ РµС‰С‘ РЅРµ E2EE")
+                       "ключ передан вЂ” это ещё не E2EE")
         XCTAssertNil(service.confirmedPeerE2EEKeyEpoch)
         XCTAssertEqual(media.receivedE2EEKey?.count ?? 0, 32,
-                       "MLS-РєР»СЋС‡ РѕР±СЏР·Р°РЅ РґРѕР№С‚Рё РґРѕ РјРµРґРёР°-РєР»РёРµРЅС‚Р°")
+                       "MLS-ключ обязан дойти до медиа-клиента")
 
-        // SDK РїРѕРґС‚РІРµСЂРґРёР» С€РёС„СЂРѕРІР°РЅРёРµ, РЅРѕ peer-РєРѕРЅРІРµСЂС‚Р° РµС‰С‘ РЅРµС‚: active Р·Р°РїСЂРµС‰С‘РЅ.
+        // SDK подтвердил шифрование, но peer-конверта ещё нет: active запрещён.
         media.confirmE2EE()
         try? await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(service.phase, .connecting,
-                       "SDK-РїРѕРґС‚РІРµСЂР¶РґРµРЅРёРµ Р±РµР· peer-РєРѕРЅРІРµСЂС‚Р° РЅРµ Р°РєС‚РёРІРёСЂСѓРµС‚ Р·РІРѕРЅРѕРє")
+                       "SDK-подтверждение без peer-конверта не активирует звонок")
         XCTAssertFalse(service.session?.isE2EE ?? true)
 
-        // РљРѕРЅРІРµСЂС‚ СЃРѕР±РµСЃРµРґРЅРёРєР° РґР»СЏ СѓСЃС‚Р°РЅРѕРІР»РµРЅРЅРѕР№ СЌРїРѕС…Рё вЂ” С‚РѕР»СЊРєРѕ С‚РµРїРµСЂСЊ active.
+        // Конверт собеседника для установленной эпохи вЂ” только теперь active.
         XCTAssertTrue(deliverPeerEnvelope(service))
         await waitUntil { service.phase == .active }
         XCTAssertTrue(service.session?.isE2EE == true)
         XCTAssertEqual(service.confirmedPeerE2EEKeyEpoch, 1)
     }
 
-    /// detach РІС‹С‡РёС‰Р°РµС‚ E2EE-РєРѕРЅС‚СЂР°РєС‚: РїРѕСЃР»Рµ РІС‹С…РѕРґР° Р·РІРѕРЅРѕРє РЅРµ РјРѕР¶РµС‚ СѓР№С‚Рё СЃ
-    /// РїСЂРѕРІР°Р№РґРµСЂРѕРј/sender-РѕРј РїСЂРѕС€Р»РѕР№ СЃРµСЃСЃРёРё, Р° РЅРѕРІС‹Р№ Р·Р°РїСѓСЃРє Р±РµР· РїСЂРѕРІР°Р№РґРµСЂР°
-    /// РѕР±СЏР·Р°РЅ РїСЂРѕРІР°Р»РёС‚СЊСЃСЏ fail-closed, Р° РЅРµ РїРѕРґРЅСЏС‚СЊ plaintext-РјРµРґРёР°.
+    /// detach вычищает E2EE-контракт: после выхода звонок не может уйти с
+    /// провайдером/sender-ом прошлой сессии, а новый запуск без провайдера
+    /// обязан провалиться fail-closed, а не поднять plaintext-медиа.
     func testDetachLeavesNoE2EEKeySourceForNextCall() async throws {
         let transport = MockCallTransport()
         transport.createResult = .success(try decodeCall(
@@ -997,10 +997,10 @@ final class CallLifecycleTests: XCTestCase {
         XCTAssertNil(service.testingKeyProvider)
         XCTAssertNil(service.testingCallKeySender)
 
-        // РќРѕРІР°СЏ СЃРµСЃСЃРёСЏ Р±РµР· РїСЂРѕРІР°Р№РґРµСЂР°: РјРµРґРёР° РЅРµ РёРјРµРµС‚ РїСЂР°РІР° РїРѕРґРЅСЏС‚СЊСЃСЏ РІРѕРѕР±С‰Рµ.
+        // Новая сессия без провайдера: медиа не имеет права подняться вообще.
         service.attach(api: makeAPI(), me: try makeUser(), transport: transport)
         XCTAssertNil(service.testingKeyProvider,
-                     "attach Р±РµР· РїСЂРѕРІР°Р№РґРµСЂР° РѕР±СЏР·Р°РЅ РѕС‡РёС‰Р°С‚СЊ РїСЂРѕРІР°Р№РґРµСЂР° РїСЂРѕС€Р»РѕР№ СЃРµСЃСЃРёРё")
+                     "attach без провайдера обязан очищать провайдера прошлой сессии")
         service.startCall(chat: try makeChat(), kind: .audio)
         await waitUntil { service.session?.callID == "call-plain" }
         let accepted = try decodeCall(callJSON(id: "call-plain", status: "active"))
@@ -1008,8 +1008,8 @@ final class CallLifecycleTests: XCTestCase {
 
         await waitUntil { service.phase == .failed && transport.endedIDs == ["call-plain"] }
         XCTAssertNil(media.connectedCallID,
-                     "Р±РµР· MLS-РєР»СЋС‡Р° РјРµРґРёР°РєР°РЅР°Р» РЅРµ РґРѕР»Р¶РµРЅ РїРѕРґРЅРёРјР°С‚СЊСЃСЏ")
+                     "без MLS-ключа медиаканал не должен подниматься")
         XCTAssertTrue(service.failure?.message.contains("E2EE") == true,
-                      "РїСЂРёС‡РёРЅР° РѕР±СЏР·Р°РЅР° РЅР°Р·С‹РІР°С‚СЊ E2EE: \(service.failure?.message ?? "nil")")
+                      "причина обязана называть E2EE: \(service.failure?.message ?? "nil")")
     }
 }
