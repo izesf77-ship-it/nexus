@@ -425,7 +425,7 @@ final class RealtimeClient {
                 // событие потерялось бы навсегда. Если применить не удалось и
                 // восстановление не помогло — переподключаемся без ACK, чтобы
                 // сервер выдал событие повторно с прежнего since_seq.
-                if await applyEvent(event, socket: socket) == .reconnect {
+                if await applyEvent(event, socket: socket) == .reconnectWithoutAck {
                     socket.cancel(with: .goingAway, reason: nil)
                     return
                 }
