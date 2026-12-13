@@ -37,6 +37,10 @@ final class AndroidCallCenter: NXCallStateObserving {
     private(set) var elapsed: TimeInterval = 0
     private(set) var history: [APICall] = []
     private(set) var isHistoryLoading = false
+    /// Общий NXCallService реально подключён к текущей сессии (`attach` прошёл
+    /// после аутентификации). Пока false, кнопки звонка не должны выглядеть
+    /// готовыми, а прямой вызов честно проваливается внутри сервиса.
+    private(set) var isCallServiceReady = false
 
     // MARK: - Служебное
 
@@ -45,6 +49,13 @@ final class AndroidCallCenter: NXCallStateObserving {
     private var realtime: RealtimeClient?
 
     var isPresenting: Bool { phase != .idle }
+
+    /// Можно ли показывать кнопки звонка активными. `false` до конца
+    /// аутентификации/attach и на время выхода, а также во время другого
+    /// звонка или сетевого запроса.
+    var canStartCalls: Bool {
+        isCallServiceReady && !isPresenting && !isWorking
+    }
 
     var isMuted: Bool { session?.isMuted ?? false }
     var isSpeakerOn: Bool { session?.isSpeakerOn ?? false }
@@ -68,6 +79,26 @@ final class AndroidCallCenter: NXCallStateObserving {
         syncFromService()
     }
 
+    /// Отписывает UI от общего сервиса при выходе из аккаунта. Вызывается ДО
+    /// `NXCallService.detach()`: экран выхода не должен получать колбэки от
+    /// сервиса, который гасит звонок прошлой сессии. Идемпотентно.
+    @MainActor
+    func unbind() {
+        stopRealtime()
+        NXCallService.shared.removeStateListener(self)
+        bound = false
+        appSession = nil
+        phase = .idle
+        session = nil
+        failure = nil
+        isWorking = false
+        canRetry = false
+        elapsed = 0
+        history = []
+        isHistoryLoading = false
+        isCallServiceReady = false
+    }
+
     /// Колбэк общего сервиса (NXCallStateObserving). Приходит на главном
     /// акторе после каждого изменения наблюдаемого состояния.
     @MainActor
@@ -88,6 +119,10 @@ final class AndroidCallCenter: NXCallStateObserving {
         isWorking = service.isWorking
         canRetry = service.canRetry
         elapsed = service.elapsed
+        // Готовность звонков — только после attach: до него transport nil и
+        // сервис fail-closed. Флаг наблюдаемый, поэтому кнопки звонка
+        // обновляются вместе с состоянием сервиса.
+        isCallServiceReady = service.isAttached
     }
 
     // MARK: - Realtime: входящие звонки и удалённые терминальные события
@@ -99,6 +134,9 @@ final class AndroidCallCenter: NXCallStateObserving {
     @MainActor
     func startRealtime(api: APIClient) {
         guard realtime == nil else { return }
+        // WS событий звонка имеет смысл только для подключённой сессии.
+        // Вызывается из wiring сразу после attach, до phase = .signedIn.
+        guard appSession != nil else { return }
         let client = RealtimeClient(api: api)
         realtime = client
         client.start { [weak self] event in
@@ -115,6 +153,9 @@ final class AndroidCallCenter: NXCallStateObserving {
 
     @MainActor
     private func applyRealtime(_ event: RealtimeEvent) async {
+        // Событие, пришедшее после выхода, не относится к текущей сессии:
+        // call.invite/сессия звонка не должны оживать в signedOut-состоянии.
+        guard let appSession, appSession.phase == .signedIn else { return }
         // Пейлоад — APICall без LiveKit-токена (outbox долговечный): токен
         // берётся REST-запросом уже внутри NXCallService.
         if event.type.hasPrefix("call."), let call = event.call {

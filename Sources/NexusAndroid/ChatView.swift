@@ -94,8 +94,7 @@ struct ChatView: View {
                                 .foregroundStyle(p.accent)
                         }
                         .accessibilityLabel("Аудиозвонок")
-                        .disabled(AndroidCallCenter.shared.isPresenting
-                                  || AndroidCallCenter.shared.isWorking)
+                        .disabled(AndroidCallCenter.shared.canStartCalls == false)
                     }
                     ToolbarItem(placement: .primaryAction) {
                         Button {
@@ -106,8 +105,7 @@ struct ChatView: View {
                                 .foregroundStyle(p.accent)
                         }
                         .accessibilityLabel("Видеозвонок")
-                        .disabled(AndroidCallCenter.shared.isPresenting
-                                  || AndroidCallCenter.shared.isWorking)
+                        .disabled(AndroidCallCenter.shared.canStartCalls == false)
                     }
                 }
                 if !isSystem {

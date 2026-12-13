@@ -51,6 +51,54 @@ enum CryptoError: LocalizedError, Equatable {
     }
 }
 
+/// One leaf of the MLS roster, parsed from the core's JSON.
+///
+/// `identity` is the device id the leaf was created from. It is validated as
+/// UTF-8 exactly (never lossily repaired), so a malformed core response cannot
+/// silently turn one device into another — or into an empty string.
+struct MLSRosterEntry: Equatable {
+    /// MLS leaf index. A removal commit addresses a leaf, not a person.
+    let leafIndex: UInt32
+    /// Raw MLS BasicCredential identity, strictly UTF-8 decoded (device id).
+    let identity: String
+    /// Ed25519 signature key bytes when the source carries them
+    /// (`nexus_members_json` does; the legacy leaf endpoint does not).
+    let signatureKey: Data?
+}
+
+/// Failure classes of a strict roster read.
+///
+/// The strict path never returns a partial roster and never returns an empty
+/// array as an error substitute: one bad entry fails the whole read closed.
+/// An actually empty MLS group is a valid state and does return `[]`.
+enum MLSRosterError: LocalizedError, Equatable {
+    /// The MLS core is not open on this device.
+    case coreUnavailable
+    /// The core reported an FFI error (unknown group, corrupt state, ...).
+    case core(String)
+    /// The core's JSON response could not be parsed or was truncated.
+    case malformedJSON(String)
+    /// A roster object is missing a required key or has a wrong-typed value.
+    case invalidEntry(String)
+    /// Identity bytes are not valid UTF-8; they must never be lossily repaired.
+    case invalidUTF8(leafIndex: UInt32)
+
+    var errorDescription: String? {
+        switch self {
+        case .coreUnavailable:
+            return "Криптоядро MLS не открыто на этом устройстве"
+        case .core(let detail):
+            return "Ошибка MLS-ядра при чтении состава группы: \(detail)"
+        case .malformedJSON(let detail):
+            return "Ответ MLS-ядра о составе группы повреждён: \(detail)"
+        case .invalidEntry(let detail):
+            return "Некорректная запись состава MLS-группы: \(detail)"
+        case .invalidUTF8(let leafIndex):
+            return "Идентификатор устройства (лист MLS \(leafIndex)) не является корректной UTF-8 строкой"
+        }
+    }
+}
+
 /// Swift wrapper over the C ABI in include/nexus_crypto.h. MLS is never
 /// reimplemented in Swift; all crypto state lives in the Rust core.
 final class CryptoBridge {
@@ -102,6 +150,28 @@ final class CryptoBridge {
 
     deinit {
         if let handle { nexus_client_free(handle) }
+    }
+
+    // MARK: - In-memory core (XCTest only)
+
+    /// In-memory MLS core: no state file, no Keychain, nothing persisted. It
+    /// lets the roster contract run through the real C ABI (empty group,
+    /// two-member group, FFI error) without an app session. Never used by the
+    /// app itself — a real device always opens its persistent state above.
+    static func inMemoryForTests(deviceId: String) -> CryptoBridge? {
+        let id = Array(deviceId.utf8)
+        var out: OpaquePointer?
+        guard nexus_client_new(id, id.count, &out) == 0, let handle = out else {
+            NexusLog.error("inMemoryForTests: \(CryptoBridge.lastError())")
+            return nil
+        }
+        return CryptoBridge(inMemoryHandle: handle, deviceId: deviceId)
+    }
+
+    private init(inMemoryHandle: OpaquePointer, deviceId: String) {
+        self.handle = inMemoryHandle
+        self.deviceId = deviceId
+        self.keys = EphemeralSecretStore()
     }
 
     // MARK: - C ABI plumbing
@@ -186,13 +256,15 @@ final class CryptoBridge {
         }
         defer { nexus_buf_free(buf) }
 
-        // FFI отдаёт JSON {"commit": b64, "welcome": b64, "epoch": n}.
+        // Ядро сериализует `Vec<u8>` как JSON-массив байт (контракт зафиксирован
+        // в crates/nexus-crypto/tests/call_keys.rs), а переносимые хосты/старые
+        // сборки могут прислать те же поля строками base64. Принимаем обе формы:
+        // успешный add_member уже сдвинул epoch в ядре, поэтому ошибка разбора
+        // здесь — это потерянный Commit, а не «ничего не произошло».
         let json = Data(bytes: ptr, count: buf.len)
         guard let object = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
-              let commitB64 = object["commit"] as? String,
-              let welcomeB64 = object["welcome"] as? String,
-              let commit = Data(base64Encoded: commitB64),
-              let welcome = Data(base64Encoded: welcomeB64)
+              let commit = CryptoBridge.decodePayloadBytes(object["commit"]),
+              let welcome = CryptoBridge.decodePayloadBytes(object["welcome"])
         else {
             NexusLog.error("add_member: не удалось разобрать ответ")
             return nil
@@ -456,39 +528,198 @@ final class CryptoBridge {
     static let maxCallKeyGroupIdLength = 1024
     static let maxCallKeyCallIdLength = 128
 
+    // MARK: - Roster (strict contract)
+    //
+    // `nexus_members_json` is `[{leaf_index, identity, signature_key}]` where
+    // `identity` is the RAW credential bytes as a JSON number array — lossless,
+    // so this Swift layer can validate UTF-8 itself. `nexus_member_leaves_json`
+    // emits the same leaves with `identity` as a string produced by Rust's
+    // `from_utf8_lossy`, i.e. invalid bytes are already replaced by U+FFFD and
+    // cannot be distinguished from a real id; that endpoint is therefore NOT
+    // used by the strict path (the parser still accepts its shape so legacy
+    // responses and tests go through identical validation).
+
+    /// Strict roster read. Throws instead of returning a partial or empty
+    /// roster; an actually empty MLS group returns `[]`, a failure never does.
+    func rosterStrict(groupId: String) throws -> [MLSRosterEntry] {
+        guard let handle else { throw MLSRosterError.coreUnavailable }
+        let gid = Array(groupId.utf8)
+        var buf = NexusBuf(ptr: nil, len: 0)
+        guard nexus_members_json(handle, gid, gid.count, &buf) == 0 else {
+            throw MLSRosterError.core(CryptoBridge.lastError())
+        }
+        guard let ptr = buf.ptr else {
+            throw MLSRosterError.malformedJSON("ядро вернуло пустой буфер состава")
+        }
+        defer { nexus_buf_free(buf) }
+        return try CryptoBridge.parseRosterJSON(Data(bytes: ptr, count: buf.len))
+    }
+
+    /// Device identities of the current group members, strictly parsed.
+    /// Same set and order as `rosterStrict(...).map(\.identity)`.
+    func memberIdentities(groupId: String) throws -> [String] {
+        try rosterStrict(groupId: groupId).map(\.identity)
+    }
+
+    /// Roster with leaf indices, strictly parsed. A removal commit addresses a
+    /// leaf, not a person, so the client has to map devices to leaves first.
+    func memberLeavesStrict(groupId: String) throws -> [MLSMember] {
+        try rosterStrict(groupId: groupId).map {
+            MLSMember(leafIndex: $0.leafIndex, identity: $0.identity)
+        }
+    }
+
     /// Identities of the current group members. Used to verify that a group is
     /// actually usable before encrypting anything into it — an MLS group with
     /// only ourselves produces ciphertext nobody else can read.
+    ///
+    /// Non-throwing source-compatible wrapper kept for existing call sites. It
+    /// runs the same strict parser as `memberIdentities`; a failure is logged
+    /// with the raw core/JSON reason and returns `[]`. Callers treat an empty
+    /// roster as "not usable", so this still fails closed — it just cannot
+    /// propagate the reason. New security-critical code should use the
+    /// throwing API above.
     func members(groupId: String) -> [String] {
-        guard let handle else { return [] }
-        let gid = Array(groupId.utf8)
-        var buf = NexusBuf(ptr: nil, len: 0)
-        guard nexus_members_json(handle, gid, gid.count, &buf) == 0, let ptr = buf.ptr else { return [] }
-        defer { nexus_buf_free(buf) }
-        let json = Data(bytes: ptr, count: buf.len)
-        guard let array = try? JSONSerialization.jsonObject(with: json) as? [String] else { return [] }
-        return array
+        do {
+            return try memberIdentities(groupId: groupId)
+        } catch {
+            NexusLog.error("members(\(groupId)): \(error.localizedDescription)")
+            return []
+        }
     }
 
-    /// Roster with leaf indices. A removal commit addresses a leaf, not a
-    /// person, so the client has to map a user's devices to leaves first.
+    /// Roster with leaf indices, non-throwing source-compatible wrapper. Same
+    /// strict parser: a bad entry fails the whole read (logged) instead of
+    /// silently dropping that row, so a partial roster is never returned.
     func memberLeaves(groupId: String) -> [MLSMember] {
-        guard let handle else { return [] }
-        let gid = Array(groupId.utf8)
-        var buf = NexusBuf(ptr: nil, len: 0)
-        guard nexus_member_leaves_json(handle, gid, gid.count, &buf) == 0, let ptr = buf.ptr else {
+        do {
+            return try memberLeavesStrict(groupId: groupId)
+        } catch {
+            NexusLog.error("memberLeaves(\(groupId)): \(error.localizedDescription)")
             return []
         }
-        defer { nexus_buf_free(buf) }
-        let json = Data(bytes: ptr, count: buf.len)
-        guard let rows = try? JSONSerialization.jsonObject(with: json) as? [[String: Any]] else {
-            return []
+    }
+
+    // MARK: - Strict roster JSON parsing
+
+    /// Parses roster JSON into validated entries. Accepted shapes:
+    ///  * `nexus_members_json`: `identity` is a JSON number array of raw bytes
+    ///    and `signature_key` is a byte array (the strict path);
+    ///  * `nexus_member_leaves_json`: `identity` is a string and there is no
+    ///    `signature_key`.
+    ///
+    /// One malformed row throws (`MLSRosterError`) — no row is ever dropped.
+    /// Internal so XCTest can cover the parser without a live MLS group.
+    static func parseRosterJSON(_ data: Data) throws -> [MLSRosterEntry] {
+        let root: Any
+        do {
+            root = try JSONSerialization.jsonObject(with: data)
+        } catch {
+            throw MLSRosterError.malformedJSON("JSON не разобрался: \(error.localizedDescription)")
         }
-        return rows.compactMap { row in
-            guard let leaf = row["leaf_index"] as? Int,
-                  let identity = row["identity"] as? String else { return nil }
-            return MLSMember(leafIndex: UInt32(leaf), identity: identity)
+        guard let rows = root as? [Any] else {
+            throw MLSRosterError.malformedJSON("ожидался массив листьев MLS")
         }
+        var entries: [MLSRosterEntry] = []
+        entries.reserveCapacity(rows.count)
+        for (position, element) in rows.enumerated() {
+            guard let row = element as? [String: Any] else {
+                throw MLSRosterError.invalidEntry("лист \(position): ожидался объект")
+            }
+            guard let rawLeaf = row["leaf_index"] else {
+                throw MLSRosterError.invalidEntry("лист \(position): нет leaf_index")
+            }
+            guard let leafIndex = uint32Value(rawLeaf) else {
+                throw MLSRosterError.invalidEntry(
+                    "лист \(position): leaf_index не является 32-битным числом")
+            }
+            guard let rawIdentity = row["identity"] else {
+                throw MLSRosterError.invalidEntry("лист \(leafIndex): нет identity")
+            }
+            let identity: String
+            if let string = rawIdentity as? String {
+                // Legacy `member_leaves_json` shape. Rust already replaced
+                // invalid bytes with U+FFFD; a replacement character here means
+                // the raw identity was not UTF-8, so this is not a device id.
+                guard !string.contains("\u{FFFD}") else {
+                    throw MLSRosterError.invalidUTF8(leafIndex: leafIndex)
+                }
+                identity = string
+            } else {
+                guard let bytes = decodeByteArray(rawIdentity) else {
+                    throw MLSRosterError.invalidEntry(
+                        "лист \(leafIndex): identity не массив байт и не строка")
+                }
+                guard let decoded = String(data: bytes, encoding: .utf8) else {
+                    throw MLSRosterError.invalidUTF8(leafIndex: leafIndex)
+                }
+                identity = decoded
+            }
+            let signatureKey: Data?
+            if let rawSignature = row["signature_key"] {
+                guard let bytes = decodeByteArray(rawSignature) else {
+                    throw MLSRosterError.invalidEntry(
+                        "лист \(leafIndex): signature_key не массив байт")
+                }
+                signatureKey = bytes
+            } else {
+                signatureKey = nil
+            }
+            entries.append(MLSRosterEntry(leafIndex: leafIndex,
+                                          identity: identity,
+                                          signatureKey: signatureKey))
+        }
+        return entries
+    }
+
+    /// `nexus_add_member` payload field: current Rust ABI is a JSON number
+    /// array, portable/older hosts may use base64 strings. Both map to the same
+    /// bytes; anything else is a hard parse failure.
+    private static func decodePayloadBytes(_ value: Any?) -> Data? {
+        if let string = value as? String {
+            return Data(base64Encoded: string)
+        }
+        return decodeByteArray(value)
+    }
+
+    /// JSON number array -> bytes. Strict: every element must be an integral
+    /// value in `0...255`. Returns nil for anything else so callers pick their
+    /// own error classification.
+    private static func decodeByteArray(_ value: Any?) -> Data? {
+        guard let array = value as? [Any] else { return nil }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(array.count)
+        for element in array {
+            guard let byte = byteValue(element) else { return nil }
+            bytes.append(byte)
+        }
+        return Data(bytes)
+    }
+
+    private static func byteValue(_ value: Any) -> UInt8? {
+        if let int = value as? Int {
+            guard int >= 0, int <= 255 else { return nil }
+            return UInt8(int)
+        }
+        if let double = value as? Double {
+            guard double == double.rounded(), double >= 0, double <= 255 else { return nil }
+            return UInt8(double)
+        }
+        return nil
+    }
+
+    private static func uint32Value(_ value: Any) -> UInt32? {
+        if let int = value as? Int {
+            guard int >= 0, UInt64(int) <= UInt64(UInt32.max) else { return nil }
+            return UInt32(int)
+        }
+        if let double = value as? Double {
+            guard double == double.rounded(),
+                  double >= 0,
+                  double <= Double(UInt32.max) else { return nil }
+            return UInt32(double)
+        }
+        return nil
     }
 
     /// Produces the commit that drops a leaf and merges it locally. Returns nil
@@ -587,6 +818,20 @@ final class CryptoBridge {
     /// release). Call it immediately after the platform SDK copied the key.
     static func zeroize(_ data: inout Data) {
         data.resetBytes(in: 0..<data.count)
+    }
+}
+
+/// Secret store used only by `CryptoBridge.inMemoryForTests`. An in-memory core
+/// never reads or writes the persistent state, so nothing stored here can leak
+/// to disk; the type exists only to satisfy the initializer shape.
+private struct EphemeralSecretStore: SecretStore {
+    func load(_ name: String) -> Data? { nil }
+    func saveVerified(_ data: Data, for name: String) throws {}
+    func delete(_ name: String) {}
+
+    func random(_ count: Int) throws -> Data {
+        var generator = SystemRandomNumberGenerator()
+        return Data((0..<count).map { _ in UInt8.random(in: 0...255, using: &generator) })
     }
 }
 

@@ -78,6 +78,12 @@ public final class Session {
     private var crypto: CryptoBridge?
     var chat: MLSChat?
 
+    /// Поколение попытки входа: растёт на каждом входе/регистрации и на
+    /// выходе. `establish` сверяет его после каждого сетевого шага, поэтому
+    /// устаревшая попытка не коммитит сессию и не подключает call flow после
+    /// выхода или нового входа (гонка «быстрый выход → вход»).
+    private let authEpoch = SessionAuthEpoch()
+
     /// Сообщения, расшифрованные из live WS-потока во время звонка.
     /// Android читает переписку через REST, а MLS не позволяет расшифровать
     /// одно и то же сообщение повторно; без этого кэша следующая загрузка
@@ -126,9 +132,11 @@ public final class Session {
     /// из него выводится `auth_secret`, сервер отдаёт запечатанный ключ
     /// аккаунта, и только этот ключ подписывает сертификат устройства.
     public func signIn(username rawUsername: String, recoveryKey input: String) async {
+        let attempt = authEpoch.begin()
         error = nil
         isWorking = true
-        defer { isWorking = false }
+        // Устаревшая попытка не сбрасывает isWorking у более новой.
+        defer { if authEpoch.isCurrent(attempt) { isWorking = false } }
 
         let username = rawUsername
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -151,21 +159,39 @@ public final class Session {
             let fetched = try await api.fetchEscrow(username: username, authSecret: secret)
             let seed = try Escrow.open(fetched.escrow, username: username,
                                        key: key.raw, crypto: primitives)
-            try await establish(seed: seed, username: username, credential: .ticket(fetched.ticket))
+            try await establish(seed: seed, username: username,
+                                credential: .ticket(fetched.ticket),
+                                attempt: attempt)
         } catch let apiError as APIError {
-            self.error = Session.describe(apiError)
+            if authEpoch.isCurrent(attempt) { self.error = Session.describe(apiError) }
+        } catch is SessionAuthError {
+            // Сессию отменил выход или более новый вход: новое состояние не
+            // трогаем и ошибку не показываем — человек ничего не сломал.
         } catch {
-            self.error = Session.describe(error)
+            if authEpoch.isCurrent(attempt) { self.error = Session.describe(error) }
         }
     }
 
     /// Общая часть входа: сертификат устройства, токены, криптоядро, чаты.
+    ///
+    /// `attempt` — поколение попытки: после каждого await проверяем, что она
+    /// всё ещё актуальна. Выход/новый вход, случившийся во время сетевых
+    /// запросов, не должен оставить полу-вошедшую сессию или подключённый
+    /// call flow. Состояние коммитится одной операцией на главном акторе
+    /// только после того, как все сетевые шаги прошли.
     private func establish(seed: Data, username: String,
-                           credential: APIClient.RecoveryCredential) async throws {
+                           credential: APIClient.RecoveryCredential,
+                           attempt: UInt64) async throws {
+        // Teardown прошлого выхода завершаем до сетевых шагов нового входа:
+        // detach дожимает end/reject старого звонка транспортом старой сессии,
+        // и не должен увидеть credentials уже нового аккаунта. Повторный
+        // drain в wiring — страховка на случай выхода во время этого входа.
+        await AndroidCallTeardown.shared.drain()
         guard let publicKey = primitives.ed25519PublicKey(seed: seed) else {
             throw ChatCryptoError.cryptoUnavailable
         }
         let user = try await api.lookup(username: username)
+        try requireCurrentAttempt(attempt)
 
         let issued = ISO8601DateFormatter().string(from: Date())
         let publicKeyB64 = publicKey.base64EncodedString()
@@ -184,28 +210,66 @@ public final class Session {
         let result = try await api.login(username: username,
                                          credential: credential,
                                          device: payload)
+        try requireCurrentAttempt(attempt)
         await api.setCredentials(accessToken: result.tokens.accessToken, deviceId: deviceId)
         await api.setRefreshToken(result.tokens.refreshToken)
+        try requireCurrentAttempt(attempt)
 
         let store = DerivedSecretStore(seed: seed, deviceId: deviceId)
         guard store.isUsable else { throw ChatCryptoError.cryptoUnavailable }
         let bridge = try CryptoBridge(deviceId: deviceId, keys: store)
 
-        accountSeed = seed
-        crypto = bridge
-        chat = MLSChat(api: api, crypto: bridge, userId: result.user.id)
-        AndroidMediaStore.shared.attach(api)
-        me = result.user
-        chats = try await api.chats()
-        serverNote = nil
-        // Только теперь у общего call flow есть всё: API-клиент, MLS-ядро
-        // (источник E2EE-ключа) и платформа Android (Kotlin LiveKit/аудио).
-        // Подключаем до signedIn: экран профиля сразу читает историю звонков.
-        await AndroidCallAppWiring.sessionDidSignIn(self)
-        phase = .signedIn
+        // Чаты читаем ДО коммита: сетевой сбой не должен оставлять сессию с
+        // открытым MLS-ядром, но без signedIn (иначе следующий вход открывает
+        // тот же state-файл параллельно с «полу-вошедшим» бриджем).
+        let fetchedChats = try await api.chats()
+        try requireCurrentAttempt(attempt)
+
+        // Коммит состояния — одной операцией на главном акторе. После него UI
+        // ещё не signedIn: права звонить у него не будет до attach call flow.
+        // Проверка поколения — внутри замыкания: выход, случившийся между
+        // проверкой выше и этим хопом, не должен получить закоммиченную сессию.
+        let committed = await MainActor.run { () -> Bool in
+            guard self.authEpoch.isCurrent(attempt) else { return false }
+            self.accountSeed = seed
+            self.crypto = bridge
+            self.chat = MLSChat(api: self.api, crypto: bridge, userId: result.user.id)
+            self.me = result.user
+            self.chats = fetchedChats
+            self.serverNote = nil
+            self.error = nil
+            AndroidMediaStore.shared.attach(self.api)
+            return true
+        }
+        guard committed else { throw SessionAuthError.superseded }
+
+        // Звонки подключаются после аутентификации и до `phase = .signedIn`:
+        // экран профиля сразу читает историю звонков, а кнопки звонка не
+        // должны быть доступны без attach. Wiring сам поднимает WS.
+        let wired = await AndroidCallAppWiring.sessionDidSignIn(self)
+        guard wired else {
+            // Выход успел раньше attach: signedIn не выставляем и половину
+            // сессии не оставляем (если выход её ещё не вычистил).
+            await MainActor.run { self.rollbackUnfinishedSignIn(attempt: attempt) }
+            throw SessionAuthError.superseded
+        }
+        try requireCurrentAttempt(attempt)
+        let finished = await MainActor.run { () -> Bool in
+            guard self.authEpoch.isCurrent(attempt) else { return false }
+            self.phase = .signedIn
+            return true
+        }
+        guard finished else { throw SessionAuthError.superseded }
     }
 
+    /// Выход. Инвалидирует любую незавершённую попытку входа и синхронно
+    /// регистрирует teardown call flow: следующий вход обязан дождаться его
+    /// до attach (иначе поздняя уборка погасила бы новый transport).
     public func signOut() {
+        // Незавершённая попытка входа больше не имеет права коммитить сессию
+        // и подключать call flow.
+        authEpoch.invalidate()
+        isWorking = false
         accountSeed = nil
         crypto = nil
         chat = nil
@@ -219,11 +283,10 @@ public final class Session {
         channelMessages = []
         pendingInvite = nil
         phase = .signedOut
-        // Общий call flow гасится вместе с сессией: активный звонок получает
-        // end/reject, медиа-клиент отключается, WS-поток звонков — стоп.
-        Task { @MainActor in
-            AndroidCallAppWiring.sessionDidSignOut()
-        }
+        // Общий call flow гасится вместе с сессией: WS-поток звонков — стоп,
+        // активный звонок получает end/reject, медиа/аудио/хуки MLS/ключ и
+        // sender/provider очищаются внутри detach.
+        AndroidCallAppWiring.sessionDidSignOut()
     }
 
     public func reloadChats() async {
@@ -836,14 +899,24 @@ public final class Session {
         let code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard code.count >= 4 else { return "Введите код из письма" }
 
+        let attempt = authEpoch.begin()
         isWorking = true
-        defer { isWorking = false }
+        defer { if authEpoch.isCurrent(attempt) { isWorking = false } }
         do {
             let result = try await api.verifyRegistration(intentId: pending.intentId, code: code)
+            try requireCurrentAttempt(attempt)
             guard let secret = Escrow.authSecret(key: key.raw, username: result.username, crypto: primitives) else {
                 return "Не удалось вывести секрет входа"
             }
-            try await establish(seed: seed, username: result.username, credential: .secret(secret))
+            try await establish(seed: seed, username: result.username,
+                                credential: .secret(secret),
+                                attempt: attempt)
+            pendingRegistration = nil
+            registrationKey = nil
+            registrationSeed = nil
+            return nil
+        } catch is SessionAuthError {
+            // Регистрацию отменил выход/новый вход: состояние не трогаем.
             pendingRegistration = nil
             registrationKey = nil
             registrationSeed = nil
@@ -923,4 +996,57 @@ public final class Session {
         }
         return error.localizedDescription
     }
+
+    // MARK: - Поколение попытки входа
+
+    /// Бросает, если попытку отменил выход или более новый вход.
+    private func requireCurrentAttempt(_ attempt: UInt64) throws {
+        guard authEpoch.isCurrent(attempt) else { throw SessionAuthError.superseded }
+    }
+
+    /// Откат незавершённого входа, если он всё ещё актуален: состояние,
+    /// закоммиченное до attach, не должно оставаться после выхода. Если выход
+    /// (или новый вход) уже случился, чужие изменения не трогаем.
+    private func rollbackUnfinishedSignIn(attempt: UInt64) {
+        guard authEpoch.isCurrent(attempt) else { return }
+        accountSeed = nil
+        crypto = nil
+        chat = nil
+        me = nil
+        chats = []
+        phase = .signedOut
+    }
+}
+
+// MARK: - Поколение попытки входа (потокобезопасный счётчик)
+
+/// Счётчик попыток входа. `establish` — nonisolated async, а `signIn` и
+/// `signOut` вызываются с UI-потока, поэтому поколение защищено блокировкой, а
+/// не актором: проверка не требует await-хопа и не устаревает между await-ами.
+private final class SessionAuthEpoch {
+    private let lock = NSLock()
+    private var value: UInt64 = 0
+
+    /// Новая попытка. Всё, что старше, больше не актуально.
+    func begin() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        value &+= 1
+        return value
+    }
+
+    /// Выход из аккаунта: инвалидирует незавершённую попытку входа.
+    func invalidate() { _ = begin() }
+
+    func isCurrent(_ token: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value == token
+    }
+}
+
+/// Сигнал «попытку входа отменил выход или более новый вход»: это не ошибка
+/// человека, поэтому UI ничего не показывает.
+private enum SessionAuthError: Error {
+    case superseded
 }

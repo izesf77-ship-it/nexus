@@ -171,7 +171,17 @@ pub unsafe extern "C" fn nexus_epoch(
     }
 }
 
-/// Serialized member list (JSON): [{leaf_index, identity, signature_key}].
+/// Serialized member list (JSON): `[{leaf_index, identity, signature_key}]`.
+///
+/// `identity` and `signature_key` are JSON arrays of raw bytes (serde's
+/// default `Vec<u8>` encoding), NOT base64 or lossy strings: the identity is
+/// the exact credential content, so the host can validate UTF-8 itself and
+/// reject a malformed identity instead of silently repairing it. This shape is
+/// a frozen wire contract for installed mobile clients — the Swift
+/// `CryptoBridge.parseRosterJSON` strict parser and its tests pin it. Product
+/// code should keep using this endpoint for rosters; prefer
+/// [`nexus_member_leaves_json`] only where a leaf index is needed on a platform
+/// that cannot decode byte arrays.
 #[no_mangle]
 /// # Safety
 /// `client` must be a live handle. `group_id` must be readable for
@@ -310,8 +320,15 @@ pub unsafe extern "C" fn nexus_add_member(
 }
 
 /// Same roster as `nexus_members_json`, but with the leaf index that removal
-/// needs. Kept separate so the existing ABI (a plain array of identities) does
-/// not change shape under older clients.
+/// needs: `[{leaf_index, identity}]` with `identity` as a string.
+///
+/// WARNING: the identity string goes through `String::from_utf8_lossy`, so
+/// invalid UTF-8 is replaced by U+FFFD and becomes indistinguishable from a
+/// real id. This endpoint is therefore unsuitable for strict validation: read
+/// rosters from [`nexus_members_json`] (lossless byte arrays) and only use this
+/// one for legacy callers that need `leaf_index` without the raw identity.
+/// Kept separate so the existing ABI (a plain array of identities) does not
+/// change shape under older clients.
 #[no_mangle]
 /// # Safety
 /// `client` must be a live handle and `group_id` must be readable for its

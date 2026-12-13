@@ -194,20 +194,76 @@ final class MLSChat {
 
     // MARK: - Группа
 
-    private func groupIsUsable(_ chatId: String) -> Bool {
-        crypto.epoch(groupId: chatId) != nil && crypto.members(groupId: chatId).count >= 2
+    /// Строгий фактический состав MLS-группы (device id из Rust-ядра).
+    ///
+    /// Ошибка чтения — это ошибка, а не пустой список. Раньше `members()`
+    /// молча отдавал [] при несовпадении JSON, и следствием был повторный
+    /// `addMember` уже добавленного собеседника (DuplicateSignatureKey) и
+    /// «участники: » в ошибке. Теперь сбой FFI/JSON не подменяется пустотой:
+    /// отправка не начинается, человек видит настоящую причину.
+    private func groupMembers(_ chatId: String) throws -> [String] {
+        do {
+            return try crypto.memberIdentities(groupId: chatId)
+        } catch {
+            throw ChatCryptoError.groupNotReady(
+                "не удалось прочитать состав MLS-группы: \(error.localizedDescription)")
+        }
+    }
+
+    /// Наше устройство обязано быть в фактическом составе: без него шифровать
+    /// в группу нечем (Welcome не принят или состав рассинхронизирован).
+    private func requireOwnDevice(in members: [String], chatId: String) throws {
+        guard members.contains(crypto.deviceId) else {
+            throw ChatCryptoError.groupNotReady(
+                "этого устройства нет в составе группы (устройство \(crypto.deviceId), участники: \(Self.rosterDescription(members)))")
+        }
+    }
+
+    /// Группа пригодна к отправке, только если в фактическом составе есть наше
+    /// устройство и собеседник. Пустой/непрочитанный состав — не «готово».
+    private func groupIsUsable(_ chatId: String, peerDeviceId: String? = nil) throws -> Bool {
+        guard crypto.epoch(groupId: chatId) != nil else { return false }
+        let members = try groupMembers(chatId)
+        guard members.contains(crypto.deviceId) else { return false }
+        if let peerDeviceId { return members.contains(peerDeviceId) }
+        return members.count >= 2
+    }
+
+    /// Человекочитаемый фактический состав. Пустой ростер — «пусто», а не
+    /// пустая строка: «участники: » ничего не объясняет.
+    private static func rosterDescription(_ members: [String]) -> String {
+        members.isEmpty ? "пусто" : members.joined(separator: ", ")
+    }
+
+    /// Проверка ДО отправки Commit/Welcome: успешный `add_member` ещё не
+    /// доказательство членства, фактический состав должен содержать и наше
+    /// устройство, и устройство собеседника. nil — всё на месте.
+    private static func rosterProblem(members: [String],
+                                      ownDeviceId: String,
+                                      peerDeviceId: String) -> String? {
+        guard members.contains(ownDeviceId) else {
+            return "после add_member в составе нет этого устройства (участники: \(rosterDescription(members)))"
+        }
+        guard members.contains(peerDeviceId) else {
+            return "после add_member устройство \(peerDeviceId) не подтверждено в составе (участники: \(rosterDescription(members)))"
+        }
+        return nil
     }
 
     /// Готовит группу к отправке. Для диалога это «создать и позвать
     /// собеседника», для группового чата — «догнать ростер». Создавать группу
     /// вправе только владелец или админ: параллельная группа с другими ключами
     /// сделала бы переписку нечитаемой у обеих сторон.
+    ///
+    /// Решение об add_member принимает только фактический ростер, а не
+    /// локальный cache/маркер: уже существующая группа (в том числе после
+    /// переустановки или принятого Welcome) не должна повторно добавлять
+    /// участника — это и давало DuplicateSignatureKey.
     func ensureGroup(for chat: APIChat) async throws {
         if chat.type == "group" {
             try await ensureGroupRoster(chat)
             return
         }
-        if groupIsUsable(chat.id) { return }
 
         if crypto.epoch(groupId: chat.id) == nil {
             guard crypto.createGroup(chat.id) else {
@@ -217,14 +273,42 @@ final class MLSChat {
                                     current: crypto.epoch(groupId: chat.id))
         }
 
+        // Быстрый путь: в фактическом составе уже есть наше устройство и
+        // кто-то кроме нас — группа жива, add_member не нужен. Пустой
+        // состав — ошибка чтения, а не повод наоборот звать всех заново.
+        let current = try groupMembers(chat.id)
+        try requireOwnDevice(in: current, chatId: chat.id)
+        if current.contains(where: { $0 != crypto.deviceId }) { return }
+
+        // В группе только мы: нужен device id собеседника, чтобы проверить
+        // фактический состав и добавить ровно его.
         guard let peerId = chat.peer?.id else { throw ChatCryptoError.noPeer }
-        let keyPackage = try await api.keyPackage(userId: peerId)
+        let peer = try await api.keyPackageWithDevice(userId: peerId)
+        // Пока ходили в сеть, commit/Welcome мог доехать: перечитываем
+        // ростер и при наличии собеседника ничего не добавляем.
+        let before = try groupMembers(chat.id)
+        try requireOwnDevice(in: before, chatId: chat.id)
+        if before.contains(peer.deviceId) { return }
+
         let epochBeforeAdd = crypto.epoch(groupId: chat.id)
-        guard let addition = crypto.addMember(groupId: chat.id, keyPackage: keyPackage) else {
+        guard let addition = crypto.addMember(groupId: chat.id, keyPackage: peer.package) else {
+            // DuplicateSignatureKey и любая другая ошибка ядра сами по себе не
+            // доказывают членство: смотрим фактический состав. Если оба уже
+            // внутри — add был лишним, отправлять нечего.
+            let after = try groupMembers(chat.id)
+            if after.contains(crypto.deviceId), after.contains(peer.deviceId) { return }
             throw ChatCryptoError.groupNotReady("add_member: \(CryptoBridge.lastError())")
         }
         Self.notifyEpochChanged(chatId: chat.id, previous: epochBeforeAdd,
                                 current: crypto.epoch(groupId: chat.id))
+        // Проверка ДО отправки Commit/Welcome: членство доказывает только
+        // фактический состав, а не возвращённый `add_member` addition.
+        let after = try groupMembers(chat.id)
+        if let problem = Self.rosterProblem(members: after,
+                                            ownDeviceId: crypto.deviceId,
+                                            peerDeviceId: peer.deviceId) {
+            throw ChatCryptoError.groupNotReady(problem)
+        }
         _ = try await api.sendEnvelope(
             chatId: chat.id,
             clientMsgId: UUID().uuidString.lowercased(),
@@ -232,7 +316,7 @@ final class MLSChat {
             payload: CommitPayload(commit: addition.commit.base64EncodedString(),
                                    welcome: addition.welcome.base64EncodedString())
         )
-        guard groupIsUsable(chat.id) else {
+        guard try groupIsUsable(chat.id, peerDeviceId: peer.deviceId) else {
             throw ChatCryptoError.groupNotReady("собеседник не попал в группу")
         }
     }
@@ -249,21 +333,42 @@ final class MLSChat {
             Self.notifyEpochChanged(chatId: chat.id, previous: nil,
                                     current: crypto.epoch(groupId: chat.id))
         }
+        // Фактический состав, а не счётчик сервера: `memberCount` нужен только
+        // как ожидание, доказательство членства — ростер.
+        let members = try groupMembers(chat.id)
+        try requireOwnDevice(in: members, chatId: chat.id)
         let expected = max(chat.memberCount ?? 0, 1)
-        if crypto.members(groupId: chat.id).count >= expected { return }
+        if members.count >= expected { return }
         guard manager else { return }
 
         let roster = try await api.chatMembers(chatId: chat.id)
-        let known = Set(crypto.memberLeaves(groupId: chat.id).map(\.identity))
+        // Обновляется после каждого add: следующий проход не должен повторно
+        // добавлять то, что уже попало в группу.
+        var known = Set(members)
         for member in roster where member.userId != userId {
             let devices = Set(member.deviceIds ?? [])
             if !devices.isDisjoint(with: known) { continue }
             guard let kp = try? await api.keyPackageWithDevice(userId: member.userId),
                   !known.contains(kp.deviceId) else { continue }
             let epochBeforeAdd = crypto.epoch(groupId: chat.id)
-            guard let addition = crypto.addMember(groupId: chat.id, keyPackage: kp.package) else { continue }
+            guard let addition = crypto.addMember(groupId: chat.id, keyPackage: kp.package) else {
+                // Ошибка ядра (включая DuplicateSignatureKey) не доказывает
+                // членство: перечитываем фактический состав и добавляем в
+                // known только реально присутствующие устройства.
+                known = Set(try groupMembers(chat.id))
+                continue
+            }
             Self.notifyEpochChanged(chatId: chat.id, previous: epochBeforeAdd,
                                     current: crypto.epoch(groupId: chat.id))
+            // Проверка ДО отправки Commit: коммит без обоих устройств в
+            // составе сделал бы переписку нечитаемой.
+            let after = try groupMembers(chat.id)
+            if let problem = Self.rosterProblem(members: after,
+                                                ownDeviceId: crypto.deviceId,
+                                                peerDeviceId: kp.deviceId) {
+                throw ChatCryptoError.groupNotReady(problem)
+            }
+            known = Set(after)
             _ = try await api.sendEnvelope(
                 chatId: chat.id,
                 clientMsgId: UUID().uuidString.lowercased(),

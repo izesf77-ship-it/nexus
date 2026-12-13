@@ -333,7 +333,7 @@ struct ProfileView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Перезвонить")
-            .disabled(AndroidCallCenter.shared.isPresenting)
+            .disabled(AndroidCallCenter.shared.canStartCalls == false)
         }
         .padding(.vertical, 4)
     }

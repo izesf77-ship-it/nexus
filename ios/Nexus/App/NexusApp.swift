@@ -280,6 +280,11 @@ final class AppSession: ObservableObject {
     /// Статические хуки (`MLSChat.callKeyEnvelopeHandler` /
     /// `mlsEpochChangedHandler`) регистрирует сам NXCallService в attach();
     /// app их не трогает, чтобы Android и iOS шли одним путём.
+    ///
+    /// Вызывать можно повторно: attach() декларативно заменяет транспорт,
+    /// провайдера и sender, идемпотентен по побочным эффектам и не сбрасывает
+    /// уже активный звонок. Поэтому сценарии восстановления сессии и возврата
+    /// из фона тоже зовут этот метод.
     private func attachCalls(me: APIUser?) {
         var keyProvider: (any NXCallE2EEKeyProviding)?
         if let crypto {
@@ -432,6 +437,12 @@ final class AppSession: ObservableObject {
     /// авторизовано, сеть поднялась, а собеседник мог израсходовать запас.
     func sceneBecameActive() async {
         guard phase == .signedIn else { return }
+        // Приложение могло подняться из offline-кэша или VoIP-push раньше
+        // восстановления сессии: если какой-то путь не подключил звонки,
+        // догоняем здесь. attach() идемпотентен и не сбрасывает активный звонок.
+        if !NXCallService.shared.isAttached {
+            attachCalls(me: me)
+        }
         // Эфемерный сокет присутствия мог умереть во сне: receive() не узнает
         // об этом, пока сеть не вернёт ошибку. Переподключаемся сразу.
         presenceSocket?.reconnectNow()
@@ -838,6 +849,10 @@ final class AppSession: ObservableObject {
         phase = .signedIn
         AppearanceSync.shared.isSignedIn = true
         startRealtime()
+        // Повторный вход/восстановление в том же процессе — это не bootstrap:
+        // без attach() сервис звонков остался бы без транспорта, и startCall()
+        // видел бы «сессия не готова». attach() идемпотентен.
+        attachCalls(me: me)
         Task { await AppearanceSync.shared.pull() }
     }
 
@@ -1648,7 +1663,9 @@ final class AppSession: ObservableObject {
             }
 
             let previousEpoch = crypto.epoch(groupId: chat.id)
-            let known = Set(crypto.memberLeaves(groupId: chat.id).map(\.identity))
+            // Строгий ростер: ошибка чтения — это ошибка, а не «листов нет».
+            let leaves = try crypto.memberLeavesStrict(groupId: chat.id)
+            let known = Set(leaves.map(\.identity))
             var addition: (commit: String, welcome: String)?
             // Один лист на устройство. Сервер выдаёт keypackage по одному и
             // помечает его использованным, поэтому цикл конечен.
@@ -1684,7 +1701,9 @@ final class AppSession: ObservableObject {
         guard let crypto else { return false }
         do {
             let ids = Set(member.deviceIds ?? [])
-            for leaf in crypto.memberLeaves(groupId: chat.id) where ids.contains(leaf.identity) {
+            // Строгий ростер: ошибка чтения не должна выглядеть как «листов нет».
+            let leaves = try crypto.memberLeavesStrict(groupId: chat.id)
+            for leaf in leaves where ids.contains(leaf.identity) {
                 let epochBeforeRemove = crypto.epoch(groupId: chat.id)
                 guard let commit = crypto.removeMember(groupId: chat.id, leafIndex: leaf.leafIndex) else { continue }
                 // remove_member двигает локальную epoch ещё до отправки commit:
@@ -1714,7 +1733,9 @@ final class AppSession: ObservableObject {
                 let roster = (try? await api.chatMembers(chatId: chat.id)) ?? []
                 let ids = Set(roster.first(where: { $0.userId == myId })?.deviceIds ?? [])
                 if !ids.isEmpty {
-                    for leaf in crypto.memberLeaves(groupId: chat.id) where ids.contains(leaf.identity) {
+                    // Строгий ростер: ошибка чтения — ошибка, а не «выходить не из чего».
+                    let leaves = try crypto.memberLeavesStrict(groupId: chat.id)
+                    for leaf in leaves where ids.contains(leaf.identity) {
                         let epochBeforeRemove = crypto.epoch(groupId: chat.id)
                         guard let commit = crypto.removeMember(groupId: chat.id, leafIndex: leaf.leafIndex) else { continue }
                         // Свой лист удалён: epoch сменилась, ключ звонка на этом
@@ -2076,29 +2097,65 @@ final class AppSession: ObservableObject {
 
     /// Готовность группы доказывается фактическим ростером: в ней должны
     /// быть наше устройство и конкретное устройство собеседника, полученное
-    /// из KeyPackage. Один UserDefaults-флаг ничего не доказывает.
+    /// из KeyPackage. UserDefaults-маркер — только подсказка: при его потере
+    /// состав группы всё равно доказывает собеседника, а ошибка чтения
+    /// ростера остаётся ошибкой, а не «пустым составом».
     private func peerDeviceKey(_ chatId: String) -> String { "mls-peer-device-\(chatId)" }
 
-    private func groupIsUsable(_ chatId: String) -> Bool {
+    private func peerMarker(_ chatId: String) -> String? {
+        UserDefaults.standard.string(forKey: peerDeviceKey(chatId))
+    }
+
+    /// Фактический ростер из строгого API. Ошибку чтения пробрасываем: пустить
+    /// её как «участников нет» значило бы снова добавлять уже добавленного
+    /// собеседника и получать DuplicateSignatureKey от криптоядра.
+    private func rosterIdentities(_ chatId: String) throws -> [String] {
+        guard let crypto else { throw NXError.mls("криптоядро недоступно") }
+        return try MLSGroupRoster.read(chatId: chatId) { try crypto.memberIdentities(groupId: $0) }
+    }
+
+    private func groupIsUsable(_ chatId: String) throws -> Bool {
         guard let crypto,
               let own = identity?.deviceId,
-              crypto.epoch(groupId: chatId) != nil,
-              let peer = UserDefaults.standard.string(forKey: peerDeviceKey(chatId))
+              crypto.epoch(groupId: chatId) != nil
         else { return false }
-        let members = crypto.members(groupId: chatId)
-        return members.contains(own) && members.contains(peer)
+        let members = try rosterIdentities(chatId)
+        switch MLSGroupRoster.readiness(members: members,
+                                        ownDeviceId: own,
+                                        peerMarker: peerMarker(chatId)) {
+        case .ready(let peer, let remember):
+            // Маркер потерян (обновление/переустановка): собеседника вывели
+            // из фактического состава, запомним его, чтобы не проверять заново
+            // каждый раз.
+            if remember { rememberPeerDevice(chatId, peer) }
+            return true
+        case .ownDeviceMissing, .peerNotConfirmed:
+            return false
+        }
     }
 
     private func rememberPeerDevice(_ chatId: String, _ deviceId: String) {
         UserDefaults.standard.set(deviceId, forKey: peerDeviceKey(chatId))
     }
 
-    /// После Welcome состав уже известен: запоминаем второе устройство,
-    /// чтобы следующая отправка не пыталась добавить его повторно.
+    /// После Welcome/Commit состав уже известен: запоминаем второе устройство,
+    /// чтобы следующая отправка не пыталась добавить его повторно. Ошибка
+    /// чтения не выдумывает состав — входящее сообщение уже расшифровано, а
+    /// готовность к отправке перепроверяется по ростеру при следующем send.
     private func rememberPeerFromMembers(_ chatId: String) {
-        guard let crypto, let own = identity?.deviceId else { return }
-        let others = crypto.members(groupId: chatId).filter { $0 != own }
-        if let peer = others.first { rememberPeerDevice(chatId, peer) }
+        guard let crypto,
+              let own = identity?.deviceId,
+              peerMarker(chatId) == nil
+        else { return }
+        let members: [String]
+        do {
+            members = try crypto.memberIdentities(groupId: chatId)
+        } catch {
+            NexusLog.error("memberIdentities(\(chatId)): \(error.localizedDescription)")
+            return
+        }
+        guard let peer = members.first(where: { $0 != own }) else { return }
+        rememberPeerDevice(chatId, peer)
     }
 
     /// Одна установка MLS-группы на чат. Параллельные отправки (текст + фото,
@@ -2108,7 +2165,10 @@ final class AppSession: ObservableObject {
     private var groupSetupTasks: [String: Task<Void, Error>] = [:]
 
     private func ensureGroup(for chat: APIChat) async throws {
-        if groupIsUsable(chat.id) { return }
+        // Групповые чаты собирает ensureGroupRoster: у них другая логика
+        // готовности (менеджер догоняет состав), и ранний «готово» пропустил
+        // бы её.
+        if chat.type != "group", try groupIsUsable(chat.id) { return }
         if let running = groupSetupTasks[chat.id] {
             try await running.value
             return
@@ -2128,11 +2188,14 @@ final class AppSession: ObservableObject {
             try await ensureGroupRoster(chat)
             return
         }
-        if groupIsUsable(chat.id) { return }
+        guard let own = identity?.deviceId else {
+            throw NXError.mls("нет идентичности этого устройства")
+        }
 
         // Группа могла остаться с прошлой попытки, когда у собеседника ещё не
         // было KeyPackage. Тогда её нужно дополнить, а не создавать заново:
-        // create_group для существующей группы вернёт ошибку.
+        // create_group для существующей группы вернёт ошибку. Параллельного
+        // создания нет: ensureGroup сериализует установку по чату.
         if crypto.epoch(groupId: chat.id) == nil {
             let previousEpoch = crypto.epoch(groupId: chat.id)
             guard crypto.createGroup(chat.id) else {
@@ -2141,54 +2204,94 @@ final class AppSession: ObservableObject {
             notifyMLSEpochChanged(chatId: chat.id, previous: previousEpoch)
         }
 
+        // Фактический ростер читается ДО add_member. Если собеседник уже
+        // внутри (например, маркер `mls-peer-device-*` потерян при обновлении),
+        // группа готова: повторный add_member даёт DuplicateSignatureKey и
+        // раньше приводил к ложному «собеседник не подтверждён (участники: )».
+        let roster = try rosterIdentities(chat.id)
+        switch MLSGroupRoster.readiness(members: roster,
+                                        ownDeviceId: own,
+                                        peerMarker: peerMarker(chat.id)) {
+        case .ready(let peer, let remember):
+            if remember { rememberPeerDevice(chat.id, peer) }
+            return
+        case .ownDeviceMissing:
+            throw NXError.mls(MLSGroupRoster.ownDeviceMissingProblem(ownDeviceId: own,
+                                                                     members: roster))
+        case .peerNotConfirmed:
+            break
+        }
+
         guard let peerId = chat.peer?.id else {
             throw NXError.mls("у диалога нет собеседника")
         }
         let keyPackage = try await api.keyPackageWithDevice(userId: peerId)
+        // Собеседник мог быть уже добавлен, а маркер — потерян или указывать
+        // на прежнее устройство. Тогда add/commit не нужны: доказывает это
+        // фактический ростер, а не ошибка add_member.
+        if MLSGroupRoster.alreadyPresent(members: roster, deviceId: keyPackage.deviceId) {
+            rememberPeerDevice(chat.id, keyPackage.deviceId)
+            return
+        }
+
+        // Пока запрашивался KeyPackage, в группу мог прийти Commit: ростер
+        // перечитывается прямо перед add_member, иначе добавляли бы устройство,
+        // которое уже внутри.
+        let freshRoster = try rosterIdentities(chat.id)
+        if MLSGroupRoster.alreadyPresent(members: freshRoster, deviceId: keyPackage.deviceId) {
+            rememberPeerDevice(chat.id, keyPackage.deviceId)
+            return
+        }
+
         let previousAddEpoch = crypto.epoch(groupId: chat.id)
         var addition = crypto.addMember(groupId: chat.id, keyPackage: keyPackage.package)
         if addition != nil {
             // add_member двигает epoch сразу, ещё до отправки commit.
             notifyMLSEpochChanged(chatId: chat.id, previous: previousAddEpoch)
-        }
-        if addition == nil {
+        } else {
             let failure = CryptoBridge.lastError()
-            let roster = crypto.members(groupId: chat.id)
-            // DuplicateSignatureKey сам по себе ничего не доказывает. Верим
-            // только ростеру: нужное устройство собеседника действительно
-            // присутствует, и наше устройство тоже.
-            if failure.contains("DuplicateSignatureKey") {
-                guard let own = identity?.deviceId,
-                      roster.contains(keyPackage.deviceId),
-                      roster.contains(own)
-                else {
-                    throw NXError.mls("MLS: собеседник \(keyPackage.deviceId) не подтверждён в группе (участники: \(roster.joined(separator: ", ")))")
+            // Группа потерялась между create_group и add_member (сбой записи
+            // состояния). Пересоздаём и добавляем ещё раз — только если
+            // группы действительно нет. Ключи и состояние не удаляем.
+            if failure.contains("unknown group"), crypto.epoch(groupId: chat.id) == nil {
+                let beforeRetryCreate = crypto.epoch(groupId: chat.id)
+                guard crypto.createGroup(chat.id) else {
+                    throw NXError.mls("create_group: \(CryptoBridge.lastError())")
                 }
-                rememberPeerDevice(chat.id, keyPackage.deviceId)
-                return
-            }
-            // Группа потерялась между create_group и add_member (сбой
-            // записи состояния). Пробуем пересоздать и добавить ещё раз.
-            if failure.contains("unknown group") {
-                let previousRetryEpoch = crypto.epoch(groupId: chat.id)
-                _ = crypto.createGroup(chat.id)
+                notifyMLSEpochChanged(chatId: chat.id, previous: beforeRetryCreate)
+                let beforeRetryAdd = crypto.epoch(groupId: chat.id)
                 addition = crypto.addMember(groupId: chat.id, keyPackage: keyPackage.package)
-                notifyMLSEpochChanged(chatId: chat.id, previous: previousRetryEpoch)
+                if addition != nil {
+                    notifyMLSEpochChanged(chatId: chat.id, previous: beforeRetryAdd)
+                }
             }
-            guard addition != nil else {
-                throw NXError.mls("add_member: \(CryptoBridge.lastError())")
+            if addition == nil {
+                // DuplicateSignatureKey сам по себе ничего не доказывает —
+                // доказывает только фактический ростер. Ошибка его чтения
+                // тоже пробрасывается наружу, а не выдаётся за пустой состав.
+                let actual = try rosterIdentities(chat.id)
+                if MLSGroupRoster.alreadyPresent(members: actual, deviceId: keyPackage.deviceId),
+                   actual.contains(own) {
+                    rememberPeerDevice(chat.id, keyPackage.deviceId)
+                    return
+                }
+                let reason = failure.isEmpty ? "неизвестная ошибка" : failure
+                throw NXError.mls("add_member: \(reason) (участники: \(MLSGroupRoster.description(actual)))")
             }
         }
 
-        guard let addition = addition else {
+        guard let addition else {
             throw NXError.mls("add_member: \(CryptoBridge.lastError())")
         }
 
-        guard let own = identity?.deviceId,
-              crypto.members(groupId: chat.id).contains(keyPackage.deviceId),
-              crypto.members(groupId: chat.id).contains(own)
-        else {
-            throw NXError.mls("MLS: после add_member устройство \(keyPackage.deviceId) отсутствует в ростере")
+        // Commit отправляется только после того, как фактический ростер
+        // подтвердил и собеседника, и наше устройство: успешный вызов
+        // add_member доказательством не является.
+        let verified = try rosterIdentities(chat.id)
+        if let problem = MLSGroupRoster.postAddProblem(members: verified,
+                                                       ownDeviceId: own,
+                                                       peerDeviceId: keyPackage.deviceId) {
+            throw NXError.mls(problem)
         }
         rememberPeerDevice(chat.id, keyPackage.deviceId)
 
@@ -2202,7 +2305,7 @@ final class AppSession: ObservableObject {
                                    welcome: addition.welcome.base64EncodedString())
         )
 
-        guard groupIsUsable(chat.id) else {
+        guard try groupIsUsable(chat.id) else {
             throw NXError.mls("после add_member в группе всё ещё нет собеседника")
         }
     }
@@ -2226,20 +2329,33 @@ final class AppSession: ObservableObject {
             notifyMLSEpochChanged(chatId: chat.id, previous: previousEpoch)
         }
         let expected = max(chat.memberCount ?? 0, 1)
-        if crypto.members(groupId: chat.id).count >= expected { return }
+        // Строгий состав: ошибка чтения — это ошибка, а не «группа пуста» и не
+        // повод звать всех заново. Этот же состав — известный ростер для
+        // догоняющих add_member.
+        let current = try rosterIdentities(chat.id)
+        if current.count >= expected { return }
         // Догоняет ростер только владелец или админ: у остальных нет права
         // звать людей, а лишний коммит развёл бы epoch.
         guard manager else { return }
 
         let roster = try await api.chatMembers(chatId: chat.id)
-        let known = Set(crypto.memberLeaves(groupId: chat.id).map(\.identity))
+        let known = Set(current)
         for member in roster where member.userId != userId {
             let devices = Set(member.deviceIds ?? [])
             if !devices.isDisjoint(with: known) { continue }
-            let epochBeforeAdd = crypto.epoch(groupId: chat.id)
             guard let kp = try? await api.keyPackageWithDevice(userId: member.userId),
-                  !known.contains(kp.deviceId),
-                  let addition = crypto.addMember(groupId: chat.id, keyPackage: kp.package) else { continue }
+                  !known.contains(kp.deviceId) else { continue }
+            let epochBeforeAdd = crypto.epoch(groupId: chat.id)
+            guard let addition = crypto.addMember(groupId: chat.id, keyPackage: kp.package) else {
+                // Ошибка add_member (включая DuplicateSignatureKey) сама по себе
+                // ничего не доказывает: решение принимает фактический ростер,
+                // а ошибка его чтения пробрасывается наружу.
+                let actual = try rosterIdentities(chat.id)
+                if MLSGroupRoster.alreadyPresent(members: actual, deviceId: kp.deviceId) {
+                    continue
+                }
+                throw NXError.mls("add_member: \(CryptoBridge.lastError()) (участники: \(MLSGroupRoster.description(actual)))")
+            }
             // Каждый add_member двигает epoch: активный звонок обязан
             // ротировать NXEK-ключ сразу, не дожидаясь остального ростера.
             notifyMLSEpochChanged(chatId: chat.id, previous: epochBeforeAdd)
@@ -3047,5 +3163,101 @@ private struct BlockedView: View {
                 .padding(.horizontal, 30)
         }
         .padding(.vertical, 40)
+    }
+}
+
+// MARK: - Готовность MLS-группы прямого чата
+
+/// Правила готовности MLS-группы прямого чата по её фактическому ростеру.
+///
+/// Тип не трогает FFI, Keychain и сеть: `AppSession` подставляет сюда ростер,
+/// прочитанный строгим API, а правила проверяются юнит-тестами. Главное
+/// правило: маркер `mls-peer-device-*` — подсказка, а не доказательство.
+///
+/// Почему это критично: раньше готовность требовала маркер в UserDefaults и
+/// фактический состав. Потеря маркера (обновление, переустановка) при живом
+/// составе заставляла `add_member` добавлять уже добавленного собеседника.
+/// Криптоядро отвечало DuplicateSignatureKey, Swift читал пустой ростер и
+/// показывал «собеседник не подтверждён (участники: )». Теперь маркер
+/// восстанавливается из состава, а ошибка чтения ростера не превращается
+/// в пустой список.
+enum MLSGroupRoster {
+    /// Что фактический ростер говорит о готовности прямого чата.
+    enum Readiness: Equatable {
+        /// Оба устройства — наше и собеседника — в составе группы.
+        /// `rememberPeer` = маркер был потерян, собеседник выведен из состава
+        /// (единственное чужое устройство) и его нужно запомнить.
+        case ready(peerDeviceId: String, rememberPeer: Bool)
+        /// Нашего устройства в составе нет: писать в группу нельзя, и
+        /// автоматический ремонт не поможет — нужен вход по Welcome.
+        case ownDeviceMissing
+        /// Состав не доказывает, что устройство собеседника уже внутри.
+        case peerNotConfirmed
+    }
+
+    /// Строгое чтение ростера: ошибка FFI/JSON/отсутствия группы остаётся
+    /// ошибкой. Пустой массив не должен означать «не прочиталось» — на этом
+    /// уже обжигались: `add_member` после мнимого пустого ростера.
+    static func read(chatId: String,
+                     provider: (String) throws -> [String]) throws -> [String] {
+        do {
+            return try provider(chatId)
+        } catch {
+            throw NXError.mls("не удалось прочитать состав MLS-группы: \(error.localizedDescription)")
+        }
+    }
+
+    /// Решение по составу группы. `peerMarker` — только подсказка из
+    /// UserDefaults, доказательством служит `members`.
+    static func readiness(members: [String],
+                          ownDeviceId: String,
+                          peerMarker: String?) -> Readiness {
+        guard members.contains(ownDeviceId) else { return .ownDeviceMissing }
+        if let peerMarker {
+            return members.contains(peerMarker)
+                ? .ready(peerDeviceId: peerMarker, rememberPeer: false)
+                : .peerNotConfirmed
+        }
+        // Маркер потерян. У прямого чата ровно одно чужое устройство — это и
+        // есть собеседник, его можно безопасно вспомнить. Несколько чужих
+        // устройств — не угадываем: сверим устройство из KeyPackage ниже.
+        let others = members.filter { $0 != ownDeviceId }
+        if others.count == 1, let peer = others.first {
+            return .ready(peerDeviceId: peer, rememberPeer: true)
+        }
+        return .peerNotConfirmed
+    }
+
+    /// Устройство уже в фактическом составе: add_member/commit не нужны.
+    static func alreadyPresent(members: [String], deviceId: String) -> Bool {
+        members.contains(deviceId)
+    }
+
+    /// Проверка ДО отправки Commit/Welcome: успешный `add_member` ещё не
+    /// доказательство, ростер должен содержать и наше устройство, и
+    /// устройство собеседника. Возвращает текст ошибки или nil.
+    static func postAddProblem(members: [String],
+                               ownDeviceId: String,
+                               peerDeviceId: String) -> String? {
+        guard members.contains(ownDeviceId) else {
+            return "MLS: после add_member в ростере нет этого устройства \(ownDeviceId) (участники: \(description(members)))"
+        }
+        guard members.contains(peerDeviceId) else {
+            return "MLS: после add_member устройство \(peerDeviceId) не подтверждено в ростере (участники: \(description(members)))"
+        }
+        return nil
+    }
+
+    /// Сообщение, когда нашего листа нет в фактическом составе: называет
+    /// устройство и реальный состав, чтобы человек и QA видели, что именно
+    /// прочитано, а не «участники: ».
+    static func ownDeviceMissingProblem(ownDeviceId: String, members: [String]) -> String {
+        "MLS: это устройство \(ownDeviceId) отсутствует в ростере группы (участники: \(description(members)))"
+    }
+
+    /// Человекочитаемый фактический состав. Пустой ростер — «пусто», а не
+    /// пустая строка: «участники: » не объясняет человеку ничего.
+    static func description(_ members: [String]) -> String {
+        members.isEmpty ? "пусто" : members.joined(separator: ", ")
     }
 }

@@ -21,6 +21,12 @@
 //      камера/микрофон недоступны), а не «говорите»;
 //    * все сетевые ошибки показываются текстом NXCallText.message(for:), коды
 //      взяты из контракта бэкенда;
+//    * звонок начинается только из сервиса, подключённого к живой сессии
+//      (attach после входа/восстановления/refresh, detach при выходе). Пока
+//      сервис не подключён, startCall() честно говорит «сервис звонков ещё не
+//      подключён к сессии», а не «войдите заново»: это разные вещи, и путать
+//      их нельзя — иначе человек, у которого просто ещё идёт восстановление,
+//      получает ложное «вас разлогинило»;
 //    * состояние меняется только на главном потоке.
 //
 //  Наблюдение за состоянием:
@@ -59,6 +65,37 @@ private struct NXCallEarlyKeyEnvelope {
 
     func isExpired(now: Date, ttl: TimeInterval) -> Bool {
         now.timeIntervalSince(receivedAt) > ttl
+    }
+}
+
+// MARK: - Подключение к сессии
+
+/// Состояние подключения сервиса звонка к живой сессии.
+///
+/// Отличает «сессия ещё восстанавливается» от «пользователь вышел из
+/// аккаунта»: первое — временное состояние, второе — повод просить вход.
+/// Раньше оба случая давали generic «Сессия ещё не готова. Войдите заново»
+/// (и на реальном iPhone это видел человек, который никуда не выходил).
+enum NXCallAttachmentState: Equatable {
+    /// Сервис ещё не подключался к сессии в этом запуске: вход/восстановление
+    /// в процессе, звонки временно недоступны.
+    case awaitingSession
+    /// Сервис подключён: транспорт, пользователь и E2EE-контракт актуальны.
+    case attached
+    /// Сессия была и завершена (выход из аккаунта/истёкший токен). Только в
+    /// этом состоянии уместно просить войти снова.
+    case signedOut
+}
+
+/// Причина отказа действию звонка, когда сервис уже не подключён к сессии.
+enum NXCallAttachmentError: LocalizedError, Equatable {
+    case signedOut
+
+    var errorDescription: String? {
+        switch self {
+        case .signedOut:
+            return "Вы вышли из аккаунта. Войдите снова, чтобы принимать звонки."
+        }
     }
 }
 
@@ -101,6 +138,19 @@ final class NXCallService {
     /// этой итерации нет, но контракт `GET /v1/calls/history` подключён и
     /// доступен UI одним вызовом.
     private(set) var history: [APICall] = [] { didSet { notifyStateChange() } }
+
+    // MARK: Подключение к сессии (наблюдаемое состояние)
+
+    /// Готовность сервиса к звонкам. UI обязан скрывать/гасить кнопки звонка,
+    /// пока это не `.attached`, но даже прямой вызов startCall при этом честно
+    /// объясняет причину, а не изображает звонок.
+    private(set) var attachmentState: NXCallAttachmentState = .awaitingSession
+    /// Поколение подключения: растёт на каждом attach() и detach(). Нужно,
+    /// чтобы асинхронные хвосты прошлого поколения (загрузка истории, старый
+    /// detach) не имели права менять состояние нового подключения.
+    private(set) var attachmentGeneration: UInt64 = 0
+
+    var isAttached: Bool { attachmentState == .attached }
 
     #if canImport(Combine)
     /// iOS/SwiftUI-наблюдение: сервис, собранный в модуль приложения, остаётся
@@ -171,6 +221,11 @@ final class NXCallService {
     // Internal diagnostics for unit tests (no production UI dependency).
     var testingKeyProvider: (any NXCallE2EEKeyProviding)? { keyProvider }
     var testingCallKeySender: NXCallKeyEnvelopeSender? { callKeySender }
+    /// Транспорт живого подключения; nil после detach(). Тестовая диагностика:
+    /// доказывает, что выход действительно рвёт старую сессию, а не оставляет
+    /// висеть её транспорт.
+    var testingTransport: (any NXCallTransport)? { transport }
+    var testingMe: APIUser? { me }
     /// Прикладной E2EE: ключ реально передан, ждём подтверждения peer + SDK.
     private var e2eeKeyConfigured = false
     /// Эпоха MLS, под которую установлен ключ (0 — ключ из легаси-замыкания:
@@ -233,6 +288,10 @@ final class NXCallService {
         case accept
     }
     private var retryTarget: RetryTarget?
+    /// Отказ «сервис звонков ещё не подключён»: attach() должен снять эту
+    /// карточку (сессия подключилась), а не оставлять человека с устаревшей
+    /// ошибкой. Настоящие ошибки звонка этим флагом не считаются.
+    private var failedDueToMissingAttachment = false
     /// Человек отменил звонок, пока create ещё летел. Ответ сервера придёт
     /// позже, и его нужно погасить на сервере, иначе собеседник продолжит
     /// слышать вызов, которого на этом экране уже нет.
@@ -317,6 +376,13 @@ final class NXCallService {
         self.earlyCallKeyEnvelopeTTL = max(0.1, earlyCallKeyEnvelopeTTL)
         self.audioActivationTimeout = audioActivationTimeout
         installPlatform(platform)
+        // Явно переданный транспорт — уже готовое подключение: так собираются
+        // тесты и встраиваемые сборки. Production-синглтон создаётся без
+        // транспорта и до attach() честно не готов к звонкам.
+        if transport != nil {
+            attachmentState = .attached
+            attachmentGeneration = 1
+        }
     }
 
     /// Подключает/меняет платформенные реализации. Маршрут и прерывания —
@@ -361,12 +427,23 @@ final class NXCallService {
 
     // MARK: - Подключение к сессии
 
-    /// Вызывается после входа: даёт сервису API-клиент и включает push звонков.
-    /// Пока сессия не подключена, кнопки звонка честно отвечают ошибкой.
+    /// Подключает сервис к живой сессии: транспорт, пользователь и весь
+    /// E2EE-контракт. Вызывается после входа, восстановления из offline-кэша,
+    /// token refresh и возврата приложения на передний план. Повторный вызов
+    /// идемпотентен: активный звонок не сбрасывается, хуки MLSChat/наблюдатель
+    /// foreground/push не дублируются, а транспорт/провайдер/sender просто
+    /// заменяются свежими — старого транспорта в сервисе не остаётся.
     ///
     /// `platform` — для платформ, где платформа собирается не при создании
     /// сервиса (Android подключает её здесь). iOS-приложение передаёт её в
     /// designated init, поэтому вызов в NexusApp не меняется.
+    ///
+    /// `transport` — для тестов и встроенных сборок: позволяет проверить
+    /// жизненный цикл без живого APIClient. Приложение его не передаёт.
+    ///
+    /// E2EE-аргументы декларативны: непереданный провайдер/sender собираются
+    /// (nil), а не наследуются от прошлой сессии. Иначе после смены аккаунта
+    /// звонок мог бы уйти старым MLS-ключом или старым sender-ом.
     ///
     /// `callKeySender` — единственный путь, которым NXEK-конверт попадает к
     /// собеседнику: сервис не владеет MLS, поэтому app/Android-слой передаёт
@@ -380,16 +457,38 @@ final class NXCallService {
                 e2eeKeyProvider: NXCallE2EEKeyProvider? = nil,
                 keyProvider: (any NXCallE2EEKeyProviding)? = nil,
                 callKeySender: NXCallKeyEnvelopeSender? = nil,
-                platform: NXCallPlatform? = nil) {
-        self.transport = NXCallAPITransport(api: api)
+                platform: NXCallPlatform? = nil,
+                transport: (any NXCallTransport)? = nil) {
+        // Новое поколение подключения: незавершённые хвосты прошлой сессии
+        // (detach, загрузка истории) не имеют права менять это подключение.
+        attachmentGeneration &+= 1
+        attachmentState = .attached
+        if let transport {
+            self.transport = transport
+        } else {
+            self.transport = NXCallAPITransport(api: api)
+        }
         self.me = me
         if let platform { installPlatform(platform) }
-        if let keyProvider { self.keyProvider = keyProvider }
-        if let e2eeKeyProvider { self.e2eeKeyProvider = e2eeKeyProvider }
+        // Декларативно: E2EE-контракт принадлежит именно этому вызову.
+        self.keyProvider = keyProvider
+        self.e2eeKeyProvider = e2eeKeyProvider
         self.callKeySender = callKeySender
+        // Все три регистрации идемпотентны на уровне владельцев: хуки MLSChat
+        // ставятся один раз, foreground-наблюдатель не дублируется, PushKit
+        // start(api:) переиспользует реестр. Повторный attach их не плодит.
         installE2EERoutingHandlers()
         installLifecycleObservers()
         callKit.startPushNotifications(api: api)
+        // Сессия подключилась — устаревшая карточка «сервис ещё не подключён»
+        // больше не правда. Сам звонок не начинаем: человек нажимает заново.
+        if failedDueToMissingAttachment, phase == .failed {
+            failedDueToMissingAttachment = false
+            failure = nil
+            retryTarget = nil
+            phase = .idle
+        }
+        notifyStateChange()
         // VoIP-push мог разбудить приложение раньше, чем восстановилась
         // сессия: досылаем отложенный ответ и догружаем имя собеседника.
         if pendingAcceptCallID != nil {
@@ -408,9 +507,14 @@ final class NXCallService {
     /// повторным create.
     @discardableResult
     func loadHistory(before: String? = nil, limit: Int = 50) async -> [APICall] {
-        guard let transport else { return [] }
+        guard let transport, isAttached else { return [] }
+        let generation = beginAttachmentScopedOperation()
         do {
             let page = try await transport.callHistory(before: before, limit: limit)
+            // Ответ мог прийти после выхода из аккаунта или нового входа:
+            // история прошлого поколения не имеет права попасть в новую
+            // сессию, даже если сервер ответил с задержкой.
+            guard isAttachmentCurrent(generation) else { return page.calls }
             history = page.calls
             return page.calls
         } catch {
@@ -419,42 +523,109 @@ final class NXCallService {
         }
     }
 
-    /// Выход из аккаунта: активный звонок завершается, медиа гасится, CallKit
-    /// получает отчёт о конце. Никаких «висит звонок» после sign out.
+    /// Выход из аккаунта: сервис немедленно (синхронно, до первого await)
+    /// перестаёт быть подключённым, затем завершает звонок на сервере, гасит
+    /// медиа и снимает CallKit-отчёт. Никаких «висит звонок» после sign out.
+    ///
+    /// Синхронная часть — это и есть защита от гонки attach/detach:
+    /// транспорт/me/провайдер/sender снимаются ДО ожиданий, а всё, что делает
+    /// detach после await-ов, использует захваченные локальные значения. Поэтому
+    /// attach(), вызванный во время уже начавшегося detach(), ставит новую
+    /// сессию, которую поздние шаги detach не могут обнулить. Повторный detach
+    /// идемпотентен: второй вызов не находит ни сессии, ни транспорта и не
+    /// плодит повторных REST-запросов.
     func detach() async {
-        if let callID = session?.callID {
-            switch phase {
-            case .outgoing:
-                _ = try? await transport?.cancelCall(id: callID)
-            case .incoming:
-                _ = try? await transport?.rejectCall(id: callID, reason: "declined")
-            case .connecting, .active:
-                _ = try? await transport?.endCall(id: callID)
-            default:
-                break
-            }
-        }
+        // 1. Синхронный переход в «вышли из аккаунта» и захват того, что нужно
+        //    погасить на сервере. Никаких await до этой точки: иначе attach или
+        //    startCall успели бы увидеть полуживую сессию.
+        let previousTransport = transport
+        let previousCallID = session?.callID
+        let previousPhase = phase
+        let previousCallKitReported = callKitReported
+        attachmentGeneration &+= 1
+        let detachGeneration = attachmentGeneration
+        attachmentState = .signedOut
+        failedDueToMissingAttachment = false
+        // Старый звонок больше не обслуживается: таймеры, аудио и медиа гасим
+        // сразу, чтобы после выхода не осталось «висящего» звонка.
         stopAllTimers()
         endRingingBackgroundTask()
-        if let client = takeMediaClient() {
-            await client.disconnect()
-        }
-        if callKitReported, let callID = session?.callID, !callID.isEmpty {
+        let client = takeMediaClient()
+        if previousCallKitReported, let callID = previousCallID, !callID.isEmpty {
             callKit.reportEnded(callID: callID, reason: .remoteEnded)
         }
         callKit.reset()
         audio.deactivateForMedia()
         removeLifecycleObservers()
         uninstallE2EERoutingHandlers()
-        // Сервис больше не должен уметь отправлять конверты от имени старой
-        // сессии: следующая авторизация обязана передать свой sender.
-        callKeySender = nil
-        callKit.stopPushNotifications()
+        // Ключ звонка ретируется, пока сессия и провайдер ещё известны.
         retireE2EEKey()
+        // 2. Только теперь рвём ссылки на сессию — и строго один раз, до
+        //    ожиданий ниже. Если attach() уже выполнился (быстрый повторный
+        //    вход), здесь лежит ЕГО транспорт, и detach его не трогает.
         history = []
         resetState()
         transport = nil
         me = nil
+        keyProvider = nil
+        e2eeKeyProvider = nil
+        callKeySender = nil
+        callKit.stopPushNotifications()
+        // 3. Асинхронная уборка старого звонка — через захваченные локальные
+        //    значения, без повторного чтения self.transport/self.session.
+        if let previousCallID, !previousCallID.isEmpty {
+            switch previousPhase {
+            case .outgoing:
+                _ = try? await previousTransport?.cancelCall(id: previousCallID)
+            case .incoming:
+                _ = try? await previousTransport?.rejectCall(id: previousCallID,
+                                                            reason: "declined")
+            case .connecting, .active:
+                _ = try? await previousTransport?.endCall(id: previousCallID)
+            default:
+                break
+            }
+        }
+        if let client {
+            await client.disconnect()
+        }
+        // Быстрый повторный вход: сервис уже подключён заново, и хвост detach
+        // его не тронул. Генерация здесь — точка контроля этого инварианта.
+        if attachmentGeneration != detachGeneration {
+            NXCallLog.info("detach finished after newer attach; keeping new session")
+        }
+    }
+
+    /// Отказ исходящему звонку до подключения к сессии. Это НЕ «войдите
+    /// заново»: до attach() сессия ещё восстанавливается, и человеку достаточно
+    /// подождать и нажать звонок ещё раз. «Войдите снова» — только после
+    /// реального выхода (detach → .signedOut).
+    ///
+    /// Ничего не начинается: ни сессии звонка, ни медиа, ни аудиосессии, ни
+    /// запроса на сервер. Возврат true — звонок отклонён, дальше идти нельзя.
+    private func rejectStartIfNotAttached() -> Bool {
+        guard !isAttached else { return false }
+        let message: String
+        switch attachmentState {
+        case .signedOut:
+            message = "Вы вышли из аккаунта. Войдите снова, чтобы звонить."
+        case .awaitingSession:
+            message = "Сервис звонков ещё не подключён к сессии: вход или "
+                + "восстановление ещё в процессе. Подождите пару секунд и "
+                + "нажмите звонок ещё раз."
+        case .attached:
+            return false
+        }
+        session = nil
+        isWorking = false
+        retryTarget = nil
+        failedDueToMissingAttachment = true
+        failure = NXCallFailure(title: "Звонки недоступны",
+                                message: message,
+                                retryable: false)
+        phase = .failed
+        NXCallLog.error("call start rejected: service is not attached to a session")
+        return true
     }
 
     // MARK: - Исходящий звонок
@@ -464,11 +635,8 @@ final class NXCallService {
     /// не изображает звонок до ответа сервера.
     func startCall(chat: APIChat, kind: APICallKind) {
         guard phase == .idle else { return }
-        guard transport != nil else {
-            failImmediately(title: "Звонки недоступны",
-                            message: "Сессия ещё не готова. Войдите заново.")
-            return
-        }
+        guard !rejectStartIfNotAttached() else { return }
+        failedDueToMissingAttachment = false
         guard !chat.isOfficial else {
             failImmediately(title: "Позвонить нельзя",
                             message: "Официальный аккаунт NEXUS принимает только сообщения — звонков у него нет.")
@@ -509,9 +677,11 @@ final class NXCallService {
             return
         }
         guard phase == .idle else { return }
-        guard transport != nil, !user.id.isEmpty else {
-            failImmediately(title: "Звонки недоступны",
-                            message: "Не удалось определить собеседника или сессию.")
+        guard !rejectStartIfNotAttached() else { return }
+        failedDueToMissingAttachment = false
+        guard !user.id.isEmpty else {
+            failImmediately(title: "Не удалось позвонить",
+                            message: "Не удалось определить собеседника: у профиля нет идентификатора.")
             return
         }
         guard user.official != true else {
@@ -537,10 +707,12 @@ final class NXCallService {
     private func openChatAndCreate(peerID: String) {
         guard let transport, !isWorking else { return }
         isWorking = true
+        let generation = beginAttachmentScopedOperation()
         Task { [weak self] in
             guard let self else { return }
             do {
                 let chat = try await transport.createDirectChat(peerId: peerID)
+                guard self.isAttachmentCurrent(generation) else { return }
                 self.isWorking = false
                 guard self.phase == .outgoing else { return }
                 self.updateSession { current in
@@ -551,6 +723,7 @@ final class NXCallService {
                 }
                 self.createOnServer()
             } catch {
+                guard self.isAttachmentCurrent(generation) else { return }
                 self.isWorking = false
                 guard self.phase == .outgoing else { return }
                 self.failStart(error)
@@ -562,12 +735,20 @@ final class NXCallService {
         guard let transport, !isWorking, let chatID = session?.chatID, !chatID.isEmpty,
               let clientCallID = session?.clientCallID, let kind = session?.kind else { return }
         isWorking = true
+        let generation = beginAttachmentScopedOperation()
         Task { [weak self] in
             guard let self else { return }
             do {
                 let call = try await transport.createCall(chatId: chatID,
                                                           kind: kind,
                                                           clientCallId: clientCallID)
+                // Ответ старого поколения (detach/повторный вход, пока запрос
+                // летел) не имеет права ни переписать новую сессию, ни
+                // оставить звонок звенящим на сервере.
+                guard self.isAttachmentCurrent(generation) else {
+                    _ = try? await transport.cancelCall(id: call.id)
+                    return
+                }
                 self.isWorking = false
                 // Пока шёл запрос, человек мог нажать «Отменить»: экран уже
                 // закрыт, но серверный звонок надо погасить, иначе он будет
@@ -579,6 +760,9 @@ final class NXCallService {
                 }
                 self.applyCreated(call)
             } catch {
+                // Ошибка старого поколения не имеет права ни разблокировать
+                // UI нового звонка, ни провалить его своей причиной.
+                guard self.isAttachmentCurrent(generation) else { return }
                 self.isWorking = false
                 if self.cancelRequested {
                     self.cancelRequested = false
@@ -756,9 +940,11 @@ final class NXCallService {
     /// его всё равно можно (сервер проверит права при accept).
     private func enrichIncoming(callID: String) {
         guard let transport else { return }
+        let generation = beginAttachmentScopedOperation()
         Task { [weak self] in
             guard let self, let call = try? await transport.fetchCall(id: callID) else { return }
-            guard self.phase == .incoming || self.phase == .connecting,
+            guard self.isAttachmentCurrent(generation),
+                  self.phase == .incoming || self.phase == .connecting,
                   self.session?.callID == callID else { return }
             self.applyRemoteMeta(call)
             if self.phase == .incoming {
@@ -801,6 +987,13 @@ final class NXCallService {
         guard phase == .incoming || (phase == .failed && retryTarget == .accept) else { return }
         guard !isWorking else { return }
         guard let transport else {
+            if attachmentState == .signedOut {
+                // Сессия уже завершена (выход из аккаунта): VoIP-push мог
+                // опередить, но принимать звонок не от имени какой сессии —
+                // отказываем явно, а не держим «ответим когда-нибудь».
+                failAccept(NXCallAttachmentError.signedOut)
+                return
+            }
             // Приложение разбужено VoIP-push раньше, чем восстановилась
             // сессия: accept не теряем, он уйдёт из attach.
             pendingAcceptCallID = callID
@@ -808,14 +1001,19 @@ final class NXCallService {
             return
         }
         isWorking = true
+        let generation = beginAttachmentScopedOperation()
         Task { [weak self] in
             guard let self else { return }
             do {
                 let call = try await transport.acceptCall(id: callID)
+                guard self.isAttachmentCurrent(generation),
+                      self.session?.callID == callID else { return }
                 self.isWorking = false
                 guard self.phase == .incoming || self.phase == .failed else { return }
                 self.applyAccepted(call)
             } catch {
+                guard self.isAttachmentCurrent(generation),
+                      self.session?.callID == callID else { return }
                 self.isWorking = false
                 guard self.phase == .incoming || self.phase == .failed else { return }
                 self.failAccept(error)
@@ -889,15 +1087,22 @@ final class NXCallService {
         }
         awaitingSystemAnswer = false
         isWorking = true
+        let generation = beginAttachmentScopedOperation()
         Task { [weak self] in
             guard let self else { return }
             do {
                 let call = try await self.transport?.rejectCall(id: callID, reason: "declined")
+                // Хвост старого поколения не имеет права закрыть карточкой
+                // reject новый входящий звонок новой сессии.
+                guard self.isAttachmentCurrent(generation),
+                      self.session?.callID == callID else { return }
                 self.isWorking = false
                 self.finishEnded(status: call?.status ?? "declined",
                                  reason: call?.endReason ?? "declined",
                                  local: true)
             } catch {
+                guard self.isAttachmentCurrent(generation),
+                      self.session?.callID == callID else { return }
                 self.isWorking = false
                 // Отклонение — локальное решение человека; даже если сервер
                 // не ответил, показывать «звонит дальше» нельзя. Сервер сам
@@ -921,15 +1126,20 @@ final class NXCallService {
         }
         guard !isWorking else { return }
         isWorking = true
+        let generation = beginAttachmentScopedOperation()
         Task { [weak self] in
             guard let self else { return }
             do {
                 let call = try await self.transport?.cancelCall(id: callID)
+                guard self.isAttachmentCurrent(generation),
+                      self.session?.callID == callID else { return }
                 self.isWorking = false
                 self.finishEnded(status: call?.status ?? "ended",
                                  reason: call?.endReason ?? "canceled",
                                  local: true)
             } catch {
+                guard self.isAttachmentCurrent(generation),
+                      self.session?.callID == callID else { return }
                 self.isWorking = false
                 NXCallLog.error("call cancel: \(NXCallText.message(for: error))")
                 self.finishEnded(status: "ended", reason: "canceled", local: true)
@@ -945,6 +1155,7 @@ final class NXCallService {
         }
         guard !isWorking else { return }
         isWorking = true
+        let generation = beginAttachmentScopedOperation()
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -952,6 +1163,8 @@ final class NXCallService {
             } catch {
                 NXCallLog.error("call end: \(NXCallText.message(for: error))")
             }
+            guard self.isAttachmentCurrent(generation),
+                  self.session?.callID == callID else { return }
             self.isWorking = false
             self.finishEnded(status: "ended", reason: "hangup", local: true)
         }
@@ -1145,14 +1358,18 @@ final class NXCallService {
         // В event токена нет — нужен свежий. Если сервер недоступен, пробуем
         // токен, выданный при create: он ещё может быть жив.
         if call.livekit?.isUsable != true, let callID = current.callID, let transport {
+            let generation = beginAttachmentScopedOperation()
             Task { [weak self] in
                 guard let self else { return }
                 var resolved = call
                 if let fresh = try? await transport.fetchCall(id: callID) {
+                    guard self.isAttachmentCurrent(generation),
+                          self.session?.callID == callID else { return }
                     self.updateSession { $0.livekit = fresh.livekit ?? $0.livekit }
                     resolved = fresh
                 }
-                guard self.phase == .connecting else { return }
+                guard self.isAttachmentCurrent(generation),
+                      self.phase == .connecting else { return }
                 self.connectMediaIfPossible(resolved)
             }
             return
@@ -1631,10 +1848,15 @@ final class NXCallService {
         guard !muteChangeInFlight else { return }
         let target = !session.isMuted
         muteChangeInFlight = true
+        let generation = beginAttachmentScopedOperation()
         Task { [weak self] in
             guard let self else { return }
             do {
                 try await media.setMicrophone(enabled: !target)
+                guard self.isAttachmentCurrent(generation) else {
+                    self.muteChangeInFlight = false
+                    return
+                }
                 self.muteChangeInFlight = false
                 self.updateSession { $0.isMuted = target; $0.notice = nil }
                 if self.isAudioInterrupted {
@@ -1645,6 +1867,10 @@ final class NXCallService {
                 self.syncMuteToCallKit(target)
                 haptics.tap()
             } catch {
+                guard self.isAttachmentCurrent(generation) else {
+                    self.muteChangeInFlight = false
+                    return
+                }
                 self.muteChangeInFlight = false
                 self.updateSession { $0.notice = "Не удалось переключить микрофон: \(error.localizedDescription)" }
             }
@@ -1679,6 +1905,7 @@ final class NXCallService {
             return
         }
         muteChangeInFlight = true
+        let generation = beginAttachmentScopedOperation()
         Task { [weak self] in
             guard let self else {
                 completion(false)
@@ -1686,10 +1913,20 @@ final class NXCallService {
             }
             do {
                 try await media.setMicrophone(enabled: !muted)
+                guard self.isAttachmentCurrent(generation) else {
+                    self.muteChangeInFlight = false
+                    completion(false)
+                    return
+                }
                 self.muteChangeInFlight = false
                 self.updateSession { $0.isMuted = muted; $0.notice = nil }
                 completion(true)
             } catch {
+                guard self.isAttachmentCurrent(generation) else {
+                    self.muteChangeInFlight = false
+                    completion(false)
+                    return
+                }
                 self.muteChangeInFlight = false
                 self.updateSession { $0.notice = "Не удалось переключить микрофон: \(error.localizedDescription)" }
                 completion(false)
@@ -1720,14 +1957,17 @@ final class NXCallService {
             return
         }
         let target = !session.isCameraOn
+        let generation = beginAttachmentScopedOperation()
         Task { [weak self] in
             do {
                 try await media.setCamera(enabled: target)
-                self?.updateSession { $0.isCameraOn = target; $0.notice = nil }
-                self?.videoRevision += 1
+                guard let self, self.isAttachmentCurrent(generation) else { return }
+                self.updateSession { $0.isCameraOn = target; $0.notice = nil }
+                self.videoRevision += 1
                 haptics.tap()
             } catch {
-                self?.updateSession { $0.notice = "Не удалось переключить камеру: \(error.localizedDescription)" }
+                guard let self, self.isAttachmentCurrent(generation) else { return }
+                self.updateSession { $0.notice = "Не удалось переключить камеру: \(error.localizedDescription)" }
             }
         }
     }
@@ -1738,14 +1978,17 @@ final class NXCallService {
             updateSession { $0.notice = "Камера недоступна: медиаканал не подключён." }
             return
         }
+        let generation = beginAttachmentScopedOperation()
         Task { [weak self] in
             do {
                 try await media.flipCamera()
-                self?.updateSession { $0.isFrontCamera.toggle(); $0.notice = nil }
-                self?.videoRevision += 1
+                guard let self, self.isAttachmentCurrent(generation) else { return }
+                self.updateSession { $0.isFrontCamera.toggle(); $0.notice = nil }
+                self.videoRevision += 1
                 haptics.tap()
             } catch {
-                self?.updateSession { $0.notice = "Не удалось повернуть камеру: \(error.localizedDescription)" }
+                guard let self, self.isAttachmentCurrent(generation) else { return }
+                self.updateSession { $0.notice = "Не удалось повернуть камеру: \(error.localizedDescription)" }
             }
         }
     }
@@ -1944,10 +2187,12 @@ final class NXCallService {
     private func refreshCallOnForeground() {
         guard phase.isLive, let callID = session?.callID,
               let transport, !isWorking else { return }
+        let generation = beginAttachmentScopedOperation()
         Task { [weak self] in
             guard let self,
                   let fresh = try? await transport.fetchCall(id: callID) else { return }
-            guard self.phase.isLive, self.session?.callID == callID else { return }
+            guard self.isAttachmentCurrent(generation),
+                  self.phase.isLive, self.session?.callID == callID else { return }
             self.applyRemoteMeta(fresh)
             if fresh.isTerminal {
                 self.applyRemoteTerminal(fresh, eventType: "call.end")
@@ -1964,6 +2209,20 @@ final class NXCallService {
 
 
     // MARK: - Вспомогательное
+
+    /// Захватывает поколение подключения в начале операции. Любой хвост после
+    /// await обязан позвать isAttachmentCurrent: после detach()/повторного
+    /// attach() ответ старой операции не имеет права менять новую сессию
+    /// (и не должен оставлять звонок звенящим на сервере).
+    private func beginAttachmentScopedOperation() -> UInt64 {
+        attachmentGeneration
+    }
+
+    /// Принадлежит ли захваченное поколение текущему подключению. После
+    /// detach()/повторного attach() хвост старой операции обязан молчать.
+    private func isAttachmentCurrent(_ generation: UInt64) -> Bool {
+        isAttached && attachmentGeneration == generation
+    }
 
     private func autoRejectBusy(callID: String) {
         guard !callID.isEmpty, let transport else { return }
@@ -2043,6 +2302,7 @@ final class NXCallService {
         session = nil
         failure = nil
         retryTarget = nil
+        failedDueToMissingAttachment = false
         isWorking = false
         elapsed = 0
         callKitReported = false
