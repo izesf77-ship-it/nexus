@@ -64,29 +64,36 @@ from a built artifact:
    The Rust 16 KB gate, both APK builds, the universal merge/re-sign and the
    manifest checks all passed in that run; only the audit's linkage checks
    failed.
-3. **Dynamic products with exported internals (current tree).** Official Skip
-   Fuse multi-module apps (e.g. `skipapp-ahoy`, `skipapp-hiya`) declare every
-   module as `.library(..., type: .dynamic)`; that is the only local-module
-   layout known to be linked by the Skip/Android build. Because our shared API
-   is internal and Swift gives internal declarations hidden visibility in a
-   dylib, the two module targets are compiled with
-   `-Xfrontend -enable-testing`. In the Swift compiler,
-   `ValueDecl::getEffectiveAccess()` raises internal/private declarations to
-   maximally open when testing is enabled, so the symbols are exported; this is
-   the same mechanism as Xcode's "Enable Testability" (it only gives up
-   optimizations that rely on not exporting internal symbols). No source or
-   API changes are needed. `NexusCore` gets the platform-specific
-   `-L` paths for its own `libnexus_crypto` link (`Android/link-libs` on
-   Android, `target/aarch64-apple-ios/release` for the iOS prebuild).
+3. **Dynamic products with exported internals (commit `8dc17cd`, CI run
+   `49412044459`).** NexusCore and NexusCallCore are `.library(..., type:
+   .dynamic)` again (the layout official Skip multi-module apps use) and are
+   compiled with `-Xfrontend -enable-testing`. Because the shared API is
+   internal and Swift gives internal declarations hidden visibility in a dylib,
+   enabling testing is what raises their effective access (Swift
+   `ValueDecl::getEffectiveAccess()`) so the symbols can be resolved; it is the
+   same mechanism as Xcode's "Enable Testability". Result in CI: **0 unresolved
+   Swift symbols in both ABIs**, arm64 APK 133,196,230 bytes (build 9:
+   131,117,594) and x86_64 APK 134,326,290 bytes. Interestingly the Skip/Swift
+   6.4 link does not package separate `libNexusCore.so`/`libNexusCallCore.so`
+   dylibs: it embeds their code into `libNexusAndroid.so` (still 36 native libs
+   per ABI). That is fine for startup/correctness (there is exactly one copy of
+   the shared code in the process); the run failed only because the audit still
+   demanded separate module dylibs. The audit now accepts and verifies either
+   layout (embedded in `libNexusAndroid.so`, or both module dylibs packaged and
+   DT_NEEDed). `NexusCore` has the platform-specific `-L` paths for its own
+   `libnexus_crypto` link (`Android/link-libs` on Android,
+   `target/aarch64-apple-ios/release` for the iOS prebuild). No source or API
+   changes are needed.
 
-`Android/scripts/audit-apk.py` guards the result permanently: per-ABI essential
-libraries include `libNexusCore.so` and `libNexusCallCore.so`; the
-`libNexusAndroid.so` DT_NEEDED closure must contain both plus
-`libnexus_crypto.so`; **no Swift-mangled symbol may remain undefined**; and
-`libNexusCore.so` / `libNexusCallCore.so` must carry implementation sentinels
-(`MLSChatC4send` / `NexusDiagnostics` / … and `NXCallServiceC6attach` /
-`NXCallTextO` / …). Build 9 and the `cc7c80e` run fail these checks; the run at
-the current tree is recorded in §7. The `.tools` copy of the ELF part is
+`Android/scripts/audit-apk.py` guards the result permanently: **no
+Swift-mangled symbol may remain undefined**; every imported `nexus_*` symbol
+must be exported by `libnexus_crypto.so`, which must be in the
+`libNexusAndroid.so` DT_NEEDED closure; and implementation sentinels from both
+modules (`MLSChatC4send` / `NexusDiagnostics` / ... and `NXCallServiceC6attach`
+/ `NXCallTextO` / ...) must be present — in `libNexusAndroid.so` for the
+embedded layout or in `libNexusCore.so` / `libNexusCallCore.so` if those are
+packaged. Build 9 and the `cc7c80e` run fail these checks; the run at the
+current tree is recorded in §7. The `.tools` copy of the ELF part is
 `elfcheck.py`.
 
 ### 1.3 Second, device-specific launch blocker (fixed)
@@ -367,20 +374,34 @@ vectors, header diff, arm64 + x86_64 APK builds, universal merge/re-sign,
 signature/cert checks, `audit-apk.py` on all three APKs, LiveKit verification,
 and the x86_64 API 34 emulator launch test.
 
-## 7. CI result at `cc7c80e` and remaining work
+## 7. CI results and remaining work
 
-Filled in from the run:
-
-- Android workflow run: **see the final status / logs of run `49406336998`**
-  (workflow `android-apk`, commit `cc7c80e`). The build job must pass
-  `audit-apk.py` and `verify-livekit-apk.sh`; the `emulator-smoke` job must
-  report MainActivity resumed with `starting app`/`starting activity` and no
-  crash/native-loader error.
-- If the Arm64/x86_64 Emulator job cannot boot KVM on the runner, that is the
-  evidence to report; install/launch remains device-validated by the procedure
-  in §4.
+- **Run `49406336998`, commit `cc7c80e` (plain-target config): FAILED.** Rust
+  16 KB audit, crypto vectors, header diff, prebuild, both APK builds, the
+  universal merge/re-sign (certificate CN=Nexus, v3) and the aapt2 manifest
+  checks (versionCode 10 / 0.3.2, minSdk 28, targetSdk 37) all passed. The
+  Verify APKs step failed because both ABIs' `libNexusAndroid.so` still had the
+  282 undefined NexusCore/NexusCallCore symbols (plain targets were compiled
+  but not linked); the emulator job was skipped. The audit's minSdk parser was
+  also fixed here (`aapt2` prints `minSdkVersion:'28'`).
+- **Run `49412044459`, commit `8dc17cd` (dynamic products + -enable-testing):
+  FAILED at Verify APKs only.** Result: 0 unresolved Swift symbols in both
+  ABIs, 16 KB alignment OK, manifest OK, 36 native libs per ABI, arm64 APK
+  133,196,230 bytes, x86_64 APK 134,326,290 bytes, universal 180.2 MiB. The
+  shared modules were embedded in `libNexusAndroid.so` (no separate
+  `libNexusCore.so`/`libNexusCallCore.so`), which the audit at that commit
+  incorrectly required; the emulator job was therefore skipped. The audit and
+  `verify-livekit-apk.sh` now accept/expose that layout and check the
+  implementation sentinels inside `libNexusAndroid.so`.
+- **Next run at the current tree:** the build job must pass `audit-apk.py`
+  (zero unresolved Swift symbols + sentinels + 16 KB) and
+  `verify-livekit-apk.sh`; the `emulator-smoke` job must report MainActivity
+  resumed with the `starting app`/`starting activity` markers and no crash or
+  native-loader error. Its result and artifact SHA-256 belong here and in
+  `dist/INSTALL.md`.
+- If the emulator job cannot boot KVM on the runner, that is the evidence to
+  report; install/launch remains device-validated by the procedure in §4.
 - After CI succeeds, update `dist/`, `site/index.html` (download link) and
-  `scripts/deploy-site.sh` to the new universal artifact/manifest and record
-  the SHA-256 here and in `dist/INSTALL.md`.
+  `scripts/deploy-site.sh` to the new universal artifact/manifest.
 - Remaining known gaps are the parity table rows marked PARTIAL/MISSING/BLOCKED
-  and the device-only validation items above.
+  and the device-only validation items in §4.

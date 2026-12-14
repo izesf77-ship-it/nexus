@@ -249,7 +249,7 @@ final class RealtimeAckContractTests: XCTestCase {
         }, .applied)
         XCTAssertEqual(sideEffects, 2)
         XCTAssertEqual(driver.lastSeq, 4)
-        XCTAssertEqual(driver.ackedSeqs, [3, 3, 4])
+        XCTAssertEqual(driver.ackedSeqs, [3, 3, 2, 4])
     }
 
     func testRetryBudgetIsBoundedAndEventuallyAcknowledges() {

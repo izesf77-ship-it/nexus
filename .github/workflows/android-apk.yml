@@ -23,10 +23,11 @@ name: android-apk
 #  * every PT_LOAD of every shipped .so being 16 KB-page aligned (Rust link
 #    flags in scripts/build-android-rust.sh; NDK r27 defaults to 4 KB);
 #  * no unresolved Swift-mangled / nexus_* symbols in any ABI, which is the
-#    build-9 launch-crash class (NexusCore/NexusCallCore must stay .dynamic
-#    products compiled with -enable-testing so their all-internal API is
-#    exported; plain targets and static products were compiled but never
-#    linked in Swift 6.4's swiftbuild, CI run 49406336998);
+#    build-9 launch-crash class. NexusCore/NexusCallCore must stay .dynamic
+#    products compiled with -enable-testing: the Skip/Swift-6.4 link embeds
+#    their code into libNexusAndroid.so (no separate module library is packaged; the
+#    audit accepts embedded or separate-dylib layouts), while plain targets
+#    and static products were compiled but never linked (CI 49406336998);
 #  * every required library per ABI and complete DT_NEEDED closures;
 #  * the launcher/Application/Swift-root classes being present in the dex;
 #  * manifest package/version/minSdk/targetSdk/launchable activity via aapt2;
