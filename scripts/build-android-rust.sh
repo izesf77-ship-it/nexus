@@ -9,22 +9,34 @@
 # looks for it.
 #
 # Usage:
-#   scripts/build-android-rust.sh                 # arm64-v8a, the shipping ABI
-#   ABIS=arm64-v8a,x86_64 scripts/build-android-rust.sh   # + emulator
+#   scripts/build-android-rust.sh                 # arm64-v8a + x86_64 (release default)
+#   ABIS=arm64-v8a scripts/build-android-rust.sh  # single ABI
 #
 # Environment:
 #   ANDROID_NDK_HOME / ANDROID_NDK_ROOT  NDK root (one of them must be set)
-#   ANDROID_API_LEVEL                    minSdk used for the linker (default 26)
+#   ANDROID_API_LEVEL                    minSdk used for the linker (default 28,
+#                                        which is the real minSdk of the APK)
 #   JNI_LIBS                             output dir (default Android/app/src/main/jniLibs)
+#   LINK_LIBS                            staging dir for the Swift linker (default
+#                                        Android/link-libs). Must hold exactly one
+#                                        ABI's libnexus_crypto.so at Swift link time.
+#
+# 16 KB page size: Android 15+ devices can run with 16 KB memory pages. Every
+# PT_LOAD of every shipped .so must then be aligned to 16 KB (0x4000), otherwise
+# the dynamic linker refuses to load it. The Swift/AndroidX/LiveKit libraries
+# already are; the Rust library was not (NDK r27 defaults to 4 KB), so the link
+# flags below are mandatory, not cosmetic. Verified by Android/scripts/audit-apk.py
+# and by .tools/elfcheck.py.
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ABIS="${ABIS:-arm64-v8a}"
-API="${ANDROID_API_LEVEL:-26}"
+ABIS="${ABIS:-arm64-v8a,x86_64}"
+API="${ANDROID_API_LEVEL:-28}"
 JNI_LIBS="${JNI_LIBS:-$ROOT/Android/app/src/main/jniLibs}"
+LINK_LIBS="${LINK_LIBS:-$ROOT/Android/link-libs}"
 NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
 
 if [[ -z "$NDK" || ! -d "$NDK" ]]; then
@@ -99,6 +111,15 @@ for abi in "${ABI_LIST[@]}"; do
   export "AR_${target//-/_}=$TOOLCHAIN/bin/llvm-ar"
   export "RANLIB_${target//-/_}=$TOOLCHAIN/bin/llvm-ranlib"
 
+  # 16 KB page alignment for every PT_LOAD segment. NDK r27's lld defaults to
+  # 4 KB here (the 16 KB default only arrived with NDK r28); without these two
+  # flags libnexus_crypto.so stays 4096-aligned and Android 15/16 devices with
+  # 16 KB pages fail to load libNexusAndroid.so (which links it) at startup.
+  # Use the target-specific variable so a caller's RUSTFLAGS cannot drop them.
+  flags_var="CARGO_TARGET_${upper}_RUSTFLAGS"
+  page_flags="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
+  export "$flags_var=${!flags_var:-} $page_flags"
+
   echo "== building $target (API $API) -> $abi"
   cargo build --release -p nexus-crypto --target "$target"
 
@@ -106,6 +127,16 @@ for abi in "${ABI_LIST[@]}"; do
   mkdir -p "$out"
   cp "target/$target/release/libnexus_crypto.so" "$out/"
 done
+
+# Stage one ABI for the Swift linker (-L .../Android/link-libs). CI overwrites
+# this with the matching ABI's file before each per-ABI Swift pass; a local
+# single-ABI build gets the first ABI listed above automatically. Never put
+# more than one ABI in this directory: lld picks the first libnexus_crypto.so
+# it finds and errors if its ELF machine does not match.
+mkdir -p "$LINK_LIBS"
+first_abi="${ABI_LIST[0]}"
+cp "$JNI_LIBS/$first_abi/libnexus_crypto.so" "$LINK_LIBS/libnexus_crypto.so"
+echo "== staged $first_abi libnexus_crypto.so -> $LINK_LIBS/"
 
 echo "== result"
 for abi in "${ABI_LIST[@]}"; do

@@ -1,0 +1,6 @@
+# Staging directory for the single-ABI libnexus_crypto.so that the Swift
+# linker links against (-L Android/link-libs). CI (and
+# scripts/build-android-rust.sh) fills it; the real libraries live in
+# Android/app/src/main/jniLibs/<abi>/. Never commit binaries here.
+*
+!.gitignore

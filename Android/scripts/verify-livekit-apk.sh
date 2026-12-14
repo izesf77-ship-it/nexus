@@ -31,22 +31,31 @@ trap 'rm -f "$LIST"' EXIT
 unzip -l "$APK" >"$LIST"
 
 # --- native libraries -------------------------------------------------------
-REQUIRED_LIBS=(
-    "lib/arm64-v8a/libnexus_crypto.so"
-    "lib/arm64-v8a/liblkjingle_peerconnection_so.so"
-    "lib/arm64-v8a/liblivekit_ffi.so"
-)
-for lib in "${REQUIRED_LIBS[@]}"; do
-    grep -q " $lib\$" "$LIST" || fail "missing native library in APK: $lib"
-    echo "ok native: $lib"
+# --- native libraries: arm64-v8a + x86_64 universal ---------------------------
+# Every shipped ABI must carry the Rust MLS core, both LiveKit native
+# libraries and the Swift modules (the build-9 APK had no libNexusCore.so /
+# libNexusCallCore.so and could not load libNexusAndroid.so at all).
+EXPECTED_ABIS=(arm64-v8a x86_64)
+for abi in "${EXPECTED_ABIS[@]}"; do
+    for lib in \
+        libnexus_crypto.so \
+        liblkjingle_peerconnection_so.so \
+        liblivekit_ffi.so \
+        libNexusAndroid.so \
+        libNexusCore.so \
+        libNexusCallCore.so; do
+        grep -q " lib/$abi/$lib\$" "$LIST" || fail "missing native library in APK: lib/$abi/$lib"
+        echo "ok native: lib/$abi/$lib"
+    done
 done
 
-# --- только arm64 -----------------------------------------------------------
-if grep -E '^ *[0-9]+ +[0-9-]+ +[0-9:]+ +lib/(armeabi-v7a|x86|x86_64)/' "$LIST" >/dev/null; then
-    grep -E '^ *[0-9]+ +[0-9-]+ +[0-9:]+ +lib/(armeabi-v7a|x86|x86_64)/' "$LIST" >&2
-    fail "APK contains non-arm64 native libraries; expected arm64-v8a only"
+# Only the two 64-bit ABIs are supported. armeabi-v7a / x86 are not built and
+# must never appear as a partially populated slice.
+UNSUPPORTED="$(unzip -Z1 "$APK" | awk -F/ '$1=="lib" && NF>=3 {print $2}' | sort -u | grep -Ev '^(arm64-v8a|x86_64)$' || true)"
+if [[ -n "$UNSUPPORTED" ]]; then
+    fail "APK contains unsupported ABI directories: $(echo "$UNSUPPORTED" | tr '\n' ' ')"
 fi
-echo "ok abi: arm64-v8a only"
+echo "ok abi: arm64-v8a + x86_64 (no other ABI directories)"
 
 # --- dex classes ------------------------------------------------------------
 found_livekit=0

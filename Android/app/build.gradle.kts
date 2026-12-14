@@ -6,6 +6,39 @@ plugins {
     id("skip-build-plugin")
 }
 
+// ABIs packaged into this APK.
+//
+// Skip Fuse builds and links one Android ABI per Swift pass. The Rust C ABI
+// (libnexus_crypto.so) is linked with -L, and lld takes the first matching
+// library in the search path without checking its ELF machine, so a single
+// Swift pass cannot link both ABIs. The release workflow therefore runs two
+// passes - SKIP_EXPORT_ARCHS=aarch64 and SKIP_EXPORT_ARCHS=x86_64 - and copies
+// the matching Rust .so into Android/link-libs before each one. Deriving
+// abiFilters from SKIP_EXPORT_ARCHS keeps each APK ABI-pure; the workflow then
+// merges the x86_64 native libraries into the arm64 APK (or publishes the two
+// labeled APKs if that is not possible). Without the env var, both release
+// ABIs are selected (which requires a single-ABI Rust link staging per pass;
+// use scripts/build-android-rust.sh + the workflow for real builds).
+val skipArchAbis: List<String> = System.getenv("SKIP_EXPORT_ARCHS").orEmpty()
+    .split(",")
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+    .flatMap { arch ->
+        when (arch) {
+            "aarch64" -> listOf("arm64-v8a")
+            "x86_64" -> listOf("x86_64")
+            "armv7" -> listOf("armeabi-v7a")
+            "all" -> listOf("arm64-v8a", "x86_64", "armeabi-v7a")
+            else -> emptyList()
+        }
+    }
+    .distinct()
+val nexusAbis: List<String> = (findProperty("nexusAbis") as String?)
+    ?.split(",")
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() }
+    ?: skipArchAbis.ifEmpty { listOf("arm64-v8a", "x86_64") }
+
 skip {
 }
 
@@ -48,11 +81,13 @@ android {
         // versionCode = CURRENT_PROJECT_VERSION
         // versionName = MARKETING_VERSION
 
-        // A universal APK would carry four copies of the Swift runtime — about
-        // 600 MB unpacked. Every phone that runs this build is arm64, so only
-        // that slice is packaged; emulator builds come from the debug variant.
+        // 64-bit only: arm64-v8a (phones) and x86_64 (emulators / Chromebooks).
+        // 32-bit armeabi-v7a is intentionally not shipped (see
+        // docs/android/STAGE16_2.md). The values come from SKIP_EXPORT_ARCHS
+        // (or -PnexusAbis=...) so each release pass produces one pure ABI; the
+        // workflow merges them into the universal APK.
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += nexusAbis
         }
     }
 

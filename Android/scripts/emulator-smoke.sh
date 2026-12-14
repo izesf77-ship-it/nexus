@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+#
+# Launch the release APK on a real Android emulator and fail if it does not
+# reach its first activity.
+#
+# The stage-16 / build-9 APK installed but never launched: libNexusAndroid.so
+# referenced 282 symbols of NexusCore/NexusCallCore that were not linked, so
+# the dynamic linker aborted the process inside Application.onCreate before the
+# first frame. No static check replaces actually launching the APK, so the CI
+# workflow runs this script on an x86_64 emulator (KVM) after building the
+# universal APK.
+#
+# It proves: install works, the process starts and stays alive, MainActivity is
+# the resumed activity, the app's own startup log lines appear, and neither an
+# AndroidRuntime crash nor a native-linker failure is logged. It does NOT prove
+# login, MLS or calls - those need the live backend and two devices.
+#
+# Usage:
+#   bash Android/scripts/emulator-smoke.sh out/nexus-android-*-universal.apk
+# Environment:
+#   SMOKE_OUT   directory for logs (default: .)
+#   SMOKE_WAIT  seconds to let the app start before checks (default: 20)
+#   ANDROID_SERIAL / adb already configured by the emulator runner
+set -uo pipefail
+
+PKG="com.nexus.messenger.android"
+ACTIVITY="nexus.android.MainActivity"
+COMPONENT="$PKG/$ACTIVITY"
+OUT="${SMOKE_OUT:-.}"
+WAIT="${SMOKE_WAIT:-20}"
+mkdir -p "$OUT"
+
+APK="${1:-}"
+if [[ -z "$APK" ]]; then
+    # preflight: the glob may not have been expanded if no file matched
+    APK=$(ls -1 out/nexus-android-*-universal.apk 2>/dev/null | head -1 || true)
+fi
+if [[ -z "$APK" || ! -f "$APK" ]]; then
+    echo "::error::emulator-smoke: universal APK not found (arg='${1:-}')" >&2
+    exit 2
+fi
+echo "APK: $APK ($(du -h "$APK" | cut -f1))"
+
+fail() {
+    echo "::error::$*" >&2
+    echo "--- last 80 logcat lines ---" >&2
+    tail -80 "$OUT/emulator-logcat.txt" 2>/dev/null >&2 || true
+    echo "--- crash buffer (tail) ---" >&2
+    tail -80 "$OUT/emulator-crash.txt" 2>/dev/null >&2 || true
+    exit 1
+}
+
+# --- wait for the emulator ---------------------------------------------------
+echo "waiting for device..."
+adb wait-for-device
+BOOTED=0
+for _ in $(seq 1 120); do
+    if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == "1" ]]; then
+        BOOTED=1
+        break
+    fi
+    sleep 2
+done
+if [[ "$BOOTED" != "1" ]]; then
+    fail "emulator did not finish booting (sys.boot_completed != 1); cannot validate launch"
+fi
+echo "emulator booted: API $(adb shell getprop ro.build.version.sdk | tr -d '\r') $(adb shell getprop ro.product.cpu.abi | tr -d '\r')"
+
+# Unlock the screen so MainActivity can be resumed.
+adb shell input keyevent 82 >/dev/null 2>&1 || true
+adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
+adb shell svc power stayon true >/dev/null 2>&1 || true
+
+# --- install -----------------------------------------------------------------
+adb uninstall "$PKG" >/dev/null 2>&1 || true
+if ! adb install -r "$APK" > "$OUT/emulator-install.txt" 2>&1; then
+    cat "$OUT/emulator-install.txt" >&2
+    # A partial install (e.g. bad signature or minSdk mismatch) is a launch blocker too.
+    fail "adb install failed"
+fi
+cat "$OUT/emulator-install.txt"
+if ! adb shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$PKG"; then
+    fail "package $PKG is not installed after adb install"
+fi
+
+# --- launch ------------------------------------------------------------------
+adb logcat -c 2>/dev/null || true
+adb logcat -b crash -c 2>/dev/null || true
+adb logcat -b events -c 2>/dev/null || true
+
+echo "starting $COMPONENT ..."
+adb shell am start -W -n "$COMPONENT" > "$OUT/emulator-start.txt" 2>&1 || true
+cat "$OUT/emulator-start.txt"
+if ! grep -q "Status: ok" "$OUT/emulator-start.txt"; then
+    fail "am start -W did not report Status: ok (activity could not be started)"
+fi
+if ! grep -q "$COMPONENT" "$OUT/emulator-start.txt"; then
+    fail "am start -W did not resolve to $COMPONENT"
+fi
+
+sleep "$WAIT"
+
+# --- collect evidence --------------------------------------------------------
+adb logcat -d -v threadtime > "$OUT/emulator-logcat.txt" 2>/dev/null || true
+adb logcat -d -b crash -v threadtime > "$OUT/emulator-crash.txt" 2>/dev/null || true
+adb logcat -d -b events -v threadtime > "$OUT/emulator-events.txt" 2>/dev/null || true
+adb shell dumpsys activity activities > "$OUT/emulator-activities.txt" 2>/dev/null || true
+adb shell dumpsys window > "$OUT/emulator-window.txt" 2>/dev/null || true
+
+PID="$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' || true)"
+echo "process pid: '${PID}'"
+if [[ -z "$PID" ]]; then
+    fail "process $PKG is not running ${WAIT}s after launch (it crashed or was killed)"
+fi
+
+# Resumed activity proves the first frame was reached (not just a started process).
+if ! grep -Eq "(ResumedActivity|topResumedActivity).*$PKG/$ACTIVITY" "$OUT/emulator-activities.txt" "$OUT/emulator-window.txt"; then
+    echo "--- resumed activities ---" >&2
+    grep -E "ResumedActivity|topResumedActivity" "$OUT/emulator-activities.txt" >&2 2>/dev/null || true
+    fail "$COMPONENT is not the resumed activity after ${WAIT}s"
+fi
+
+# The app's own startup lines (AndroidAppMain.onCreate / MainActivity.onCreate).
+if ! grep -q "starting app" "$OUT/emulator-logcat.txt"; then
+    fail "app startup log 'starting app' (AndroidAppMain.onCreate) is missing"
+fi
+if ! grep -q "starting activity" "$OUT/emulator-logcat.txt"; then
+    fail "app startup log 'starting activity' (MainActivity.onCreate) is missing"
+fi
+
+# --- crash / native-load failure detection ----------------------------------
+CRASH_RE="FATAL EXCEPTION|UnsatisfiedLinkError|dlopen failed|cannot locate symbol|Unable to start activity ComponentInfo\\{$PKG|ANR in $PKG|>>> $PKG <<<"
+if grep -Eq "$CRASH_RE" "$OUT/emulator-crash.txt" "$OUT/emulator-logcat.txt" 2>/dev/null; then
+    echo "--- crash evidence ---" >&2
+    grep -En "$CRASH_RE" "$OUT/emulator-crash.txt" "$OUT/emulator-logcat.txt" 2>/dev/null | head -30 >&2 || true
+    fail "crash or native-load failure detected after launch"
+fi
+if grep -Eq "am_crash.*$PKG|am_anr.*$PKG" "$OUT/emulator-events.txt" 2>/dev/null; then
+    echo "--- event buffer ---" >&2
+    grep -E "am_crash|am_anr" "$OUT/emulator-events.txt" | grep "$PKG" | head -20 >&2 || true
+    fail "ActivityManager recorded am_crash/am_anr for $PKG"
+fi
+
+# Show positive evidence in the job log for reviewers.
+grep -E "starting app|starting activity|onInit|onLaunch" "$OUT/emulator-logcat.txt" | head -10 || true
+echo "emulator smoke: PASS - $COMPONENT resumed, pid $PID alive, both startup markers present, no crash"

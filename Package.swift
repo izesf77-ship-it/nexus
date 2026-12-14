@@ -30,13 +30,18 @@ let package = Package(
     platforms: [.iOS(.v17), .macOS(.v14)],
     products: [
         .library(name: "NexusAndroid", type: .dynamic, targets: ["NexusAndroid"]),
-        // Static on purpose: NexusCore only holds Swift code that the app
-        // links in. A dynamic library here would get its own link step during
-        // the iOS prebuild, where the Android .so does not exist yet.
-        .library(name: "NexusCore", targets: ["NexusCore"]),
-        // Static for the same reason: NexusCallCore is pure Swift on top of
-        // NexusCore, with no external binaries of its own.
-        .library(name: "NexusCallCore", targets: ["NexusCallCore"]),
+        // Every Skip Fuse module must be a *dynamic* library product, exactly
+        // like the official multi-module samples (skipapp-ahoy, skipapp-hiya).
+        // That is what makes the Skip Android build produce and package
+        // libNexusCore.so / libNexusCallCore.so and record DT_NEEDED from
+        // libNexusAndroid.so. When these were static products the Swift
+        // compiler still emitted metadata for the imported types, but the
+        // modules' method symbols were never linked: the release APK carried
+        // libNexusAndroid.so with 282 undefined NexusCore/NexusCallCore
+        // symbols and bionic refused to dlopen it at startup. Do not turn
+        // these back into static libraries.
+        .library(name: "NexusCore", type: .dynamic, targets: ["NexusCore"]),
+        .library(name: "NexusCallCore", type: .dynamic, targets: ["NexusCallCore"]),
     ],
     dependencies: [
         .package(url: "https://github.com/skiptools/skip.git", from: "1.9.21"),
@@ -75,7 +80,20 @@ let package = Package(
             "Core/NexusPaths.swift",
             "Core/QRCode.swift",
             "Design/ThemeModel.swift",
-        ], swiftSettings: [.swiftLanguageMode(.v5)]),
+        ], swiftSettings: [.swiftLanguageMode(.v5)],
+           linkerSettings: [
+            // NexusCore is its own dynamic product now, and CryptoBridge.swift
+            // imports NexusCryptoBridge whose module map has `link
+            // "nexus_crypto"`. It therefore needs the same platform-specific
+            // Rust search path as the app target. Without it the Gradle
+            // (iOS prebuild) pass fails with "library not found for
+            // -lnexus_crypto"; on Android the matching ABI's .so is staged in
+            // Android/link-libs (see the app target below).
+            .unsafeFlags(["-L", "\(Context.packageDirectory)/Android/link-libs"],
+                         .when(platforms: [.android])),
+            .unsafeFlags(["-L", "\(Context.packageDirectory)/target/aarch64-apple-ios/release"],
+                         .when(platforms: [.iOS]))
+           ]),
         // Platform-neutral call core: domain types, platform protocols, REST
         // transport and the single call state machine. Exactly the same files
         // the iOS app compiles (XcodeGen includes all of ios/Nexus/**).
@@ -125,7 +143,14 @@ let package = Package(
             // ELF file and the metadata pass for iOS links a Mach-O archive,
             // so an unconditional path makes the Darwin linker open the .so
             // and fail with "unknown file type".
-            .unsafeFlags(["-L", "\(Context.packageDirectory)/Android/app/src/main/jniLibs/arm64-v8a"],
+            //
+            // Android/link-libs is an ABI-neutral staging directory: CI copies
+            // the *matching* ABI's libnexus_crypto.so there before each Swift
+            // pass. Do not list both ABI directories in -L: lld returns the
+            // first existing libnexus_crypto.so and then fails with
+            // "incompatible with elf_x86_64" instead of skipping it. See
+            // docs/android/STAGE16_2.md.
+            .unsafeFlags(["-L", "\(Context.packageDirectory)/Android/link-libs"],
                          .when(platforms: [.android])),
             // Skip also builds this target for the iOS triple to extract the
             // bridging metadata, and that link needs the same C ABI for the

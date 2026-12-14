@@ -20,6 +20,10 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	// Readiness checks PostgreSQL and the version endpoint proves which build
+	// is running; both are unauthenticated, like /healthz and /v1/config.
+	mux.HandleFunc("GET /readyz", s.Readyz)
+	mux.HandleFunc("GET /version", s.Version)
 
 	// auth
 	mux.HandleFunc("GET /v1/config", s.ClientConfig)
