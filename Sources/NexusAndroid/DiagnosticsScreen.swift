@@ -13,7 +13,7 @@ import Foundation
 import SwiftUI
 import NexusCore
 
-private struct DiagnosticsRowModel: Identifiable {
+struct DiagnosticsRowModel: Identifiable {
     let id: String
     let time: String
     let level: NexusDiagnosticLevel
@@ -31,12 +31,12 @@ struct DiagnosticsScreen: View {
 
     @Environment(\.nx) var p
 
-    @State private var filter: NexusDiagnosticFilter = .all
-    @State private var rows: [DiagnosticsRowModel] = []
-    @State private var status = NexusDiagnosticsStatus()
-    @State private var copied = false
-    @State private var confirmClear = false
-    @State private var exportText = ""
+    @State var filter: NexusDiagnosticFilter = .all
+    @State var rows: [DiagnosticsRowModel] = []
+    @State var status = NexusDiagnosticsStatus()
+    @State var copied = false
+    @State var confirmClear = false
+    @State var exportText = ""
 
     var body: some View {
         ZStack {
