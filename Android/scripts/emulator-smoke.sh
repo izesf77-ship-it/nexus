@@ -79,7 +79,23 @@ if ! adb install -r "$APK" > "$OUT/emulator-install.txt" 2>&1; then
     fail "adb install failed"
 fi
 cat "$OUT/emulator-install.txt"
-if ! adb shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$PKG"; then
+# `adb install` returning Success is normally synchronous, but on a freshly
+# booted API 34 image the package can take a moment to appear in `pm list`
+# (and incremental/streamed installs commit asynchronously). Wait briefly and
+# use `pm path`, which is authoritative for the current user.
+INSTALLED=0
+for _ in $(seq 1 20); do
+    if adb shell pm path "$PKG" 2>/dev/null | tr -d '\r' | grep -q '^package:'; then
+        INSTALLED=1
+        break
+    fi
+    sleep 1
+done
+if [[ "$INSTALLED" != "1" ]]; then
+    echo "--- pm list (nexus) ---" >&2
+    adb shell pm list packages 2>&1 | tr -d '\r' | grep -i nexus >&2 || true
+    echo "--- pm path ---" >&2
+    adb shell pm path "$PKG" 2>&1 >&2 || true
     fail "package $PKG is not installed after adb install"
 fi
 
