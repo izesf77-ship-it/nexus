@@ -16,11 +16,13 @@ What it verifies
   the ABI's set of libraries. This is the check that catches the build 9
   regression where the NexusCore/NexusCallCore shared modules were not linked
   into libNexusAndroid.so and the APK shipped 282 unresolved symbols.
-* When the (unstripped) symbol table is present, libNexusAndroid.so really
-  contains code from NexusCore and NexusCallCore (sentinel check, because the
-  shared layer is internal Swift and is statically linked into the app .so).
+* When the (unstripped) symbol table is present, libNexusCore.so and
+  libNexusCallCore.so really carry implementation symbols from the shared
+  layer (sentinel check: the modules are dynamic products built with
+  -enable-testing because the shared layer is all internal Swift).
 * Every ``nexus_*`` symbol imported by any library is exported by
-  libnexus_crypto.so, and libNexusAndroid.so links libnexus_crypto.so.
+  libnexus_crypto.so, and libNexusAndroid.so links libnexus_crypto.so plus
+  both module dylibs.
 * The entry classes (AndroidAppMain, MainActivity, NexusAndroidRootView) and
   the LiveKit / E2EE dex classes are present in the dex files.
 * Optionally (with --aapt2): package id, versionCode/versionName, minSdk,
@@ -70,6 +72,8 @@ SYSTEM_LIBS = {
 # checks enforce the rest of the runtime and Skip/Foundation libraries.
 ESSENTIAL_LIBS = [
     "libNexusAndroid.so",
+    "libNexusCore.so",
+    "libNexusCallCore.so",
     "libnexus_crypto.so",
     "libSkipFuse.so",
     "libSkipFuseUI.so",
@@ -291,31 +295,34 @@ def audit_abi_libraries(abi, libs, errors, warnings):
 
     if "libNexusAndroid.so" in infos:
         cl = closure("libNexusAndroid.so")
-        if "libnexus_crypto.so" not in cl:
-            fail(errors, "lib/%s/libNexusAndroid.so does not link libnexus_crypto.so in its "
-                         "DT_NEEDED closure (NexusCryptoBridge must stay a dependency and "
-                         "its module map must keep `link \"nexus_crypto\"`)" % abi)
-        # The shared layer is internal Swift (hidden symbols), so it must be
-        # statically linked into the app library. A local symbol table is
-        # emitted by the current Swift release build; use it as a sentinel.
-        symtab = infos["libNexusAndroid.so"].symtab_defined
-        if symtab:
-            # Compiler-generated metadata for imported types is emitted in the
-            # client even when the module was never linked (build 9), so the
-            # sentinel must name real implementations. At least one of each
-            # list must survive release optimization.
-            sentinels = {
-                "NexusCore": ("MLSChatC4send", "NexusDiagnostics", "NXReadReceiptPolicy",
-                              "NXSystemIdentity", "RealtimeClientC4stop"),
-                "NexusCallCore": ("NXCallServiceC6attach", "NXCallServiceC6shared", "NXCallTextO", "NXCallLogO"),
-            }
-            for module, names in sentinels.items():
-                if not any(name in s for s in symtab for name in names):
-                    fail(errors, "lib/%s/libNexusAndroid.so has no implementation symbols from %s. "
-                                 "The shared module is not being linked into the app library; "
-                                 "keep NexusCore/NexusCallCore as plain SwiftPM targets (not "
-                                 "library products) so they are part of the app product's "
-                                 "link closure." % (abi, module))
+        for want in ("libNexusCore.so", "libNexusCallCore.so", "libnexus_crypto.so"):
+            if want not in cl:
+                fail(errors, "lib/%s/libNexusAndroid.so does not link %s in its DT_NEEDED closure. "
+                             "NexusCore/NexusCallCore must be SwiftPM .dynamic products and "
+                             "NexusCryptoBridge must be imported." % (abi, want))
+
+    # The shared layer is internal Swift that is only exported because the
+    # module dylibs are built with -enable-testing. Check that the dylibs
+    # really carry implementation symbols (not just client-side metadata).
+    sentinels = {
+        "NexusCore": ("libNexusCore.so", ("MLSChatC4send", "NexusDiagnostics",
+                                          "NXReadReceiptPolicy", "NXSystemIdentity",
+                                          "RealtimeClientC4stop")),
+        "NexusCallCore": ("libNexusCallCore.so", ("NXCallServiceC6attach",
+                                                  "NXCallServiceC6shared", "NXCallTextO",
+                                                  "NXCallLogO")),
+    }
+    for module, (libname, names) in sentinels.items():
+        info = infos.get(libname)
+        if info is None:
+            continue  # already reported as a missing essential library
+        defs = info.symtab_defined or info.defined
+        if not any(name in s for s in defs for name in names):
+            fail(errors, "lib/%s/%s has no implementation symbols from %s. The shared module "
+                         "is not being built/linked as a dynamic product; keep NexusCore/"
+                         "NexusCallCore as .dynamic products with -enable-testing." % (
+                             abi, libname, module))
+
 
     # Any Swift-mangled symbol a library imports must be defined by some
     # library of this ABI (Swift runtime, Foundation, Skip and our modules all
@@ -431,7 +438,7 @@ def check_manifest(apk_path, aapt2, args, errors):
     if args.expect_version_name and version_name != args.expect_version_name:
         fail(errors, "versionName %s != expected %s" % (version_name, args.expect_version_name))
 
-    min_sdk = re.search(r"sdkVersion:'([^']+)'", text)
+    min_sdk = re.search(r"(?:minSdkVersion|sdkVersion):'([^']+)'", text)
     target_sdk = re.search(r"targetSdkVersion:'([^']+)'", text)
     launchable = re.search(r"launchable-activity: name='([^']+)'", text)
     min_value = min_sdk.group(1) if min_sdk else "?"

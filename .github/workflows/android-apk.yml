@@ -23,9 +23,10 @@ name: android-apk
 #  * every PT_LOAD of every shipped .so being 16 KB-page aligned (Rust link
 #    flags in scripts/build-android-rust.sh; NDK r27 defaults to 4 KB);
 #  * no unresolved Swift-mangled / nexus_* symbols in any ABI, which is the
-#    build-9 launch-crash class (NexusCore/NexusCallCore must stay plain
-#    SwiftPM targets linked into libNexusAndroid.so; do not declare them as
-#    library products);
+#    build-9 launch-crash class (NexusCore/NexusCallCore must stay .dynamic
+#    products compiled with -enable-testing so their all-internal API is
+#    exported; plain targets and static products were compiled but never
+#    linked in Swift 6.4's swiftbuild, CI run 49406336998);
 #  * every required library per ABI and complete DT_NEEDED closures;
 #  * the launcher/Application/Swift-root classes being present in the dex;
 #  * manifest package/version/minSdk/targetSdk/launchable activity via aapt2;
@@ -175,11 +176,10 @@ jobs:
           # The Gradle plugin consumes the skipstone plugin outputs. They only
           # appear after SwiftPM has built the target, so a Swift error shows up
           # as a missing file in Gradle — surface the real message first.
-          # The prebuild builds the NexusAndroid dynamic product for
-          # arm64-apple-ios with NexusCore/NexusCallCore linked statically. Its
-          # link needs target/aarch64-apple-ios/release/libnexus_crypto.a
-          # (built above), which is why the Rust iOS target must exist before
-          # this step.
+          # The prebuild builds the NexusAndroid, NexusCore and NexusCallCore
+          # dynamic products for arm64-apple-ios. Their links need
+          # target/aarch64-apple-ios/release/libnexus_crypto.a (built above),
+          # which is why the Rust iOS target must exist before this step.
           skip plugin --prebuild --package-path "$PWD" --plugin-ref /tmp/skip-plugin.txt || true
           echo "--- plugin ref ---"
           cat /tmp/skip-plugin.txt || true
@@ -279,7 +279,10 @@ jobs:
           done
 
       - name: Upload Gradle logs
-        if: failure()
+        # Always keep the full Gradle/Swift build logs: a failure in Verify APKs
+        # happens after these steps, and the full log is what shows whether the
+        # Swift link step saw the shared-module dylibs/objects at all.
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: gradle-logs-build-${{ github.run_number }}

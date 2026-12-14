@@ -30,23 +30,26 @@ let package = Package(
     platforms: [.iOS(.v17), .macOS(.v14)],
     products: [
         .library(name: "NexusAndroid", type: .dynamic, targets: ["NexusAndroid"]),
-        // Do NOT declare NexusCore or NexusCallCore as library products.
+        // NexusCore and NexusCallCore must be *dynamic* products: in the
+        // Skip/Swift-6.4 Android build, static products and plain targets were
+        // compiled but never linked into libNexusAndroid.so (CI run
+        // 49406336998: all 282 NexusCore/NexusCallCore Swift symbols stayed
+        // undefined in both ABIs). Dynamic products are what the official Skip
+        // multi-module apps ship.
         //
-        // The whole shared layer is `internal` Swift (the iOS app compiles
-        // those files in one module; Android uses -disable-access-control), so
-        // a dynamic product would export no symbols and the app's references
-        // would stay undefined. A static product, on the other hand, is built
-        // by Swift 6.4's swiftbuild as a separate static archive; in the
-        // build-9 release that archive was not linked into libNexusAndroid.so
-        // at all, leaving 282 undefined NexusCore/NexusCallCore symbols and a
-        // process that died in dlopen before the first frame. Keeping them as
-        // plain targets makes them part of the app product's closure, so
-        // their object files are linked straight into libNexusAndroid.so (the
-        // same way the iOS app compiles them). Android/scripts/audit-apk.py
-        // verifies that both modules are really inside the app library.
-        //
-        // If you ever add NexusCore/NexusCallCore products again, verify the
-        // release APK with audit-apk.py before shipping.
+        // The shared layer is 100% `internal` Swift (the iOS app compiles
+        // those files in one module; Android accesses them through
+        // -disable-access-control). Swift hides internal symbols in a dylib,
+        // which would leave the app's references undefined again, so the two
+        // module targets are compiled with `-enable-testing`. That raises the
+        // effective access of internal declarations to maximally open
+        // (ValueDecl::getEffectiveAccess in the Swift compiler), i.e. it
+        // exports them; it is the same mechanism as Xcode's "Enable
+        // Testability". Android/scripts/audit-apk.py then verifies that both
+        // dylibs are packaged, exported, and that no Swift symbol stays
+        // unresolved.
+        .library(name: "NexusCore", type: .dynamic, targets: ["NexusCore"]),
+        .library(name: "NexusCallCore", type: .dynamic, targets: ["NexusCallCore"]),
     ],
     dependencies: [
         .package(url: "https://github.com/skiptools/skip.git", from: "1.9.21"),
@@ -85,7 +88,23 @@ let package = Package(
             "Core/NexusPaths.swift",
             "Core/QRCode.swift",
             "Design/ThemeModel.swift",
-        ], swiftSettings: [.swiftLanguageMode(.v5)]),
+        ], swiftSettings: [
+            .swiftLanguageMode(.v5),
+            // Export internal declarations from its dylib (see the product
+            // comment above). Keep this together with the dynamic product.
+            .unsafeFlags(["-Xfrontend", "-enable-testing"])
+        ],
+           linkerSettings: [
+            // CryptoBridge.swift imports NexusCryptoBridge whose module map
+            // has `link "nexus_crypto"`, so the NexusCore dylib itself links
+            // libnexus_crypto. The platform-specific search path is the same
+            // staging directory the app uses: CI puts the matching ABI's .so
+            // in Android/link-libs before each Swift pass.
+            .unsafeFlags(["-L", "\(Context.packageDirectory)/Android/link-libs"],
+                         .when(platforms: [.android])),
+            .unsafeFlags(["-L", "\(Context.packageDirectory)/target/aarch64-apple-ios/release"],
+                         .when(platforms: [.iOS]))
+           ]),
         // Platform-neutral call core: domain types, platform protocols, REST
         // transport and the single call state machine. Exactly the same files
         // the iOS app compiles (XcodeGen includes all of ios/Nexus/**).
@@ -106,7 +125,10 @@ let package = Package(
             // NexusCore files are in the same module. Without this flag
             // splitting the call layer into its own target would force
             // `public` onto every type and its NexusCore references.
-            .unsafeFlags(["-Xfrontend", "-disable-access-control"])
+            .unsafeFlags(["-Xfrontend", "-disable-access-control"]),
+            // Export internal declarations from its dylib (see the product
+            // comment above). Keep this together with the dynamic product.
+            .unsafeFlags(["-Xfrontend", "-enable-testing"])
         ]),
         // The Rust MLS core. Same header the iOS target uses through its
         // bridging header; on Android the .so comes from jniLibs.

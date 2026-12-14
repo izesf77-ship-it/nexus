@@ -33,16 +33,18 @@ unzip -l "$APK" >"$LIST"
 # --- native libraries -------------------------------------------------------
 # --- native libraries: arm64-v8a + x86_64 universal ---------------------------
 # Every shipped ABI must carry the Rust MLS core, both LiveKit native
-# libraries and the Swift app library. NexusCore/NexusCallCore are internal
-# Swift targets statically linked into libNexusAndroid.so (audit-apk.py checks
-# their implementation symbols and that no Swift symbol stays undefined).
+# libraries and the three Swift modules. NexusCore/NexusCallCore are internal
+# Swift dynamic products exported through -enable-testing; audit-apk.py checks
+# their implementation symbols and that no Swift symbol stays undefined.
 EXPECTED_ABIS=(arm64-v8a x86_64)
 for abi in "${EXPECTED_ABIS[@]}"; do
     for lib in \
         libnexus_crypto.so \
         liblkjingle_peerconnection_so.so \
         liblivekit_ffi.so \
-        libNexusAndroid.so; do
+        libNexusAndroid.so \
+        libNexusCore.so \
+        libNexusCallCore.so; do
         grep -q " lib/$abi/$lib\$" "$LIST" || fail "missing native library in APK: lib/$abi/$lib"
         echo "ok native: lib/$abi/$lib"
     done
