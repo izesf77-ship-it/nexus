@@ -91,7 +91,7 @@ struct NXTabBar: View {
     /// Тройной тап по «Чатам» (index 1) открывает скрытую «Диагностику».
     var onOpenDiagnostics: () -> Void = {}
     @Environment(\.nx) var p
-    @State private var diagnosticsTaps = NexusTripleTapDetector()
+    @State var diagnosticsTaps = NexusTripleTapDetector()
 
     private let items: [(icon: String, title: String)] = [
         ("newspaper", "Лента"),
