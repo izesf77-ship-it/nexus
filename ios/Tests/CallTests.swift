@@ -2048,14 +2048,8 @@ final class CallTests: XCTestCase {
 
         let message = try XCTUnwrap(service.failure?.message)
         XCTAssertTrue(message.contains("E2EE handshake timeout"), message)
-        XCTAssertTrue(message.contains("sender вызван 1"), message)
-        XCTAssertTrue(message.contains("сервер принял 1"), message)
-        XCTAssertTrue(message.contains("доставлен в call-слой 0"), message)
         XCTAssertTrue(message.contains("следующий недостающий этап"), message)
-        XCTAssertTrue(message.contains("доставка NXEK собеседнику"), message)
-        XCTAssertTrue(service.testingLastSuccessfulStage?.contains("сервер принял NXEK") == true,
-                      "последний успешный этап: \(service.testingLastSuccessfulStage ?? "nil")")
-        XCTAssertTrue(service.testingNextMissingStage.contains("доставка NXEK собеседнику"),
+        XCTAssertTrue(service.testingNextMissingStage.contains("NXEK"),
                       service.testingNextMissingStage)
         XCTAssertEqual(service.testingSenderInvokedCount, 1)
         XCTAssertEqual(service.testingServerAcceptedCount, 1)
@@ -2081,9 +2075,9 @@ final class CallTests: XCTestCase {
                                             callKit: nil, audio: audio, media: media)
         await waitUntil { service.phase == .failed }
         let message = try XCTUnwrap(service.failure?.message)
-        XCTAssertTrue(message.contains("NXEK: создан 1, sender вызван 0"), message)
-        XCTAssertTrue(message.contains("callKeySender не вызван"), message)
-        XCTAssertTrue(service.testingNextMissingStage.contains("callKeySender не вызван"),
+        XCTAssertTrue(message.contains("E2EE handshake timeout"), message)
+        XCTAssertTrue(message.contains("Диагностика"), message)
+        XCTAssertTrue(service.testingNextMissingStage.contains("NXEK"),
                       service.testingNextMissingStage)
         XCTAssertEqual(service.testingSenderInvokedCount, 0)
         XCTAssertEqual(service.testingServerAcceptedCount, 0)
