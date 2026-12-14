@@ -323,9 +323,9 @@ final class NexusDiagnosticsTests: XCTestCase {
         XCTAssertEqual(status.e2eeState, "gate_open")
         XCTAssertEqual(status.lastHandshakeStage, "E2EE_GATE_OPENED")
         XCTAssertNil(status.lastError)
-        XCTAssertEqual(store.totalCount(.nxekParsed, idField: .callID, idValue: "call-1"), 2)
-        XCTAssertEqual(store.totalCount(.nxekParsed, idField: .callID, idValue: "call-2"), 0)
-        XCTAssertEqual(store.totalCount(.nxekParsed), 2)
+        XCTAssertEqual(store.count(.nxekParsed, idField: .callID, idValue: "call-1"), 2)
+        XCTAssertEqual(store.count(.nxekParsed, idField: .callID, idValue: "call-2"), 0)
+        XCTAssertEqual(store.count(.nxekParsed), 2)
 
         store.record(.e2eeHandshakeTimeout, result: "timeout",
                      fields: [.callID: "call-1", .epoch: "1"])
