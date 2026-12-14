@@ -3008,7 +3008,9 @@ final class NXCallService {
             } else if stage == .envelopeSendAccepted {
                 return "сервер принял NXEK (NXEK_SERVER_ACCEPTED)"
             } else if stage == .mediaConnected {
-                return "медиа подключено (LIVEKIT_CONNECTED)"
+                // Медиа — отдельная ветка статуса; для «последнего успешного
+                // этапа handshake» важнее последний NXEK-шаг.
+                continue
             } else if stage == .handlerCalled {
                 return "обработчик NXEK вызван (NXEK_HANDLER_CALLED)"
             } else if stage == .peerEnvelopeReceived {

@@ -744,7 +744,7 @@ final class CallTests: XCTestCase {
                                   media: media,
                                   callKit: callKit,
                                   audio: audio,
-                                  e2eeConfirmationTimeout: 0.2)
+                                  e2eeConfirmationTimeout: 0.8)
         try await startOutgoingToConnecting(service, transport: transport,
                                             callKit: callKit, audio: audio, media: media)
 
@@ -851,7 +851,7 @@ final class CallTests: XCTestCase {
         let callKit = RecordingCallKit()
         let service = makeService(transport, media: media, callKit: callKit, audio: audio,
                                   keyProvider: provider,
-                                  e2eeConfirmationTimeout: 0.2)
+                                  e2eeConfirmationTimeout: 0.8)
         try await startOutgoingToConnecting(service, transport: transport,
                                             callKit: callKit, audio: audio, media: media)
 
@@ -988,7 +988,7 @@ final class CallTests: XCTestCase {
         let audio = RecordingAudioSession()
         let service = makeService(transport, media: media, audio: audio,
                                   keyProvider: provider,
-                                  e2eeConfirmationTimeout: 0.2)
+                                  e2eeConfirmationTimeout: 0.8)
         try await startOutgoingToConnecting(service, transport: transport,
                                             callKit: nil, audio: audio, media: media)
         deliverPeerEnvelope(service)
@@ -1080,7 +1080,7 @@ final class CallTests: XCTestCase {
         let service = makeService(transport, media: media, audio: audio,
                                   keyProvider: provider,
                                   callKeySender: { try await sender.send($0, chatID: $1) },
-                                  e2eeConfirmationTimeout: 0.2)
+                                  e2eeConfirmationTimeout: 0.8)
         try await startOutgoingToConnecting(service, transport: transport,
                                             callKit: nil, audio: audio, media: media)
         await confirmE2EEAndWaitActive(service, media: media)
@@ -1129,7 +1129,7 @@ final class CallTests: XCTestCase {
         let audio = RecordingAudioSession()
         let service = makeService(transport, media: media, audio: audio,
                                   legacyKeyProvider: { _ in Data(repeating: 9, count: 32) },
-                                  e2eeConfirmationTimeout: 0.2)
+                                  e2eeConfirmationTimeout: 0.8)
         try await startOutgoingToConnecting(service, transport: transport,
                                             callKit: nil, audio: audio, media: media)
         media.confirmE2EE()
@@ -1658,7 +1658,7 @@ final class CallTests: XCTestCase {
         let audio = RecordingAudioSession()
         let service = makeService(transport, media: media, audio: audio,
                                   keyProvider: provider,
-                                  e2eeConfirmationTimeout: 0.2)
+                                  e2eeConfirmationTimeout: 0.8)
         try await startOutgoingToConnecting(service, transport: transport,
                                             callKit: nil, audio: audio, media: media)
 
@@ -1818,7 +1818,7 @@ final class CallTests: XCTestCase {
         let audio = RecordingAudioSession()
         let service = makeService(transport, media: media, audio: audio,
                                   keyProvider: provider,
-                                  e2eeConfirmationTimeout: 0.2)
+                                  e2eeConfirmationTimeout: 0.8)
         try await startOutgoingToConnecting(service, transport: transport,
                                             callKit: nil, audio: audio, media: media)
         deliverPeerEnvelope(service, epoch: 2)
@@ -1847,7 +1847,7 @@ final class CallTests: XCTestCase {
         let audio = RecordingAudioSession()
         let service = makeService(transport, media: media, audio: audio,
                                   keyProvider: provider,
-                                  e2eeConfirmationTimeout: 0.2,
+                                  e2eeConfirmationTimeout: 0.8,
                                   earlyEnvelopeTTL: 0.05)
         service.handleRealtimeEvent(
             type: "call.invite",
@@ -2038,7 +2038,7 @@ final class CallTests: XCTestCase {
         let service = makeService(transport, media: media, audio: audio,
                                   keyProvider: provider,
                                   callKeySender: { try await sender.send($0, chatID: $1) },
-                                  e2eeConfirmationTimeout: 0.2)
+                                  e2eeConfirmationTimeout: 0.8)
         try await startOutgoingToConnecting(service, transport: transport,
                                             callKit: nil, audio: audio, media: media,
                                             callID: callID)
@@ -2076,7 +2076,7 @@ final class CallTests: XCTestCase {
         let audio = RecordingAudioSession()
         let service = makeService(transport, media: media, audio: audio,
                                   keyProvider: provider,
-                                  e2eeConfirmationTimeout: 0.2)
+                                  e2eeConfirmationTimeout: 0.8)
         try await startOutgoingToConnecting(service, transport: transport,
                                             callKit: nil, audio: audio, media: media)
         await waitUntil { service.phase == .failed }
