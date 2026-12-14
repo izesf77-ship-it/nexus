@@ -297,7 +297,8 @@ public final class Session {
 
         // Звонки подключаются после аутентификации и до `phase = .signedIn`:
         // экран профиля сразу читает историю звонков, а кнопки звонка не
-        // должны быть доступны без attach. Wiring сам поднимает WS.
+        // должны быть доступны без attach. WS здесь ещё НЕ поднимается:
+        // порядок — attach + bind, затем signedIn, затем sessionDidBecomeReady.
         let wired = await AndroidCallAppWiring.sessionDidSignIn(self)
         guard wired else {
             // Выход успел раньше attach: signedIn не выставляем и половину
@@ -316,11 +317,34 @@ public final class Session {
             return true
         }
         guard finished else { throw SessionAuthError.superseded }
+        // WS стартует только из готовой сессии: phase уже .signedIn, call flow
+        // подключён (attach прошёл в sessionDidSignIn). Если между установкой
+        // phase и этим шагом случился выход, sessionDidBecomeReady вернёт false
+        // и не поднимет WS для вышедшего аккаунта. Выход после старта сам
+        // синхронно остановит WS (signOut) — события вышедшего аккаунта не
+        // могут попасть в новый вход.
+        let ready = await AndroidCallAppWiring.sessionDidBecomeReady(self)
+        guard ready else {
+            // Выход/новый вход уже забрали сессию (rollback проверит поколение
+            // и ничего не тронет). Если же сессия всё ещё наша, но call flow не
+            // подключён — откатываем незавершённый вход, чтобы не оставить
+            // signedIn без WS и без звонков.
+            await MainActor.run { self.rollbackUnfinishedSignIn(attempt: attempt) }
+            throw SessionAuthError.superseded
+        }
     }
 
-    /// Выход. Инвалидирует любую незавершённую попытку входа и синхронно
-    /// регистрирует teardown call flow: следующий вход обязан дождаться его
-    /// до attach (иначе поздняя уборка погасила бы новый transport).
+    /// Выход. Инвалидирует любую незавершённую попытку входа, синхронно
+    /// останавливает WS и привязку call flow к сессии (до возврата из метода),
+    /// затем регистрирует асинхронный teardown detach: следующий вход обязан
+    /// дождаться его до attach (иначе поздняя уборка погасила бы новый
+    /// transport).
+    ///
+    /// `@MainActor` обязателен: realtime-транспорт и его колбэки живут на
+    /// главном акторе, и остановка должна произойти ДО возврата, а не в
+    /// отложенной задаче — иначе первое событие вышедшего аккаунта успело бы
+    /// прийти и примениться к уже signedOut-сессии.
+    @MainActor
     public func signOut() {
         // Незавершённая попытка входа больше не имеет права коммитить сессию
         // и подключать call flow.
@@ -351,9 +375,10 @@ public final class Session {
         channelMessages = []
         pendingInvite = nil
         phase = .signedOut
-        // Общий call flow гасится вместе с сессией: WS-поток звонков — стоп,
-        // активный звонок получает end/reject, медиа/аудио/хуки MLS/ключ и
-        // sender/provider очищаются внутри detach.
+        // WS гасится синхронно (stopRealtime + unbind) ещё до регистрации
+        // teardown; detach общего сервиса (end/reject активного звонка,
+        // медиа/аудио/хуки MLS/ключ, sender/provider) выполняется асинхронно
+        // и сериализуется со следующим входом через AndroidCallTeardown.drain.
         AndroidCallAppWiring.sessionDidSignOut()
     }
 

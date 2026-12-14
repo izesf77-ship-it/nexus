@@ -47,14 +47,27 @@ final class AndroidCallCenter: NXCallStateObserving {
     private var bound = false
     private var appSession: Session?
     private var realtime: RealtimeClient?
+    /// Поколение realtime-транспорта: растёт на каждом старте и каждой
+    /// остановке. Замыкания apply/recover захватывают своё поколение, поэтому
+    /// событие старого (уже остановленного или заменённого) клиента не может
+    /// примениться к новому входу и не ACK-ится в старом сокете.
+    private(set) var realtimeGeneration: UInt64 = 0
+    /// Сколько RealtimeClient реально создано. Диагностика/тесты: на один вход
+    /// создаётся не больше одного клиента, повторный startRealtime — no-op.
+    private(set) var realtimeStartCount = 0
 
     var isPresenting: Bool { phase != .idle }
+    /// Жив ли сейчас созданный WS-клиент. Диагностика/тесты.
+    var hasRealtime: Bool { realtime != nil }
 
     /// Можно ли показывать кнопки звонка активными. `false` до конца
     /// аутентификации/attach и на время выхода, а также во время другого
-    /// звонка или сетевого запроса.
+    /// звонка или сетевого запроса. `phase == .signedIn` у сессии и `bound`
+    /// обязательны: даже если сервис почему-то attached, до привязки к
+    /// текущей сессии кнопки звонка не активны.
     var canStartCalls: Bool {
-        isCallServiceReady && !isPresenting && !isWorking
+        isCallServiceReady && bound && appSession?.phase == .signedIn
+            && !isPresenting && !isWorking
     }
 
     var isMuted: Bool { session?.isMuted ?? false }
@@ -87,8 +100,16 @@ final class AndroidCallCenter: NXCallStateObserving {
 
     /// Подписывает UI на единственный владелец фазы звонка. Идемпотентно:
     /// повторный вход в аккаунт не добавляет второго слушателя.
+    ///
+    /// Привязка к ДРУГОЙ сессии сначала снимает старую: транспорт и колбэки
+    /// прошлого входа не имеют права пережить смену аккаунта.
     @MainActor
     func bind(to session: Session) {
+        // `bound` гарантирует, что колбэки/транспорт относятся к прошлой
+        // привязке; другой объект Session — это уже другой вход.
+        if bound, appSession !== session {
+            unbind()
+        }
         appSession = session
         guard !bound else {
             syncFromService()
@@ -97,6 +118,21 @@ final class AndroidCallCenter: NXCallStateObserving {
         NXCallService.shared.addStateListener(self)
         bound = true
         syncFromService()
+    }
+
+    /// Привязан ли центр именно к этой сессии (а не к прошлому входу).
+    @MainActor
+    func isBound(to session: Session) -> Bool {
+        bound && appSession === session
+    }
+
+    /// Готова ли текущая сессия принимать WS-события: вход завершён
+    /// (`phase == .signedIn`), привязка жива, `NXCallService` подключён.
+    /// Всё остальное — переходное состояние: событие не ACK-им, а повторяем.
+    @MainActor
+    var isRealtimeReady: Bool {
+        guard bound, let appSession, appSession.phase == .signedIn else { return false }
+        return isCallServiceReady && NXCallService.shared.isAttached
     }
 
     /// Отписывает UI от общего сервиса при выходе из аккаунта. Вызывается ДО
@@ -151,42 +187,107 @@ final class AndroidCallCenter: NXCallStateObserving {
     /// этого входящий звонок и ответ собеседника не дошли бы до Android-клиента
     /// (у Android-приложения пока нет собственного realtime-слоя). Остальные
     /// события здесь игнорируются: переписка на Android читается через REST.
+    ///
+    /// Единственная точка старта WS. Вызывается ТОЛЬКО из
+    /// `AndroidCallAppWiring.sessionDidBecomeReady` после того, как сессия
+    /// стала `.signedIn`, а `NXCallService` подключён. Раньше wiring стартовал
+    /// WS до `phase = .signedIn`; первое событие в этом окне applyRealtime
+    /// отвечал `.drop`, а RealtimeClient ACK-ил и двигал lastSeq — событие
+    /// терялось навсегда.
+    ///
+    /// Идемпотентно: на вход создаётся максимум один RealtimeClient; повторный
+    /// вызов не перезапускает живой транспорт и не плодит второй.
+    @discardableResult
     @MainActor
-    func startRealtime(api: APIClient) {
-        guard realtime == nil else { return }
-        // WS событий звонка имеет смысл только для подключённой сессии.
-        // Вызывается из wiring сразу после attach, до phase = .signedIn.
-        guard appSession != nil else { return }
+    func startRealtime(api: APIClient) -> Bool {
+        // WS имеет смысл только для готовой сессии: signedIn + attach +
+        // привязка. В переходном состоянии не стартуем — событие не должно
+        // быть получено «в никуда».
+        guard isRealtimeReady else {
+            NXCallLog.info("realtime: start skipped, session is not ready")
+            NexusDiagnostics.record(.wsDisconnected, result: "skipped", fields: [
+                .reason: "session_not_ready",
+                .wsState: "disconnected",
+            ])
+            return false
+        }
+        // Один живой транспорт на вход: повторный вызов — no-op.
+        guard realtime == nil else { return true }
+        // Инвалидируем колбэки прошлого транспорта ДО создания нового: даже
+        // если его задача ещё доигрывает apply, поколение уже не current.
+        realtimeGeneration &+= 1
+        let generation = realtimeGeneration
+        realtimeStartCount += 1
         let client = RealtimeClient(api: api)
         realtime = client
         // Контракт ACK: событие подтверждается только после применения.
-        // `.retry` (MLS не открыл конверт/не разобрался call-пейлоад) сначала
-        // лечится восстановлением из REST/истории и повторным применением;
-        // если не вышло — RealtimeClient переподключится без ACK, чтобы
-        // сервер выдал событие снова.
+        // `.retry` (сессия ещё не готова / MLS не открыл конверт / не
+        // разобрался call-пейлоад) сначала лечится восстановлением из
+        // REST/истории и повторным применением; если не вышло — RealtimeClient
+        // переподключится без ACK, чтобы сервер выдал событие снова.
+        // Замыкания слабые и привязаны к поколению: после stopRealtime или
+        // нового старта старый клиент не может применить событие к новому входу.
         client.start(apply: { [weak self] event in
-            guard let self else { return .drop }
-            return await self.applyRealtime(event)
+            // Центра нет — применить событие некому; не ACK-им (retry ограничен
+            // RealtimeAckTracker).
+            guard let self else { return .retry }
+            return await self.applyRealtime(event, generation: generation)
         }, recover: { [weak self] event in
             guard let self else { return false }
-            return await self.recoverRealtimeEvent(event)
+            return await self.recoverRealtimeEvent(event, generation: generation)
         }, onConnectionChange: { _ in })
+        return true
     }
 
+    /// Останавливает WS и инвалидирует колбэки текущего/старого транспорта.
+    /// Синхронный (MainActor): вызывается из `Session.signOut()` ДО detach,
+    /// чтобы событие вышедшего аккаунта не успело прийти и примениться.
+    /// Идемпотентно: повторный вызов безопасен.
     @MainActor
     func stopRealtime() {
-        realtime?.stop()
+        // Поколение растёт первым: in-flight apply/recover старого клиента уже
+        // не сможет применить событие к новому состоянию и не ACK-ит его.
+        realtimeGeneration &+= 1
+        let client = realtime
         realtime = nil
+        client?.stop()
     }
 
     /// Применяет одно событие. Возвращает результат для ACK-контракта:
     /// `.applied` — можно двигать last_seq, `.retry` — событие не применено и
     /// должно прийти снова после восстановления, `.drop` — осознанно не наше.
     @MainActor
-    private func applyRealtime(_ event: RealtimeEvent) async -> RealtimeApplyResult {
-        // Событие, пришедшее после выхода, не относится к текущей сессии:
-        // call.invite/сессия звонка не должны оживать в signedOut-состоянии.
-        guard let appSession, appSession.phase == .signedIn else { return .drop }
+    private func applyRealtime(_ event: RealtimeEvent,
+                               generation: UInt64) async -> RealtimeApplyResult {
+        // Классификация до любой обработки.
+        // Нет привязанной сессии — событие не относится ни к кому.
+        guard let appSession else { return .drop }
+        switch appSession.phase {
+        case .signedOut:
+            // Аккаунт вышел: call.invite/сессия звонка не должны оживать
+            // в signedOut-состоянии. Это осознанный drop.
+            return .drop
+        case .launching:
+            // Вход ещё не завершён (транзиторная фаза). НЕ подтверждаем и не
+            // двигаем lastSeq: событие должно прийти снова, когда вход
+            // закончится; RealtimeClient ограничит число повторов.
+            recordRealtimeRetry(event, reason: "session_transitional")
+            return .retry
+        case .signedIn:
+            break
+        }
+        // signedIn без attach/привязки — тоже ещё не готово: retry, не drop.
+        guard isRealtimeReady else {
+            recordRealtimeRetry(event, reason: "call_service_not_ready")
+            return .retry
+        }
+        // Событие от старого (остановленного/заменённого) транспорта: не
+        // применяем к новому входу и не ACK-им в старом сокете. Старый клиент
+        // уже остановлен, доставку обеспечит новое подключение.
+        guard generation == realtimeGeneration else {
+            recordRealtimeRetry(event, reason: "stale_realtime_generation")
+            return .retry
+        }
 
         // Подтверждения прочтения/доставки: своё событие с другого устройства
         // гасит счётчик здесь, чужое двигает галочки. Форма payload отличается
@@ -249,6 +350,18 @@ final class AndroidCallCenter: NXCallStateObserving {
             return await routeLiveCallKeyPayload(event)
         }
         return .drop
+    }
+
+    /// Диагностика `.retry`: событие не подтверждается и не теряется
+    /// (RealtimeClient повторит его после восстановления/переподключения).
+    @MainActor
+    private func recordRealtimeRetry(_ event: RealtimeEvent, reason: String) {
+        NexusDiagnostics.record(.wsEventRetry, result: "retry", fields: [
+            .eventSeq: String(event.seq),
+            .kind: event.type,
+            .transport: "ws",
+            .reason: reason,
+        ])
     }
 
     /// Живой приём MLS-конверта (application/commit) для любого чата.
@@ -347,8 +460,16 @@ final class AndroidCallCenter: NXCallStateObserving {
     /// welcome/commit. `false` — восстановить не удалось; RealtimeClient не
     /// подтвердит событие и переподключится.
     @MainActor
-    private func recoverRealtimeEvent(_ event: RealtimeEvent) async -> Bool {
-        guard let appSession, appSession.phase == .signedIn else { return false }
+    private func recoverRealtimeEvent(_ event: RealtimeEvent,
+                                      generation: UInt64) async -> Bool {
+        // Восстановление имеет смысл только для того же живого транспорта и
+        // готовой сессии. В переходном состоянии или для старого поколения
+        // возвращаем false: RealtimeClient не ACK-ит событие и переподключается
+        // (число повторов ограничено RealtimeAckTracker).
+        guard generation == realtimeGeneration,
+              let appSession,
+              appSession.phase == .signedIn,
+              isRealtimeReady else { return false }
         if event.type.hasPrefix("call."), let call = event.call {
             do {
                 let fresh = try await appSession.api.call(id: call.id)

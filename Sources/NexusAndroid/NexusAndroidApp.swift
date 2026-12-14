@@ -31,8 +31,10 @@ let logger: Logger = Logger(subsystem: "com.nexus.messenger.android", category: 
 /// затем погасил бы уже новый transport. `sessionDidSignIn` ждёт её через
 /// `drain()` перед attach.
 ///
-/// Почему не @MainActor: signOut вызывается синхронно с UI-потока, а
-/// потокобезопасная регистрация задачи от актора не зависит.
+/// Почему не @MainActor: `drain()` ждёт очередь из `establish` (nonisolated
+/// async) и из `sessionDidSignIn`; потокобезопасная регистрация от актора не
+/// зависит, а `sessionDidSignOut` на главном акторе кладёт задачу сюда
+/// синхронно, до возврата из `Session.signOut()`.
 final class AndroidCallTeardown: @unchecked Sendable {
     static let shared = AndroidCallTeardown()
 
@@ -75,11 +77,15 @@ final class AndroidCallTeardown: @unchecked Sendable {
 @MainActor
 enum AndroidCallAppWiring {
     /// После входа: дожидаемся teardown прошлой сессии, затем подключаем
-    /// API-клиент + MLS E2EE + Android-платформу + WS-события.
+    /// API-клиент + MLS E2EE + Android-платформу к общему `NXCallService` и
+    /// привязываем `AndroidCallCenter` к сессии.
     ///
     /// Возврат false — сессия успела выйти, пока шла подготовка. Тогда
     /// `phase = .signedIn` выставлять нельзя, а call flow подключать нечем:
     /// MLS-ядра у сессии уже нет.
+    ///
+    /// WS здесь НЕ стартует: сессия ещё не `.signedIn`. Старт realtime — только
+    /// из `sessionDidBecomeReady` после `phase = .signedIn`.
     @discardableResult
     static func sessionDidSignIn(_ session: Session) async -> Bool {
         // detach прошлой сессии обязан завершиться до attach: иначе поздняя
@@ -103,24 +109,72 @@ enum AndroidCallAppWiring {
         // Сервис мог отказать в attach (не та сессия/состояние): тогда
         // signed-in UI не должен получить право звонить.
         guard NXCallService.shared.isAttached else { return false }
+        // Старый транспорт (если почему-то жив) и его колбэки гасим ДО
+        // привязки: поколение realtime-транспорта инвалидирует старые замыкания.
+        AndroidCallCenter.shared.stopRealtime()
         AndroidCallCenter.shared.bind(to: session)
-        AndroidCallCenter.shared.startRealtime(api: session.api)
+        // Realtime НЕ стартуем: сессия ещё не `.signedIn`. Порядок:
+        // attach -> bind -> phase = .signedIn -> sessionDidBecomeReady -> WS.
         return true
     }
 
-    /// Выход из аккаунта: WS-поток останавливается сразу (call.*/message.* не
-    /// должны дойти до вышедшей сессии), затем общий сервис отсоединяется:
+    /// После того как `Session.establish` выставил `phase = .signedIn`:
+    /// единственная точка старта realtime. Возвращает false, если сессия уже
+    /// не та/не готова (например, выход успел между signedIn и этим вызовом).
+    ///
+    /// WS нельзя поднимать до готовности: событие, пришедшее в окно «transport
+    /// уже есть, а сессия ещё не signedIn / не attached», раньше подтверждалось
+    /// (`.drop`) и терялось. Теперь порядок такой:
+    /// attach -> bind -> phase = .signedIn -> sessionDidBecomeReady -> WS.
+    /// Повторный вызов безопасен: `startRealtime` идемпотентен и создаёт не
+    /// больше одного RealtimeClient на вход.
+    @MainActor
+    @discardableResult
+    static func sessionDidBecomeReady(_ session: Session) -> Bool {
+        guard session.phase == .signedIn else {
+            NexusDiagnostics.record(.wsDisconnected, result: "skipped", fields: [
+                .reason: "session_not_signed_in",
+                .wsState: "disconnected",
+            ])
+            return false
+        }
+        guard NXCallService.shared.isAttached else {
+            NexusDiagnostics.record(.wsDisconnected, result: "skipped", fields: [
+                .reason: "call_service_not_attached",
+                .wsState: "disconnected",
+            ])
+            return false
+        }
+        guard AndroidCallCenter.shared.isBound(to: session) else {
+            NexusDiagnostics.record(.wsDisconnected, result: "skipped", fields: [
+                .reason: "session_not_bound",
+                .wsState: "disconnected",
+            ])
+            return false
+        }
+        return AndroidCallCenter.shared.startRealtime(api: session.api)
+    }
+
+    /// Выход из аккаунта: WS-поток и привязка UI останавливаются синхронно,
+    /// до возврата из `Session.signOut()` (call.*/message.* не должны прийти в
+    /// вышедшую сессию), затем общий сервис отсоединяется асинхронно:
     /// активный звонок получает end/reject, медиа и аудио гасятся, хуки MLS
     /// снимаются, sender/provider/transport/me очищаются внутри
     /// `NXCallService.detach()`. Задача регистрируется синхронно, поэтому вход
-    /// сразу после выхода дождётся её до attach.
-    nonisolated static func sessionDidSignOut() {
+    /// сразу после выхода дождётся её до attach; старый stop уже выполнен до
+    /// начала нового входа и не может погасить новый transport.
+    @MainActor
+    static func sessionDidSignOut() {
+        // 1. Синхронная часть: stopRealtime инвалидирует поколение колбэков и
+        //    гасит транспорт, unbind снимает привязку и слушателя. Никаких
+        //    await до этой точки — иначе событие успело бы прийти в вышедший
+        //    аккаунт, а отложенный stop мог бы задеть уже новый вход.
+        AndroidCallCenter.shared.stopRealtime()
+        AndroidCallCenter.shared.unbind()
+        // 2. Асинхронная часть: только detach. Задача регистрируется
+        //    синхронно в AndroidCallTeardown — до того, как станет возможен
+        //    следующий вход.
         let task = Task { @MainActor in
-            // Сначала WS: входящий call.invite не должен прийти в аккаунт,
-            // который уже вышел. После detach сервис в idle и новых событий
-            // не принимает.
-            AndroidCallCenter.shared.stopRealtime()
-            AndroidCallCenter.shared.unbind()
             await NXCallService.shared.detach()
         }
         AndroidCallTeardown.shared.register(task)
