@@ -30,18 +30,23 @@ let package = Package(
     platforms: [.iOS(.v17), .macOS(.v14)],
     products: [
         .library(name: "NexusAndroid", type: .dynamic, targets: ["NexusAndroid"]),
-        // Every Skip Fuse module must be a *dynamic* library product, exactly
-        // like the official multi-module samples (skipapp-ahoy, skipapp-hiya).
-        // That is what makes the Skip Android build produce and package
-        // libNexusCore.so / libNexusCallCore.so and record DT_NEEDED from
-        // libNexusAndroid.so. When these were static products the Swift
-        // compiler still emitted metadata for the imported types, but the
-        // modules' method symbols were never linked: the release APK carried
-        // libNexusAndroid.so with 282 undefined NexusCore/NexusCallCore
-        // symbols and bionic refused to dlopen it at startup. Do not turn
-        // these back into static libraries.
-        .library(name: "NexusCore", type: .dynamic, targets: ["NexusCore"]),
-        .library(name: "NexusCallCore", type: .dynamic, targets: ["NexusCallCore"]),
+        // Do NOT declare NexusCore or NexusCallCore as library products.
+        //
+        // The whole shared layer is `internal` Swift (the iOS app compiles
+        // those files in one module; Android uses -disable-access-control), so
+        // a dynamic product would export no symbols and the app's references
+        // would stay undefined. A static product, on the other hand, is built
+        // by Swift 6.4's swiftbuild as a separate static archive; in the
+        // build-9 release that archive was not linked into libNexusAndroid.so
+        // at all, leaving 282 undefined NexusCore/NexusCallCore symbols and a
+        // process that died in dlopen before the first frame. Keeping them as
+        // plain targets makes them part of the app product's closure, so
+        // their object files are linked straight into libNexusAndroid.so (the
+        // same way the iOS app compiles them). Android/scripts/audit-apk.py
+        // verifies that both modules are really inside the app library.
+        //
+        // If you ever add NexusCore/NexusCallCore products again, verify the
+        // release APK with audit-apk.py before shipping.
     ],
     dependencies: [
         .package(url: "https://github.com/skiptools/skip.git", from: "1.9.21"),
@@ -80,20 +85,7 @@ let package = Package(
             "Core/NexusPaths.swift",
             "Core/QRCode.swift",
             "Design/ThemeModel.swift",
-        ], swiftSettings: [.swiftLanguageMode(.v5)],
-           linkerSettings: [
-            // NexusCore is its own dynamic product now, and CryptoBridge.swift
-            // imports NexusCryptoBridge whose module map has `link
-            // "nexus_crypto"`. It therefore needs the same platform-specific
-            // Rust search path as the app target. Without it the Gradle
-            // (iOS prebuild) pass fails with "library not found for
-            // -lnexus_crypto"; on Android the matching ABI's .so is staged in
-            // Android/link-libs (see the app target below).
-            .unsafeFlags(["-L", "\(Context.packageDirectory)/Android/link-libs"],
-                         .when(platforms: [.android])),
-            .unsafeFlags(["-L", "\(Context.packageDirectory)/target/aarch64-apple-ios/release"],
-                         .when(platforms: [.iOS]))
-           ]),
+        ], swiftSettings: [.swiftLanguageMode(.v5)]),
         // Platform-neutral call core: domain types, platform protocols, REST
         // transport and the single call state machine. Exactly the same files
         // the iOS app compiles (XcodeGen includes all of ios/Nexus/**).

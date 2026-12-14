@@ -23,8 +23,9 @@ name: android-apk
 #  * every PT_LOAD of every shipped .so being 16 KB-page aligned (Rust link
 #    flags in scripts/build-android-rust.sh; NDK r27 defaults to 4 KB);
 #  * no unresolved Swift-mangled / nexus_* symbols in any ABI, which is the
-#    build-9 launch-crash class (NexusCore/NexusCallCore must stay .dynamic
-#    products in Package.swift);
+#    build-9 launch-crash class (NexusCore/NexusCallCore must stay plain
+#    SwiftPM targets linked into libNexusAndroid.so; do not declare them as
+#    library products);
 #  * every required library per ABI and complete DT_NEEDED closures;
 #  * the launcher/Application/Swift-root classes being present in the dex;
 #  * manifest package/version/minSdk/targetSdk/launchable activity via aapt2;
@@ -174,10 +175,11 @@ jobs:
           # The Gradle plugin consumes the skipstone plugin outputs. They only
           # appear after SwiftPM has built the target, so a Swift error shows up
           # as a missing file in Gradle — surface the real message first.
-          # NexusCore/NexusCallCore are dynamic products now: this prebuild also
-          # links their arm64-apple-ios dylibs against target/aarch64-apple-ios/
-          # release/libnexus_crypto.a (built above), which is why the Rust iOS
-          # target must exist before this step.
+          # The prebuild builds the NexusAndroid dynamic product for
+          # arm64-apple-ios with NexusCore/NexusCallCore linked statically. Its
+          # link needs target/aarch64-apple-ios/release/libnexus_crypto.a
+          # (built above), which is why the Rust iOS target must exist before
+          # this step.
           skip plugin --prebuild --package-path "$PWD" --plugin-ref /tmp/skip-plugin.txt || true
           echo "--- plugin ref ---"
           cat /tmp/skip-plugin.txt || true
