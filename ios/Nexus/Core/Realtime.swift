@@ -302,6 +302,9 @@ struct RealtimeAckTracker {
         pruneAttemptsIfNeeded()
     }
 
+    /// Сколько неудачных попыток уже было у события (для диагностики).
+    func attemptCount(_ seq: Int64) -> Int { attempts[seq] ?? 0 }
+
     /// Счётчики старых seq не нужны: поток монотонный. Держим словарь
     /// маленьким, чтобы долгая сессия не копила мусор. Ограничение действует
     /// и на серию неудач без единого успеха.
@@ -378,11 +381,17 @@ final class RealtimeClient {
     }
 
     func stop() {
+        let wasRunning = !stopped || socket != nil
         stopped = true
         runner?.cancel()
         runner = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
+        if wasRunning {
+            NexusDiagnostics.record(.wsDisconnected, result: "stopped",
+                                    fields: [.reason: "client_stopped",
+                                             .wsState: "disconnected"])
+        }
         onConnectionChange?(false)
     }
 
@@ -393,6 +402,10 @@ final class RealtimeClient {
             } catch {
                 if stopped || Task.isCancelled { return }
                 NexusLog.error("realtime: \(error.localizedDescription)")
+                NexusDiagnostics.record(.wsDisconnected, result: "error",
+                                        fields: [.reason: "connection_lost",
+                                                 .errorClass: "ws_error",
+                                                 .wsState: "disconnected"])
             }
             onConnectionChange?(false)
             socket = nil
@@ -400,18 +413,42 @@ final class RealtimeClient {
 
             attempt = min(attempt + 1, 5)
             let delay = min(pow(2.0, Double(attempt)), 30)
+            NexusDiagnostics.record(.wsReconnectScheduled, fields: [
+                .attempt: String(attempt),
+                .durationMS: String(Int(delay * 1000)),
+                .wsState: "connecting",
+            ])
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
         }
     }
 
     private func connectAndPump() async throws {
-        let ticket = try await api.wsTicket()
+        NexusDiagnostics.record(.wsConnecting, fields: [.attempt: String(attempt),
+                                                        .wsState: "connecting"])
+        let ticket: String
+        do {
+            ticket = try await api.wsTicket()
+        } catch {
+            NexusDiagnostics.error(.wsTicketFailed, result: "failed", fields: [
+                .attempt: String(attempt),
+                .errorClass: "ticket_failed",
+            ])
+            throw error
+        }
         guard let url = await api.webSocketURL(ticket: ticket, sinceSeq: lastSeq) else {
+            NexusDiagnostics.error(.wsTicketFailed, result: "failed", fields: [
+                .attempt: String(attempt),
+                .errorClass: "bad_url",
+            ])
             throw URLError(.badURL)
         }
         let socket = session.webSocketTask(with: url)
         self.socket = socket
         socket.resume()
+        NexusDiagnostics.record(.wsConnected, fields: [
+            .attempt: String(attempt),
+            .wsState: "connected",
+        ])
         onConnectionChange?(true)
         attempt = 0
 
@@ -454,6 +491,11 @@ final class RealtimeClient {
         // Уже применённое и подтверждённое событие (потерянный ACK, реплей
         // outbox): повторно не применяем, только подтверждаем ещё раз.
         if ackTracker.isDuplicate(seq: event.seq, lastAcknowledged: lastSeq) {
+            NexusDiagnostics.record(.wsEventDuplicate, fields: [
+                .eventSeq: String(event.seq),
+                .kind: event.type,
+                .transport: "ws",
+            ])
             await sendAck(seq: event.seq, socket: socket)
             return .continueStream
         }
@@ -473,10 +515,22 @@ final class RealtimeClient {
                 ackTracker.registerSuccess(seq: event.seq)
                 lastSeq = max(lastSeq, event.seq)
                 NexusLog.error("realtime: event \(event.seq) (\(event.type)) dropped as not applicable")
+                NexusDiagnostics.record(.wsEventDropped, result: "dropped", fields: [
+                    .eventSeq: String(event.seq),
+                    .kind: event.type,
+                    .transport: "ws",
+                    .reason: "not_applicable",
+                ])
                 await sendAck(seq: event.seq, socket: socket)
                 return .continueStream
             case .retry:
                 let decision = ackTracker.registerFailure(seq: event.seq)
+                NexusDiagnostics.record(.wsEventRetry, result: "retry", fields: [
+                    .eventSeq: String(event.seq),
+                    .kind: event.type,
+                    .transport: "ws",
+                    .attempt: String(ackTracker.attemptCount(event.seq)),
+                ])
                 // Восстановление — до ACK: временная ошибка (MLS не открыл
                 // сообщение) чаще всего лечится догрузкой истории/перечитыванием
                 // звонка, после чего событие применяется повторно.
@@ -503,6 +557,15 @@ final class RealtimeClient {
                     // Восстановление уже вызвано; подтверждаем, чтобы
                     // последующие события дошли, а данные остаются в истории.
                     NexusLog.error("realtime: event \(event.seq) (\(event.type)) dropped after \(ackTracker.maxAttempts) attempts; recovery=\(recovered); acked")
+                    NexusDiagnostics.record(.wsEventDropped,
+                                            result: "dropped_after_retries",
+                                            fields: [
+                                                .eventSeq: String(event.seq),
+                                                .kind: event.type,
+                                                .transport: "ws",
+                                                .attempt: String(ackTracker.attemptCount(event.seq)),
+                                                .reason: "retry_budget_exhausted",
+                                            ])
                     ackTracker.registerSuccess(seq: event.seq)
                     lastSeq = max(lastSeq, event.seq)
                     await sendAck(seq: event.seq, socket: socket)

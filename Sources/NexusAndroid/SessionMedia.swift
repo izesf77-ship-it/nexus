@@ -17,7 +17,10 @@ extension Session {
     /// подпись ставится на первое: так же ведёт себя iOS-клиент, и так
     /// альбом из десяти фото не превращается в десять одинаковых подписей.
     public func sendMedia(_ drafts: [NXMediaDraft], caption: String = "") async {
-        guard let chat = openChat, let core = self.chat, !drafts.isEmpty else { return }
+        guard let open = openChat, let core = self.chat, !drafts.isEmpty else { return }
+        // Медиа — такое же первое реальное действие, как текст: только здесь
+        // черновик превращается в серверный чат (и MLS-группу).
+        guard let chat = await canonicalChatForAction(open) else { return }
         let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
 
         for (index, draft) in drafts.enumerated() {
@@ -44,6 +47,12 @@ extension Session {
                                       media: media,
                                       uploadProgress: 0)
             messages.append(pending)
+            NexusDiagnostics.record(.messageSendStarted, fields: [
+                .chatID: chat.id,
+                .clientMessageID: clientMsgId,
+                .kind: "media",
+                .transport: "rest",
+            ])
 
             do {
                 media = try await upload(media, chat: chat, clientMsgId: clientMsgId)
@@ -72,12 +81,29 @@ extension Session {
                 // файла (включая ключ медиа) должен пережить перезапуск в
                 // кэше истории, иначе пузырь исчезнет из чата.
                 upsertCached(confirmed, chatId: chat.id)
+                NexusDiagnostics.record(.messageServerAccepted, fields: [
+                    .chatID: chat.id,
+                    .messageID: result.messageId,
+                    .clientMessageID: clientMsgId,
+                    .chatSeq: String(result.chatSeq),
+                    .httpStatus: result.duplicate == true ? "200" : "201",
+                    .duplicate: result.duplicate == true ? "true" : "false",
+                    .kind: "media",
+                    .transport: "rest",
+                ])
             } catch {
                 if let index = messages.firstIndex(where: { $0.id == clientMsgId }) {
                     messages[index].status = .failed
                     messages[index].uploadProgress = nil
                 }
                 self.error = Session.describe(error)
+                NexusDiagnostics.error(.messageSendFailed, result: "failed", fields: [
+                    .chatID: chat.id,
+                    .clientMessageID: clientMsgId,
+                    .kind: "media",
+                    .transport: "rest",
+                    .errorClass: "send_failed",
+                ])
             }
         }
     }

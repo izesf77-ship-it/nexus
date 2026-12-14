@@ -1901,4 +1901,269 @@ final class CallTests: XCTestCase {
                      "поздний конверт после detach не подтверждает звонок")
         XCTAssertEqual(service.phase, .idle)
     }
+
+    // MARK: - Stage-16: счётчики стадий, ранняя очередь и повторы NXEK
+
+    /// Потерянный первый NXEK не ждёт таймаута молча: пока собеседник не
+    /// подтвердил эпоху, отправка ограниченно повторяется без внешнего хука
+    /// (reconnect/смена эпохи). Раньше единственный конверт уходил ровно один
+    /// раз, и его потеря давала «sent=1, received=0» до handshake-таймаута.
+    func testPeriodicBoundedResendRecoversLostFirstEnvelope() async throws {
+        let transport = MockCallTransport()
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let sender = RecordingCallKeySender()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider,
+                                  callKeySender: { try await sender.send($0, chatID: $1) },
+                                  handshakeResendInterval: 0.05)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+
+        await waitUntil { service.testingEnvelopeSendCount(forEpoch: 1) >= 2 }
+        XCTAssertGreaterThanOrEqual(sender.sent.count, 2,
+                                    "первый NXEK обязан повториться автоматически")
+        XCTAssertEqual(service.testingSenderInvokedCount,
+                       service.testingEnvelopeSendCount(forEpoch: 1),
+                       "каждая отправка — это реальный вызов callKeySender")
+        XCTAssertEqual(provider.envelopeBuilds.filter { $0.expectedEpoch == 1 }.count,
+                       service.testingEnvelopeSendCount(forEpoch: 1))
+        XCTAssertLessThanOrEqual(service.testingEnvelopeSendCount(forEpoch: 1), 4,
+                                 "повторы обязаны быть ограничены лимитом эпохи")
+
+        // После подтверждения собеседника и SDK повторы прекращаются, звонок
+        // становится активным.
+        await confirmE2EEAndWaitActive(service, media: media)
+        XCTAssertEqual(service.testingPeerVerifiedCount, 1)
+        let afterConfirmation = service.testingEnvelopeSendCount(forEpoch: 1)
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(service.testingEnvelopeSendCount(forEpoch: 1), afterConfirmation,
+                       "после открытия гейта повторы не должны продолжаться")
+    }
+
+    /// Ранний NXEK, пришедший до call.invite (сессии ещё нет), не теряется и
+    /// учитывается при дренаже: handler/received/peer verified — не нули, и
+    /// звонок открывает гейт. Раньше такие конверты обрабатывались, но не
+    /// попадали в счётчики, и таймаут показывал «received=0».
+    func testEarlyEnvelopeBeforeCallInviteIsCountedWhenDrained() async throws {
+        let transport = MockCallTransport()
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider)
+        let callID = "diag-early-\(UUID().uuidString.prefix(8))"
+        let earlyBytes = Self.makeEnvelopeBytes(groupId: "chat-1",
+                                                callId: callID, epoch: 1)
+        let earlyEnvelope = try XCTUnwrap(CryptoBridge.parseCallKeyEnvelope(earlyBytes))
+        XCTAssertTrue(service.handleCallKeyPayload(earlyBytes, envelope: earlyEnvelope))
+        XCTAssertNil(service.confirmedPeerE2EEKeyEpoch,
+                     "до call.invite конверт нельзя применять")
+        XCTAssertTrue(service.testingHandshakeStages().contains(.earlyEnvelopeQueued))
+
+        transport.acceptResult = .success(try decodeCall(
+            callJSON(id: callID, chatID: "chat-1", status: "active", withLiveKit: true)))
+        service.handleRealtimeEvent(
+            type: "call.invite",
+            call: try decodeCall(callJSON(id: callID, chatID: "chat-1")),
+            fallbackChat: nil)
+        service.acceptIncoming()
+        await waitUntil { media.connectedURL != nil }
+        await waitUntil { service.confirmedPeerE2EEKeyEpoch == 1 }
+
+        XCTAssertEqual(service.testingHandlerCalledCount, 1,
+                       "ранний NXEK обработан и посчитан при дренаже")
+        XCTAssertEqual(service.testingPeerVerifiedCount, 1)
+        XCTAssertTrue(service.testingHandshakeStages().contains(.earlyEnvelopeDrained))
+        XCTAssertTrue(service.testingHandshakeStages().contains(.peerEnvelopeReceived))
+        media.confirmE2EE()
+        await waitUntil { service.phase == .active }
+        XCTAssertTrue(service.session?.isE2EE == true)
+    }
+
+    /// NXEK приходит на входящий звонок из VoIP-push, когда chatID ещё не
+    /// известен (сессия есть, группа ключа — нет). Раньше такой конверт
+    /// отклонялся как «другой group» и терялся; теперь он откладывается и
+    /// проверяется, когда медиа стартовало и группа ключа известна.
+    func testEnvelopeWithUnknownChatIDIsQueuedNotRejected() async throws {
+        let transport = MockCallTransport()
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider)
+        let callID = "diag-voip-\(UUID().uuidString.prefix(8))"
+        transport.fetchResult = .failure(APIError(code: "http_404", detail: nil))
+        transport.acceptResult = .success(try decodeCall(
+            callJSON(id: callID, chatID: "chat-1", status: "active", withLiveKit: true)))
+        service.handleVoIPPush(callID: callID, chatID: nil, kind: "audio")
+        XCTAssertEqual(service.phase, .incoming)
+        XCTAssertNil(service.session?.chatID)
+
+        let bytes = Self.makeEnvelopeBytes(groupId: "chat-1", callId: callID, epoch: 1)
+        let envelope = try XCTUnwrap(CryptoBridge.parseCallKeyEnvelope(bytes))
+        XCTAssertTrue(service.handleCallKeyPayload(bytes, envelope: envelope))
+        XCTAssertNil(service.confirmedPeerE2EEKeyEpoch)
+        XCTAssertEqual(service.testingHandlerCalledCount, 1)
+        XCTAssertEqual(service.testingPeerVerifiedCount, 0,
+                       "до старта медиа конверт ещё не проверен")
+        XCTAssertTrue(service.testingHandshakeStages().contains(.earlyEnvelopeQueued))
+
+        service.acceptIncoming()
+        await waitUntil { media.connectedURL != nil }
+        await waitUntil { service.confirmedPeerE2EEKeyEpoch == 1 }
+        XCTAssertEqual(service.testingPeerVerifiedCount, 1,
+                       "после старта медиа группа ключа известна и конверт проверен")
+        media.confirmE2EE()
+        await waitUntil { service.phase == .active }
+    }
+
+    /// Таймаут различает «сервер принял» и «собеседник не получил»: при
+    /// sent=1/received=0 и подтверждённом сервере карточка называет последний
+    /// успешный этап и следующий недостающий (доставка NXEK собеседнику), а не
+    /// просто «собеседник или SDK».
+    func testTimeoutDiagnosticsNameServerAcceptedAndNextMissingStage() async throws {
+        // Уникальный call_id: общий журнал диагностики живёт весь тестовый
+        // прогон, и события NXEK_DELIVERY_RECEIVED/NXEK_PARSED от других
+        // тестов с тем же id не должны влиять на счётчики этого таймаута.
+        let callID = "diag-timeout-\(UUID().uuidString.prefix(8))"
+        let transport = MockCallTransport()
+        transport.endResult = .success(try decodeCall(
+            callJSON(id: callID, status: "ended", endReason: "failed")))
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let sender = RecordingCallKeySender()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider,
+                                  callKeySender: { try await sender.send($0, chatID: $1) },
+                                  e2eeConfirmationTimeout: 0.2)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media,
+                                            callID: callID)
+        await waitUntil { service.testingServerAcceptedCount == 1 }
+        media.confirmE2EE()
+        await waitUntil { service.phase == .failed }
+
+        let message = try XCTUnwrap(service.failure?.message)
+        XCTAssertTrue(message.contains("E2EE handshake timeout"), message)
+        XCTAssertTrue(message.contains("sender вызван 1"), message)
+        XCTAssertTrue(message.contains("сервер принял 1"), message)
+        XCTAssertTrue(message.contains("доставлен в call-слой 0"), message)
+        XCTAssertTrue(message.contains("следующий недостающий этап"), message)
+        XCTAssertTrue(message.contains("доставка NXEK собеседнику"), message)
+        XCTAssertTrue(service.testingLastSuccessfulStage?.contains("сервер принял NXEK") == true,
+                      "последний успешный этап: \(service.testingLastSuccessfulStage ?? "nil")")
+        XCTAssertTrue(service.testingNextMissingStage.contains("доставка NXEK собеседнику"),
+                      service.testingNextMissingStage)
+        XCTAssertEqual(service.testingSenderInvokedCount, 1)
+        XCTAssertEqual(service.testingServerAcceptedCount, 1)
+        XCTAssertEqual(service.testingHandlerCalledCount, 0)
+        XCTAssertEqual(service.testingPeerVerifiedCount, 0)
+        XCTAssertFalse(service.session?.isE2EE ?? true)
+    }
+
+    /// Если callKeySender не настроен, «создан 1» не должно выглядеть как
+    /// «отправлено 1»: таймаут называет следующий недостающий этап — вызов
+    /// отправки NXEK.
+    func testTimeoutDiagnosticsNameMissingSenderInvocation() async throws {
+        let transport = MockCallTransport()
+        transport.endResult = .success(try decodeCall(
+            callJSON(id: "call-1", status: "ended", endReason: "failed")))
+        let media = RecordingMediaClient()
+        let provider = MockCallKeyProvider()
+        let audio = RecordingAudioSession()
+        let service = makeService(transport, media: media, audio: audio,
+                                  keyProvider: provider,
+                                  e2eeConfirmationTimeout: 0.2)
+        try await startOutgoingToConnecting(service, transport: transport,
+                                            callKit: nil, audio: audio, media: media)
+        await waitUntil { service.phase == .failed }
+        let message = try XCTUnwrap(service.failure?.message)
+        XCTAssertTrue(message.contains("NXEK: создан 1, sender вызван 0"), message)
+        XCTAssertTrue(message.contains("callKeySender не вызван"), message)
+        XCTAssertTrue(service.testingNextMissingStage.contains("callKeySender не вызван"),
+                      service.testingNextMissingStage)
+        XCTAssertEqual(service.testingSenderInvokedCount, 0)
+        XCTAssertEqual(service.testingServerAcceptedCount, 0)
+    }
+
+    /// Симметрия send/receive на обоих концах: инициатор и принявший проходят
+    /// одни и те же стадии — NXEK_SEND_STARTED → NXEK_SERVER_ACCEPTED →
+    /// NXEK_HANDLER_CALLED → NXEK_PEER_VERIFIED → E2EE_GATE_OPENED, а журнал
+    /// диагностики содержит эти события с хешированным call_id.
+    func testSymmetricSendReceiveCountersAndDiagnosticsForBothRoles() async throws {
+        // Инициатор
+        let outgoingID = "diag-out-\(UUID().uuidString.prefix(8))"
+        let outTransport = MockCallTransport()
+        let outMedia = RecordingMediaClient()
+        let outProvider = MockCallKeyProvider()
+        let outSender = RecordingCallKeySender()
+        let outAudio = RecordingAudioSession()
+        let outService = makeService(outTransport, media: outMedia, audio: outAudio,
+                                     keyProvider: outProvider,
+                                     callKeySender: { try await outSender.send($0, chatID: $1) })
+        try await startOutgoingToConnecting(outService, transport: outTransport,
+                                            callKit: nil, audio: outAudio, media: outMedia,
+                                            callID: outgoingID)
+        await waitUntil { outService.testingServerAcceptedCount == 1 }
+        XCTAssertEqual(outService.testingSenderInvokedCount, 1)
+        XCTAssertEqual(outService.testingEnvelopeSendCount(forEpoch: 1), 1)
+        XCTAssertTrue(deliverPeerEnvelope(outService, callID: outgoingID,
+                                          chatID: "chat-1", epoch: 1))
+        outMedia.confirmE2EE()
+        await waitUntil { outService.phase == .active }
+        XCTAssertEqual(outService.testingHandlerCalledCount, 1)
+        XCTAssertEqual(outService.testingPeerVerifiedCount, 1)
+        XCTAssertTrue(outService.session?.isE2EE == true)
+        let outCodes = Set(NexusDiagnostics.records(
+            filter: .all, search: NexusDiagnostics.hashID(outgoingID)).map(\.code))
+        for code in ["CALL_CREATED", "MLS_CALL_KEY_EXPORTED", "NXEK_SEND_STARTED",
+                     "NXEK_SERVER_ACCEPTED", "NXEK_HANDLER_CALLED", "NXEK_PEER_VERIFIED",
+                     "LIVEKIT_CONNECT_STARTED", "LIVEKIT_CONNECTED",
+                     "LIVEKIT_E2EE_STATE_OK", "E2EE_GATE_OPENED"] {
+            XCTAssertTrue(outCodes.contains(code),
+                          "нет события \(code) для инициатора: \(outCodes.sorted())")
+        }
+
+        // Принявший
+        let incomingID = "diag-in-\(UUID().uuidString.prefix(8))"
+        let inTransport = MockCallTransport()
+        inTransport.acceptResult = .success(try decodeCall(
+            callJSON(id: incomingID, chatID: "chat-1", status: "active", withLiveKit: true)))
+        let inMedia = RecordingMediaClient()
+        let inProvider = MockCallKeyProvider()
+        let inSender = RecordingCallKeySender()
+        let inAudio = RecordingAudioSession()
+        let inService = makeService(inTransport, media: inMedia, audio: inAudio,
+                                    keyProvider: inProvider,
+                                    callKeySender: { try await inSender.send($0, chatID: $1) })
+        inService.handleRealtimeEvent(
+            type: "call.invite",
+            call: try decodeCall(callJSON(id: incomingID, chatID: "chat-1")),
+            fallbackChat: nil)
+        inService.acceptIncoming()
+        await waitUntil { inMedia.connectedURL != nil }
+        await waitUntil { inService.testingServerAcceptedCount == 1 }
+        XCTAssertEqual(inService.testingSenderInvokedCount, 1)
+        XCTAssertEqual(inService.testingEnvelopeSendCount(forEpoch: 1), 1)
+        XCTAssertTrue(inService.testingHandshakeStages().contains(.handlerCalled) == false,
+                      "до получения конверта собеседника handler ещё не вызывался")
+        XCTAssertTrue(deliverPeerEnvelope(inService, callID: incomingID,
+                                          chatID: "chat-1", epoch: 1))
+        inMedia.confirmE2EE()
+        await waitUntil { inService.phase == .active }
+        XCTAssertEqual(inService.testingHandlerCalledCount, 1)
+        XCTAssertEqual(inService.testingPeerVerifiedCount, 1)
+        XCTAssertTrue(inService.session?.isE2EE == true)
+        let inCodes = Set(NexusDiagnostics.records(
+            filter: .all, search: NexusDiagnostics.hashID(incomingID)).map(\.code))
+        for code in ["CALL_INVITE_RECEIVED", "CALL_ACCEPTED", "MLS_CALL_KEY_EXPORTED",
+                     "NXEK_SEND_STARTED", "NXEK_SERVER_ACCEPTED", "NXEK_HANDLER_CALLED",
+                     "NXEK_PEER_VERIFIED", "LIVEKIT_E2EE_STATE_OK", "E2EE_GATE_OPENED"] {
+            XCTAssertTrue(inCodes.contains(code),
+                          "нет события \(code) для принявшего: \(inCodes.sorted())")
+        }
+    }
 }

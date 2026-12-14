@@ -23,6 +23,11 @@ final class ChatCache {
     struct Store: Codable {
         var chats: [APIChat] = []
         var messages: [String: [ChatMessage]] = [:]
+        /// Обработанные MLS-элементы (message_id), которые нельзя повторно
+        /// гонять через одноразовые ключи MLS после перезапуска: расшифрованные
+        /// сообщения, NXEK, commit'ы, надгробия. Старый кэш без этого поля
+        /// читается как пустой набор.
+        var handled: [String]? = nil
     }
 
     private let fileURL: URL
@@ -67,6 +72,20 @@ final class ChatCache {
     func saveMessages(_ messages: [ChatMessage], for chatId: String) {
         // Держим последние 300 на чат: достаточно для офлайна, не растёт бесконечно.
         store.messages[chatId] = Array(messages.suffix(300))
+        persist()
+    }
+
+    /// Идентификаторы уже обработанных MLS-элементов. Нужны, чтобы после
+    /// перезапуска не расшифровывать повторно то, для чего одноразовый ключ
+    /// MLS уже израсходован: иначе NXEK/старое сообщение выглядели бы как
+    /// неразобранные и навсегда блокировали read receipt.
+    func cachedHandledIDs() -> Set<String> {
+        Set(store.handled ?? [])
+    }
+
+    func saveHandledIDs(_ ids: Set<String>) {
+        let bounded = ids.count > 20_000 ? Array(ids.sorted().suffix(10_000)) : Array(ids)
+        store.handled = bounded
         persist()
     }
 

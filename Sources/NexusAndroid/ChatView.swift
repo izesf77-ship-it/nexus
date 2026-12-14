@@ -161,6 +161,14 @@ struct ChatView: View {
 
     var isSystem: Bool { chat.type == "system" }
 
+    /// Живая копия чата: openChat/список обновляются read/delivered
+    /// подтверждениями, а `chat` — снимок на момент открытия экрана.
+    var liveChat: APIChat {
+        if let open = session.openChat, open.id == chat.id { return open }
+        if let updated = session.chats.first(where: { $0.id == chat.id }) { return updated }
+        return chat
+    }
+
     /// Звонить можно только в личном диалоге с известным собеседником:
     /// групповые звонки и официальный канал сервер не поддерживает.
     var canCall: Bool {
@@ -171,7 +179,12 @@ struct ChatView: View {
     /// без прямой работы с Kotlin-мостом из UI.
     func startCall(_ kind: APICallKind) {
         guard canCall else { return }
-        NXCallService.shared.startCall(chat: chat, kind: kind)
+        // Звонок — первое реальное действие: для черновика он сначала создаёт
+        // канонический серверный чат, затем запускает обычный путь звонка.
+        Task {
+            guard let target = await session.canonicalChatForAction(chat) else { return }
+            NXCallService.shared.startCall(chat: target, kind: kind)
+        }
     }
 
     // MARK: - Лента
@@ -281,6 +294,25 @@ struct ChatView: View {
                             .font(.system(size: 10))
                             .foregroundStyle(p.danger)
                     }
+                    if mine, message.status == .sent, message.seq > 0, message.seq != Int64.max {
+                        // Три различимых состояния: отправлено (одна галочка),
+                        // доставлено на устройство (двойная) и прочитано
+                        // собеседником (двойная акцентом). Вторая галочка — только
+                        // по подтверждению сервера/устройства.
+                        switch NXReceiptPolicy.tick(seq: message.seq,
+                                                    status: message.status,
+                                                    peerDeliveredSeq: liveChat.peerDeliveredSeq,
+                                                    peerReadSeq: liveChat.peerReadSeq) {
+                        case .read:
+                            doubleCheck(color: p.accent)
+                        case .delivered:
+                            doubleCheck(color: p.bubbleOutText.opacity(0.7))
+                        case .sent, .none:
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(p.bubbleOutText.opacity(0.7))
+                        }
+                    }
                 }
                 if !message.chips.isEmpty {
                     chips(message, mine: mine)
@@ -315,6 +347,19 @@ struct ChatView: View {
             }
             if !mine { Spacer(minLength: 48) }
         }
+    }
+
+    /// Две галочки рисуются вручную: в SF Symbols нет отдельного глифа, а
+    /// кружок вместо привычной пары менял бы язык статусов.
+    func doubleCheck(color: Color) -> some View {
+        ZStack {
+            Image(systemName: "checkmark")
+                .offset(x: -2.1)
+            Image(systemName: "checkmark")
+                .offset(x: 2.1)
+        }
+        .font(.system(size: 9, weight: .bold))
+        .foregroundStyle(color)
     }
 
     @ViewBuilder

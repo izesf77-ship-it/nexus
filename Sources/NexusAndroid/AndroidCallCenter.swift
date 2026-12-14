@@ -213,7 +213,94 @@ final class AndroidCallCenter: NXCallStateObserving {
             return .applied
         }
 
-        return await routeLiveCallKeyPayload(event)
+        // Обычные сообщения и служебные MLS-конверты (включая NXEK) для ЛЮБОГО
+        // известного чата. Раньше вне активного звонка `message.new`
+        // подтверждался (`.drop`) без расшифровки: текст не появлялся в
+        // открытом чате, а NXEK, пришедший до `call.invite`/сессии, терялся
+        // навсегда (на устройстве — «sent=1, received=0» и таймаут handshake).
+        // Теперь конверт идёт в `Session.ingestLiveMessage`: MLSChat расшифрует
+        // его, статический хук отдаст NXEK в `NXCallService` (там он попадёт в
+        // раннюю очередь, даже если звонок ещё не создан), а текст — в кэш/
+        // открытый чат. Для активного чата звонка это тот же путь, поэтому
+        // отдельный call-only маршрут ниже остаётся только запасным.
+        if let payload = event.payload,
+           payload.type == "mls_application" || payload.type == "mls_commit" {
+            let chatID = event.chatId ?? payload.chatId
+            guard !chatID.isEmpty else {
+                // Без chat_id MLS-конверт применить нечем; не подтверждаем,
+                // чтобы событие не потерялось (RealtimeClient повторит).
+                NexusDiagnostics.record(.wsEventRetry, result: "retry", fields: [
+                    .eventSeq: String(event.seq),
+                    .messageID: payload.id,
+                    .transport: "ws",
+                    .errorClass: "chat_id_missing"
+                ])
+                return .retry
+            }
+            return await routeLiveMLSPayload(payload, chatId: chatID, eventSeq: event.seq)
+        }
+
+        // Не-MLS полезная нагрузка в чате активного звонка (например,
+        // system_event) — прежний call-only путь как запасной; остальное
+        // осознанно подтверждаем, чтобы не держать outbox.
+        let fallbackChatID = event.chatId ?? event.payload?.chatId ?? ""
+        if !fallbackChatID.isEmpty,
+           NXCallService.shared.session?.chatID == fallbackChatID {
+            return await routeLiveCallKeyPayload(event)
+        }
+        return .drop
+    }
+
+    /// Живой приём MLS-конверта (application/commit) для любого чата.
+    ///
+    /// `Session.ingestLiveMessage` сам резолвит чат (openChat/chats, при
+    /// промахе — reloadChats), дедуплицирует обработанные id, расшифровывает
+    /// через `MLSChat.decodeWithReport` (NXEK уходит в call-слой, commit
+    /// применяется по порядку), кэширует текст и возвращает:
+    ///  * `.applied` — можно ACK-ить;
+    ///  * `.retry` — MLS не открыл конверт (нужен resync/повтор);
+    ///  * `.notApplicable` — чат не резолвится. После одного reloadChats
+    ///    пробуем ещё раз; если чат так и не найден, НЕ подтверждаем событие:
+    ///    иначе NXEK/commit потерялся бы навсегда.
+    @MainActor
+    private func routeLiveMLSPayload(_ payload: APIMessage, chatId: String,
+                                      eventSeq: Int64) async -> RealtimeApplyResult {
+        guard let appSession else { return .drop }
+        // Локальный черновик личного чата (ленивый диалог до первого
+        // сообщения) на сервере не существует — событий для него не бывает.
+        // Если такое пришло, подтверждаем, но не крутим retry.
+        if appSession.isDraftChat(chatId) { return .drop }
+        var result = await appSession.ingestLiveMessage(payload, chatId: chatId)
+        if result == .notApplicable {
+            await appSession.reloadChats()
+            result = await appSession.ingestLiveMessage(payload, chatId: chatId)
+        }
+        switch result {
+        case .applied:
+            return .applied
+        case .retry:
+            NexusDiagnostics.record(.wsEventRetry, result: "retry", fields: [
+                .eventSeq: String(eventSeq),
+                .chatID: chatId,
+                .messageID: payload.id,
+                .transport: "ws",
+                .errorClass: "mls_unresolved"
+            ])
+            return .retry
+        case .notApplicable:
+            // Чат не найден даже после reloadChats (ленивый диалог/новый
+            // звонок). Не ACK-им: RealtimeClient сначала попробует
+            // восстановление (resyncHistory), затем переподключится; лимит
+            // попыток не даст вечно держать поток.
+            NexusDiagnostics.record(.wsEventRetry, result: "retry", fields: [
+                .eventSeq: String(eventSeq),
+                .chatID: chatId,
+                .messageID: payload.id,
+                .transport: "ws",
+                .errorClass: "chat_unresolved"
+            ])
+            return .retry
+        }
     }
 
     /// NXEK-конверт ключа звонка едет обычным MLS-сообщением в чат звонка

@@ -66,12 +66,15 @@ struct DialogueView: View {
     @State private var members: [String: APIChatMember] = [:]
     @FocusState private var inputFocused: Bool
 
-    private var items: [ChatMessage] { session.messages[chat.id] ?? [] }
+    /// Ключ чата в состоянии сессии. До первого реального действия это
+    /// локальный id черновика, после — id канонического серверного чата.
+    private var chatKey: String { session.effectiveChatID(for: chat) }
+    private var items: [ChatMessage] { session.messages[chatKey] ?? [] }
     /// Живая копия чата из сессии: подтверждения приходят событиями и
     /// обновляют её, пока экран открыт. `chat` — снимок на момент перехода.
-    private var liveChat: APIChat { session.chatModels[chat.id] ?? chat }
+    private var liveChat: APIChat { session.chatModels[chatKey] ?? session.chatModels[chat.id] ?? chat }
     private var canSend: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    private var background: NXChatBackgroundConfig { backgrounds.config(for: chat.id) }
+    private var background: NXChatBackgroundConfig { backgrounds.config(for: chatKey) }
     /// Цвета пузырей этого чата. Пока человек не выбрал свои в оформлении,
     /// это ровно цвета темы — прежнее поведение.
     private var bubbleStyle: NXBubbleStyle { background.bubbleStyle }
@@ -81,7 +84,7 @@ struct DialogueView: View {
     /// погасить её, пока приложение было в фоне.
     private var activeTyping: NXTyping? {
         guard chat.type != "group" else { return nil }
-        guard let typing = session.typing[chat.id], typing.expiresAt > Date() else {
+        guard let typing = session.typing[chatKey], typing.expiresAt > Date() else {
             return nil
         }
         return typing
@@ -141,7 +144,7 @@ struct DialogueView: View {
         .toolbar(.hidden, for: .navigationBar)
         .preference(key: NXChatOpenKey.self, value: true)
         .sheet(isPresented: $showBackgrounds) {
-            ChatBackgroundSheet(chatID: chat.id)
+            ChatBackgroundSheet(chatID: chatKey)
         }
         .sheet(isPresented: $showProfile) {
             UserProfileView(userID: chat.peer?.id,
@@ -149,10 +152,10 @@ struct DialogueView: View {
                             fallbackUsername: chat.peer?.username ?? "",
                             official: false,
                             fallbackVerified: chat.peer?.verified ?? false,
-                            mediaChat: chat)
+                            mediaChat: liveChat)
         }
         .sheet(isPresented: $showGallery) {
-            MediaGalleryView(chat: chat)
+            MediaGalleryView(chat: liveChat)
         }
         .sheet(isPresented: $showGroupInfo) {
             GroupInfoView(chat: liveChat, members: $members)
@@ -277,6 +280,10 @@ struct DialogueView: View {
             // исходящий набор гасим, входящий индикатор убираем сразу, а не
             // ждём expires_at.
             session.typingScreenClosed(chatID: chat.id)
+            // Черновик существует только на этом экране: закрытие удаляет
+            // локальное состояние без серверных мутаций (материализованный
+            // чат остаётся настоящим чатом в списке).
+            session.closeDraft(chatID: chat.id)
         }
         .onChange(of: scenePhase) { _, phase in
             // Фон: сессия гасит эфемерное состояние глобально, а экрану нужно
@@ -395,7 +402,12 @@ struct DialogueView: View {
     private func headerCallButton(icon: String, label: String, kind: APICallKind) -> some View {
         Button {
             Haptics.tap()
-            NXCallService.shared.startCall(chat: liveChat, kind: kind)
+            // Звонок — первое реальное действие: для черновика он создаёт
+            // канонический чат, а затем запускает обычный путь звонка.
+            Task {
+                guard let target = await session.canonicalChatForAction(liveChat) else { return }
+                NXCallService.shared.startCall(chat: target, kind: kind)
+            }
         } label: {
             Image(systemName: icon)
                 .font(.system(size: 15, weight: .semibold))
@@ -1367,14 +1379,17 @@ struct MessageRow: View {
                 Image(systemName: "clock")
                     .font(.system(size: 9, weight: .semibold))
             case .sent:
-                if message.seq > 0, message.seq <= peerReadSeq {
+                switch NXReceiptPolicy.tick(seq: message.seq,
+                                            status: message.status,
+                                            peerDeliveredSeq: peerDeliveredSeq,
+                                            peerReadSeq: peerReadSeq) {
+                case .read:
                     // Цвет «прочитано» при своём цвете пузыря берётся из
-                    // читаемого текста, а не из акцента темы: на произвольной
-                    // заливке акцент может слиться с фоном.
+                    // читаемого текста, а не из акцента темы.
                     doubleCheck(color: bubbleStyle.outgoingStatus)
-                } else if message.seq > 0, message.seq <= peerDeliveredSeq {
+                case .delivered:
                     doubleCheck(color: bubbleStyle.outgoingMeta)
-                } else {
+                case .sent, .none:
                     // Одна галочка: сервер принял. Вторая появится только по
                     // подтверждению устройства собеседника.
                     Image(systemName: "checkmark")

@@ -167,11 +167,27 @@ final class AppSession: ObservableObject {
     /// Самый старый из них — барьер read receipt: шаг за нерасшифрованное
     /// сообщение сервер счёл бы прочитанным навсегда.
     private var unresolvedMLS: [String: [String: Int64]] = [:]
-    /// Уже обработанные NXEK-конверты (call-key), по message_id. Они намеренно
-    /// не становятся сообщениями чата, а MLS-ключ этого устройства израсходован
-    /// уже при расшифровке/шифровании: повторный проход по ним в истории дал бы
-    /// ложный «не разобрано» и вечно держал бы барьер read receipt.
-    private var handledCallKeyEnvelopeIDs: Set<String> = []
+    /// Уже обработанные MLS-элементы (message_id): расшифрованные сообщения,
+    /// отфильтрованные NXEK, применённые commit'ы, надгробия и неисправимо
+    /// битые конверты. Набор переживает перезапуск (ChatCache): MLS-ключ
+    /// одноразовый, и после рестарта повторный `crypto.process` по уже
+    /// обработанному элементу вернул бы ошибку — это дало бы ложный «не
+    /// разобрано», вечный барьер read receipt и непроходящий unread после NXEK.
+    private var handledEnvelopeIDs: Set<String> = []
+    /// Наибольший chat_seq полностью обработанного MLS-элемента по чату
+    /// (включая NXEK/commit/надгробие/битый plaintext, но НЕ crypto-провал).
+    /// Read receipt двигается по нему: сервер считает NXEK (mls_application
+    /// от собеседника) непрочитанным, поэтому рубеж по одним показанным
+    /// сообщениям навсегда оставлял бы счётчик «1» после звонка.
+    private var processedMaxSeq: [String: Int64] = [:]
+    /// Локальные черновики личных диалогов: draftID → собеседник. Серверного
+    /// чата, строки в списке и MLS-группы до первого реального действия нет.
+    private var draftPeers: [String: APIUser] = [:]
+    /// draftID → id канонического серверного чата после первого действия.
+    private var draftCanonical: [String: String] = [:]
+    /// Single-flight материализации черновика на собеседника: быстрые двойные
+    /// нажатия ждут один и тот же запрос и получают один канонический чат.
+    private var draftCreates: [String: Task<APIChat?, Never>] = [:]
     /// Наибольший chat_seq применённого MLS-commit по чату. Повторная
     /// доставка того же commit (реплей outbox/повторная страница истории) —
     /// идемпотентный успех: гонять commit через MLS заново нельзя (эпоха уже
@@ -206,6 +222,7 @@ final class AppSession: ObservableObject {
         let config = AppConfig.current
         self.api = APIClient(baseURL: config.baseURL)
         self.cache = ChatCache.shared
+        self.handledEnvelopeIDs = ChatCache.shared.cachedHandledIDs()
         self.pendingRegistration = PendingRegistrationStore.load()
         AppearanceSync.shared.attach(self.api)
 
@@ -251,6 +268,10 @@ final class AppSession: ObservableObject {
             await loadProfile()
             await refreshChats()
             phase = .signedIn
+            NexusDiagnostics.record(.sessionRestored, fields: [
+                .userID: me?.id ?? "",
+                .transport: "bootstrap",
+            ])
             AppearanceSync.shared.isSignedIn = true
             startRealtime()
             // Звонки подключаются к уже готовой сессии: до этого кнопки
@@ -270,10 +291,15 @@ final class AppSession: ObservableObject {
             // открывается в сохранённой переписке и повторяет refresh само.
             restoreCachedShell()
             isOffline = true
+            NexusDiagnostics.record(.sessionOffline, result: "offline_cache",
+                                    fields: [.reason: "refresh_unreachable"])
             if let profile = CachedProfile.load() {
                 me = profile
                 applyChats(cache.cachedChats())
                 phase = .signedIn
+                NexusDiagnostics.record(.sessionRestored, result: "offline",
+                                        fields: [.userID: profile.id,
+                                                 .transport: "cache"])
                 attachCalls(me: profile)
             } else {
                 phase = .signedOut
@@ -354,7 +380,10 @@ final class AppSession: ObservableObject {
         // MLS-ключ израсходован при шифровании. Запоминаем id, чтобы merge()
         // не гонял его через MLS и не записывал в «неразобранные» (иначе
         // барьер read receipt встал бы на собственном служебном конверте).
-        handledCallKeyEnvelopeIDs.insert(result.messageId)
+        // Свой исходящий NXEK не должен после перезапуска снова идти в MLS
+        // (ключ израсходован) и превращаться в барьер read receipt.
+        noteHandledEnvelope(result.messageId)
+        persistHandledEnvelopes()
     }
 
     /// Один MLSChat на текущую связку api+crypto+userId. Именно app владеет
@@ -832,6 +861,11 @@ final class AppSession: ObservableObject {
             messages = [:]
             chats = []
             chatModels = [:]
+            draftPeers = [:]
+            draftCanonical = [:]
+            draftCreates = [:]
+            handledEnvelopeIDs = []
+            processedMaxSeq = [:]
         }
         identity = recovered
 
@@ -875,6 +909,10 @@ final class AppSession: ObservableObject {
         await refreshRecoveryStatus()
         await refreshEmailStatus()
         phase = .signedIn
+        NexusDiagnostics.record(.sessionSignedIn, fields: [
+            .userID: me?.id ?? "",
+            .transport: "rest",
+        ])
         AppearanceSync.shared.isSignedIn = true
         startRealtime()
         // Повторный вход/восстановление в том же процессе — это не bootstrap:
@@ -897,6 +935,11 @@ final class AppSession: ObservableObject {
         messages = [:]
         chats = []
         chatModels = [:]
+        draftPeers = [:]
+        draftCanonical = [:]
+        draftCreates = [:]
+        handledEnvelopeIDs = []
+        processedMaxSeq = [:]
         me = nil
     }
 
@@ -951,6 +994,7 @@ final class AppSession: ObservableObject {
     }
 
     func signOut() async {
+        NexusDiagnostics.record(.sessionSignedOut, fields: [.userID: me?.id ?? ""])
         try? await api.logout()
         await clearLocalSession()
     }
@@ -959,6 +1003,9 @@ final class AppSession: ObservableObject {
     /// ключи устройства — нет: они не принадлежат сессии.
     private func handleSessionExpired() async {
         guard phase == .signedIn else { return }
+        NexusDiagnostics.record(.sessionExpired, result: "expired",
+                                fields: [.userID: me?.id ?? "",
+                                         .reason: "refresh_rejected"])
         await clearLocalSession()
         error = "Сессия истекла, войдите заново"
     }
@@ -995,6 +1042,11 @@ final class AppSession: ObservableObject {
         serverReadSeq = [:]
         unresolvedMLS = [:]
         appliedCommitSeq = [:]
+        processedMaxSeq = [:]
+        draftPeers = [:]
+        draftCanonical = [:]
+        draftCreates = [:]
+        handledEnvelopeIDs = []
         await api.clearCredentials()
         try? KeychainStore.delete("refresh")
         CachedProfile.clear()
@@ -1110,6 +1162,12 @@ final class AppSession: ObservableObject {
     private func applyChats(_ list: [APIChat]) {
         var models: [String: APIChat] = [:]
         for chat in list { models[chat.id] = chat }
+        // Черновики — локальные и в серверный список не входят; их модели
+        // сохраняем, чтобы открытый диалог-черновик не терял шапку при
+        // обновлении списка чатов.
+        for (draftID, peer) in draftPeers where models[draftID] == nil {
+            models[draftID] = chatModels[draftID] ?? NXDirectChatDraft.chat(peer: peer)
+        }
         chatModels = models
 
         chats = list.map { chat in
@@ -1152,15 +1210,227 @@ final class AppSession: ObservableObject {
         return (try? await api.searchUsers(trimmed)) ?? []
     }
 
-    func startChat(with user: APIUser) async -> APIChat? {
+    // MARK: - Ленивый личный чат
+
+    /// Локальный черновик личного диалога (id `draft-<peerID>`): серверный чат
+    /// ещё не создан. Открытие профиля/поиска/ссылки не должно порождать
+    /// пустой чат у собеседника — POST /v1/chats/direct уходит только из
+    /// первого реального действия (`canonicalChatForAction`).
+    func isDraftChat(_ chatID: String) -> Bool {
+        NXDirectChatDraft.isDraft(chatID) && draftPeers[chatID] != nil
+    }
+
+    /// Ключ для сообщений/чата в UI: до материализации — локальный id
+    /// черновика, после — id настоящего серверного чата.
+    func effectiveChatID(for chat: APIChat) -> String {
+        draftCanonical[chat.id] ?? chat.id
+    }
+
+    /// Серверный id для операций с чатом. nil — черновик ещё не материализован
+    /// (нельзя читать/отправлять/слать read receipt/typing).
+    func canonicalChatID(for chatID: String) -> String? {
+        if isDraftChat(chatID) { return draftCanonical[chatID] }
+        return chatID
+    }
+
+    /// Чат для операции над уже существующим сообщением: экран может держать
+    /// снимок черновика после материализации, а серверный id — канонический.
+    private func actionChat(_ chat: APIChat) -> APIChat {
+        let id = effectiveChatID(for: chat)
+        return chatModels[id] ?? chat
+    }
+
+    /// Известный серверный личный чат с человеком. Только direct, не черновик;
+    /// сначала актуальный список (порядок «свежие сверху»), потом кэш.
+    private func existingDirectChat(peerID: String) -> APIChat? {
+        if let item = chats.first(where: { $0.peerId == peerID && !isDraftChat($0.id) }),
+           let chat = chatModels[item.id], chat.type == "direct" {
+            return chat
+        }
+        if let chat = chatModels.values.first(where: {
+            $0.type == "direct" && !NXDirectChatDraft.isDraft($0.id) && $0.peer?.id == peerID
+        }) {
+            return chat
+        }
+        if let cached = cache.cachedChats().first(where: {
+            $0.type == "direct" && $0.peer?.id == peerID && !NXDirectChatDraft.isDraft($0.id)
+        }) {
+            return chatModels[cached.id] ?? cached
+        }
+        return nil
+    }
+
+    /// Официальный аккаунт живёт в системном чате; direct с ним сервер
+    /// запрещает. Открытие официального профиля не создаёт черновик.
+    private func systemChatModel() async -> APIChat? {
         do {
-            let chat = try await api.createDirectChat(peerId: user.id)
-            await refreshChats()
+            let system = try await api.systemChat()
+            if chatModels[system.chatId] == nil { await refreshChats() }
+            if let chat = chatModels[system.chatId] { return chat }
+            let list = try await api.chats()
+            cache.saveChats(list)
+            applyChats(list)
+            if let chat = chatModels[system.chatId] { return chat }
+            self.error = "Официальный чат не найден"
+            return nil
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
+    /// Открытие человека из поиска/контактов/ссылки. Реального чата не
+    /// создаёт: при уже существующем серверном диалоге возвращает его, иначе —
+    /// локальный черновик с профилем собеседника. GET /v1/chats только читает,
+    /// чтобы найти чат, созданный на другом устройстве; при офлайне черновик
+    /// всё равно открывается.
+    func startChat(with user: APIUser) async -> APIChat? {
+        guard phase == .signedIn else { return nil }
+        if user.official == true || user.id == NXSystemIdentity.userID {
+            return await systemChatModel()
+        }
+        if let existing = existingDirectChat(peerID: user.id) { return existing }
+        if let fresh = try? await api.chats() {
+            cache.saveChats(fresh)
+            applyChats(fresh)
+            if let existing = existingDirectChat(peerID: user.id) { return existing }
+        }
+        let draft = NXDirectChatDraft.chat(peer: user)
+        draftPeers[draft.id] = user
+        draftCanonical.removeValue(forKey: draft.id)
+        chatModels[draft.id] = draft
+        messages[draft.id] = []
+        NexusDiagnostics.record(.chatDraftOpened, fields: [
+            .peerID: user.id,
+            .chatID: draft.id,
+            .kind: "direct",
+        ])
+        return draft
+    }
+
+    /// Материализует черновик в канонический серверный чат. Вызывается ТОЛЬКО
+    /// из первого реального действия: отправка текста/медиа или звонок.
+    /// Один in-flight запрос на собеседника (single-flight): быстрые двойные
+    /// нажатия получают один и тот же чат, а не два POST. Сначала ищем
+    /// существующий чат (локально и GET), и только потом POST /v1/chats/direct.
+    func canonicalChatForAction(_ chat: APIChat) async -> APIChat? {
+        guard phase == .signedIn else { return nil }
+        let localID = chat.id
+        guard NXDirectChatDraft.isDraft(localID) else {
+            return chatModels[chat.id] ?? chat
+        }
+        if let canonicalID = draftCanonical[localID], let existing = chatModels[canonicalID] {
+            return existing
+        }
+        guard let peer = draftPeers[localID] ?? chat.peer else {
+            self.error = "Не удалось определить собеседника"
+            return nil
+        }
+        if let inFlight = draftCreates[peer.id] {
+            return await inFlight.value
+        }
+        let task = Task<APIChat?, Never> { [weak self] in
+            guard let self else { return nil }
+            return await self.materializeDraft(draftID: localID, peer: peer)
+        }
+        draftCreates[peer.id] = task
+        let result = await task.value
+        draftCreates[peer.id] = nil
+        return result
+    }
+
+    private func materializeDraft(draftID: String, peer: APIUser) async -> APIChat? {
+        if let existing = existingDirectChat(peerID: peer.id) {
+            guard phase == .signedIn else { return nil }
+            adoptCanonical(existing, draftID: draftID, created: false)
+            await loadMessages(for: existing)
+            return chatModels[existing.id] ?? existing
+        }
+        // Уже существующий серверный чат мог быть создан на другом устройстве
+        // и ещё не попасть в локальный список. Читаем список (без мутаций).
+        if let fresh = try? await api.chats() {
+            guard phase == .signedIn else { return nil }
+            cache.saveChats(fresh)
+            applyChats(fresh)
+            if let existing = existingDirectChat(peerID: peer.id) {
+                adoptCanonical(existing, draftID: draftID, created: false)
+                await loadMessages(for: existing)
+                return chatModels[existing.id] ?? existing
+            }
+        }
+        do {
+            let chat = try await api.createDirectChat(peerId: peer.id)
+            guard phase == .signedIn else { return nil }
+            adoptCanonical(chat, draftID: draftID, created: true)
             return chat
         } catch {
             self.error = error.localizedDescription
             return nil
         }
+    }
+
+    /// Переносит локальный черновик на канонический чат: обновляет id для
+    /// дальнейших действий, добавляет строку в список, сохраняет локальные
+    /// сообщения (если были) и эмитит DIRECT_CHAT_CREATED только когда сервер
+    /// действительно создал новый чат (не при переиспользовании существующего).
+    private func adoptCanonical(_ chat: APIChat, draftID: String, created: Bool) {
+        let canonical = chatModels[chat.id] ?? chat
+        draftCanonical[draftID] = canonical.id
+        chatModels[canonical.id] = canonical
+        if created {
+            NexusDiagnostics.record(.directChatCreated, fields: [
+                .chatID: canonical.id,
+                .peerID: canonical.peer?.id ?? draftPeers[draftID]?.id ?? "",
+                .kind: "direct",
+                .direction: "out",
+            ])
+        }
+        let local = messages[draftID] ?? []
+        var merged = messages[canonical.id] ?? []
+        let known = Set(merged.map(\.id))
+        merged.append(contentsOf: local.filter { !known.contains($0.id) })
+        merged.sort { $0.seq < $1.seq }
+        messages[canonical.id] = merged
+        if !chats.contains(where: { $0.id == canonical.id }) {
+            let last = cache.cachedMessages(for: canonical.id).last
+            chats.insert(ChatItem(id: canonical.id,
+                                  title: canonical.displayTitle,
+                                  preview: last?.previewText ?? (canonical.isOfficial ? "Официальный канал" : "Нет сообщений"),
+                                  date: last?.createdAt ?? Date(),
+                                  unread: canonical.unreadCount,
+                                  peerId: canonical.peer?.id,
+                                  peerUsername: canonical.peer?.username,
+                                  peerAvatar: canonical.peer?.avatarURL,
+                                  pinned: canonical.pinned ?? false,
+                                  muted: canonical.isMuted,
+                                  official: canonical.isOfficial,
+                                  verified: canonical.peer?.verified ?? false),
+                         at: 0)
+        }
+    }
+
+    /// Закрытие диалога-черновика: удаляем только локальное состояние. Если
+    /// первый реальный action уже материализовал чат, серверный чат остаётся
+    /// (он в списке и на сервере), удаляется лишь локальный алиас. Никаких
+    /// серверных мутаций при закрытии нет.
+    func closeDraft(chatID: String) {
+        guard NXDirectChatDraft.isDraft(chatID) else { return }
+        draftCanonical.removeValue(forKey: chatID)
+        draftPeers.removeValue(forKey: chatID)
+        chatModels.removeValue(forKey: chatID)
+        messages.removeValue(forKey: chatID)
+        unresolvedMLS.removeValue(forKey: chatID)
+        processedMaxSeq.removeValue(forKey: chatID)
+        serverReadSeq.removeValue(forKey: chatID)
+        typing.removeValue(forKey: chatID)
+        typingExpiry[chatID]?.cancel()
+        typingExpiry.removeValue(forKey: chatID)
+        if outgoingTyping?.chatID == chatID {
+            outgoingTyping = nil
+            outgoingTypingTask?.cancel()
+            outgoingTypingTask = nil
+        }
+        Drafts.clear(chatID)
     }
 
     // MARK: - Ссылки-приглашения
@@ -1217,6 +1487,9 @@ final class AppSession: ObservableObject {
     // MARK: - Сообщения
 
     func loadMessages(for chat: APIChat) async {
+        // Черновик — не серверный чат: ни REST-истории, ни MLS-группы, ни
+        // read receipt. Он существует только на экране до первого действия.
+        if isDraftChat(chat.id) { return }
         if messages[chat.id] == nil {
             messages[chat.id] = cache.cachedMessages(for: chat.id)
         }
@@ -1224,11 +1497,13 @@ final class AppSession: ObservableObject {
             let page = try await api.messages(chatId: chat.id)
             merge(page.messages, into: chat)
 
-            // Если группы на этом устройстве нет, welcome мог уехать дальше
-            // первой страницы. Догружаем историю до начала — иначе чат
-            // навсегда останется нечитаемым набором шифротекста.
-            if chat.type != "system", crypto?.epoch(groupId: chat.id) == nil {
-                await backfillHistory(for: chat)
+            // Группы нет (welcome уехал дальше первой страницы) ИЛИ остались
+            // неразобранные application'ы (пропущен commit): догружаем более
+            // старую историю и повторяем проход. Иначе чат навсегда остался бы
+            // нечитаемым набором шифротекста без единого события realtime.
+            if chat.type != "system", needsHistoryRecovery(for: chat) {
+                await recoverHistory(for: chat,
+                                     before: page.messages.map(\.chatSeq).filter { $0 > 0 }.min())
             }
             await markRead(chat)
         } catch {
@@ -1238,26 +1513,69 @@ final class AppSession: ObservableObject {
         }
     }
 
-    private func backfillHistory(for chat: APIChat) async {
-        var cursor = messages[chat.id]?.first(where: { $0.seq > 0 })?.seq
+    /// Нужна ли догрузка более старой истории: группы на устройстве ещё нет
+    /// либо есть application, который не открылся (пропущен welcome/commit).
+    private func needsHistoryRecovery(for chat: APIChat) -> Bool {
+        if chat.type == "system" { return false }
+        if crypto?.epoch(groupId: chat.id) == nil { return true }
+        return unresolvedMinSeq(chatId: chat.id) != nil
+    }
+
+    /// Ограниченное восстановление истории: догружаем старые страницы, пока не
+    /// найдём welcome/пропущенный commit (до 20 страниц), затем повторяем
+    /// свежую страницу — уже применённый commit позволяет расшифровать те же
+    /// конверты. Read receipt при этом не двигается.
+    private func recoverHistory(for chat: APIChat, before initialCursor: Int64? = nil) async {
+        let hadUnresolved = unresolvedMinSeq(chatId: chat.id) != nil
+        await backfillHistory(for: chat, before: initialCursor)
+        if hadUnresolved || unresolvedMinSeq(chatId: chat.id) != nil {
+            if let page = try? await api.messages(chatId: chat.id) {
+                merge(page.messages, into: chat)
+            }
+        }
+        if let minSeq = unresolvedMinSeq(chatId: chat.id) {
+            NexusDiagnostics.record(.messageUnresolved, result: "awaiting_history",
+                                    fields: [.chatID: chat.id,
+                                             .chatSeq: String(minSeq),
+                                             .transport: "rest",
+                                             .errorClass: "history_recovery_incomplete"])
+        }
+    }
+
+    private func backfillHistory(for chat: APIChat, before initialCursor: Int64? = nil) async {
+        var cursor = initialCursor ?? messages[chat.id]?.first(where: { $0.seq > 0 })?.seq
         var guardCount = 0
-        while let before = cursor, guardCount < 20 {
+        let epochAtStart = crypto?.epoch(groupId: chat.id)
+        while let before = cursor, before > 0, guardCount < 20 {
             guardCount += 1
             guard let page = try? await api.messages(chatId: chat.id, before: before) else { break }
             if page.messages.isEmpty { break }
+            let pageOldest = page.messages.map(\.chatSeq).filter { $0 > 0 }.min()
             merge(page.messages, into: chat)
-            cursor = page.messages.map(\.chatSeq).min()
+            guard let next = pageOldest, next < before else { break }
+            cursor = next
             if !page.hasMore { break }
-            if crypto?.epoch(groupId: chat.id) != nil { break }
+            // Группа появилась (welcome) или эпоха сдвинулась (пропущенный
+            // commit) и неразобранного больше нет — дальше листать незачем.
+            let epochNow = crypto?.epoch(groupId: chat.id)
+            if epochNow != epochAtStart, unresolvedMinSeq(chatId: chat.id) == nil { break }
         }
     }
 
     func loadOlder(for chat: APIChat) async {
+        guard !isDraftChat(chat.id) else { return }
         guard let oldest = messages[chat.id]?.first(where: { $0.seq > 0 }) else { return }
         do {
             let page = try await api.messages(chatId: chat.id, before: oldest.seq)
             guard !page.messages.isEmpty else { return }
             merge(page.messages, into: chat)
+            // Старая страница могла принести пропущенный commit; повторяем
+            // свежую страницу, чтобы уже загруженные, но не открывшиеся
+            // application'ы расшифровались (read receipt не двигаем).
+            if chat.type != "system", unresolvedMinSeq(chatId: chat.id) != nil,
+               let latest = try? await api.messages(chatId: chat.id) {
+                merge(latest.messages, into: chat)
+            }
         } catch {
             // тихо: это фоновое действие, пользователь его не запрашивал
         }
@@ -1302,9 +1620,11 @@ final class AppSession: ObservableObject {
     }
 
     private func merge(_ incoming: [APIMessage], into chat: APIChat) {
-        var confirmed = (messages[chat.id] ?? []).filter { $0.seq > 0 }
-        var pending = (messages[chat.id] ?? []).filter { $0.seq == 0 }
+        let chatID = chat.id
+        var confirmed = (messages[chatID] ?? []).filter { $0.seq > 0 }
+        var pending = (messages[chatID] ?? []).filter { $0.seq == 0 }
         var known = Set(confirmed.map { $0.id })
+        var newMessages = 0
 
         for item in incoming.sorted(by: { $0.chatSeq < $1.chatSeq }) {
             // A message this device sent may arrive before the send response
@@ -1314,13 +1634,27 @@ final class AppSession: ObservableObject {
                 pending.removeAll { $0.id == clientMsgId }
             }
             if item.type == "mls_commit" {
+                // Уже обработанный commit (память или прошлый запуск) не гоняем
+                // через MLS повторно: ключ/эпоха уже сдвинуты, process вернул
+                // бы ошибку, а вызывающий принял бы дубликат за «не применено».
+                if handledEnvelopeIDs.contains(item.id) {
+                    noteProcessed(item, chatId: chatID)
+                    continue
+                }
                 // Уже применённый commit не гоняем через MLS повторно: при
                 // реплее истории ядро ответило бы ошибкой эпохи, и вызывающий
                 // слой принял бы дубликат за «не применено».
                 if item.chatSeq <= 0 || item.chatSeq > (appliedCommitSeq[chat.id] ?? 0) {
-                    if applyCommit(item, chatId: chat.id), item.chatSeq > 0 {
-                        appliedCommitSeq[chat.id] = item.chatSeq
+                    if applyCommit(item, chatId: chatID, transport: "rest") {
+                        if item.chatSeq > 0 {
+                            appliedCommitSeq[chatID] = item.chatSeq
+                        }
+                        noteHandledEnvelope(item.id)
+                        noteProcessed(item, chatId: chatID)
                     }
+                } else {
+                    noteHandledEnvelope(item.id)
+                    noteProcessed(item, chatId: chatID)
                 }
                 continue
             }
@@ -1328,7 +1662,7 @@ final class AppSession: ObservableObject {
                 guard !known.contains(item.id), let card = item.systemCard else { continue }
                 confirmed.append(ChatMessage(
                     id: item.id,
-                    chatId: chat.id,
+                    chatId: chatID,
                     seq: item.chatSeq,
                     senderId: item.senderId,
                     text: card.title,
@@ -1337,6 +1671,8 @@ final class AppSession: ObservableObject {
                     system: card
                 ))
                 known.insert(item.id)
+                newMessages += 1
+                noteProcessed(item, chatId: chatID)
                 continue
             }
             if item.type == "mls_application" {
@@ -1344,7 +1680,9 @@ final class AppSession: ObservableObject {
                 if item.deletedAt != nil {
                     confirmed.removeAll { $0.id == item.id }
                     known.remove(item.id)
-                    noteResolved(item.id, chatId: chat.id)
+                    noteResolved(item.id, chatId: chatID)
+                    noteHandledEnvelope(item.id)
+                    noteProcessed(item, chatId: chatID)
                     continue
                 }
                 // Известное сообщение не расшифровываем повторно: MLS-рачет
@@ -1355,24 +1693,41 @@ final class AppSession: ObservableObject {
                     if let edited = item.editedAt.flatMap({ DateParsing.date(from: $0) }) {
                         confirmed[index].editedAt = edited
                     }
-                    noteResolved(item.id, chatId: chat.id)
+                    noteResolved(item.id, chatId: chatID)
+                    noteHandledEnvelope(item.id)
+                    noteProcessed(item, chatId: chatID)
+                    NexusDiagnostics.record(.messageDuplicateIgnored, fields: [
+                        .chatID: chatID,
+                        .messageID: item.id,
+                        .senderID: item.senderId,
+                        .transport: "rest",
+                        .reason: "already_known",
+                    ])
                     continue
                 }
             }
             guard item.type == "mls_application", !known.contains(item.id) else { continue }
-            // Уже обработанный NXEK (свой исходящий или живой конверт) в
-            // историю не попадает и повторно через MLS не идёт: ключ этого
-            // устройства израсходован. Иначе история записала бы его в
-            // «неразобранные» и навсегда остановила read receipt.
-            if handledCallKeyEnvelopeIDs.contains(item.id) {
-                noteResolved(item.id, chatId: chat.id)
+            // Уже обработанный элемент (NXEK, расшифрованное сообщение вне
+            // кэша, надгробие) в историю не попадает и повторно через MLS не
+            // идёт: ключ этого устройства израсходован. Иначе история записала
+            // бы его в «неразобранные» и навсегда остановила read receipt.
+            if handledEnvelopeIDs.contains(item.id) {
+                noteResolved(item.id, chatId: chatID)
+                noteProcessed(item, chatId: chatID)
+                NexusDiagnostics.record(.messageDuplicateIgnored, fields: [
+                    .chatID: chatID,
+                    .messageID: item.id,
+                    .senderID: item.senderId,
+                    .transport: "rest",
+                    .reason: "already_handled",
+                ])
                 continue
             }
-            switch decryptResult(item, chatId: chat.id) {
+            switch decryptResult(item, chatId: chatID, transport: "rest") {
             case .message(let payload):
                 confirmed.append(ChatMessage(
                     id: item.id,
-                    chatId: chat.id,
+                    chatId: chatID,
                     seq: item.chatSeq,
                     senderId: item.senderId,
                     text: payload.text ?? "",
@@ -1386,22 +1741,35 @@ final class AppSession: ObservableObject {
                     forwardedVerified: payload.forwardedVerified
                 ))
                 known.insert(item.id)
-                noteResolved(item.id, chatId: chat.id)
+                newMessages += 1
+                noteResolved(item.id, chatId: chatID)
+                noteHandledEnvelope(item.id)
+                noteProcessed(item, chatId: chatID)
             case .callKeyEnvelope:
-                noteCallKeyEnvelopeHandled(item.id)
-                noteResolved(item.id, chatId: chat.id)
+                noteHandledEnvelope(item.id)
+                noteResolved(item.id, chatId: chatID)
+                noteProcessed(item, chatId: chatID)
             case .failed:
                 if item.senderId == userId {
                     // Своё исходящее сообщение на устройстве-отправителе не
                     // расшифровывается повторно (ключ израсходован при
                     // шифровании), а сервер не считает свои сообщения
                     // непрочитанными: барьером оно быть не должно.
-                    noteResolved(item.id, chatId: chat.id)
+                    noteResolved(item.id, chatId: chatID)
+                    noteHandledEnvelope(item.id)
+                    noteProcessed(item, chatId: chatID)
                 } else {
                     // Не открылось: не показываем пустой пузырь, но и не
                     // двигаем через него read receipt — барьер снимется после
                     // догрузки commit/welcome и повторного прохода.
-                    noteUnresolved(item, chatId: chat.id)
+                    noteUnresolved(item, chatId: chatID)
+                    NexusDiagnostics.record(.messageUnresolved, result: "crypto_failed",
+                                            fields: [.chatID: chatID,
+                                                     .messageID: item.id,
+                                                     .senderID: item.senderId,
+                                                     .chatSeq: String(item.chatSeq),
+                                                     .transport: "rest",
+                                                     .errorClass: "crypto_failed"])
                 }
             }
         }
@@ -1410,8 +1778,14 @@ final class AppSession: ObservableObject {
         confirmed.sort { $0.seq < $1.seq }
         pending.sort { $0.createdAt < $1.createdAt }
         let result = confirmed + pending
-        messages[chat.id] = result
-        cache.saveMessages(result, for: chat.id)
+        messages[chatID] = result
+        cache.saveMessages(result, for: chatID)
+        persistHandledEnvelopes()
+        NexusDiagnostics.record(.messageHistoryMerged, fields: [
+            .chatID: chatID,
+            .count: String(newMessages),
+            .transport: "rest",
+        ])
     }
 
     /// Результат разбора MLS-конверта. `failed` и «это был NXEK» — разные
@@ -1439,13 +1813,40 @@ final class AppSession: ObservableObject {
 
     /// Разбирает конверт ровно один раз: MLS-ключи одноразовые, повторный
     /// `crypto.process` того же шифротекста уже не сработает.
-    private func decrypt(_ item: APIMessage, chatId: String) -> NXMessagePayload? {
+    private func decrypt(_ item: APIMessage, chatId: String,
+                         transport: String = "rest") -> NXMessagePayload? {
         lastDecryptOutcome = .failed
         guard let hex = item.payload["ciphertext_hex"]?.stringValue,
               let data = Data(hexString: hex),
-              let processed = crypto?.process(groupId: chatId, message: data),
+              data.count > 0
+        else {
+            NexusDiagnostics.record(.mlsDecryptFailed, result: "malformed_payload",
+                                    fields: [.chatID: chatId, .messageID: item.id,
+                                             .transport: transport,
+                                             .errorClass: "malformed_payload"])
+            return nil
+        }
+        NexusDiagnostics.record(.mlsDecryptStarted, fields: [
+            .chatID: chatId,
+            .messageID: item.id,
+            .transport: transport,
+            .byteCount: String(data.count),
+        ])
+        guard let processed = crypto?.process(groupId: chatId, message: data),
               processed.0 == 0
-        else { return nil }
+        else {
+            NexusDiagnostics.record(.mlsDecryptFailed, result: "crypto_failed",
+                                    fields: [.chatID: chatId, .messageID: item.id,
+                                             .transport: transport,
+                                             .errorClass: "process_failed"])
+            return nil
+        }
+        NexusDiagnostics.record(.mlsDecryptSuccess, fields: [
+            .chatID: chatId,
+            .messageID: item.id,
+            .transport: transport,
+            .byteCount: String(processed.1.count),
+        ])
         // NXEK-конверт E2EE звонка — служебная нагрузка MLS, а не сообщение
         // чата: уходит в слой звонка через static-хук, который регистрирует
         // NXCallService.attach, и НИКОГДА не попадает в историю/UI/кэш (в
@@ -1471,8 +1872,9 @@ final class AppSession: ObservableObject {
 
     /// Результат разбора для realtime-пути: конверт уже разобран `decrypt`,
     /// здесь только читается side-channel (без повторного `crypto.process`).
-    private func decryptResult(_ item: APIMessage, chatId: String) -> NXDecryptedPayload {
-        _ = decrypt(item, chatId: chatId)
+    private func decryptResult(_ item: APIMessage, chatId: String,
+                               transport: String = "rest") -> NXDecryptedPayload {
+        _ = decrypt(item, chatId: chatId, transport: transport)
         return lastDecryptOutcome
     }
 
@@ -1482,22 +1884,40 @@ final class AppSession: ObservableObject {
     /// `false` — не ACK-ить: событие нельзя терять, RealtimeClient сначала
     /// восстановит историю (REST) и повторит применение.
     @discardableResult
-    private func applyCommit(_ item: APIMessage, chatId: String) -> Bool {
+    private func applyCommit(_ item: APIMessage, chatId: String,
+                             transport: String = "rest") -> Bool {
         guard let crypto else { return false }
         let commit = item.payload["commit"]?.stringValue.flatMap { Data(base64Encoded: $0) }
         let welcome = item.payload["welcome"]?.stringValue.flatMap { Data(base64Encoded: $0) }
 
         if crypto.epoch(groupId: chatId) == nil {
             guard let welcome else {
+                NexusDiagnostics.record(.mlsCommitFailed, result: "missing_welcome",
+                                        fields: [.chatID: chatId,
+                                                 .chatSeq: String(item.chatSeq),
+                                                 .transport: transport,
+                                                 .errorClass: "missing_welcome",
+                                                 .missing: "welcome"])
                 NexusLog.error("mls_commit без welcome для устройства без группы")
                 return false
             }
             if !crypto.joinGroup(groupId: chatId, welcome: welcome) {
+                NexusDiagnostics.record(.mlsCommitFailed, result: "failed",
+                                        fields: [.chatID: chatId,
+                                                 .chatSeq: String(item.chatSeq),
+                                                 .transport: transport,
+                                                 .errorClass: "join_failed"])
                 NexusLog.error("join_group: \(CryptoBridge.lastError())")
                 return false
             } else {
                 // Welcome создал группу: появился epoch, а с ним и новый
                 // MLS-ключ звонка — идущий звонок обязан ротироваться.
+                NexusDiagnostics.record(.mlsJoined, fields: [
+                    .chatID: chatId,
+                    .chatSeq: String(item.chatSeq),
+                    .epoch: String(crypto.epoch(groupId: chatId) ?? 0),
+                    .transport: transport,
+                ])
                 notifyMLSEpochChanged(chatId: chatId, previous: nil)
                 rememberPeerFromMembers(chatId)
             }
@@ -1511,12 +1931,30 @@ final class AppSession: ObservableObject {
             // примениться: epoch сдвинут, ключ использован. Применённым
             // считаем только реальный сдвиг epoch.
             if crypto.epoch(groupId: chatId) != previousEpoch {
+                NexusDiagnostics.record(.mlsCommitApplied, result: "ok",
+                                        fields: [.chatID: chatId,
+                                                 .chatSeq: String(item.chatSeq),
+                                                 .epoch: String(crypto.epoch(groupId: chatId) ?? 0),
+                                                 .transport: transport,
+                                                 .reason: "epoch_changed_during_process"])
                 notifyMLSEpochChanged(chatId: chatId, previous: previousEpoch)
                 rememberPeerFromMembers(chatId)
                 return true
             }
+            NexusDiagnostics.record(.mlsCommitFailed, result: "process_failed",
+                                    fields: [.chatID: chatId,
+                                             .chatSeq: String(item.chatSeq),
+                                             .transport: transport,
+                                             .errorClass: "process_failed"])
             return false
         }
+        NexusDiagnostics.record(.mlsCommitApplied, fields: [
+            .chatID: chatId,
+            .chatSeq: String(item.chatSeq),
+            .epoch: String(crypto.epoch(groupId: chatId) ?? 0),
+            .transport: transport,
+            .direction: "in",
+        ])
         notifyMLSEpochChanged(chatId: chatId, previous: previousEpoch)
         rememberPeerFromMembers(chatId)
         return true
@@ -1530,12 +1968,18 @@ final class AppSession: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
+        // Первое реальное действие с черновиком — здесь и только здесь
+        // появляется серверный чат и MLS-группа. Не удалось — не рисуем
+        // «отправляется»: черновик остаётся локальным.
+        guard let target = await canonicalChatForAction(chat) else { return }
+        let chatID = target.id
+
         // client_msg_id — колонка типа uuid. Строка вида "local-<uuid>"
         // отвергается Postgres, поэтому локальный идентификатор и ключ
         // идемпотентности — один и тот же валидный UUID.
         let clientMsgId = reusingId ?? UUID().uuidString.lowercased()
         let pending = ChatMessage(id: clientMsgId,
-                                  chatId: chat.id,
+                                  chatId: chatID,
                                   seq: 0,
                                   senderId: me?.id ?? "",
                                   text: trimmed,
@@ -1544,12 +1988,19 @@ final class AppSession: ObservableObject {
                                   replyTo: replyTo,
                                   forwardedFrom: forwardedFrom,
                                   forwardedVerified: forwardedVerified)
-        messages[chat.id, default: []].append(pending)
+        messages[chatID, default: []].append(pending)
         Drafts.clear(chat.id)
+        Drafts.clear(chatID)
         Haptics.tap()
+        NexusDiagnostics.record(.messageSendStarted, fields: [
+            .chatID: chatID,
+            .clientMessageID: clientMsgId,
+            .kind: "text",
+            .transport: "rest",
+        ])
 
         do {
-            try await ensureGroup(for: chat)
+            try await ensureGroup(for: target)
             // v2 — JSON-конверт: он несёт подпись «переслано», не превращая
             // текст в отдельный формат. Старые сообщения (v1) декодер читает
             // как обычный UTF-8.
@@ -1557,28 +2008,55 @@ final class AppSession: ObservableObject {
                                            forwardedFrom: forwardedFrom,
                                            forwardedVerified: forwardedVerified)
             let plaintext = try JSONEncoder().encode(payload)
+            NexusDiagnostics.record(.mlsEncryptStarted, fields: [.chatID: chatID,
+                                                                 .kind: "text"])
             guard let crypto,
-                  let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: plaintext) else {
+                  let ciphertext = crypto.encrypt(groupId: chatID, plaintext: plaintext) else {
+                NexusDiagnostics.record(.mlsEncryptFailed, result: "failed",
+                                        fields: [.chatID: chatID, .kind: "text",
+                                                 .errorClass: "encrypt_failed"])
                 throw NXError.mls(CryptoBridge.lastError())
             }
-            let result = try await api.sendEnvelope(chatId: chat.id,
+            NexusDiagnostics.record(.mlsEncryptSuccess, fields: [
+                .chatID: chatID,
+                .kind: "text",
+                .byteCount: String(ciphertext.count),
+            ])
+            let result = try await api.sendEnvelope(chatId: chatID,
                                                     clientMsgId: clientMsgId,
                                                     type: "mls_application",
                                                     payload: CiphertextPayload(ciphertextHex: ciphertext.hexString),
                                                     replyTo: replyTo)
-            update(clientMsgId, in: chat.id) { message in
+            update(clientMsgId, in: chatID) { message in
                 message.id = result.messageId
                 message.seq = result.chatSeq
                 message.status = .sent
             }
-            updatePreview(for: chat.id, text: trimmed)
+            updatePreview(for: chatID, text: trimmed)
+            NexusDiagnostics.record(.messageServerAccepted, fields: [
+                .chatID: chatID,
+                .messageID: result.messageId,
+                .clientMessageID: clientMsgId,
+                .chatSeq: String(result.chatSeq),
+                .httpStatus: result.duplicate == true ? "200" : "201",
+                .duplicate: result.duplicate == true ? "true" : "false",
+                .kind: "text",
+                .transport: "rest",
+            ])
         } catch {
-            update(clientMsgId, in: chat.id) { $0.status = .failed }
+            update(clientMsgId, in: chatID) { $0.status = .failed }
             self.error = error.localizedDescription
             Haptics.error()
+            NexusDiagnostics.error(.messageSendFailed, result: "failed", fields: [
+                .chatID: chatID,
+                .clientMessageID: clientMsgId,
+                .kind: "text",
+                .transport: "rest",
+                .errorClass: "send_failed",
+            ])
         }
 
-        cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
+        cache.saveMessages(messages[chatID] ?? [], for: chatID)
     }
 
     // MARK: - Действия с сообщением
@@ -1588,22 +2066,34 @@ final class AppSession: ObservableObject {
     func edit(_ message: ChatMessage, text: String, in chat: APIChat) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, message.media == nil else { return false }
+        let target = actionChat(chat)
+        let chatID = target.id
         do {
-            try await ensureGroup(for: chat)
+            try await ensureGroup(for: target)
             let payload = NXMessagePayload(text: trimmed, media: nil)
             let plaintext = try JSONEncoder().encode(payload)
+            NexusDiagnostics.record(.mlsEncryptStarted, fields: [.chatID: chatID,
+                                                                 .kind: "edit"])
             guard let crypto,
-                  let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: plaintext) else {
+                  let ciphertext = crypto.encrypt(groupId: chatID, plaintext: plaintext) else {
+                NexusDiagnostics.record(.mlsEncryptFailed, result: "failed",
+                                        fields: [.chatID: chatID, .kind: "edit",
+                                                 .errorClass: "encrypt_failed"])
                 throw NXError.mls(CryptoBridge.lastError())
             }
-            let updated = try await api.editMessage(chatId: chat.id,
+            NexusDiagnostics.record(.mlsEncryptSuccess, fields: [
+                .chatID: chatID,
+                .kind: "edit",
+                .byteCount: String(ciphertext.count),
+            ])
+            let updated = try await api.editMessage(chatId: chatID,
                                                     messageId: message.id,
                                                     payload: CiphertextPayload(ciphertextHex: ciphertext.hexString))
-            update(message.id, in: chat.id) { item in
+            update(message.id, in: chatID) { item in
                 item.text = trimmed
                 item.editedAt = updated.editedAt.flatMap { DateParsing.date(from: $0) } ?? Date()
             }
-            cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
+            cache.saveMessages(messages[chatID] ?? [], for: chatID)
             await refreshChats()
             Haptics.success()
             return true
@@ -1615,12 +2105,13 @@ final class AppSession: ObservableObject {
     }
 
     func delete(_ message: ChatMessage, in chat: APIChat) async {
+        let chatID = actionChat(chat).id
         do {
-            try await api.deleteMessage(chatId: chat.id, messageId: message.id)
-            if var list = messages[chat.id] {
+            try await api.deleteMessage(chatId: chatID, messageId: message.id)
+            if var list = messages[chatID] {
                 list.removeAll { $0.id == message.id }
-                messages[chat.id] = list
-                cache.saveMessages(list, for: chat.id)
+                messages[chatID] = list
+                cache.saveMessages(list, for: chatID)
             }
             await refreshChats()
             Haptics.tap()
@@ -1634,9 +2125,10 @@ final class AppSession: ObservableObject {
     /// Сначала обновляем чип локально, затем подтверждаем сервером; ошибка
     /// возвращает список к серверной правде.
     func react(_ message: ChatMessage, emoji: String, in chat: APIChat) async {
+        let chatID = actionChat(chat).id
         let mine = message.chips.first(where: { $0.me })?.emoji
         let removing = mine == emoji
-        update(message.id, in: chat.id) { item in
+        update(message.id, in: chatID) { item in
             var chips = item.reactions ?? []
             applyReactionChips(&chips, userId: userId ?? "", emoji: emoji,
                                previous: mine ?? "", action: removing ? "remove" : "set")
@@ -1644,13 +2136,13 @@ final class AppSession: ObservableObject {
         }
         do {
             let updated = removing
-                ? try await api.removeReaction(chatId: chat.id, messageId: message.id)
-                : try await api.setReaction(chatId: chat.id, messageId: message.id, emoji: emoji)
-            update(message.id, in: chat.id) { $0.reactions = updated }
-            cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
+                ? try await api.removeReaction(chatId: chatID, messageId: message.id)
+                : try await api.setReaction(chatId: chatID, messageId: message.id, emoji: emoji)
+            update(message.id, in: chatID) { $0.reactions = updated }
+            cache.saveMessages(messages[chatID] ?? [], for: chatID)
         } catch {
             self.error = error.localizedDescription
-            update(message.id, in: chat.id) { $0.reactions = message.reactions }
+            update(message.id, in: chatID) { $0.reactions = message.reactions }
         }
     }
 
@@ -1698,10 +2190,13 @@ final class AppSession: ObservableObject {
     }
 
     func togglePin(_ chat: APIChat) async {
-        let target = !(chatModels[chat.id]?.pinned ?? false)
+        let target = actionChat(chat)
+        guard !isDraftChat(target.id) || draftCanonical[target.id] != nil else { return }
+        let chatID = effectiveChatID(for: target)
+        let pinned = !(chatModels[chatID]?.pinned ?? false)
         do {
-            let updated = try await api.updateChat(chatId: chat.id, pinned: target)
-            chatModels[chat.id] = updated
+            let updated = try await api.updateChat(chatId: chatID, pinned: pinned)
+            chatModels[chatID] = updated
             await refreshChats()
             Haptics.tap()
         } catch {
@@ -1710,12 +2205,15 @@ final class AppSession: ObservableObject {
     }
 
     func toggleMute(_ chat: APIChat) async {
-        let muted = chatModels[chat.id]?.isMuted ?? false
+        let target = actionChat(chat)
+        guard !isDraftChat(target.id) || draftCanonical[target.id] != nil else { return }
+        let chatID = effectiveChatID(for: target)
+        let muted = chatModels[chatID]?.isMuted ?? false
         do {
-            let updated = try await api.updateChat(chatId: chat.id,
+            let updated = try await api.updateChat(chatId: chatID,
                                                    mutedUntil: muted ? .some(nil)
                                                                      : .some(Self.muteUntil()))
-            chatModels[chat.id] = updated
+            chatModels[chatID] = updated
             await refreshChats()
             Haptics.tap()
         } catch {
@@ -1739,6 +2237,11 @@ final class AppSession: ObservableObject {
         do {
             let chat = try await api.createGroup(title: title, memberIds: memberIds)
             chatModels[chat.id] = chat
+            NexusDiagnostics.record(.chatCreated, fields: [
+                .chatID: chat.id,
+                .kind: "group",
+                .direction: "out",
+            ])
             await refreshChats()
             Haptics.success()
             return chat
@@ -1942,14 +2445,18 @@ final class AppSession: ObservableObject {
     /// chat: one line of text, then the rest of the frames.
     func sendMedia(_ drafts: [NXMediaDraft], caption: String, to chat: APIChat) async {
         guard !drafts.isEmpty else { return }
+        // Медиа — такое же первое реальное действие, как текст: только здесь
+        // черновик превращается в серверный чат и MLS-группу.
+        guard let target = await canonicalChatForAction(chat) else { return }
+        let chatID = target.id
         let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         // Фото — единственный вид, для которого сервер понимает отдельное
         // «отправляет фото…». Индикатор живёт, пока идут все загрузки пакета,
         // и снимается после последней; для видео/файлов его не выдумываем.
         let includesPhoto = drafts.contains { $0.kind == .photo }
-        if includesPhoto { beginSendingPhoto(chatID: chat.id) }
+        if includesPhoto { beginSendingPhoto(chatID: chatID) }
         defer {
-            if includesPhoto { endSendingPhoto(chatID: chat.id) }
+            if includesPhoto { endSendingPhoto(chatID: chatID) }
         }
         for (index, draft) in drafts.enumerated() {
             let clientMsgId = UUID().uuidString.lowercased()
@@ -1965,7 +2472,7 @@ final class AppSession: ObservableObject {
                                 thumbnail: draft.thumbnail,
                                 localPath: draft.localURL.path)
             let pending = ChatMessage(id: clientMsgId,
-                                      chatId: chat.id,
+                                      chatId: chatID,
                                       seq: 0,
                                       senderId: me?.id ?? "",
                                       text: index == 0 ? trimmed : "",
@@ -1973,16 +2480,22 @@ final class AppSession: ObservableObject {
                                       status: .sending,
                                       media: media,
                                       uploadProgress: 0)
-            messages[chat.id, default: []].append(pending)
-            cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
-            updatePreview(for: chat.id, text: index == 0 && !trimmed.isEmpty
+            messages[chatID, default: []].append(pending)
+            cache.saveMessages(messages[chatID] ?? [], for: chatID)
+            updatePreview(for: chatID, text: index == 0 && !trimmed.isEmpty
                           ? trimmed : media.kind.title)
             Haptics.tap()
+            NexusDiagnostics.record(.messageSendStarted, fields: [
+                .chatID: chatID,
+                .clientMessageID: clientMsgId,
+                .kind: "media",
+                .transport: "rest",
+            ])
 
             let task = Task { await self.uploadAndSend(clientMsgId: clientMsgId,
                                                        media: media,
                                                        text: pending.text,
-                                                       chat: chat) }
+                                                       chat: target) }
             uploadTasks[clientMsgId] = task
             await task.value
         }
@@ -2004,10 +2517,20 @@ final class AppSession: ObservableObject {
                                            text: text.isEmpty ? nil : text,
                                            media: media.wire)
             let data = try JSONEncoder().encode(payload)
+            NexusDiagnostics.record(.mlsEncryptStarted, fields: [.chatID: chat.id,
+                                                                 .kind: "media"])
             guard let crypto,
                   let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: data) else {
+                NexusDiagnostics.record(.mlsEncryptFailed, result: "failed",
+                                        fields: [.chatID: chat.id, .kind: "media",
+                                                 .errorClass: "encrypt_failed"])
                 throw NXError.mls(CryptoBridge.lastError())
             }
+            NexusDiagnostics.record(.mlsEncryptSuccess, fields: [
+                .chatID: chat.id,
+                .kind: "media",
+                .byteCount: String(ciphertext.count),
+            ])
             let result = try await api.sendEnvelope(
                 chatId: chat.id,
                 clientMsgId: clientMsgId,
@@ -2021,6 +2544,16 @@ final class AppSession: ObservableObject {
                 message.media = media
             }
             updatePreview(for: chat.id, text: text.isEmpty ? media.kind.title : text)
+            NexusDiagnostics.record(.messageServerAccepted, fields: [
+                .chatID: chat.id,
+                .messageID: result.messageId,
+                .clientMessageID: clientMsgId,
+                .chatSeq: String(result.chatSeq),
+                .httpStatus: result.duplicate == true ? "200" : "201",
+                .duplicate: result.duplicate == true ? "true" : "false",
+                .kind: "media",
+                .transport: "rest",
+            ])
 
             // The file this device sent is already plaintext on disk; keep it
             // in the media cache so tapping the bubble does not download it
@@ -2045,6 +2578,13 @@ final class AppSession: ObservableObject {
             }
             self.error = error.localizedDescription
             Haptics.error()
+            NexusDiagnostics.error(.messageSendFailed, result: "failed", fields: [
+                .chatID: chat.id,
+                .clientMessageID: clientMsgId,
+                .kind: "media",
+                .transport: "rest",
+                .errorClass: "send_failed",
+            ])
         }
         cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
     }
@@ -2153,8 +2693,9 @@ final class AppSession: ObservableObject {
         }
         MediaOutbox.remove(media.localPath)
         MediaOutbox.remove(media.cipherPath)
-        messages[chat.id]?.removeAll { $0.id == message.id }
-        cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
+        let chatID = actionChat(chat).id
+        messages[chatID]?.removeAll { $0.id == message.id }
+        cache.saveMessages(messages[chatID] ?? [], for: chatID)
         Haptics.tap()
     }
 
@@ -2182,21 +2723,23 @@ final class AppSession: ObservableObject {
 
     func retry(_ message: ChatMessage, in chat: APIChat) async {
         guard message.status == .failed else { return }
+        guard let target = await canonicalChatForAction(chat) else { return }
+        let chatID = target.id
         if let media = message.media {
-            update(message.id, in: chat.id) {
+            update(message.id, in: chatID) {
                 $0.status = .sending
                 $0.uploadProgress = 0
             }
-            cache.saveMessages(messages[chat.id] ?? [], for: chat.id)
+            cache.saveMessages(messages[chatID] ?? [], for: chatID)
             let task = Task { await self.uploadAndSend(clientMsgId: message.id,
                                                        media: media,
                                                        text: message.text,
-                                                       chat: chat) }
+                                                       chat: target) }
             uploadTasks[message.id] = task
             return
         }
-        messages[chat.id]?.removeAll { $0.id == message.id }
-        await send(message.text, to: chat,
+        messages[chatID]?.removeAll { $0.id == message.id }
+        await send(message.text, to: target,
                    replyTo: message.replyTo,
                    forwardedFrom: message.forwardedFrom,
                    forwardedVerified: message.forwardedVerified,
@@ -2507,11 +3050,22 @@ final class AppSession: ObservableObject {
     /// впереди сервера навсегда заблокировал бы синхронизацию прочитанности.
     func markRead(_ chat: APIChat) async {
         guard phase == .signedIn else { return }
-        let processedMax = messages[chat.id]?.map(\.seq).max() ?? 0
-        let confirmed = serverReadSeq[chat.id] ?? 0
+        // Черновик без серверного чата не имеет ни read receipt, ни unread.
+        // После материализации экран ещё держит draft-снимок — операции идут
+        // по каноническому id.
+        let chatID = effectiveChatID(for: chat)
+        guard !isDraftChat(chatID) else { return }
+        let displayedMax = messages[chatID]?.map(\.seq).max() ?? 0
+        // Рубеж — не только показанные сообщения, но и обработанные без
+        // показа элементы (NXEK/commit/надгробие): сервер считает NXEK
+        // непрочитанным, и без этого счётчик после звонка не гас бы никогда.
+        let processedMax = MLSChat.readCursorCandidate(displayedMaxSeq: displayedMax,
+                                                       handledMaxSeq: processedMaxSeq[chatID]) ?? 0
+        let confirmed = serverReadSeq[chatID] ?? 0
+        let chatLastSeq = chatModels[chatID]?.lastSeq ?? chat.lastSeq
         guard let target = NXReadReceiptPolicy.target(processedMaxSeq: processedMax,
-                                                      chatLastSeq: chat.lastSeq,
-                                                      unresolvedMinSeq: unresolvedMinSeq(chatId: chat.id),
+                                                      chatLastSeq: chatLastSeq,
+                                                      unresolvedMinSeq: unresolvedMinSeq(chatId: chatID),
                                                       serverConfirmed: confirmed) else {
             return
         }
@@ -2522,13 +3076,19 @@ final class AppSession: ObservableObject {
             if NXReadReceiptPolicy.unreadCanClear(serverLastRead: confirmed,
                                                   target: target,
                                                   processedMaxSeq: processedMax) {
-                clearUnreadLocally(chatID: chat.id)
+                clearUnreadLocally(chatID: chatID)
             }
             return
         }
         do {
-            let authoritative = try await api.sendReadReceipt(chatId: chat.id, seq: target)
-            serverReadSeq[chat.id] = max(confirmed, authoritative)
+            let authoritative = try await api.sendReadReceipt(chatId: chatID, seq: target)
+            serverReadSeq[chatID] = max(confirmed, authoritative)
+            NexusDiagnostics.record(.readReceiptSent, fields: [
+                .chatID: chatID,
+                .chatSeq: String(target),
+                .seq: String(authoritative),
+                .transport: "rest",
+            ])
             guard NXReadReceiptPolicy.clearsUnread(serverLastRead: authoritative,
                                                    target: target) else {
                 // Сервер подтвердил не весь диапазон (не должно случаться:
@@ -2540,7 +3100,7 @@ final class AppSession: ObservableObject {
             if NXReadReceiptPolicy.unreadCanClear(serverLastRead: authoritative,
                                                   target: target,
                                                   processedMaxSeq: processedMax) {
-                clearUnreadLocally(chatID: chat.id)
+                clearUnreadLocally(chatID: chatID)
             }
         } catch {
             // Непрочитанные остаются: локальный маркер не двигаем, повтор
@@ -2572,15 +3132,28 @@ final class AppSession: ObservableObject {
         }
     }
 
-    /// NXEK обработан (свой при отправке, чужой при расшифровке): в историю он
-    /// не попадает, а повторный проход через MLS израсходовал бы ключ ещё раз
-    /// и дал ложный «не разобрано». Держим ограниченный набор id.
-    private func noteCallKeyEnvelopeHandled(_ messageID: String) {
+    /// MLS-элемент обработан (расшифрован, отфильтрован как NXEK, commit,
+    /// надгробие, битый plaintext, своё нерасшифровываемое): в историю он
+    /// больше не идёт и не должен повторно расходовать одноразовый ключ MLS.
+    /// Набор ограничен и переживает перезапуск (ChatCache).
+    private func noteHandledEnvelope(_ messageID: String) {
         guard !messageID.isEmpty else { return }
-        handledCallKeyEnvelopeIDs.insert(messageID)
-        if handledCallKeyEnvelopeIDs.count > 512 {
-            handledCallKeyEnvelopeIDs = Set(handledCallKeyEnvelopeIDs.sorted().suffix(256))
+        handledEnvelopeIDs.insert(messageID)
+        if handledEnvelopeIDs.count > 20_000 {
+            handledEnvelopeIDs = Set(handledEnvelopeIDs.sorted().suffix(10_000))
         }
+    }
+
+    private func persistHandledEnvelopes() {
+        cache.saveHandledIDs(handledEnvelopeIDs)
+    }
+
+    /// Элемент полностью обработан на этом устройстве (включая NXEK/commit/
+    /// надгробие): его seq можно считать прочитанным. Crypto-провал сюда не
+    /// попадает — он остаётся барьером `unresolvedMinSeq`.
+    private func noteProcessed(_ item: APIMessage, chatId: String) {
+        guard item.chatSeq > 0 else { return }
+        processedMaxSeq[chatId] = max(processedMaxSeq[chatId] ?? 0, item.chatSeq)
     }
 
     private func unresolvedMinSeq(chatId: String) -> Int64? {
@@ -2664,21 +3237,29 @@ final class AppSession: ObservableObject {
 
     // MARK: - Присутствие и набор текста
 
+    /// Куда отправлять эфемерные кадры (typing/photo/voice): черновик без
+    /// серверного чата не шлёт их вовсе (view-only не мутирует сервер), а после
+    /// материализации — по каноническому id.
+    private func ephemeralChatID(_ chatID: String) -> String? {
+        if isDraftChat(chatID) { return draftCanonical[chatID] }
+        return chatID
+    }
+
     /// Исходящее «печатает…». Вызывается из композера на каждое изменение
     /// черновика; кадры уходят не чаще двух секунд, а через четыре секунды
     /// тишины состояние снимается и сервер гасит индикатор по своему сроку.
     func noteTyping(chatID: String) {
-        guard phase == .signedIn, !chatID.isEmpty else { return }
+        guard phase == .signedIn, let targetID = ephemeralChatID(chatID) else { return }
         let now = Date()
-        if var current = outgoingTyping, current.chatID == chatID, current.kind == "text" {
+        if var current = outgoingTyping, current.chatID == targetID, current.kind == "text" {
             current.lastActivity = now
             outgoingTyping = current
         } else {
-            startOutgoingTyping(chatID: chatID, kind: "text", now: now)
+            startOutgoingTyping(chatID: targetID, kind: "text", now: now)
         }
         if now.timeIntervalSince(lastTypingFrameAt) >= typingFrameInterval {
             lastTypingFrameAt = now
-            presenceSocket?.sendTyping(chatID: chatID, kind: "text")
+            presenceSocket?.sendTyping(chatID: targetID, kind: "text")
         }
         scheduleTypingIdle()
     }
@@ -2686,25 +3267,25 @@ final class AppSession: ObservableObject {
     /// Началась запись голосового. Отправляем «записывает голосовое…» и
     /// продлеваем его, пока запись идёт; при остановке продление снимается.
     func beginRecording(chatID: String) {
-        guard phase == .signedIn, !chatID.isEmpty else { return }
+        guard phase == .signedIn, let targetID = ephemeralChatID(chatID) else { return }
         let now = Date()
-        startOutgoingTyping(chatID: chatID, kind: "voice", now: now)
+        startOutgoingTyping(chatID: targetID, kind: "voice", now: now)
         lastTypingFrameAt = now
-        presenceSocket?.sendTyping(chatID: chatID, kind: "voice")
-        startTypingRenewal(chatID: chatID)
+        presenceSocket?.sendTyping(chatID: targetID, kind: "voice")
+        startTypingRenewal(chatID: targetID)
     }
 
     /// Начался выбор/загрузка фото. Индикатор «отправляет фото…» живёт, пока
     /// человек выбирает и файл едет на сервер, и снимается после отправки.
     /// Источников может быть несколько (пикер + загрузка пакета) — считаем их.
     func beginSendingPhoto(chatID: String) {
-        guard phase == .signedIn, !chatID.isEmpty else { return }
+        guard phase == .signedIn, let targetID = ephemeralChatID(chatID) else { return }
         photoActivityDepth += 1
         let now = Date()
-        startOutgoingTyping(chatID: chatID, kind: "photo", now: now)
+        startOutgoingTyping(chatID: targetID, kind: "photo", now: now)
         lastTypingFrameAt = now
-        presenceSocket?.sendTyping(chatID: chatID, kind: "photo")
-        startTypingRenewal(chatID: chatID)
+        presenceSocket?.sendTyping(chatID: targetID, kind: "photo")
+        startTypingRenewal(chatID: targetID)
     }
 
     /// Снимает одно объявление фото-состояния. Индикатор гаснет только когда
@@ -2713,10 +3294,11 @@ final class AppSession: ObservableObject {
     func endSendingPhoto(chatID: String) {
         photoActivityDepth = max(0, photoActivityDepth - 1)
         guard photoActivityDepth == 0 else { return }
+        guard let targetID = ephemeralChatID(chatID) else { return }
         guard let current = outgoingTyping,
-              current.chatID == chatID,
+              current.chatID == targetID,
               current.kind == "photo" else { return }
-        endOutgoingTyping(chatID: chatID)
+        endOutgoingTyping(chatID: targetID)
     }
 
     /// Явно завершает голос/фото/набор текста. Сервер понимает кадр
@@ -2725,7 +3307,9 @@ final class AppSession: ObservableObject {
     /// останется в очереди и уйдёт после переподключения.
     func endOutgoingTyping(chatID: String? = nil) {
         guard let current = outgoingTyping else { return }
-        if let chatID, current.chatID != chatID { return }
+        if let chatID {
+            guard let targetID = ephemeralChatID(chatID), current.chatID == targetID else { return }
+        }
         outgoingTyping = nil
         outgoingTypingTask?.cancel()
         outgoingTypingTask = nil
@@ -2753,9 +3337,10 @@ final class AppSession: ObservableObject {
 
     /// Убирает входящий индикатор конкретного чата и его задачу истечения.
     func clearTyping(chatID: String) {
-        typing.removeValue(forKey: chatID)
-        typingExpiry[chatID]?.cancel()
-        typingExpiry[chatID] = nil
+        let targetID = ephemeralChatID(chatID) ?? chatID
+        typing.removeValue(forKey: targetID)
+        typingExpiry[targetID]?.cancel()
+        typingExpiry[targetID] = nil
     }
 
     private func startOutgoingTyping(chatID: String, kind: String, now: Date) {
@@ -3068,7 +3653,7 @@ final class AppSession: ObservableObject {
         // терялось целиком, поэтому вторая галочка не появлялась никогда.
         if event.type == "chat.read" || event.type == "chat.delivered",
            let receipt = event.receipt {
-            applyReceipt(receipt, type: event.type)
+            await applyReceipt(receipt, type: event.type)
             return .applied
         }
 
@@ -3121,25 +3706,41 @@ final class AppSession: ObservableObject {
                 messages[chatId] = list
                 cache.saveMessages(list, for: chatId)
             }
+            noteProcessed(incoming, chatId: chatId)
             await refreshChats()
             return .applied
         case "mls_commit":
             // Commit нельзя ACK-ить, пока он не применён: без него следующие
             // конверты группы не расшифруются. RealtimeClient восстановит
             // историю из REST и повторит применение.
+            if handledEnvelopeIDs.contains(incoming.id) {
+                noteProcessed(incoming, chatId: chatId)
+                NexusDiagnostics.record(.mlsCommitApplied, result: "ok",
+                                        fields: [.chatID: chatId,
+                                                 .chatSeq: String(incoming.chatSeq),
+                                                 .transport: "ws",
+                                                 .reason: "already_handled"])
+                return .applied
+            }
             if incoming.chatSeq > 0,
                incoming.chatSeq <= (appliedCommitSeq[chatId] ?? 0) {
                 // Уже применённый commit: реплей outbox/истории. Это успех, а
                 // не повод для retry — MLS-эпоха уже сдвинута, повторный
                 // process только вернул бы ошибку.
+                noteHandledEnvelope(incoming.id)
+                noteProcessed(incoming, chatId: chatId)
+                persistHandledEnvelopes()
                 await refreshChats()
                 return .applied
             }
-            guard applyCommit(incoming, chatId: chatId) else { return .retry }
+            guard applyCommit(incoming, chatId: chatId, transport: "ws") else { return .retry }
             if incoming.chatSeq > 0 {
                 appliedCommitSeq[chatId] = max(appliedCommitSeq[chatId] ?? 0,
                                                incoming.chatSeq)
             }
+            noteHandledEnvelope(incoming.id)
+            noteProcessed(incoming, chatId: chatId)
+            persistHandledEnvelopes()
             await refreshChats()
             return .applied
         case "mls_application":
@@ -3147,10 +3748,42 @@ final class AppSession: ObservableObject {
             // ACK: MLS-ключи одноразовые, повторно расшифровывать нельзя.
             if messages[chatId]?.contains(where: { $0.id == incoming.id }) == true {
                 noteResolved(incoming.id, chatId: chatId)
+                noteHandledEnvelope(incoming.id)
+                noteProcessed(incoming, chatId: chatId)
+                NexusDiagnostics.record(.messageDuplicateIgnored, fields: [
+                    .chatID: chatId,
+                    .messageID: incoming.id,
+                    .senderID: incoming.senderId,
+                    .transport: "ws",
+                    .reason: "already_known",
+                ])
                 await refreshChats()
                 return .applied
             }
-            switch decryptResult(incoming, chatId: chatId) {
+            // Уже обработанный ранее (NXEK/расшифрованное вне кэша/надгробие)
+            // не отправляем в MLS повторно: ключ израсходован.
+            if handledEnvelopeIDs.contains(incoming.id) {
+                noteResolved(incoming.id, chatId: chatId)
+                noteProcessed(incoming, chatId: chatId)
+                NexusDiagnostics.record(.messageDuplicateIgnored, fields: [
+                    .chatID: chatId,
+                    .messageID: incoming.id,
+                    .senderID: incoming.senderId,
+                    .transport: "ws",
+                    .reason: "already_handled",
+                ])
+                await refreshChats()
+                return .applied
+            }
+            NexusDiagnostics.record(.messageDeliveryReceived, fields: [
+                .chatID: chatId,
+                .messageID: incoming.id,
+                .senderID: incoming.senderId,
+                .chatSeq: String(incoming.chatSeq),
+                .transport: "ws",
+                .kind: incoming.type,
+            ])
+            switch decryptResult(incoming, chatId: chatId, transport: "ws") {
             case .message(let payload):
                 var list = messages[chatId] ?? cache.cachedMessages(for: chatId)
                 if let clientMsgId = incoming.clientMsgId, !clientMsgId.isEmpty {
@@ -3175,18 +3808,38 @@ final class AppSession: ObservableObject {
                 messages[chatId] = list
                 cache.saveMessages(list, for: chatId)
                 noteResolved(incoming.id, chatId: chatId)
+                noteHandledEnvelope(incoming.id)
+                noteProcessed(incoming, chatId: chatId)
+                persistHandledEnvelopes()
+                NexusDiagnostics.record(.messageReceived, fields: [
+                    .chatID: chatId,
+                    .messageID: incoming.id,
+                    .senderID: incoming.senderId,
+                    .chatSeq: String(incoming.chatSeq),
+                    .transport: "ws",
+                ])
                 await refreshChats()
                 return .applied
             case .callKeyEnvelope:
                 // NXEK-конверт уже обработан слоем звонка: в ленту он не идёт,
                 // но событие применено и подтверждать его можно.
                 noteResolved(incoming.id, chatId: chatId)
+                noteHandledEnvelope(incoming.id)
+                noteProcessed(incoming, chatId: chatId)
+                persistHandledEnvelopes()
                 await refreshChats()
                 return .applied
             case .failed:
                 // Не открылся: не ACK-ить. Восстановление истории применит
                 // пропущенный commit, повтор расшифрует этот же конверт.
                 noteUnresolved(incoming, chatId: chatId)
+                NexusDiagnostics.record(.messageUnresolved, result: "crypto_failed",
+                                        fields: [.chatID: chatId,
+                                                 .messageID: incoming.id,
+                                                 .senderID: incoming.senderId,
+                                                 .chatSeq: String(incoming.chatSeq),
+                                                 .transport: "ws",
+                                                 .errorClass: "crypto_failed"])
                 return .retry
             }
         default:
@@ -3222,10 +3875,11 @@ final class AppSession: ObservableObject {
         do {
             let page = try await api.messages(chatId: chatId)
             merge(page.messages, into: chat)
-            // Устройство без группы: welcome мог уехать дальше первой
-            // страницы — догружаем историю до начала, как при открытии чата.
-            if chat.type != "system", crypto?.epoch(groupId: chat.id) == nil {
-                await backfillHistory(for: chat)
+            // Устройство без группы (welcome дальше первой страницы) или
+            // пропущенный commit: догружаем историю и повторяем проход.
+            if chat.type != "system", needsHistoryRecovery(for: chat) {
+                await recoverHistory(for: chat,
+                                     before: page.messages.map(\.chatSeq).filter { $0 > 0 }.min())
             }
             return true
         } catch {
@@ -3242,7 +3896,7 @@ final class AppSession: ObservableObject {
     /// правку применять не к чему — это `.applied`.
     private func applyEdited(_ item: APIMessage, chatId: String) -> RealtimeApplyResult {
         if item.deletedAt != nil { return .applied }
-        switch decryptResult(item, chatId: chatId) {
+        switch decryptResult(item, chatId: chatId, transport: "ws") {
         case .message(let payload):
             applyEditedPayload(payload, item: item, chatId: chatId)
             return .applied
@@ -3281,8 +3935,15 @@ final class AppSession: ObservableObject {
     /// Двигает галочки только по чужому подтверждению. Своё событие
     /// (user_id == me) означает «прочитано на другом моём устройстве»:
     /// оно снимает счётчик, но не может означать «собеседник прочитал».
-    private func applyReceipt(_ receipt: RealtimeReceipt, type: String) {
-        if receipt.userId == userId {
+    private func applyReceipt(_ receipt: RealtimeReceipt, type: String) async {
+        let isOwn = receipt.userId == userId
+        NexusDiagnostics.record(type == "chat.read" ? .readReceiptReceived : .deliveryReceiptReceived,
+                                fields: [.chatID: receipt.chatId,
+                                         .userID: receipt.userId,
+                                         .seq: String(receipt.seq),
+                                         .direction: isOwn ? "own" : "peer",
+                                         .transport: "ws"])
+        if isOwn {
             if type == "chat.read" {
                 // Своё событие — «прочитано на другом моём устройстве»: сервер
                 // уже подтвердил этот seq, и повторно отправлять его не нужно.
@@ -3292,16 +3953,36 @@ final class AppSession: ObservableObject {
             }
             return
         }
-        guard var chat = chatModels[receipt.chatId] else { return }
-        if type == "chat.read" {
-            chat.peerReadSeq = max(chat.peerReadSeq ?? 0, receipt.seq)
-            // Прочитано всегда означает и доставлено: не оставляем состояние,
-            // где вторая галочка есть, а «прочитано» меньше неё.
-            chat.peerDeliveredSeq = max(chat.peerDeliveredSeq ?? 0, receipt.seq)
-        } else {
-            chat.peerDeliveredSeq = max(chat.peerDeliveredSeq ?? 0, receipt.seq)
+        // Чужое подтверждение не может быть отрицательным/нулевым.
+        guard receipt.seq > 0 else { return }
+        guard let chat = chatModels[receipt.chatId] else {
+            await refreshChats()
+            return
         }
-        chatModels[receipt.chatId] = chat
+        if chat.type == "direct" {
+            // В личном диалоге галочки двигает только курсор собеседника:
+            // событие с чужим user_id или от самого себя — не «прочитано».
+            guard NXReceiptPolicy.acceptsPeerReceipt(viewerID: userId,
+                                                     chatType: chat.type,
+                                                     peerID: chat.peer?.id,
+                                                     receiptUserID: receipt.userId,
+                                                     seq: receipt.seq) else { return }
+            var updated = chat
+            if type == "chat.read" {
+                updated.peerReadSeq = max(updated.peerReadSeq ?? 0, receipt.seq)
+                // Прочитано всегда означает и доставлено: не оставляем
+                // состояние, где вторая галочка есть, а «прочитано» меньше неё.
+                updated.peerDeliveredSeq = max(updated.peerDeliveredSeq ?? 0, receipt.seq)
+            } else {
+                updated.peerDeliveredSeq = max(updated.peerDeliveredSeq ?? 0, receipt.seq)
+            }
+            chatModels[receipt.chatId] = updated
+            return
+        }
+        // Группа: агрегированная галочка — минимум по участникам. Одно
+        // подтверждение не превращаем в «прочитали все»; перечитываем
+        // авторитетные серверные значения.
+        await refreshChats()
     }
 
     // MARK: - Устройства

@@ -37,6 +37,100 @@ enum ChatCryptoError: LocalizedError {
     }
 }
 
+// MARK: - Ленивый личный чат (локальный черновик)
+
+/// Идентичность локального черновика личного диалога.
+///
+/// Открытие профиля или результата поиска — ещё не переписка: серверный чат
+/// (строка `chats` + членство) и MLS-группа не должны создаваться, пока
+/// человек не совершит первое реальное действие (отправит текст/медиа или
+/// нажмёт звонок). До этого момента диалог живёт только на устройстве под
+/// заведомо несерверным id `draft-<peerID>`. Серверные id — ULID, поэтому
+/// такой префикс не может столкнуться с настоящим чатом.
+///
+/// Правила одинаковы для iOS и Android: оба слоя сессии используют эти
+/// функции, а не собственную строковую арифметику.
+enum NXDirectChatDraft {
+    static let prefix = "draft-"
+
+    static func localID(peerID: String) -> String { prefix + peerID }
+
+    static func isDraft(_ chatID: String) -> Bool { chatID.hasPrefix(prefix) }
+
+    /// peer_id, зашитый в локальный id черновика (`nil` для серверного чата).
+    static func peerID(from chatID: String) -> String? {
+        guard isDraft(chatID) else { return nil }
+        let peer = String(chatID.dropFirst(prefix.count))
+        return peer.isEmpty ? nil : peer
+    }
+
+    /// Модель диалога для UI до появления серверного чата: настоящий только
+    /// профиль собеседника, всё остальное — пустое/нулевое. `id` — локальный,
+    /// `unreadCount`/`lastSeq` нулевые, подтверждений второй стороны нет.
+    static func chat(peer: APIUser) -> APIChat {
+        APIChat(id: localID(peerID: peer.id),
+                type: "direct",
+                title: nil,
+                peer: peer,
+                unreadCount: 0,
+                lastSeq: 0,
+                lastMessage: nil,
+                createdAt: nil,
+                official: false,
+                pinned: nil,
+                mutedUntil: nil,
+                memberCount: nil,
+                myRole: nil,
+                peerReadSeq: nil,
+                peerDeliveredSeq: nil)
+    }
+}
+
+// MARK: - Статусы отправленного сообщения
+
+/// Чистые правила статусов «отправлено / доставлено / прочитано», общие для
+/// iOS и Android. Галочки двигает только подтверждение сервера/устройства
+/// собеседника: локальное «сервер принял» — одна галочка, своё прочтение на
+/// другом устройстве не делает сообщение прочитанным собеседником, а
+/// посторонний/устаревший receipt не двигает курсор личного диалога.
+enum NXReceiptPolicy {
+    enum Tick: Equatable {
+        case none
+        case sent
+        case delivered
+        case read
+    }
+
+    /// Можно ли применить чужое подтверждение (`chat.delivered`/`chat.read`)
+    /// к галочкам. Своё событие (reader == я, другое устройство) сюда не
+    /// проходит — оно гасит только мой счётчик непрочитанных. В личном
+    /// диалоге reader обязан быть собеседником; нулевой seq игнорируется.
+    static func acceptsPeerReceipt(viewerID: String?,
+                                   chatType: String,
+                                   peerID: String?,
+                                   receiptUserID: String,
+                                   seq: Int64) -> Bool {
+        guard seq > 0, let viewerID, !viewerID.isEmpty else { return false }
+        guard receiptUserID != viewerID else { return false }
+        if chatType == "direct" {
+            guard let peerID, !peerID.isEmpty, peerID == receiptUserID else { return false }
+        }
+        return true
+    }
+
+    /// Статус исходящего пузыря. Пока сообщение не подтверждено сервером
+    /// (`seq == 0` / не `.sent`) — `none` (часики/ошибка рисует UI). «Прочитано»
+    /// требует подтверждённого курсора чтения собеседника `>= seq`; до него —
+    /// «доставлено» по курсору доставки; иначе одна галочка «отправлено».
+    static func tick(seq: Int64, status: MessageStatus,
+                     peerDeliveredSeq: Int64?, peerReadSeq: Int64?) -> Tick {
+        guard status == .sent, seq > 0 else { return .none }
+        if let read = peerReadSeq, read > 0, seq <= read { return .read }
+        if let delivered = peerDeliveredSeq, delivered > 0, seq <= delivered { return .delivered }
+        return .sent
+    }
+}
+
 /// Результат разбора страницы MLS-истории.
 ///
 /// `decode` отдаёт в UI только расшифрованные сообщения (его контракт не
@@ -166,15 +260,35 @@ final class MLSChat {
             guard let envelope = CryptoBridge.parseCallKeyEnvelope(plaintext) else {
                 // Защита от расхождения isCallKeyEnvelope/parseCallKeyEnvelope:
                 // служебные байты всё равно не отдаём в чат.
+                NexusDiagnostics.record(.nxekDeliveryReceived, result: "malformed",
+                                        fields: [.chatID: chatId,
+                                                 .errorClass: "malformed_header"])
+                NexusDiagnostics.record(.nxekParsed, result: "failed",
+                                        fields: [.chatID: chatId,
+                                                 .errorClass: "malformed_header"])
                 NexusLog.error("call-key: NXEK header parse inconsistency; dropped")
                 return true
             }
+            // Диагностика handshake: оба события несут call_id/group_id/epoch,
+            // чтобы слой звонка видел, что NXEK дошёл и разобран. Байты
+            // конверта и ключи сюда не попадают.
+            let nxekFields: [NexusDiagnosticField: String] = [
+                .chatID: chatId,
+                .groupID: envelope.groupId,
+                .callID: envelope.callId,
+                .epoch: String(envelope.epoch),
+            ]
+            NexusDiagnostics.record(.nxekDeliveryReceived, fields: nxekFields)
+            NexusDiagnostics.record(.nxekParsed, fields: nxekFields)
             deliverCallKeyEnvelope(plaintext, envelope: envelope)
             return true
         }
         guard looksLikeCallKeyControl(plaintext) else { return false }
         // Известная версия/kind, но битые длины: это не текст пользователя, а
         // испорченный служебный конверт. В историю его отдавать нельзя.
+        NexusDiagnostics.record(.nxekParsed, result: "failed",
+                                fields: [.chatID: chatId,
+                                         .errorClass: "malformed_header"])
         NexusLog.error("call-key: malformed NXEK plaintext dropped before chat")
         return true
     }
@@ -187,6 +301,11 @@ final class MLSChat {
     static func notifyEpochChanged(chatId: String, previous: UInt64?,
                                    current: UInt64?) -> Bool {
         guard let current, current != previous else { return false }
+        NexusDiagnostics.record(.mlsEpochChanged, fields: [
+            .chatID: chatId,
+            .epoch: String(current),
+            .stage: previous == nil ? "group_created" : "epoch_advanced",
+        ])
         guard let handler = mlsEpochChangedHandler else { return true }
         runOnMainActor { handler(chatId, current) }
         return true
@@ -333,8 +452,16 @@ final class MLSChat {
 
         if crypto.epoch(groupId: chat.id) == nil {
             guard crypto.createGroup(chat.id) else {
+                NexusDiagnostics.record(.mlsGroupCreated, result: "failed",
+                                        fields: [.chatID: chat.id,
+                                                 .errorClass: "create_group_failed"])
                 throw ChatCryptoError.groupNotReady("create_group: \(CryptoBridge.lastError())")
             }
+            NexusDiagnostics.record(.mlsGroupCreated, fields: [
+                .chatID: chat.id,
+                .epoch: String(crypto.epoch(groupId: chat.id) ?? 0),
+                .kind: "direct",
+            ])
             Self.notifyEpochChanged(chatId: chat.id, previous: nil,
                                     current: crypto.epoch(groupId: chat.id))
         }
@@ -363,6 +490,10 @@ final class MLSChat {
             // внутри — add был лишним, отправлять нечего.
             let after = try groupMembers(chat.id)
             if after.contains(crypto.deviceId), after.contains(peer.deviceId) { return }
+            NexusDiagnostics.record(.mlsCommitFailed, result: "failed",
+                                    fields: [.chatID: chat.id,
+                                             .chatSeq: String(chat.lastSeq),
+                                             .errorClass: "add_member_failed"])
             throw ChatCryptoError.groupNotReady("add_member: \(CryptoBridge.lastError())")
         }
         Self.notifyEpochChanged(chatId: chat.id, previous: epochBeforeAdd,
@@ -375,13 +506,19 @@ final class MLSChat {
                                             peerDeviceId: peer.deviceId) {
             throw ChatCryptoError.groupNotReady(problem)
         }
-        _ = try await api.sendEnvelope(
+        let commitResult = try await api.sendEnvelope(
             chatId: chat.id,
             clientMsgId: UUID().uuidString.lowercased(),
             type: "mls_commit",
             payload: CommitPayload(commit: addition.commit.base64EncodedString(),
                                    welcome: addition.welcome.base64EncodedString())
         )
+        NexusDiagnostics.record(.mlsCommitApplied, fields: [
+            .chatID: chat.id,
+            .chatSeq: String(commitResult.chatSeq),
+            .epoch: String(crypto.epoch(groupId: chat.id) ?? 0),
+            .direction: "out",
+        ])
         guard try groupIsUsable(chat.id, peerDeviceId: peer.deviceId) else {
             throw ChatCryptoError.groupNotReady("собеседник не попал в группу")
         }
@@ -394,8 +531,16 @@ final class MLSChat {
                 throw ChatCryptoError.groupNotReady("ждём приглашения в группу")
             }
             guard crypto.createGroup(chat.id) else {
+                NexusDiagnostics.record(.mlsGroupCreated, result: "failed",
+                                        fields: [.chatID: chat.id,
+                                                 .errorClass: "create_group_failed"])
                 throw ChatCryptoError.groupNotReady("create_group: \(CryptoBridge.lastError())")
             }
+            NexusDiagnostics.record(.mlsGroupCreated, fields: [
+                .chatID: chat.id,
+                .epoch: String(crypto.epoch(groupId: chat.id) ?? 0),
+                .kind: "group",
+            ])
             Self.notifyEpochChanged(chatId: chat.id, previous: nil,
                                     current: crypto.epoch(groupId: chat.id))
         }
@@ -435,13 +580,19 @@ final class MLSChat {
                 throw ChatCryptoError.groupNotReady(problem)
             }
             known = Set(after)
-            _ = try await api.sendEnvelope(
+            let commitResult = try await api.sendEnvelope(
                 chatId: chat.id,
                 clientMsgId: UUID().uuidString.lowercased(),
                 type: "mls_commit",
                 payload: CommitPayload(commit: addition.commit.base64EncodedString(),
                                        welcome: addition.welcome.base64EncodedString())
             )
+            NexusDiagnostics.record(.mlsCommitApplied, fields: [
+                .chatID: chat.id,
+                .chatSeq: String(commitResult.chatSeq),
+                .epoch: String(crypto.epoch(groupId: chat.id) ?? 0),
+                .direction: "out",
+            ])
         }
     }
 
@@ -461,9 +612,19 @@ final class MLSChat {
                                        forwardedFrom: forwardedFrom,
                                        forwardedVerified: forwardedVerified)
         let plaintext = try JSONEncoder().encode(payload)
+        NexusDiagnostics.record(.mlsEncryptStarted, fields: [.chatID: chat.id,
+                                                             .kind: "text"])
         guard let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: plaintext) else {
+            NexusDiagnostics.record(.mlsEncryptFailed, result: "failed",
+                                    fields: [.chatID: chat.id, .kind: "text",
+                                             .errorClass: "encrypt_failed"])
             throw ChatCryptoError.encryptFailed
         }
+        NexusDiagnostics.record(.mlsEncryptSuccess, fields: [
+            .chatID: chat.id,
+            .kind: "text",
+            .byteCount: String(ciphertext.count),
+        ])
         return try await api.sendEnvelope(
             chatId: chat.id,
             clientMsgId: UUID().uuidString.lowercased(),
@@ -482,9 +643,19 @@ final class MLSChat {
         try await ensureGroup(for: chat)
         let payload = NXMessagePayload(text: text.isEmpty ? nil : text, media: media.wire)
         let plaintext = try JSONEncoder().encode(payload)
+        NexusDiagnostics.record(.mlsEncryptStarted, fields: [.chatID: chat.id,
+                                                             .kind: "media"])
         guard let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: plaintext) else {
+            NexusDiagnostics.record(.mlsEncryptFailed, result: "failed",
+                                    fields: [.chatID: chat.id, .kind: "media",
+                                             .errorClass: "encrypt_failed"])
             throw ChatCryptoError.encryptFailed
         }
+        NexusDiagnostics.record(.mlsEncryptSuccess, fields: [
+            .chatID: chat.id,
+            .kind: "media",
+            .byteCount: String(ciphertext.count),
+        ])
         return try await api.sendEnvelope(
             chatId: chat.id,
             clientMsgId: clientMsgId,
@@ -503,12 +674,35 @@ final class MLSChat {
     /// создать. Байты конверта не логируются и не сохраняются; после `encrypt`
     /// вызывающий может занулить свою копию.
     func sendCallKeyEnvelope(_ envelope: Data, to chat: APIChat) async throws -> SendResult {
+        let groupEpoch = crypto.epoch(groupId: chat.id)
+        NexusDiagnostics.record(.nxekEncryptStarted, fields: [
+            .chatID: chat.id,
+            .groupID: chat.id,
+            .epoch: groupEpoch.map(String.init) ?? "none",
+        ])
         let request = try Self.callKeySendRequest(
             envelope,
             chatId: chat.id,
-            groupEpoch: crypto.epoch(groupId: chat.id),
+            groupEpoch: groupEpoch,
             encrypt: { groupId, plaintext in
-                self.crypto.encrypt(groupId: groupId, plaintext: plaintext)
+                let ciphertext = self.crypto.encrypt(groupId: groupId, plaintext: plaintext)
+                if let ciphertext {
+                    NexusDiagnostics.record(.nxekCiphertextCreated, fields: [
+                        .chatID: chat.id,
+                        .groupID: chat.id,
+                        .epoch: groupEpoch.map(String.init) ?? "none",
+                        .byteCount: String(ciphertext.count),
+                    ])
+                } else {
+                    NexusDiagnostics.record(.nxekCiphertextCreated, result: "failed",
+                                            fields: [
+                                                .chatID: chat.id,
+                                                .groupID: chat.id,
+                                                .epoch: groupEpoch.map(String.init) ?? "none",
+                                                .errorClass: "encrypt_failed",
+                                            ])
+                }
+                return ciphertext
             }
         )
         return try await api.sendEnvelope(chatId: request.chatId,
@@ -524,9 +718,19 @@ final class MLSChat {
         try await ensureGroup(for: chat)
         let payload = NXMessagePayload(text: text, media: nil)
         let plaintext = try JSONEncoder().encode(payload)
+        NexusDiagnostics.record(.mlsEncryptStarted, fields: [.chatID: chat.id,
+                                                             .kind: "edit"])
         guard let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: plaintext) else {
+            NexusDiagnostics.record(.mlsEncryptFailed, result: "failed",
+                                    fields: [.chatID: chat.id, .kind: "edit",
+                                             .errorClass: "encrypt_failed"])
             throw ChatCryptoError.encryptFailed
         }
+        NexusDiagnostics.record(.mlsEncryptSuccess, fields: [
+            .chatID: chat.id,
+            .kind: "edit",
+            .byteCount: String(ciphertext.count),
+        ])
         return try await api.editMessage(chatId: chat.id,
                                          messageId: messageId,
                                          payload: CiphertextPayload(ciphertextHex: ciphertext.hexString))
@@ -578,6 +782,24 @@ final class MLSChat {
         crypto.epoch(groupId: chatId)
     }
 
+    /// Максимальный `chat_seq`, который клиент вправе считать обработанным.
+    ///
+    /// Сервер считает непрочитанным любой `mls_application` от собеседника,
+    /// включая служебный NXEK (тип конверта сервер не знает — E2EE). Если
+    /// рубеж прочтения ограничивать только показанными сообщениями, то после
+    /// звонкового NXEK счётчик непрочитанных зависает навсегда: показывать
+    /// такой конверт нельзя, а его seq выше последнего текста. Поэтому
+    /// обработанные без показа элементы (NXEK, commit/welcome, надгробие,
+    /// неисправимо битый plaintext) тоже двигают кандидата. Провал MLS
+    /// (`cryptoFailure`) сюда не входит и остаётся барьером `unresolvedMinSeq`.
+    static func readCursorCandidate(displayedMaxSeq: Int64?,
+                                    handledMaxSeq: Int64?) -> Int64? {
+        let displayed = (displayedMaxSeq ?? 0) > 0 ? (displayedMaxSeq ?? 0) : 0
+        let handled = (handledMaxSeq ?? 0) > 0 ? (handledMaxSeq ?? 0) : 0
+        let best = max(displayed, handled)
+        return best > 0 ? best : nil
+    }
+
     /// Разбирает страницу истории: сначала двигает epoch по commit/welcome,
     /// потом расшифровывает текст. Порядок — строго хронологический, см.
     /// `chronological`.
@@ -601,12 +823,13 @@ final class MLSChat {
     ///    `unresolvedApplications` и НИКОГДА не превращается в пустое
     ///    сообщение: непрочитанное не должно выглядеть как пустой пузырь;
     ///  * NXEK и надгробия считаются обработанными и не блокируют read receipt.
-    func decodeWithReport(_ items: [APIMessage], chat: APIChat) -> MLSDecodeReport {
+    func decodeWithReport(_ items: [APIMessage], chat: APIChat,
+                          transport: String = "rest") -> MLSDecodeReport {
         var report = MLSDecodeReport()
         for item in Self.chronological(items) {
             switch item.type {
             case "mls_commit":
-                switch applyCommit(item, chatId: chat.id) {
+                switch applyCommit(item, chatId: chat.id, transport: transport) {
                 case .applied, .joined:
                     report.appliedCommitCount += 1
                     report.handledItemIDs.insert(item.id)
@@ -629,9 +852,16 @@ final class MLSChat {
                     continue
                 }
                 lastApplicationOutcome = nil
-                if let message = decodeText(item, chatId: chat.id) {
+                if let message = decodeText(item, chatId: chat.id, transport: transport) {
                     report.messages.append(message)
                     report.handledItemIDs.insert(item.id)
+                    NexusDiagnostics.record(.messageReceived, fields: [
+                        .chatID: chat.id,
+                        .messageID: item.id,
+                        .senderID: item.senderId,
+                        .chatSeq: String(item.chatSeq),
+                        .transport: transport,
+                    ])
                     continue
                 }
                 switch lastApplicationOutcome ?? .malformed {
@@ -639,7 +869,30 @@ final class MLSChat {
                     report.filteredCallKeyCount += 1
                     report.handledItemIDs.insert(item.id)
                 case .cryptoFailure:
-                    report.unresolvedApplications.append(item)
+                    if item.senderId == userId {
+                        // Своё сообщение на этом устройстве не открывается
+                        // повторно (ключ израсходован при шифровании), а сервер
+                        // не считает свои сообщения непрочитанными: это не
+                        // барьер read receipt и не повод для догрузки истории.
+                        // Пустой пузырь всё равно не рисуем.
+                        report.handledItemIDs.insert(item.id)
+                        NexusDiagnostics.record(.messageDuplicateIgnored, fields: [
+                            .chatID: chat.id,
+                            .messageID: item.id,
+                            .senderID: item.senderId,
+                            .transport: transport,
+                            .reason: "own_message_not_decryptable",
+                        ])
+                    } else {
+                        report.unresolvedApplications.append(item)
+                        NexusDiagnostics.record(.messageUnresolved, result: "crypto_failed",
+                                                fields: [.chatID: chat.id,
+                                                         .messageID: item.id,
+                                                         .senderID: item.senderId,
+                                                         .chatSeq: String(item.chatSeq),
+                                                         .transport: transport,
+                                                         .errorClass: "crypto_failed"])
+                    }
                 case .message, .malformed:
                     // Сообщения нет по неисправимой причине (не наш конверт,
                     // битый plaintext, пустой v2): пустой пузырь не рисуем.
@@ -670,20 +923,38 @@ final class MLSChat {
         case failed
     }
 
-    private func applyCommit(_ item: APIMessage, chatId: String) -> CommitOutcome {
+    private func applyCommit(_ item: APIMessage, chatId: String,
+                             transport: String = "rest") -> CommitOutcome {
         let commit = item.payload["commit"]?.stringValue.flatMap { Data(base64Encoded: $0) }
         let welcome = item.payload["welcome"]?.stringValue.flatMap { Data(base64Encoded: $0) }
 
         if crypto.epoch(groupId: chatId) == nil {
             guard let welcome else {
+                NexusDiagnostics.record(.mlsCommitFailed, result: "missing_welcome",
+                                        fields: [.chatID: chatId,
+                                                 .chatSeq: String(item.chatSeq),
+                                                 .transport: transport,
+                                                 .errorClass: "missing_welcome",
+                                                 .missing: "welcome"])
                 NexusLog.error("mls_commit без welcome для устройства без группы")
                 return .missingWelcome
             }
             guard crypto.joinGroup(groupId: chatId, welcome: welcome) else {
+                NexusDiagnostics.record(.mlsCommitFailed, result: "failed",
+                                        fields: [.chatID: chatId,
+                                                 .chatSeq: String(item.chatSeq),
+                                                 .transport: transport,
+                                                 .errorClass: "join_failed"])
                 NexusLog.error("join_group: \(CryptoBridge.lastError())")
                 return .failed
             }
             lastCommitSeq[chatId] = max(lastCommitSeq[chatId] ?? 0, item.chatSeq)
+            NexusDiagnostics.record(.mlsJoined, fields: [
+                .chatID: chatId,
+                .chatSeq: String(item.chatSeq),
+                .epoch: String(crypto.epoch(groupId: chatId) ?? 0),
+                .transport: transport,
+            ])
             Self.notifyEpochChanged(chatId: chatId, previous: nil,
                                     current: crypto.epoch(groupId: chatId))
             return .joined
@@ -700,9 +971,21 @@ final class MLSChat {
             // Ошибка уже залогирована ядром. Для вызывающего это старый/чужой
             // commit: сообщения вокруг него читаются дальше, страницу не
             // ломаем. Настоящая потеря ключа проявится в unresolvedApplications.
+            NexusDiagnostics.record(.mlsCommitFailed, result: "process_failed",
+                                    fields: [.chatID: chatId,
+                                             .chatSeq: String(item.chatSeq),
+                                             .transport: transport,
+                                             .errorClass: "process_failed"])
             return .duplicate
         }
         lastCommitSeq[chatId] = max(lastCommitSeq[chatId] ?? 0, item.chatSeq)
+        NexusDiagnostics.record(.mlsCommitApplied, fields: [
+            .chatID: chatId,
+            .chatSeq: String(item.chatSeq),
+            .epoch: String(crypto.epoch(groupId: chatId) ?? 0),
+            .transport: transport,
+            .direction: "in",
+        ])
         Self.notifyEpochChanged(chatId: chatId, previous: epochBefore,
                                 current: crypto.epoch(groupId: chatId))
         return .applied
@@ -726,21 +1009,44 @@ final class MLSChat {
     /// сообщение чата»; причина (NXEK / битые байты / MLS-провал) остаётся в
     /// `lastApplicationOutcome`, чтобы `decodeWithReport` отличил пропуск от
     /// ошибки, требующей догрузки истории.
-    private func decodeText(_ item: APIMessage, chatId: String) -> ChatMessage? {
+    private func decodeText(_ item: APIMessage, chatId: String,
+                            transport: String = "rest") -> ChatMessage? {
         guard let hex = item.payload["ciphertext_hex"]?.stringValue,
               let data = Data(hexString: hex)
         else {
             lastApplicationOutcome = .malformed
+            NexusDiagnostics.record(.mlsDecryptFailed, result: "malformed_payload",
+                                    fields: [.chatID: chatId,
+                                             .messageID: item.id,
+                                             .transport: transport,
+                                             .errorClass: "malformed_payload"])
             return nil
         }
 
         let epochBefore = crypto.epoch(groupId: chatId)
+        NexusDiagnostics.record(.mlsDecryptStarted, fields: [
+            .chatID: chatId,
+            .messageID: item.id,
+            .transport: transport,
+            .byteCount: String(data.count),
+        ])
         guard let processed = crypto.process(groupId: chatId, message: data),
               processed.0 == 0
         else {
             lastApplicationOutcome = .cryptoFailure
+            NexusDiagnostics.record(.mlsDecryptFailed, result: "crypto_failed",
+                                    fields: [.chatID: chatId,
+                                             .messageID: item.id,
+                                             .transport: transport,
+                                             .errorClass: "process_failed"])
             return nil
         }
+        NexusDiagnostics.record(.mlsDecryptSuccess, fields: [
+            .chatID: chatId,
+            .messageID: item.id,
+            .transport: transport,
+            .byteCount: String(processed.1.count),
+        ])
         // Application-сообщение обычно эпоху не меняет, но если plaintext
         // оказался встроенным commit'ом — слой звонка должен узнать и об этом.
         Self.notifyEpochChanged(chatId: chatId, previous: epochBefore,

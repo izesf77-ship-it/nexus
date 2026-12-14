@@ -104,6 +104,21 @@ public final class Session {
     /// ошибкой расшифровки. chatId → множество message id. Только память.
     private var handledEnvelopeIDs: [String: Set<String>] = [:]
 
+    /// Локальные черновики личных диалогов: draftID → собеседник. Серверного
+    /// чата, строки в списке и MLS-группы до первого реального действия нет
+    /// (POST /v1/chats/direct уходит только из отправки/звонка).
+    private var draftPeers: [String: APIUser] = [:]
+    /// draftID → id канонического серверного чата после первого действия.
+    private var draftCanonical: [String: String] = [:]
+    /// Single-flight материализации черновика на собеседника.
+    private var draftCreates: [String: Task<APIChat?, Never>] = [:]
+    /// Наибольший chat_seq полностью обработанного элемента по чату, включая
+    /// NXEK/commit/надгробие: сервер считает NXEK непрочитанным, поэтому рубеж
+    /// прочтения только по показанным сообщениям не погасил бы счётчик.
+    private var handledMaxSeqByChat: [String: Int64] = [:]
+    /// Самый старый неразобранный MLS-application по чату — барьер read receipt.
+    private var unresolvedMinBarrier: [String: Int64] = [:]
+
     /// Последний подтверждённый серверу `read_seq` по чату. Read receipt
     /// идемпотентен: тот же рубеж не отправляем повторно (сервер дополнительно
     /// хранит GREATEST, так что и гонка двух устройств безопасна).
@@ -294,6 +309,10 @@ public final class Session {
         let finished = await MainActor.run { () -> Bool in
             guard self.authEpoch.isCurrent(attempt) else { return false }
             self.phase = .signedIn
+            NexusDiagnostics.record(.sessionSignedIn, fields: [
+                .userID: self.me?.id ?? "",
+                .transport: "rest",
+            ])
             return true
         }
         guard finished else { throw SessionAuthError.superseded }
@@ -306,6 +325,7 @@ public final class Session {
         // Незавершённая попытка входа больше не имеет права коммитить сессию
         // и подключать call flow.
         authEpoch.invalidate()
+        NexusDiagnostics.record(.sessionSignedOut, fields: [.userID: me?.id ?? ""])
         isWorking = false
         accountSeed = nil
         crypto = nil
@@ -315,6 +335,11 @@ public final class Session {
         messages = []
         decodedHistory = [:]
         handledEnvelopeIDs = [:]
+        draftPeers = [:]
+        draftCanonical = [:]
+        draftCreates = [:]
+        handledMaxSeqByChat = [:]
+        unresolvedMinBarrier = [:]
         readMarkers = [:]
         // Файл кэша не удаляем: тот же аккаунт после повторного входа снова
         // расшифрует его своим seed. Чужой аккаунт кэш не прочитает (AAD и
@@ -348,7 +373,7 @@ public final class Session {
         // Сразу показываем уже расшифрованное: повторный decrypt тех же
         // MLS-байтов невозможен, и пустой экран до ответа REST выглядел бы как
         // потеря переписки.
-        messages = decodedHistory[chat.id] ?? []
+        messages = isDraftChat(chat.id) ? [] : (decodedHistory[chat.id] ?? [])
         composer = ""
         replyTarget = nil
         actionTarget = nil
@@ -360,6 +385,12 @@ public final class Session {
     }
 
     public func closeChat() {
+        // Закрытие черновика удаляет только локальное состояние (draft-
+        // профиль/сообщения); серверных мутаций при этом нет. Материализованный
+        // чат остаётся настоящим серверным чатом в списке.
+        if let chat = openChat, isDraftChat(chat.id) {
+            clearDraft(chatID: chat.id)
+        }
         openChat = nil
         messages = []
         composer = ""
@@ -387,6 +418,9 @@ public final class Session {
     }
 
     public func loadMessages(for chat: APIChat) async {
+        // Черновик не серверный чат: ни REST-истории, ни MLS-группы, ни
+        // read receipt, ни unread.
+        guard !isDraftChat(chat.id) else { return }
         guard let chatCore = self.chat else { return }
         isLoadingMessages = true
         defer { isLoadingMessages = false }
@@ -399,10 +433,25 @@ public final class Session {
             } else {
                 let loaded = try await loadHistory(for: chat, core: chatCore)
                 messages = loaded.messages
+                if let barrier = loaded.unresolvedMinSeq {
+                    unresolvedMinBarrier[chat.id] = barrier
+                } else {
+                    unresolvedMinBarrier.removeValue(forKey: chat.id)
+                }
+                handledMaxSeqByChat[chat.id] = max(handledMaxSeqByChat[chat.id] ?? 0,
+                                                   loaded.handledMaxSeq)
                 // Read receipt отправляем только после того, как сообщения
-                // реально показаны. Commit/NXEK/нерасшифрованное рубеж не
-                // двигают: сервер счёл бы их прочитанными навсегда.
-                await markRead(chat, loaded: loaded)
+                // реально показаны. Обработанные NXEK/commit двигают рубеж
+                // (иначе NXEK навсегда остался бы unread), неразобранное —
+                // нет: барьер unresolvedMinSeq не даст шагнуть за него.
+                let displayedMax = loaded.messages
+                    .filter { $0.seq > 0 && $0.seq != Int64.max }
+                    .map(\.seq)
+                    .max()
+                await markRead(chat,
+                               displayedMaxSeq: displayedMax,
+                               unresolvedMinSeq: loaded.unresolvedMinSeq,
+                               handledMaxSeq: loaded.handledMaxSeq)
             }
         } catch {
             self.error = Session.describe(error)
@@ -416,6 +465,9 @@ public final class Session {
         /// Самый старый неразобранный MLS-элемент (`nil` — всё открылось).
         let unresolvedMinSeq: Int64?
         let unresolvedCount: Int
+        /// Наибольший seq полностью обработанного элемента (включая NXEK,
+        /// commit, надгробие): по нему двигается read receipt поверх NXEK.
+        let handledMaxSeq: Int64
     }
 
     /// Собирает историю чата по страницам, расшифровывая MLS строго
@@ -471,7 +523,7 @@ public final class Session {
             }
             if candidates.isEmpty { break }
 
-            let report = core.decodeWithReport(candidates, chat: chat)
+            let report = core.decodeWithReport(candidates, chat: chat, transport: "rest")
             decoded.append(contentsOf: report.messages)
             handled.formUnion(report.handledItemIDs)
             unresolved = Dictionary(uniqueKeysWithValues:
@@ -515,9 +567,24 @@ public final class Session {
         let rawIDs = Set(raw.map(\.id))
         let visible = (decodedHistory[chat.id] ?? []).filter { rawIDs.contains($0.id) }
         let unresolvedMin = unresolved.values.map(\.chatSeq).filter { $0 > 0 }.min()
+        // Всё, что уже обработано (расшифровано, NXEK, commit, надгробие,
+        // своё нерасшифровываемое), двигает рубеж прочтения; неразобранное —
+        // нет и остаётся барьером unresolvedMin.
+        let processedIDs = handled.union(Set(visible.map(\.id)))
+            .union(Set(decodedHistory[chat.id]?.map(\.id) ?? []))
+        var handledMax: Int64 = 0
+        for item in raw where item.chatSeq > 0 && processedIDs.contains(item.id) {
+            handledMax = max(handledMax, item.chatSeq)
+        }
+        NexusDiagnostics.record(.messageHistoryMerged, fields: [
+            .chatID: chat.id,
+            .count: String(visible.count),
+            .transport: "rest",
+        ])
         return LoadedHistory(messages: visible.sorted { $0.seq < $1.seq },
                              unresolvedMinSeq: unresolvedMin,
-                             unresolvedCount: unresolved.count)
+                             unresolvedCount: unresolved.count,
+                             handledMaxSeq: handledMax)
     }
 
     /// Отправляет read receipt за фактически показанный рубеж.
@@ -526,14 +593,13 @@ public final class Session {
     /// старого неразобранного MLS-элемента (`MLSChat.readThroughSeq`). Сервер
     /// считает unread по `chat_seq > last_read_seq`, поэтому шаг за
     /// нерасшифрованное сообщение навсегда убрало бы его из счётчика.
-    private func markRead(_ chat: APIChat, loaded: LoadedHistory) async {
-        guard phase == .signedIn else { return }
-        let displayedMax = loaded.messages
-            .filter { $0.seq > 0 && $0.seq != Int64.max }
-            .map(\.seq)
-            .max()
-        guard let seq = MLSChat.readThroughSeq(displayedMaxSeq: displayedMax,
-                                                unresolvedMinSeq: loaded.unresolvedMinSeq)
+    private func markRead(_ chat: APIChat, displayedMaxSeq: Int64?,
+                          unresolvedMinSeq: Int64?, handledMaxSeq: Int64) async {
+        guard phase == .signedIn, !isDraftChat(chat.id) else { return }
+        let candidate = MLSChat.readCursorCandidate(displayedMaxSeq: displayedMaxSeq,
+                                                    handledMaxSeq: handledMaxSeq)
+        guard let seq = MLSChat.readThroughSeq(displayedMaxSeq: candidate,
+                                                unresolvedMinSeq: unresolvedMinSeq)
         else { return }
         let already = readMarkers[chat.id] ?? 0
         // Идемпотентность: тот же рубеж не отправляем повторно. Сравнение — с
@@ -548,6 +614,12 @@ public final class Session {
             // last_read_seq (GREATEST из запрошенного и прежнего), а не эхом.
             let serverSeq = try await api.sendReadReceipt(chatId: chat.id, seq: seq)
             readMarkers[chat.id] = max(already, serverSeq)
+            NexusDiagnostics.record(.readReceiptSent, fields: [
+                .chatID: chat.id,
+                .chatSeq: String(seq),
+                .seq: String(serverSeq),
+                .transport: "rest",
+            ])
             // Локальный unread считает сервер (read_state + чужие сообщения).
             // После подтверждённого POST перечитываем список, а не выдумываем
             // счётчик из одной страницы.
@@ -556,6 +628,21 @@ public final class Session {
             // Не отмечено — повторим при следующем открытии. Показанные
             // сообщения важнее ошибки отметки.
         }
+    }
+
+    /// Рубеж прочтения для открытого чата по текущему состоянию: показанные
+    /// сообщения + обработанные служебные элементы, но не дальше барьера
+    /// неразобранного MLS.
+    private func markOpenChatRead(_ chatID: String) async {
+        guard let chat = openChat, chat.id == chatID else { return }
+        let displayedMax = messages
+            .filter { $0.seq > 0 && $0.seq != Int64.max }
+            .map(\.seq)
+            .max()
+        await markRead(chat,
+                       displayedMaxSeq: displayedMax,
+                       unresolvedMinSeq: unresolvedMinBarrier[chatID],
+                       handledMaxSeq: handledMaxSeqByChat[chatID] ?? 0)
     }
 
     /// Перечитывает список чатов (непрочитанные/превью) без модальной ошибки:
@@ -571,6 +658,12 @@ public final class Session {
     /// счётчик на планшете. Чужое подтверждение двигает галочки собеседника.
     func applyReadReceipt(_ receipt: RealtimeReceipt, type: String) async {
         let isOwn = receipt.userId == me?.id
+        NexusDiagnostics.record(type == "chat.read" ? .readReceiptReceived : .deliveryReceiptReceived,
+                                fields: [.chatID: receipt.chatId,
+                                         .userID: receipt.userId,
+                                         .seq: String(receipt.seq),
+                                         .direction: isOwn ? "own" : "peer",
+                                         .transport: "ws"])
         if isOwn {
             guard type == "chat.read" else { return }
             readMarkers[receipt.chatId] = max(readMarkers[receipt.chatId] ?? 0, receipt.seq)
@@ -579,16 +672,35 @@ public final class Session {
             await refreshChatsSilently()
             return
         }
+        guard receipt.seq > 0 else { return }
         guard let index = chats.firstIndex(where: { $0.id == receipt.chatId }) else { return }
         var chat = chats[index]
-        if type == "chat.read" {
-            chat.peerReadSeq = max(chat.peerReadSeq ?? 0, receipt.seq)
-            // Прочитано всегда означает и доставлено.
-            chat.peerDeliveredSeq = max(chat.peerDeliveredSeq ?? 0, receipt.seq)
-        } else {
-            chat.peerDeliveredSeq = max(chat.peerDeliveredSeq ?? 0, receipt.seq)
+        if chat.type == "direct" {
+            // В личном диалоге галочки двигает только курсор собеседника:
+            // событие с чужим user_id или от самого себя — не «прочитано».
+            guard NXReceiptPolicy.acceptsPeerReceipt(viewerID: me?.id,
+                                                     chatType: chat.type,
+                                                     peerID: chat.peer?.id,
+                                                     receiptUserID: receipt.userId,
+                                                     seq: receipt.seq) else { return }
+            if type == "chat.read" {
+                chat.peerReadSeq = max(chat.peerReadSeq ?? 0, receipt.seq)
+                // Прочитано всегда означает и доставлено.
+                chat.peerDeliveredSeq = max(chat.peerDeliveredSeq ?? 0, receipt.seq)
+            } else {
+                chat.peerDeliveredSeq = max(chat.peerDeliveredSeq ?? 0, receipt.seq)
+            }
+            chats[index] = chat
+            if openChat?.id == chat.id { openChat = chat }
+            return
         }
-        chats[index] = chat
+        // Группа: агрегированная галочка — минимум по участникам; одно
+        // подтверждение не превращаем в «прочитали все», перечитываем сервер.
+        await refreshChatsSilently()
+        if openChat?.id == receipt.chatId,
+           let refreshed = chats.first(where: { $0.id == receipt.chatId }) {
+            openChat = refreshed
+        }
     }
 
     /// Восстановление истории для realtime-контракта: догружает пропущенный
@@ -602,6 +714,13 @@ public final class Session {
         }
         do {
             let loaded = try await loadHistory(for: target, core: chatCore)
+            if let barrier = loaded.unresolvedMinSeq {
+                unresolvedMinBarrier[chatId] = barrier
+            } else {
+                unresolvedMinBarrier.removeValue(forKey: chatId)
+            }
+            handledMaxSeqByChat[chatId] = max(handledMaxSeqByChat[chatId] ?? 0,
+                                              loaded.handledMaxSeq)
             if openChat?.id == chatId {
                 messages = loaded.messages
             }
@@ -653,6 +772,12 @@ public final class Session {
             cached = Array(cached.suffix(300))
         }
         decodedHistory[chatId] = cached
+        // Своё/подтверждённое сообщение уже обработано: после перезапуска его
+        // не нужно снова гонять через одноразовый MLS-ключ (иначе оно станет
+        // ложным «не разобрано» и барьером read receipt).
+        var handled = handledEnvelopeIDs[chatId] ?? []
+        handled.insert(message.id)
+        handledEnvelopeIDs[chatId] = handled
         historyCache?.save(decodedHistory, handled: handledEnvelopeIDs)
     }
 
@@ -732,30 +857,53 @@ public final class Session {
         case notApplicable
     }
 
-    /// Live-роутинг MLS-сообщений чата звонка: Android читает переписку через
-    /// REST, поэтому во время звонка (экран звонка перекрывает чат) входящий
-    /// NXEK-конверт иначе не дошёл бы до `NXCallService`.
+    /// Live-роутинг любого MLS-сообщения (`message.new`) в переписку Android:
+    /// не только во время звонка. Раньше Android подтверждал (ACK) и выбрасывал
+    /// все обычные `message.new` вне активного звонка и читал переписку только
+    /// через REST — открытый чат не обновлялся, а NXEK до звонка терялся.
     ///
     /// `MLSChat.decodeWithReport` сам направляет NXEK-конверты в call-слой
-    /// (статические хуки ставит `NXCallService.attach`), поэтому здесь нет
-    /// второй логики ключей. Обычные сообщения, попутно расшифрованные здесь,
-    /// сохраняются в кеш истории: MLS не расшифрует их повторно, и следующая
-    /// загрузка не должна их потерять.
+    /// (статические хуки ставит `NXCallService.attach`, включая раннюю
+    /// очередь), применяет commit'ы строго по `chat_seq` и расшифровывает
+    /// обычные сообщения. Расшифрованное сохраняется в кеш истории: MLS не
+    /// расшифрует его повторно, и следующая загрузка не должна его потерять.
+    /// `.retry` возвращается только при реальном crypto-провале, чтобы
+    /// RealtimeClient догрузил историю (`resyncHistory`) и повторил событие.
     @MainActor
-    func ingestLiveCallMessage(_ item: APIMessage, chatId: String) async -> LiveIngestResult {
+    func ingestLiveMessage(_ item: APIMessage, chatId: String) async -> LiveIngestResult {
         guard phase == .signedIn, let chatCore = chat else { return .notApplicable }
+        guard !NXDirectChatDraft.isDraft(chatId) else { return .notApplicable }
         guard let target = await callKeyChat(groupId: chatId), target.type != "system" else {
             return .notApplicable
         }
         // Повтор outbox-события уже обработанного конверта — успех, а не
         // ошибка: ключ MLS одноразовый, второй decrypt вернул бы только провал.
-        if handledEnvelopeIDs[chatId]?.contains(item.id) == true { return .applied }
-
-        let report = chatCore.decodeWithReport([item], chat: target)
+        if handledEnvelopeIDs[chatId]?.contains(item.id) == true {
+            NexusDiagnostics.record(.messageDuplicateIgnored, fields: [
+                .chatID: chatId, .messageID: item.id, .transport: "ws",
+                .reason: "already_handled",
+            ])
+            return .applied
+        }
+        NexusDiagnostics.record(.messageDeliveryReceived, fields: [
+            .chatID: chatId,
+            .messageID: item.id,
+            .senderID: item.senderId,
+            .chatSeq: String(item.chatSeq),
+            .transport: "ws",
+            .kind: item.type,
+        ])
+        let report = chatCore.decodeWithReport([item], chat: target, transport: "ws")
         if !report.handledItemIDs.isEmpty {
             var handled = handledEnvelopeIDs[chatId] ?? []
             handled.formUnion(report.handledItemIDs)
+            if handled.count > 20_000 { handled = Set(handled.sorted().suffix(10_000)) }
             handledEnvelopeIDs[chatId] = handled
+            historyCache?.save(decodedHistory, handled: handledEnvelopeIDs)
+        }
+        let unresolved = !report.unresolvedApplications.isEmpty || !report.unresolvedCommits.isEmpty
+        if !unresolved, item.chatSeq > 0 {
+            handledMaxSeqByChat[chatId] = max(handledMaxSeqByChat[chatId] ?? 0, item.chatSeq)
         }
         if !report.messages.isEmpty {
             cacheDecoded(report.messages, chatId: chatId)
@@ -767,17 +915,44 @@ public final class Session {
                 }
                 merged.sort { $0.seq < $1.seq }
                 messages = merged
+                await markOpenChatRead(chatId)
+            } else {
+                // Чат не открыт: обновляем превью/счётчик из серверного списка.
+                await refreshChatsSilently()
             }
             return .applied
         }
-        if report.filteredCallKeyCount > 0 { return .applied }
-        if !report.unresolvedApplications.isEmpty || !report.unresolvedCommits.isEmpty {
+        if report.filteredCallKeyCount > 0 {
+            // NXEK уже отдан call-слою; в переписку он не попадает. Рубеж
+            // прочтения учитывает обработанный NXEK, чтобы не висеть unread.
+            if openChat?.id == chatId {
+                await markOpenChatRead(chatId)
+            } else {
+                await refreshChatsSilently()
+            }
+            return .applied
+        }
+        if unresolved {
+            if item.chatSeq > 0 {
+                unresolvedMinBarrier[chatId] = min(unresolvedMinBarrier[chatId] ?? Int64.max,
+                                                   item.chatSeq)
+            }
             // Не ACK-им: RealtimeClient сначала догрузит историю
             // (`resyncHistory`) и повторит применение.
             return .retry
         }
-        // Надгробие/битый payload: сообщением это не станет, ждать нечего.
+        // Надгробие/битый payload/применённый commit: сообщением это не станет,
+        // ждать нечего.
+        if openChat?.id == chatId {
+            await markOpenChatRead(chatId)
+        }
         return .applied
+    }
+
+    /// Совместимый вход для call-слоя: то же самое, что `ingestLiveMessage`.
+    @MainActor
+    func ingestLiveCallMessage(_ item: APIMessage, chatId: String) async -> LiveIngestResult {
+        await ingestLiveMessage(item, chatId: chatId)
     }
 
     private static func systemMessage(chatId: String) -> (APIMessage) -> ChatMessage? {
@@ -824,20 +999,199 @@ public final class Session {
         return (try? await api.searchUsers(trimmed)) ?? []
     }
 
-    public func startChat(with user: APIUser) async {
+    // MARK: - Ленивый личный чат
+
+    /// Локальный черновик личного диалога (`draft-<peerID>`): серверного чата и
+    /// MLS-группы ещё нет, POST /v1/chats/direct не отправлялся.
+    public func isDraftChat(_ chatID: String) -> Bool {
+        NXDirectChatDraft.isDraft(chatID) && draftPeers[chatID] != nil
+    }
+
+    /// Ключ для сообщений/UI: до материализации — локальный id черновика,
+    /// после — id настоящего серверного чата.
+    public func effectiveChatID(for chat: APIChat) -> String {
+        draftCanonical[chat.id] ?? chat.id
+    }
+
+    public func canonicalChatID(for chatID: String) -> String? {
+        if isDraftChat(chatID) { return draftCanonical[chatID] }
+        return chatID
+    }
+
+    private func existingDirectChat(peerID: String) -> APIChat? {
+        if let chat = openChat, chat.type == "direct", chat.peer?.id == peerID,
+           !isDraftChat(chat.id) {
+            return chat
+        }
+        return chats.first(where: {
+            $0.type == "direct" && $0.peer?.id == peerID && !NXDirectChatDraft.isDraft($0.id)
+        })
+    }
+
+    /// Удаляет локальное состояние черновика. Серверных мутаций нет.
+    private func clearDraft(chatID: String) {
+        draftCanonical.removeValue(forKey: chatID)
+        draftPeers.removeValue(forKey: chatID)
+        decodedHistory.removeValue(forKey: chatID)
+        handledEnvelopeIDs.removeValue(forKey: chatID)
+        handledMaxSeqByChat.removeValue(forKey: chatID)
+        unresolvedMinBarrier.removeValue(forKey: chatID)
+        draftCreates.removeValue(forKey: chatID)
+    }
+
+    private func openSystemChannelChat() async -> Bool {
         do {
-            let chat = try await api.createDirectChat(peerId: user.id)
-            chats = try await api.chats()
+            let system = try await api.systemChat()
+            if !chats.contains(where: { $0.id == system.chatId }) {
+                chats = try await api.chats()
+            }
+            guard let chat = chats.first(where: { $0.id == system.chatId }) else {
+                self.error = "Официальный чат не найден"
+                return false
+            }
             await open(chat)
+            return true
         } catch {
             self.error = Session.describe(error)
+            return false
         }
+    }
+
+    /// Открытие человека из поиска/контактов/ссылки. Серверный чат не создаёт:
+    /// при уже существующем диалоге открывает его, иначе — локальный черновик
+    /// с профилем собеседника. GET /v1/chats только читает (найти чат,
+    /// созданный на другом устройстве); при офлайне черновик всё равно открыт.
+    public func startChat(with user: APIUser) async {
+        guard phase == .signedIn else { return }
+        if user.official == true || user.id == NXSystemIdentity.userID {
+            _ = await openSystemChannelChat()
+            return
+        }
+        if let existing = existingDirectChat(peerID: user.id) {
+            await open(existing)
+            return
+        }
+        if let fresh = try? await api.chats() {
+            chats = fresh
+            if let existing = existingDirectChat(peerID: user.id) {
+                await open(existing)
+                return
+            }
+        }
+        let draft = NXDirectChatDraft.chat(peer: user)
+        draftPeers[draft.id] = user
+        draftCanonical.removeValue(forKey: draft.id)
+        NexusDiagnostics.record(.chatDraftOpened, fields: [
+            .peerID: user.id,
+            .chatID: draft.id,
+            .kind: "direct",
+        ])
+        await open(draft)
+    }
+
+    /// Материализует черновик в канонический серверный чат. Вызывается только
+    /// из первого реального действия (отправка/медиа/звонок). Один in-flight
+    /// запрос на собеседника: быстрые двойные нажатия получают один чат.
+    /// Сначала ищем существующий чат (локально и GET), и только потом POST.
+    public func canonicalChatForAction(_ chat: APIChat) async -> APIChat? {
+        guard phase == .signedIn else { return nil }
+        let localID = chat.id
+        guard NXDirectChatDraft.isDraft(localID) else {
+            if openChat?.id == chat.id { return openChat }
+            return chats.first(where: { $0.id == chat.id }) ?? chat
+        }
+        if let canonicalID = draftCanonical[localID],
+           let existing = chats.first(where: { $0.id == canonicalID })
+                ?? (openChat?.id == canonicalID ? openChat : nil) {
+            return existing
+        }
+        guard let peer = draftPeers[localID] ?? chat.peer else {
+            self.error = "Не удалось определить собеседника"
+            return nil
+        }
+        if let inFlight = draftCreates[peer.id] { return await inFlight.value }
+        let task = Task<APIChat?, Never> { [weak self] in
+            guard let self else { return nil }
+            return await self.materializeDraft(draftID: localID, peer: peer)
+        }
+        draftCreates[peer.id] = task
+        let result = await task.value
+        draftCreates[peer.id] = nil
+        return result
+    }
+
+    private func materializeDraft(draftID: String, peer: APIUser) async -> APIChat? {
+        if let existing = existingDirectChat(peerID: peer.id) {
+            guard phase == .signedIn else { return nil }
+            adoptCanonical(existing, draftID: draftID, created: false)
+            await loadMessages(for: existing)
+            return existing
+        }
+        if let fresh = try? await api.chats() {
+            guard phase == .signedIn else { return nil }
+            chats = fresh
+            if let existing = existingDirectChat(peerID: peer.id) {
+                adoptCanonical(existing, draftID: draftID, created: false)
+                await loadMessages(for: existing)
+                return existing
+            }
+        }
+        do {
+            let created = try await api.createDirectChat(peerId: peer.id)
+            guard phase == .signedIn else { return nil }
+            adoptCanonical(created, draftID: draftID, created: true)
+            return created
+        } catch {
+            self.error = Session.describe(error)
+            return nil
+        }
+    }
+
+    private func adoptCanonical(_ chat: APIChat, draftID: String, created: Bool) {
+        if created {
+            NexusDiagnostics.record(.directChatCreated, fields: [
+                .chatID: chat.id,
+                .peerID: chat.peer?.id ?? draftPeers[draftID]?.id ?? "",
+                .kind: "direct",
+                .direction: "out",
+            ])
+        }
+        if let index = chats.firstIndex(where: { $0.id == chat.id }) {
+            chats[index] = chat
+        } else {
+            chats.insert(chat, at: 0)
+        }
+        if openChat?.id == draftID {
+            let local = decodedHistory[draftID] ?? []
+            if !local.isEmpty {
+                var merged = decodedHistory[chat.id] ?? []
+                let known = Set(merged.map(\.id))
+                merged.append(contentsOf: local.filter { !known.contains($0.id) })
+                merged.sort { $0.seq < $1.seq }
+                decodedHistory[chat.id] = merged
+            }
+            openChat = chat
+            messages = decodedHistory[chat.id] ?? []
+        }
+        // С этого момента экран и все операции работают с настоящим id чата;
+        // локальный алиас черновика больше не нужен.
+        draftCanonical.removeValue(forKey: draftID)
+        draftPeers.removeValue(forKey: draftID)
+        decodedHistory.removeValue(forKey: draftID)
+        handledEnvelopeIDs.removeValue(forKey: draftID)
+        handledMaxSeqByChat.removeValue(forKey: draftID)
+        unresolvedMinBarrier.removeValue(forKey: draftID)
     }
 
     public func createGroup(title: String, members: [APIUser]) async -> APIChat? {
         do {
             let chat = try await api.createGroup(title: title, memberIds: members.map(\.id))
             chats = try await api.chats()
+            NexusDiagnostics.record(.chatCreated, fields: [
+                .chatID: chat.id,
+                .kind: "group",
+                .direction: "out",
+            ])
             return chat
         } catch {
             self.error = Session.describe(error)
@@ -875,19 +1229,11 @@ public final class Session {
     public func openInvite(username: String) async {
         do {
             let user = try await api.lookup(username: username)
-            if user.official == true {
-                let system = try await api.systemChat()
-                if !chats.contains(where: { $0.id == system.chatId }) {
-                    chats = try await api.chats()
-                }
-                if let chat = chats.first(where: { $0.id == system.chatId }) {
-                    await open(chat)
-                }
+            if user.official == true || user.id == NXSystemIdentity.userID {
+                _ = await openSystemChannelChat()
                 return
             }
-            let chat = try await api.createDirectChat(peerId: user.id)
-            chats = try await api.chats()
-            await open(chat)
+            await startChat(with: user)
         } catch {
             self.error = "Не удалось открыть чат с @\(username)"
         }
@@ -905,10 +1251,13 @@ public final class Session {
             await commitEdit(editing)
             return
         }
-        guard let chat = openChat, let chatCore = self.chat else { return }
+        guard let open = openChat, let chatCore = self.chat else { return }
         let text = composer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
 
+        // Первое реальное действие с черновиком — здесь появляется серверный
+        // чат и MLS-группа. Не удалось — не рисуем «отправляется».
+        guard let chat = await canonicalChatForAction(open) else { return }
         let replyId = replyTarget?.id
         composer = ""
         replyTarget = nil
@@ -921,6 +1270,12 @@ public final class Session {
                                     createdAt: Date(),
                                     status: .sending,
                                     replyTo: replyId))
+        NexusDiagnostics.record(.messageSendStarted, fields: [
+            .chatID: chat.id,
+            .clientMessageID: pendingId,
+            .kind: "text",
+            .transport: "rest",
+        ])
 
         do {
             let result = try await chatCore.send(text: text, to: chat, replyTo: replyId)
@@ -939,6 +1294,16 @@ public final class Session {
             // Своё сообщение MLS повторно не расшифрует (ключ израсходован при
             // отправке), поэтому оно должно попасть в кэш истории сразу.
             upsertCached(confirmed, chatId: chat.id)
+            NexusDiagnostics.record(.messageServerAccepted, fields: [
+                .chatID: chat.id,
+                .messageID: result.messageId,
+                .clientMessageID: pendingId,
+                .chatSeq: String(result.chatSeq),
+                .httpStatus: result.duplicate == true ? "200" : "201",
+                .duplicate: result.duplicate == true ? "true" : "false",
+                .kind: "text",
+                .transport: "rest",
+            ])
             if let index = chats.firstIndex(where: { $0.id == chat.id }) {
                 chats[index] = chat
             }
@@ -954,6 +1319,13 @@ public final class Session {
                                               replyTo: replyId)
             }
             self.error = Session.describe(error)
+            NexusDiagnostics.error(.messageSendFailed, result: "failed", fields: [
+                .chatID: chat.id,
+                .clientMessageID: pendingId,
+                .kind: "text",
+                .transport: "rest",
+                .errorClass: "send_failed",
+            ])
         }
     }
 
@@ -1373,6 +1745,11 @@ public final class Session {
         chats = []
         decodedHistory = [:]
         handledEnvelopeIDs = [:]
+        draftPeers = [:]
+        draftCanonical = [:]
+        draftCreates = [:]
+        handledMaxSeqByChat = [:]
+        unresolvedMinBarrier = [:]
         readMarkers = [:]
         historyCache = nil
         phase = .signedOut

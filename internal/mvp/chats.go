@@ -121,8 +121,27 @@ func (s *Server) CreateDirectChat(w http.ResponseWriter, r *http.Request, c sess
 		return
 	}
 
+	// "Find or create" must be one transaction serialized per unordered user
+	// pair. Without the advisory lock two devices (or a duplicate action that
+	// raced past the client's single-flight) both saw "no direct chat" and each
+	// inserted one — the pair ended up with two parallel direct conversations.
+	// The chat is still created lazily: only an explicit POST /v1/chats/direct
+	// (the client's first real action) reaches this code.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		SELECT pg_advisory_xact_lock(hashtextextended(
+			least($1::text, $2::text) || ':' || greatest($1::text, $2::text), 0))`,
+		c.UserID, req.PeerID); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
 	var chatID string
-	err = s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		SELECT c.id FROM chats c
 		WHERE c.type = 'direct' AND c.deleted_at IS NULL
 		  AND (SELECT count(*) FROM chat_members m WHERE m.chat_id = c.id AND m.left_at IS NULL) = 2
@@ -131,31 +150,24 @@ func (s *Server) CreateDirectChat(w http.ResponseWriter, r *http.Request, c sess
 		LIMIT 1`, c.UserID, req.PeerID).Scan(&chatID)
 	if isNoRows(err) {
 		chatID = newULID()
-		tx, err := s.pool.Begin(ctx)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", "storage")
-			return
-		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO chats (id, type, created_by, encryption) VALUES ($1, 'direct', $2, 'mls')`,
 			chatID, c.UserID); err != nil {
-			_ = tx.Rollback(ctx)
 			writeError(w, http.StatusInternalServerError, "internal", "chat")
 			return
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO chat_members (chat_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')`,
 			chatID, c.UserID, req.PeerID); err != nil {
-			_ = tx.Rollback(ctx)
 			writeError(w, http.StatusInternalServerError, "internal", "members")
-			return
-		}
-		if err := tx.Commit(ctx); err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", "commit")
 			return
 		}
 	} else if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "commit")
 		return
 	}
 

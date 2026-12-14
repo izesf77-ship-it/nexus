@@ -59,6 +59,9 @@ struct MainShell: View {
 
     @State private var tab: NXTab = .news
     @State private var chatOpen = false
+    /// Скрытый экран «Диагностика»: открывается только тройным тапом по
+    /// вкладке «Чаты» (см. NXTabBar), в обычной навигации его нет.
+    @State private var showDiagnostics = false
 
     private var unread: Int {
         session.chats.reduce(0) { $0 + $1.unread }
@@ -86,7 +89,8 @@ struct MainShell: View {
                     .allowsHitTesting(tab == .profile)
             }
 
-            NXTabBar(selection: $tab, unread: unread)
+            NXTabBar(selection: $tab, unread: unread,
+                     onOpenDiagnostics: { showDiagnostics = true })
                 .padding(.horizontal, 18)
                 .padding(.bottom, 4)
                 .opacity(chatOpen ? 0 : 1)
@@ -96,6 +100,9 @@ struct MainShell: View {
         }
         .onPreferenceChange(NXChatOpenKey.self) { value in
             chatOpen = value
+        }
+        .fullScreenCover(isPresented: $showDiagnostics) {
+            DiagnosticsScreen()
         }
         // Ссылка-приглашение всегда ведёт в чаты: человек ждёт диалог,
         // а не ленту новостей.
@@ -136,8 +143,11 @@ struct ProfileTab: View {
 struct NXTabBar: View {
     @Binding var selection: NXTab
     let unread: Int
+    /// Тройной тап по «Чатам» открывает скрытую «Диагностику».
+    var onOpenDiagnostics: () -> Void = {}
 
     @Namespace private var namespace
+    @State private var diagnosticsTaps = NexusTripleTapDetector()
 
     var body: some View {
         HStack(spacing: 2) {
@@ -166,6 +176,15 @@ struct NXTabBar: View {
     private func tabButton(_ item: NXTab) -> some View {
         let selected = selection == item
         return Button {
+            // Скрытый жест: три тапа по вкладке «Чаты» в коротком окне. Работает
+            // и когда вкладка уже выбрана (обычный одиночный тап по выбранной
+            // вкладке по-прежнему ничего не делает). Проверка стоит ДО guard,
+            // иначе повторные тапы по активной вкладке не доходили бы сюда.
+            if item == .chats, diagnosticsTaps.registerTap() {
+                Haptics.tap()
+                onOpenDiagnostics()
+                return
+            }
             guard selection != item else { return }
             Haptics.tap()
             withAnimation(NXMotion.enabled(.spring(response: 0.32, dampingFraction: 0.86))) {

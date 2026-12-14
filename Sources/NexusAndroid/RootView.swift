@@ -17,6 +17,8 @@ import NexusCallCore
 struct RootView: View {
     @State var session = Session(baseURL: NexusConfig.apiURL)
     @State var tab = 0
+    /// Скрытый экран «Диагностика»: только тройной тап по вкладке «Чаты».
+    @State var showDiagnostics = false
 
     /// Лента живёт в оболочке, а не в самой вкладке: переключение на чаты и
     /// обратно не должно стирать загруженные страницы и позицию в списке.
@@ -44,6 +46,9 @@ struct RootView: View {
             NXCallScreen()
         }
         .nxThemed()
+        .sheet(isPresented: $showDiagnostics) {
+            DiagnosticsScreen(onClose: { showDiagnostics = false })
+        }
         .onOpenURL { url in
             Task { await session.handleInvite(url) }
         }
@@ -76,14 +81,17 @@ struct RootView: View {
     }
 
     var tabBar: some View {
-        NXTabBar(selection: $tab)
+        NXTabBar(selection: $tab, onOpenDiagnostics: { showDiagnostics = true })
             .nxThemed()
     }
 }
 
 struct NXTabBar: View {
     @Binding var selection: Int
+    /// Тройной тап по «Чатам» (index 1) открывает скрытую «Диагностику».
+    var onOpenDiagnostics: () -> Void = {}
     @Environment(\.nx) var p
+    @State private var diagnosticsTaps = NexusTripleTapDetector()
 
     private let items: [(icon: String, title: String)] = [
         ("newspaper", "Лента"),
@@ -111,6 +119,13 @@ struct NXTabBar: View {
     func item(_ index: Int) -> some View {
         let active = selection == index
         return Button {
+            // Скрытый жест: три тапа по «Чатам» в коротком окне. Проверка до
+            // смены вкладки, поэтому работает и на уже выбранной вкладке;
+            // обычный одиночный тап ведёт себя как раньше.
+            if index == 1, diagnosticsTaps.registerTap() {
+                onOpenDiagnostics()
+                return
+            }
             selection = index
         } label: {
             VStack(spacing: 3) {

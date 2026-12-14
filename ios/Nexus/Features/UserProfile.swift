@@ -383,7 +383,13 @@ struct UserProfileView: View {
             // перехода одновременно приводят к «presentation already in
             // progress» и звонок бы просто не открылся.
             try? await Task.sleep(nanoseconds: 450_000_000)
-            NXCallService.shared.startCall(with: person, kind: kind, existingChat: knownChat)
+            // Черновик из поиска ещё не серверный чат: звонок — первое
+            // реальное действие, он и материализует канонический диалог.
+            var existingChat = knownChat
+            if let chat = knownChat, session.isDraftChat(chat.id) {
+                existingChat = await session.canonicalChatForAction(chat)
+            }
+            NXCallService.shared.startCall(with: person, kind: kind, existingChat: existingChat)
         }
     }
 
