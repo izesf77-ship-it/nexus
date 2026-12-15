@@ -4,10 +4,43 @@ import (
 	"encoding/base64"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/nexusgram/nexus/internal/poc/delivery"
 )
+
+// TestTakeKeyPackagePrefersNewest pins the post-reinstall recovery rule: if a
+// device's local MLS state was reset, old server-side one-time KeyPackages are
+// unusable, so the server must hand out the freshest package first.
+func TestTakeKeyPackagePrefersNewest(t *testing.T) {
+	e := newEnv(t)
+	alice := e.register("alice")
+	bob := e.register("bobby")
+	a1 := e.login(alice, delivery.NewULID(), "Alice")
+	b1 := e.login(bob, delivery.NewULID(), "Bob")
+
+	oldKP := base64.StdEncoding.EncodeToString(randomBytes(256))
+	newKP := base64.StdEncoding.EncodeToString(randomBytes(256))
+	for _, kp := range []string{oldKP, newKP} {
+		e.do(http.MethodPost, "/v1/devices/"+a1.ID+"/keypackages", a1.Token, a1.ID,
+			map[string]any{"key_package": kp}, http.StatusCreated, nil)
+		// created_at has sub-second precision; keep upload order unambiguous.
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	var taken struct {
+		DeviceID   string `json:"device_id"`
+		KeyPackage string `json:"key_package"`
+	}
+	e.do(http.MethodGet, "/v1/users/"+alice.UserID+"/keypackage", b1.Token, b1.ID, nil, http.StatusOK, &taken)
+	if taken.DeviceID != a1.ID {
+		t.Fatalf("device_id = %q, want %q", taken.DeviceID, a1.ID)
+	}
+	if taken.KeyPackage != newKP {
+		t.Fatal("server handed out the oldest KeyPackage; a reinstalled device would fail to open the Welcome")
+	}
+}
 
 // TestSendIsIdempotent covers the retry path: the client re-sends the same
 // client_msg_id after a timeout, and the server must return the original

@@ -401,7 +401,12 @@ func (s *Server) TakeKeyPackage(w http.ResponseWriter, r *http.Request, c sessio
 			SELECT id FROM device_key_packages
 			WHERE consumed_at IS NULL AND expires_at > now()
 			  AND device_id IN (SELECT id FROM devices WHERE user_id = $1 AND revoked_at IS NULL)
-			ORDER BY created_at LIMIT 1
+			-- Hand out the freshest package first. A device that was reinstalled
+			-- (or whose local MLS state was otherwise reset) can no longer open a
+			-- Welcome built from a pre-reset KeyPackage, while the server may
+			-- still hold such stale rows. The newest row is the one most likely
+			-- to match the private key that currently exists on the device.
+			ORDER BY created_at DESC, id DESC LIMIT 1
 			FOR UPDATE SKIP LOCKED
 		)
 		RETURNING id, device_id, key_package`, target).Scan(&id, &deviceID, &kp)
