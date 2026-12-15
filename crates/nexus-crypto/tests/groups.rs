@@ -270,6 +270,65 @@ fn concurrent_commits_conflict_and_require_serialization() {
     assert_eq!(app(&mut b1_new, &msg), b"after conflict recovery");
 }
 
+/// Fork repair for a direct chat: B created its own group for the same chat id
+/// before the creator's Welcome arrived. Joining the creator's Welcome must
+/// replace B's parallel group instead of failing with `GroupAlreadyExists`;
+/// otherwise both devices stay in different epoch-1 groups forever.
+#[test]
+fn fork_repair_join_replaces_existing_group() {
+    // A (creator) builds the canonical group and adds B: commit + Welcome.
+    let mut a = Client::new(b"fork-creator").unwrap();
+    let mut b = Client::new(b"fork-joiner").unwrap();
+    a.create_group(GID).unwrap();
+    let add_b = a.add_member(GID, &b.key_package().unwrap()).unwrap();
+    let from_a = a.encrypt(GID, b"from creator").unwrap();
+    let from_a_after = a.encrypt(GID, b"creator still canonical").unwrap();
+
+    // B, not having processed A's Welcome yet, creates its own group for the
+    // same chat id and adds A. Both groups are at the same epoch.
+    b.create_group(GID).unwrap();
+    let fork = b.add_member(GID, &a.key_package().unwrap()).unwrap();
+    assert_eq!(epoch(&mut b), add_b.epoch);
+    assert!(
+        a.process(GID, &fork.commit).is_err(),
+        "the creator must reject the peer's parallel-group commit"
+    );
+    assert_eq!(
+        epoch(&mut a),
+        add_b.epoch,
+        "rejecting the fork commit must not move the creator's epoch"
+    );
+
+    // A Welcome addressed to another device must not disturb the local group
+    // (the failed join is rolled back).
+    let mut c = Client::new(b"fork-other-creator").unwrap();
+    let mut d = Client::new(b"fork-other-joiner").unwrap();
+    c.create_group(GID).unwrap();
+    let add_d = c.add_member(GID, &d.key_package().unwrap()).unwrap();
+    assert!(
+        b.join_group(GID, &add_d.welcome).is_err(),
+        "a Welcome for another device must not join"
+    );
+    assert_eq!(epoch(&mut b), add_b.epoch, "failed join keeps the old group");
+
+    // Fork repair: the creator's Welcome replaces B's local group.
+    let repaired_epoch = b.join_group(GID, &add_b.welcome).unwrap();
+    assert_eq!(repaired_epoch, add_b.epoch);
+
+    // The canonical group's applications now decrypt on B, and B's new
+    // messages are readable by the creator.
+    assert_eq!(app(&mut b, &from_a), b"from creator");
+    assert_eq!(app(&mut b, &from_a_after), b"creator still canonical");
+    let from_b = b.encrypt(GID, b"after repair").unwrap();
+    assert_eq!(app(&mut a, &from_b), b"after repair");
+
+    // The abandoned fork commit does not apply to the canonical group; the
+    // failed process must leave the repaired group usable.
+    assert!(b.process(GID, &fork.commit).is_err());
+    let still_usable = b.encrypt(GID, b"still usable").unwrap();
+    assert_eq!(app(&mut a, &still_usable), b"still usable");
+}
+
 #[test]
 fn restart_preserves_multi_device_state() {
     let dir = tmpdir();

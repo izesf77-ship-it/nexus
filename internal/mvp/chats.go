@@ -28,6 +28,12 @@ type Chat struct {
 	UnreadCount int      `json:"unread_count"`
 	LastSeq     int64    `json:"last_seq"`
 	CreatedAt   string   `json:"created_at"`
+	// CreatedBy is the user who created the chat. In a direct chat it is the
+	// only side allowed to send the first MLS commit (see mls_commit.go), so a
+	// client that does not see itself here must wait for the creator's Welcome
+	// instead of creating its own epoch-1 group. Empty for system chats and
+	// legacy/restored rows that have no creator.
+	CreatedBy string `json:"created_by"`
 
 	// Delivery state of the other side, for direct chats. Zero means "no
 	// confirmation", never "read everything": a client must not draw a second
@@ -181,7 +187,7 @@ func (s *Server) CreateDirectChat(w http.ResponseWriter, r *http.Request, c sess
 
 func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Claims) {
 	rows, err := s.pool.Query(r.Context(), `
-		SELECT c.id, c.type, coalesce(c.title, ''), c.last_seq, c.created_at,
+		SELECT c.id, c.type, coalesce(c.title, ''), c.last_seq, c.created_at, coalesce(c.created_by, ''),
 		       coalesce(rs.last_read_seq, 0),
 		       lm.id, lm.chat_seq, lm.sender_id, lm.sender_device_id, lm.client_msg_id,
 		       lm.type, lm.payload, lm.reply_to, lm.created_at,
@@ -248,7 +254,7 @@ func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Cla
 		var lmReply *string
 		var lmCreated *time.Time
 		var pinnedAt, mutedUntil *time.Time
-		if err := rows.Scan(&chat.ID, &chat.Type, &chat.Title, &chat.LastSeq, &created, &lastRead,
+		if err := rows.Scan(&chat.ID, &chat.Type, &chat.Title, &chat.LastSeq, &created, &chat.CreatedBy, &lastRead,
 			&lmID, &lmSeq, &lmSender, &lmDevice, &lmClient, &lmType, &lmPayload, &lmReply, &lmCreated,
 			&chat.UnreadCount, &chat.PeerReadSeq, &chat.PeerDeliveredSeq,
 			&pinnedAt, &mutedUntil, &chat.MemberCount, &chat.MyRole); err != nil {
@@ -283,14 +289,14 @@ func (s *Server) loadChat(ctx context.Context, chatID, userID string) (Chat, err
 	var created time.Time
 	var pinnedAt, mutedUntil *time.Time
 	err := s.pool.QueryRow(ctx, `
-		SELECT c.id, c.type, coalesce(c.title, ''), c.last_seq, c.created_at,
+		SELECT c.id, c.type, coalesce(c.title, ''), c.last_seq, c.created_at, coalesce(c.created_by, ''),
 		       cm.pinned_at, cm.muted_until,
 		       (SELECT count(*) FROM chat_members cmc
 		        WHERE cmc.chat_id = c.id AND cmc.left_at IS NULL),
 		       cm.role
 		FROM chats c JOIN chat_members cm ON cm.chat_id = c.id
 		WHERE c.id = $1 AND cm.user_id = $2 AND cm.left_at IS NULL`, chatID, userID).
-		Scan(&chat.ID, &chat.Type, &chat.Title, &chat.LastSeq, &created, &pinnedAt, &mutedUntil,
+		Scan(&chat.ID, &chat.Type, &chat.Title, &chat.LastSeq, &created, &chat.CreatedBy, &pinnedAt, &mutedUntil,
 			&chat.MemberCount, &chat.MyRole)
 	if err != nil {
 		return chat, err
@@ -560,6 +566,11 @@ func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request, c session.C
 			// client_msg_id is safe and idempotent.
 			writeError(w, http.StatusConflict, "mls_commit_conflict",
 				"another commit for this chat is being applied; retry with the same client_msg_id")
+		case err == errGroupBootstrapPending:
+			// The direct chat has no group yet and this sender is not its
+			// creator. Nothing was stored; wait for the creator's Welcome.
+			writeError(w, http.StatusConflict, "group_bootstrap_pending",
+				"the chat creator must send the first MLS commit; wait for the Welcome before committing")
 		case err == delivery.ErrValidation:
 			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		default:

@@ -315,6 +315,14 @@ impl Client {
     }
 
     /// Joins a group from a Welcome message.
+    ///
+    /// A local group with the same id is replaced. A device that created its
+    /// own (forked) group for a chat before the creator's Welcome arrived must
+    /// still be able to enter the creator's canonical group; without the
+    /// replacement the join is rejected with `GroupAlreadyExists` and the fork
+    /// is permanent. Normal joins (no local group) behave exactly as before,
+    /// and a failed join rolls the transaction back, leaving any old group
+    /// untouched.
     pub fn join_group(&mut self, group_id: &[u8], welcome: &[u8]) -> Result<u64, Error> {
         let message = MlsMessageIn::tls_deserialize(&mut &welcome[..])
             .map_err(|e| Error::Mls(format!("welcome: {e:?}")))?;
@@ -324,7 +332,10 @@ impl Client {
         };
         self.transaction(group_id, |c| {
             let staged =
-                StagedWelcome::new_from_welcome(&c.provider, &Self::join_config(), welcome, None)
+                StagedWelcome::build_from_welcome(&c.provider, &Self::join_config(), welcome)
+                    .map_err(|e| Error::Mls(format!("staged welcome: {e:?}")))?
+                    .replace_old_group()
+                    .build()
                     .map_err(|e| Error::Mls(format!("staged welcome: {e:?}")))?;
             let group = staged
                 .into_group(&c.provider)

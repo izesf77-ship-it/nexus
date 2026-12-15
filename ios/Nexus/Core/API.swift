@@ -410,6 +410,15 @@ struct APIChat: Codable, Identifiable {
     var peerReadSeq: Int64?
     var peerDeliveredSeq: Int64?
 
+    /// Создатель чата (user id). Для личного диалога это инициатор: только он
+    /// создаёт каноническую MLS-группу, остальные входят по его Welcome. Без
+    /// этого поля (старый сервер) устройство не может отличить себя от
+    /// создателя и работает по-прежнему — создаёт группу само.
+    ///
+    /// `var` с nil по умолчанию: декодер заполняет поле, когда ключ пришёл, а
+    /// memberwise init (черновик личного чата) продолжает работать без него.
+    var createdBy: String? = nil
+
     enum CodingKeys: String, CodingKey {
         case id, type, title, peer, official, pinned
         case unreadCount = "unread_count"
@@ -421,6 +430,7 @@ struct APIChat: Codable, Identifiable {
         case peerDeliveredSeq = "peer_delivered_seq"
         case memberCount = "member_count"
         case myRole = "my_role"
+        case createdBy = "created_by"
     }
 
     var isMuted: Bool {

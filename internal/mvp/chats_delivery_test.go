@@ -111,8 +111,12 @@ func TestUnreadCountSkipsMLSBookkeeping(t *testing.T) {
 	chat := e.createDirectChat(t, a1, bob.UserID)
 
 	// A commit and a proposal are MLS bookkeeping. They take chat_seq numbers
-	// (the group needs one total order) but nobody "said" them.
-	_ = sendEnvelope(t, e, b1, chat.ID, "mls_commit", map[string]any{"commit": "AAAA", "welcome": ""})
+	// (the group needs one total order) but nobody "said" them. The first
+	// direct-chat commit must come from the creator (see mls_commit.go); once
+	// it exists, the other side may commit too, so both sides' bookkeeping is
+	// still exercised here.
+	_ = sendEnvelope(t, e, a1, chat.ID, "mls_commit", map[string]any{"commit": "AAAA", "welcome": ""})
+	_ = sendEnvelope(t, e, b1, chat.ID, "mls_commit", map[string]any{"commit": "AAAA2", "welcome": ""})
 	_ = sendEnvelope(t, e, b1, chat.ID, "mls_proposal", map[string]any{"proposal": "AAAA"})
 
 	got := chatFromList(t, e, a1, chat.ID)

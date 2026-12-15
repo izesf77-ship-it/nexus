@@ -229,12 +229,12 @@ install because no matching `lib/armeabi-v7a` exists, which is the intended
 ## 4. Device validation status
 
 No adb, Android SDK, emulator or physical Android device is available in this
-workspace. **A launch on a physical device has not been observed by this
-agent.** The new `emulator-smoke` CI job is the verification path; its outcome
-is recorded in the CI run and its uploaded `emulator-smoke` artifact. A 16 KB
-page-size device cannot be emulated on the standard x86_64 image (it uses 4 KB
-pages) — the 16 KB guarantee comes from the ELF gate; a real Android 15/16
-16 KB device is still the final proof.
+workspace. The launch was verified by the CI `emulator-smoke` job on an API 34
+x86_64 emulator (run `49424541159`, see §7): the release APK installs, reaches
+`MainActivity` as the resumed activity and logs its own startup markers with
+no crash or native-loader error. **A physical device, arm64 phone or 16 KB-page
+Android 15/16 device has not been tested by this agent.** The 16 KB guarantee
+comes from the ELF gate; a real 16 KB device is still the final proof.
 
 Manual procedure for a device (or a locally booted emulator):
 
@@ -368,6 +368,13 @@ Run locally (no Android SDK/device):
   Skip/SwiftPM source review of dynamic/static product linkage and symbol
   visibility.
 
+- Downloaded the CI-built universal APK (run `49417492023`) and verified it
+  independently: SHA-256 matches, both ABIs complete (36 libs each), 16 KB
+  alignment for every `.so`, 0 unresolved Swift/`nexus_*` symbols, embedded
+  shared-module sentinels present, manifest/certificate/dex entry classes as
+  above. `audit-apk.py` prints `AUDIT OK` (manifest check skipped locally
+  because aapt2 is not installed; CI ran it with aapt2).
+
 CI (run `49406336998` at `cc7c80e`, dispatched after this document's first
 draft): see §7 for the recorded result. Gates: Rust 16 KB ELF audit, crypto
 vectors, header diff, arm64 + x86_64 APK builds, universal merge/re-sign,
@@ -385,23 +392,85 @@ and the x86_64 API 34 emulator launch test.
   but not linked); the emulator job was skipped. The audit's minSdk parser was
   also fixed here (`aapt2` prints `minSdkVersion:'28'`).
 - **Run `49412044459`, commit `8dc17cd` (dynamic products + -enable-testing):
-  FAILED at Verify APKs only.** Result: 0 unresolved Swift symbols in both
-  ABIs, 16 KB alignment OK, manifest OK, 36 native libs per ABI, arm64 APK
+  FAILED at Verify APKs only.** Result: **0 unresolved Swift symbols in both
+  ABIs**, 16 KB alignment OK, manifest OK, 36 native libs per ABI, arm64 APK
   133,196,230 bytes, x86_64 APK 134,326,290 bytes, universal 180.2 MiB. The
   shared modules were embedded in `libNexusAndroid.so` (no separate
   `libNexusCore.so`/`libNexusCallCore.so`), which the audit at that commit
-  incorrectly required; the emulator job was therefore skipped. The audit and
-  `verify-livekit-apk.sh` now accept/expose that layout and check the
-  implementation sentinels inside `libNexusAndroid.so`.
-- **Next run at the current tree:** the build job must pass `audit-apk.py`
-  (zero unresolved Swift symbols + sentinels + 16 KB) and
-  `verify-livekit-apk.sh`; the `emulator-smoke` job must report MainActivity
-  resumed with the `starting app`/`starting activity` markers and no crash or
-  native-loader error. Its result and artifact SHA-256 belong here and in
-  `dist/INSTALL.md`.
+  incorrectly required; the emulator job was therefore skipped.
+- **Run `49417492023`, commit `342a350` (audit accepts the embedded layout):
+  BUILD JOB SUCCESS, emulator-smoke failed before launch.** All release gates
+  passed, with `AUDIT OK` on the universal and both per-ABI APKs:
+  `shared modules=embedded in libNexusAndroid.so`, `PT_LOAD 16K=OK`,
+  `unresolved Swift symbols=0`, `unresolved nexus_*=0` for arm64-v8a and
+  x86_64; `verify-livekit-apk.sh` passed; the Rust ELF audits passed;
+  signatures are release (CN=Nexus), and the manifest reports package
+  `com.nexus.messenger.android`, versionCode 10 / 0.3.2, minSdk 28, targetSdk
+  37, launchable `nexus.android.MainActivity`, application
+  `nexus.android.AndroidAppMain`.
+  Published artifacts (`nexus-android-apk`):
+  - `nexus-android-0.3.2-build-10-universal.apk` — 188,985,639 bytes,
+    SHA-256 `a15083fc17a01fcdc3995b235a20b1a33ec4b176cec6ad8470f497492836345e`
+  - `nexus-android-0.3.2-build-10-arm64-v8a.apk` — 133,196,314 bytes
+    (SHA-256 `84e12049c15d22e28e801340d36657e613776d1226e9a9d3ff3153b9c5aa9f25`)
+  - `nexus-android-0.3.2-build-10-x86_64.apk` — 134,326,314 bytes
+    (SHA-256 `9cbb64b434fb3b2c1127ebeb4f18a9e719b8f23a0321e0cee919fcbf4e3b7f96`)
+  - plus `SHA256SUMS.txt` and `nexus-android-0.3.2-build-10-manifest.json`.
+  **Emulator-smoke did not reach the app**: `adb install` succeeded
+  (`Performing Streamed Install` / `Success`, ~28 s on the freshly booted
+  API 34 x86_64 image), then the script's immediate
+  `adb shell pm list packages | grep package:com.nexus.messenger.android`
+  check failed and the script exited before `am start`. No logcat/start logs
+  were produced (`emulator-smoke-112` contains only `emulator-install.txt`),
+  so this run is **not** evidence that the APK fails to launch. The race is
+  fixed in `Android/scripts/emulator-smoke.sh` (commit `d9881a0`: poll `pm
+  path` for the package before launching, with diagnostics if it never
+  appears).
+- **Run `49424541159`, commit `d9881a0` (final): BUILD + EMULATOR SMOKE PASS.**
+  The build job reproduced the same green result (`AUDIT OK` on universal and
+  both per-ABI APKs; 0 unresolved Swift symbols; 16 KB OK; shared modules
+  embedded; Rust ELF audits OK; release cert CN=Nexus; verify-livekit passed).
+  Published universal APK: 188,985,639 bytes, SHA-256
+  `d362868a5fa47a252e0a71912e40cb4cbe6cc2c4495b7083a41ce1b57022be9e`;
+  manifest build 10, commit `d9881a0`, abi `arm64-v8a+x86_64`, native libs
+  36+36, minSdk 28, targetSdk 37, compileSdk 37.1.
+  **Emulator smoke passed** on the API 34 x86_64 (KVM) emulator:
+  `adb install` reported `Performing Streamed Install` / `Success` and the
+  package became visible; `am start -W` reported `Status: ok`; process pid
+  4493 stayed alive; `dumpsys activity activities` showed
+  `topResumedActivity=ActivityRecord{… com.nexus.messenger.android/nexus.android.MainActivity …}`
+  (and `ResumedActivity: …MainActivity`); logcat contained
+  `nexus.android/NexusAndroid: starting app` (00:21:34.016) and
+  `starting activity` (00:21:34.240); the crash buffer was empty (0 bytes) and
+  there was no `FATAL EXCEPTION`, `UnsatisfiedLinkError`, `dlopen failed` or
+  `cannot locate symbol`. The script printed
+  `emulator smoke: PASS - com.nexus.messenger.android/nexus.android.MainActivity resumed, pid 4493 alive, both startup markers present, no crash`.
+  The `emulator-smoke-113` artifact holds the logcat, crash buffer, start
+  output, activity/window dumps and event buffer.
+
+Independent local verification of the downloaded universal APK from run
+`49417492023` (no aapt2 available, so the manifest was read with androguard
+and the CI aapt2 checks stand): SHA-256 matches the manifest; both ABI
+slices have 36 `.so` files, all PT_LOAD-aligned to 16 KB; 0 unresolved Swift
+symbols and 0 unresolved `nexus_*` symbols per ABI; `libNexusAndroid.so`
+(17,609,592 bytes arm64 / 17,115,008 bytes x86_64, vs 9,928,840 in build 9)
+defines the shared-module implementations (`MLSChatC4send` count 20,
+`NXCallServiceC6attach` 2, `NXCallTextO` 18, `NXCallLogO` 9, the
+`NexusDiagnostics` type 45) and links `libnexus_crypto.so`; manifest package
+`com.nexus.messenger.android`, version 0.3.2 (10), minSdk 28, targetSdk 37,
+launcher `nexus.android.MainActivity`, certificate CN=Nexus; dex contains
+`MainActivity`, `AndroidAppMain`, `NexusAndroidRootView` and LiveKit's
+`BaseKeyProvider`; audit-apk.py prints `AUDIT OK` for the universal APK.
+
+Remaining work:
+
 - If the emulator job cannot boot KVM on the runner, that is the evidence to
   report; install/launch remains device-validated by the procedure in §4.
-- After CI succeeds, update `dist/`, `site/index.html` (download link) and
-  `scripts/deploy-site.sh` to the new universal artifact/manifest.
+  The emulator is API 34 x86_64 (4 KB pages), so 16 KB-page devices still need
+  a physical Android 15/16 device check (`adb shell getconf PAGESIZE`).
+- Update `dist/`, `site/index.html` (download link), `scripts/deploy-site.sh`
+  and `dist/INSTALL.md` to the new universal artifact/SHA-256 and manifest.
 - Remaining known gaps are the parity table rows marked PARTIAL/MISSING/BLOCKED
-  and the device-only validation items in §4.
+  and the device-only validation items in §4 (presence/typing, privacy, block,
+  message/user reporting, group member management, media forwarding, peer
+  profile, themes, push).

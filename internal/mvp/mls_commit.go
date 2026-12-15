@@ -32,6 +32,30 @@ package mvp
 //     the same client_msg_id is idempotent;
 //   - the normal client_msg_id dedupe path is untouched, because the inner send
 //     is the same delivery engine used by every other envelope type.
+//
+// Direct-chat bootstrap guard:
+//
+// A direct chat is materialized lazily, so both sides can race to create the
+// MLS group. If the non-creator sends its own epoch-1 commit (with its own
+// Welcome) before it has processed the creator's Welcome, the two devices end
+// up in two independent groups and nothing decrypts. To keep that from
+// happening, the first non-deleted mls_commit in a direct chat may only be sent
+// by the chat's created_by. Everybody else gets 409 group_bootstrap_pending
+// until that commit exists, at which point any member may commit again (roster
+// changes). Group chats are deliberately not restricted: their bootstrap flow
+// is different and the creator is not the only side that may commit first.
+//
+// The guard runs inside the same serialized transaction as the advisory lock,
+// before the delivery send, so a rejected bootstrap stores nothing and queues
+// no outbox event. Two concurrent initial commits therefore produce exactly
+// one accepted commit (the creator's) and one 409. Membership and the normal
+// message rate limit run before this path, so a rejected bootstrap is not a
+// free request: it still spends its msg:min slot, like the other commit 409
+// (mls_commit_conflict) does. That is intentional and unchanged.
+//
+// A direct chat always gets created_by from CreateDirectChat. A legacy or
+// restored direct chat with NULL/empty created_by has no creator to designate,
+// so the guard is skipped for it instead of wedging every first commit.
 
 import (
 	"context"
@@ -40,6 +64,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nexusgram/nexus/internal/poc/delivery"
@@ -53,6 +78,11 @@ var mlsCommitLockTimeout = 5 * time.Second
 // not a stale-epoch verdict: the commit was never applied, and a retry with the
 // same client_msg_id will be safe.
 var errMLSCommitConflict = errors.New("mls commit conflict")
+
+// errGroupBootstrapPending means the sender may not create a direct chat's MLS
+// group yet: the creator's first commit has not been accepted. Nothing was
+// stored for this request.
+var errGroupBootstrapPending = errors.New("group bootstrap pending")
 
 // mlsCommitSlots bounds how many serialized commit sends may be in flight on
 // this process at once. Each send holds one pooled connection for the advisory
@@ -84,7 +114,18 @@ func (s *Server) sendMLSCommitSerialized(ctx context.Context, claims delivery.Cl
 		return delivery.SendResult{}, ctx.Err()
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	// REPEATABLE READ freezes the transaction's snapshot at its first statement,
+	// before the lock wait. The guard must answer "did a commit exist when this
+	// serialized attempt began?", not "does one exist now that the lock is
+	// mine?". Under READ COMMITTED, a non-creator whose request started before
+	// the creator's commit could be let through if the creator won the lock
+	// first: it would see the fresh commit and create a second initial commit.
+	// With the snapshot, such a concurrent attempt stays an initial one and is
+	// rejected; a request that starts after the creator's commit is committed
+	// sees it and is allowed. This transaction only reads, so the isolation
+	// level cannot affect the message write: delivery.Send still writes the
+	// message and its outbox rows atomically in its own transaction.
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return delivery.SendResult{}, err
 	}
@@ -108,6 +149,9 @@ func (s *Server) sendMLSCommitSerialized(ctx context.Context, claims delivery.Cl
 
 	// The lock is held across the whole send. This is what turns "two commits
 	// race for the same epoch" into a defined order.
+	if err := directBootstrapGuard(ctx, tx, chatID, claims.UserID); err != nil {
+		return delivery.SendResult{}, err
+	}
 	res, err := s.delivery.Send(ctx, claims, chatID, req)
 	if err != nil {
 		return delivery.SendResult{}, err
@@ -120,4 +164,39 @@ func (s *Server) sendMLSCommitSerialized(ctx context.Context, claims delivery.Cl
 		return delivery.SendResult{}, err
 	}
 	return res, nil
+}
+
+// directBootstrapGuard allows the first non-deleted mls_commit of a direct chat
+// only from the chat's creator. It is called with the per-chat advisory lock
+// held and before the delivery send, so rejecting here stores no message and
+// queues no outbox event. The guard is intentionally no-op for every other chat
+// type, including groups. After the first commit exists, either participant
+// may commit again (roster changes); the check does not care who sent it.
+func directBootstrapGuard(ctx context.Context, tx pgx.Tx, chatID, userID string) error {
+	var chatType, createdBy string
+	var hasCommit bool
+	err := tx.QueryRow(ctx, `
+		SELECT c.type, coalesce(c.created_by, ''),
+		       EXISTS (
+		           SELECT 1 FROM messages m
+		           WHERE m.chat_id = c.id AND m.type = 'mls_commit' AND m.deleted_at IS NULL
+		       )
+		FROM chats c
+		WHERE c.id = $1 AND c.deleted_at IS NULL`, chatID).
+		Scan(&chatType, &createdBy, &hasCommit)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The delivery send reports a deleted or missing chat exactly as it
+		// did before; this guard only decides whether a bootstrap is allowed.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Empty created_by means legacy/restored data with no designated creator;
+	// letting either participant bootstrap is safer than making the chat
+	// impossible to start. New direct chats always have created_by set.
+	if chatType != "direct" || hasCommit || createdBy == "" || createdBy == userID {
+		return nil
+	}
+	return errGroupBootstrapPending
 }

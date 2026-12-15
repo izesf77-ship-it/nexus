@@ -204,6 +204,11 @@ final class MLSChat {
     /// безопасен.
     private var lastApplicationOutcome: ApplicationOutcome?
 
+    /// Шов для тестов: страницы истории для bootstrap личного диалога. В
+    /// продакшне nil — страницы читаются из REST (`api.messages`). Тесты
+    /// подставляют синтетические страницы, чтобы не ходить в сеть.
+    var historyPageLoader: ((_ chatId: String, _ before: Int64?) async throws -> MessagesPage)?
+
     init(api: APIClient, crypto: CryptoBridge, userId: String) {
         self.api = api
         self.crypto = crypto
@@ -450,7 +455,28 @@ final class MLSChat {
             return
         }
 
+        // Своя MLS-группа в личном чате — это fork, если создатель уже
+        // прислал свою. Поэтому до create_group ищем его Welcome в истории:
+        // кто вошёл по Welcome создателя, тот и пишет в каноническую группу.
+        // Если истории нет/сеть недоступна, группы по-прежнему нет — тогда
+        // политика ниже решает, можно ли создавать свою.
+        if chat.type == "direct", crypto.epoch(groupId: chat.id) == nil {
+            await bootstrapDirectGroupFromHistory(chat)
+        }
+
         if crypto.epoch(groupId: chat.id) == nil {
+            // Не-создатель не имеет права создавать параллельную группу:
+            // его Welcome уже мог быть отправлен создателем, и вторая группа
+            // с другими ключами навсегда развела бы переписку. Пока своего
+            // Welcome создателя нет, честно ждём его, а не форкаем.
+            // Старый сервер (createdBy == nil) и сам создатель — как раньше.
+            if chat.type == "direct" {
+                guard Self.mayCreateDirectGroup(createdBy: chat.createdBy,
+                                                localUserId: userId) else {
+                    throw ChatCryptoError.groupNotReady(
+                        "MLS-группа ещё не создана создателем чата")
+                }
+            }
             guard crypto.createGroup(chat.id) else {
                 NexusDiagnostics.record(.mlsGroupCreated, result: "failed",
                                         fields: [.chatID: chat.id,
@@ -522,6 +548,88 @@ final class MLSChat {
         guard try groupIsUsable(chat.id, peerDeviceId: peer.deviceId) else {
             throw ChatCryptoError.groupNotReady("собеседник не попал в группу")
         }
+    }
+
+    // MARK: - Личный чат: каноническая группа создателя
+
+    /// Максимум страниц истории (по 50 сообщений), просматриваемых в поиске
+    /// Welcome создателя перед созданием собственной MLS-группы.
+    static let directGroupBootstrapMaxPages = 20
+
+    /// Разрешено ли создать собственную MLS-группу личного диалога, если в
+    /// истории не нашлось Welcome создателя. `createdBy == nil` — старый
+    /// сервер, поведение прежнее; создатель создаёт; не-создатель ждёт.
+    static func mayCreateDirectGroup(createdBy: String?, localUserId: String) -> Bool {
+        guard let createdBy, !createdBy.isEmpty else { return true }
+        return createdBy == localUserId
+    }
+
+    /// Условия починки fork'а личного чата. Лечим только когда:
+    ///  * это личный диалог;
+    ///  * в конверте есть Welcome (без него войти некуда);
+    ///  * отправитель commit'а — создатель чата, и он известен (created_by);
+    ///  * локальный пользователь — не создатель.
+    ///
+    /// Последние два условия обязательны: без них создатель A, получив
+    /// commit от B, ушёл бы в группу B (симметричный fork), а Welcome без
+    /// created_by не доказывает, чья группа каноническая.
+    static func canHealFork(chatType: String,
+                            createdBy: String?,
+                            senderId: String,
+                            localUserId: String,
+                            hasWelcome: Bool) -> Bool {
+        guard chatType == "direct", hasWelcome else { return false }
+        guard let createdBy, !createdBy.isEmpty else { return false }
+        guard localUserId != createdBy, senderId == createdBy else { return false }
+        return true
+    }
+
+    /// Поднимает каноническую MLS-группу личного диалога из серверной истории
+    /// ДО создания своей. Читаются только `mls_commit` в `chat_seq` ASC:
+    /// application/NXEK не декодируются, поэтому их одноразовые ключи не
+    /// расходуются и последующий decode/приём расшифрует их штатно. Ошибки
+    /// сети не бросаются наружу: политика в `ensureGroup` сама решит, можно
+    /// ли создавать группу (не-создатель получит groupNotReady, а не
+    /// параллельную группу).
+    private func bootstrapDirectGroupFromHistory(_ chat: APIChat) async {
+        guard chat.type == "direct", crypto.epoch(groupId: chat.id) == nil else { return }
+        var commits: [APIMessage] = []
+        var seen = Set<String>()
+        var before: Int64?
+        var pages = 0
+        while pages < Self.directGroupBootstrapMaxPages {
+            let page: MessagesPage
+            do {
+                page = try await loadHistoryPage(chatId: chat.id, before: before)
+            } catch {
+                NexusLog.error("mls bootstrap: history page failed: \(error.localizedDescription)")
+                break
+            }
+            pages += 1
+            for item in page.messages where item.type == "mls_commit" {
+                if seen.insert(item.id).inserted { commits.append(item) }
+            }
+            // История от новых к старым; следующая страница — строго старше
+            // самого старого seq этой. Нет has_more/курсора — листать нечего.
+            guard page.hasMore,
+                  let oldest = page.messages.map(\.chatSeq).filter({ $0 > 0 }).min(),
+                  oldest > 0
+            else { break }
+            if let before, oldest >= before { break }
+            before = oldest
+        }
+        // Только commit'ы и только в хронологическом порядке: Welcome
+        // создателя должен примениться раньше его же последующих commit'ов.
+        for item in Self.chronological(commits) {
+            _ = applyCommit(item, chatId: chat.id, chat: chat, transport: "rest")
+        }
+    }
+
+    private func loadHistoryPage(chatId: String, before: Int64?) async throws -> MessagesPage {
+        if let historyPageLoader {
+            return try await historyPageLoader(chatId, before)
+        }
+        return try await api.messages(chatId: chatId, before: before)
     }
 
     private func ensureGroupRoster(_ chat: APIChat) async throws {
@@ -829,7 +937,7 @@ final class MLSChat {
         for item in Self.chronological(items) {
             switch item.type {
             case "mls_commit":
-                switch applyCommit(item, chatId: chat.id, transport: transport) {
+                switch applyCommit(item, chatId: chat.id, chat: chat, transport: transport) {
                 case .applied, .joined:
                     report.appliedCommitCount += 1
                     report.handledItemIDs.insert(item.id)
@@ -924,6 +1032,7 @@ final class MLSChat {
     }
 
     private func applyCommit(_ item: APIMessage, chatId: String,
+                             chat: APIChat? = nil,
                              transport: String = "rest") -> CommitOutcome {
         let commit = item.payload["commit"]?.stringValue.flatMap { Data(base64Encoded: $0) }
         let welcome = item.payload["welcome"]?.stringValue.flatMap { Data(base64Encoded: $0) }
@@ -971,6 +1080,23 @@ final class MLSChat {
             // Ошибка уже залогирована ядром. Для вызывающего это старый/чужой
             // commit: сообщения вокруг него читаются дальше, страницу не
             // ломаем. Настоящая потеря ключа проявится в unresolvedApplications.
+            //
+            // Исключение — fork личного диалога: своя группа уже есть, но
+            // пришёл commit создателя чата с Welcome. Если не войти в его
+            // группу сейчас, обе стороны навсегда останутся с разными
+            // ключами. Условия (создатель, не я, есть Welcome) не дают
+            // создателю уйти в чужую группу и не лечат по одному лишь
+            // Welcome без created_by.
+            if let chat, let welcome,
+               Self.canHealFork(chatType: chat.type,
+                                createdBy: chat.createdBy,
+                                senderId: item.senderId,
+                                localUserId: userId,
+                                hasWelcome: true),
+               healFork(item, chatId: chatId, welcome: welcome,
+                        transport: transport) {
+                return .joined
+            }
             NexusDiagnostics.record(.mlsCommitFailed, result: "process_failed",
                                     fields: [.chatID: chatId,
                                              .chatSeq: String(item.chatSeq),
@@ -989,6 +1115,39 @@ final class MLSChat {
         Self.notifyEpochChanged(chatId: chatId, previous: epochBefore,
                                 current: crypto.epoch(groupId: chatId))
         return .applied
+    }
+
+    /// Вход в каноническую группу создателя по Welcome из его commit'а.
+    /// Вызывается только когда `crypto.process` уже не смог применить commit
+    /// к локальной (форкнутой) группе. Успешный `join_group` заменяет группу
+    /// в ядре; неудачный откатывается транзакцией ядра и оставляет старую
+    /// группу нетронутой. Welcome/commit/ключи здесь не логируются и не
+    /// сохраняются — только id/seq/эпоха/причина.
+    private func healFork(_ item: APIMessage, chatId: String, welcome: Data,
+                          transport: String) -> Bool {
+        guard crypto.joinGroup(groupId: chatId, welcome: welcome) else {
+            NexusDiagnostics.record(.mlsCommitFailed, result: "fork_repair_failed",
+                                    fields: [.chatID: chatId,
+                                             .chatSeq: String(item.chatSeq),
+                                             .transport: transport,
+                                             .errorClass: "join_failed",
+                                             .reason: "fork_repair"])
+            return false
+        }
+        lastCommitSeq[chatId] = max(lastCommitSeq[chatId] ?? 0, item.chatSeq)
+        NexusDiagnostics.record(.mlsJoined, fields: [
+            .chatID: chatId,
+            .chatSeq: String(item.chatSeq),
+            .epoch: String(crypto.epoch(groupId: chatId) ?? 0),
+            .transport: transport,
+            .reason: "fork_repair",
+        ])
+        // Эпоха форка и канонической группы часто совпадают (обе epoch 1),
+        // поэтому числовой previous скрыл бы замену группы от слоя звонка.
+        // Для него это вход в новую группу — сообщаем как previous == nil.
+        Self.notifyEpochChanged(chatId: chatId, previous: nil,
+                                current: crypto.epoch(groupId: chatId))
+        return true
     }
 
     // MARK: - Application

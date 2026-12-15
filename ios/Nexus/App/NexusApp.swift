@@ -1645,7 +1645,7 @@ final class AppSession: ObservableObject {
                 // реплее истории ядро ответило бы ошибкой эпохи, и вызывающий
                 // слой принял бы дубликат за «не применено».
                 if item.chatSeq <= 0 || item.chatSeq > (appliedCommitSeq[chat.id] ?? 0) {
-                    if applyCommit(item, chatId: chatID, transport: "rest") {
+                    if applyCommit(item, chatId: chatID, chat: chat, transport: "rest") {
                         if item.chatSeq > 0 {
                             appliedCommitSeq[chatID] = item.chatSeq
                         }
@@ -1885,6 +1885,7 @@ final class AppSession: ObservableObject {
     /// восстановит историю (REST) и повторит применение.
     @discardableResult
     private func applyCommit(_ item: APIMessage, chatId: String,
+                             chat: APIChat? = nil,
                              transport: String = "rest") -> Bool {
         guard let crypto else { return false }
         let commit = item.payload["commit"]?.stringValue.flatMap { Data(base64Encoded: $0) }
@@ -1940,6 +1941,41 @@ final class AppSession: ObservableObject {
                 notifyMLSEpochChanged(chatId: chatId, previous: previousEpoch)
                 rememberPeerFromMembers(chatId)
                 return true
+            }
+            // Fork личного диалога: локальная группа уже есть, но commit
+            // создателя чата не применился, а в конверте есть его Welcome.
+            // Входим в каноническую группу создателя, иначе обе стороны
+            // навсегда останутся с разными ключами. Условия те же, что в
+            // общем слое: только личный чат, только создатель-отправитель,
+            // только не-создатель локально и только при наличии Welcome —
+            // создатель A не покидает свою группу из-за commit'а B.
+            if let chat, let welcome, let localUserId = userId,
+               MLSChat.canHealFork(chatType: chat.type,
+                                   createdBy: chat.createdBy,
+                                   senderId: item.senderId,
+                                   localUserId: localUserId,
+                                   hasWelcome: true) {
+                if crypto.joinGroup(groupId: chatId, welcome: welcome) {
+                    NexusDiagnostics.record(.mlsJoined, fields: [
+                        .chatID: chatId,
+                        .chatSeq: String(item.chatSeq),
+                        .epoch: String(crypto.epoch(groupId: chatId) ?? 0),
+                        .transport: transport,
+                        .reason: "fork_repair",
+                    ])
+                    // Эпоха форка и канонической группы часто совпадают (обе
+                    // epoch 1): числовой previous скрыл бы замену группы от
+                    // слоя звонка. Для него это вход в новую группу.
+                    notifyMLSEpochChanged(chatId: chatId, previous: nil)
+                    rememberPeerFromMembers(chatId)
+                    return true
+                }
+                NexusDiagnostics.record(.mlsCommitFailed, result: "fork_repair_failed",
+                                        fields: [.chatID: chatId,
+                                                 .chatSeq: String(item.chatSeq),
+                                                 .transport: transport,
+                                                 .errorClass: "join_failed",
+                                                 .reason: "fork_repair"])
             }
             NexusDiagnostics.record(.mlsCommitFailed, result: "process_failed",
                                     fields: [.chatID: chatId,
@@ -2863,7 +2899,22 @@ final class AppSession: ObservableObject {
         // было KeyPackage. Тогда её нужно дополнить, а не создавать заново:
         // create_group для существующей группы вернёт ошибку. Параллельного
         // создания нет: ensureGroup сериализует установку по чату.
+        if crypto.epoch(groupId: chat.id) == nil, chat.type == "direct" {
+            // Своя MLS-группа в личном чате — fork, если создатель уже
+            // прислал свою. Сначала ищем его Welcome в истории (только
+            // mls_commit; application/NXEK не тратим) и входим, если он есть.
+            await bootstrapDirectGroupFromHistory(chat)
+        }
+
         if crypto.epoch(groupId: chat.id) == nil {
+            // Не-создатель не создаёт параллельную группу: пока Welcome
+            // создателя не пришёл/не найден, честно ждём его. Старый сервер
+            // (created_by == nil) и сам создатель — как раньше.
+            if chat.type == "direct",
+               !MLSChat.mayCreateDirectGroup(createdBy: chat.createdBy,
+                                             localUserId: userId ?? "") {
+                throw NXError.mls("MLS-группа ещё не создана создателем чата")
+            }
             let previousEpoch = crypto.epoch(groupId: chat.id)
             guard crypto.createGroup(chat.id) else {
                 throw NXError.mls("create_group: \(CryptoBridge.lastError())")
@@ -2975,6 +3026,62 @@ final class AppSession: ObservableObject {
         guard try groupIsUsable(chat.id) else {
             throw NXError.mls("после add_member в группе всё ещё нет собеседника")
         }
+    }
+
+    /// Сколько страниц истории (по 50 сообщений) просматривается в поиске
+    /// Welcome создателя перед созданием своей MLS-группы личного диалога.
+    private static let directGroupBootstrapMaxPages = 20
+
+    /// Поднимает каноническую MLS-группу личного диалога из серверной истории
+    /// ДО create_group. Читаются только `mls_commit` в `chat_seq` ASC:
+    /// application/NXEK не расшифровываются, их одноразовые ключи не
+    /// расходуются. Ошибка сети/страницы не валит отправку: после попытки
+    /// политика в establishGroup сама решит, можно ли создавать группу.
+    /// Успешно применённые элементы помечаются штатно (handled/appliedCommitSeq),
+    /// чтобы последующий merge истории не гонял их через MLS повторно.
+    private func bootstrapDirectGroupFromHistory(_ chat: APIChat) async {
+        guard chat.type == "direct", crypto?.epoch(groupId: chat.id) == nil else { return }
+        var commits: [APIMessage] = []
+        var seen = Set<String>()
+        var before: Int64?
+        var pages = 0
+        while pages < Self.directGroupBootstrapMaxPages {
+            let page: MessagesPage
+            do {
+                page = try await api.messages(chatId: chat.id, before: before)
+            } catch {
+                NexusLog.error("mls bootstrap: history page failed: \(error.localizedDescription)")
+                break
+            }
+            pages += 1
+            for item in page.messages where item.type == "mls_commit" {
+                if seen.insert(item.id).inserted { commits.append(item) }
+            }
+            // История от новых к старым; следующая страница — строго старше
+            // самого старого seq этой. Нет has_more/курсора — листать нечего.
+            guard page.hasMore,
+                  let oldest = page.messages.map(\.chatSeq).filter({ $0 > 0 }).min(),
+                  oldest > 0
+            else { break }
+            if let before, oldest >= before { break }
+            before = oldest
+        }
+        // Только commit'ы и только в хронологическом порядке: Welcome
+        // создателя должен примениться раньше его же последующих commit'ов.
+        // Локальной группы нет, поэтому кэш обработанных id не должен мешать:
+        // применяем заново, а неудачные/чужие commit'ы просто оставляем до
+        // обычного merge истории.
+        for item in MLSChat.chronological(commits) {
+            if applyCommit(item, chatId: chat.id, chat: chat, transport: "rest") {
+                if item.chatSeq > 0 {
+                    appliedCommitSeq[chat.id] = max(appliedCommitSeq[chat.id] ?? 0,
+                                                    item.chatSeq)
+                }
+                noteHandledEnvelope(item.id)
+                noteProcessed(item, chatId: chat.id)
+            }
+        }
+        persistHandledEnvelopes()
     }
 
     /// Группа собирается по ростеру: создатель добавляет каждого участника
@@ -3733,7 +3840,12 @@ final class AppSession: ObservableObject {
                 await refreshChats()
                 return .applied
             }
-            guard applyCommit(incoming, chatId: chatId, transport: "ws") else { return .retry }
+            // created_by/тип чата нужны, чтобы отличить fork создателя от
+            // чужого commit'а; модели чатов обновляет refreshChats.
+            let commitChat = chatModels[chatId]
+                ?? cache.cachedChats().first(where: { $0.id == chatId })
+            guard applyCommit(incoming, chatId: chatId, chat: commitChat,
+                              transport: "ws") else { return .retry }
             if incoming.chatSeq > 0 {
                 appliedCommitSeq[chatId] = max(appliedCommitSeq[chatId] ?? 0,
                                                incoming.chatSeq)
