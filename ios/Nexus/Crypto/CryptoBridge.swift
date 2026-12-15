@@ -104,6 +104,12 @@ enum MLSRosterError: LocalizedError, Equatable {
 final class CryptoBridge {
     private var handle: OpaquePointer?
     let deviceId: String
+    /// True only when this instance had to create a brand-new state file.
+    /// A reinstall (or any other loss of the MLS store) creates a fresh
+    /// identity with no groups and no private KeyPackages, even though the
+    /// account's old public KeyPackages are still on the server; callers must
+    /// republish a full one-time pool before anyone can add this device again.
+    private(set) var didCreateFreshState = false
     /// Платформенный сейф для ключа хранилища. Инжектируется, чтобы один и тот
     /// же код MLS работал и на iOS (Keychain), и на Android (Keystore).
     private let keys: SecretStore
@@ -146,6 +152,7 @@ final class CryptoBridge {
             throw CryptoBridge.classify(createMessage)
         }
         self.handle = created
+        self.didCreateFreshState = true
     }
 
     deinit {

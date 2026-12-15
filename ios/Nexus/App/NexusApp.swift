@@ -218,6 +218,24 @@ final class AppSession: ObservableObject {
     var userId: String? { me?.id }
     var myName: String { me?.displayName ?? "Вы" }
 
+    /// Keychain keeps the account/device identity across an app reinstall, but
+    /// the MLS state file lives in the app container and is deleted with the
+    /// app. In that case the server still holds the old public one-time
+    /// KeyPackages, while this device no longer has their private halves.
+    /// Persist the repair flag so it survives login and failed uploads.
+    private static let keyPackagePoolResetKey = "nexus.mls.keyPackagePoolNeedsReset"
+    private var keyPackagePoolNeedsReset: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.keyPackagePoolResetKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.keyPackagePoolResetKey) }
+    }
+    private var keyPackageResetInFlight = false
+
+    private func noteFreshCryptoState(_ bridge: CryptoBridge) {
+        if bridge.didCreateFreshState {
+            keyPackagePoolNeedsReset = true
+        }
+    }
+
     init() {
         let config = AppConfig.current
         self.api = APIClient(baseURL: config.baseURL)
@@ -229,7 +247,9 @@ final class AppSession: ObservableObject {
         do {
             let identity = try DeviceIdentity.loadOrCreate()
             self.identity = identity
-            self.crypto = try CryptoBridge(deviceId: identity.deviceId, keys: KeychainSecretStore())
+            let bridge = try CryptoBridge(deviceId: identity.deviceId, keys: KeychainSecretStore())
+            self.crypto = bridge
+            if bridge.didCreateFreshState { self.keyPackagePoolNeedsReset = true }
         } catch {
             // Идентичность не восстановилась. Показываем причину и не даём
             // приложению работать вполсилы: молчаливая замена ключей означала
@@ -511,6 +531,31 @@ final class AppSession: ObservableObject {
     /// падал с «устройство собеседника не готово», хотя приложение работало.
     private func replenishKeyPackages() async {
         guard let crypto else { return }
+        if keyPackagePoolNeedsReset {
+            // Reinstall/wipe: the server still has one-time packages whose
+            // private halves were in the deleted MLS store. Publishing the
+            // normal top-up is not enough because those stale rows may still
+            // fill the pool. Upload the server maximum (10): the server keeps
+            // the newest 10, so this replaces the whole pool with packages
+            // whose private keys exist in the new local state.
+            guard !keyPackageResetInFlight else { return }
+            keyPackageResetInFlight = true
+            defer { keyPackageResetInFlight = false }
+            for _ in 0..<10 {
+                guard let keyPackage = crypto.keyPackage() else {
+                    NexusLog.error("key_package: \(CryptoBridge.lastError())")
+                    return
+                }
+                do {
+                    try await api.uploadKeyPackage(keyPackage)
+                } catch {
+                    NexusLog.error("keypackage upload: \(error.localizedDescription)")
+                    return
+                }
+            }
+            keyPackagePoolNeedsReset = false
+            return
+        }
         let available = (try? await api.keyPackageStatus()) ?? 0
         let target = 5
         guard available < target else { return }
@@ -856,7 +901,9 @@ final class AppSession: ObservableObject {
             // иначе приложение будет падать на каждом запуске.
             crypto = nil
             CryptoBridge.discardState(deviceId: current.deviceId, keys: KeychainSecretStore())
-            crypto = try CryptoBridge(deviceId: recovered.deviceId, keys: KeychainSecretStore())
+            let recoveredBridge = try CryptoBridge(deviceId: recovered.deviceId, keys: KeychainSecretStore())
+            crypto = recoveredBridge
+            noteFreshCryptoState(recoveredBridge)
             cache.clear()
             messages = [:]
             chats = []
@@ -931,6 +978,7 @@ final class AppSession: ObservableObject {
         crypto = nil
         identity = fresh
         crypto = bridge
+        noteFreshCryptoState(bridge)
         cache.clear()
         messages = [:]
         chats = []
