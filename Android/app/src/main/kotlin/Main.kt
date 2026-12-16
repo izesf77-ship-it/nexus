@@ -62,6 +62,9 @@ open class MainActivity: AppCompatActivity {
         // Тот же контекст нужен мосту звонков: Swift не может сам открыть
         // Activity (у нативного Swift нет объекта Activity), только Intent.
         LiveKitBridge.attach(this)
+        // Inline-плеер видеокружков добавляет TextureView поверх текущей
+        // Activity; без ссылки на Activity он не сможет найти content-view.
+        InlineVideoOverlay.attach(this)
         UIApplication.launch(this)
         enableEdgeToEdge()
 

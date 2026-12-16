@@ -20,6 +20,9 @@ struct NXMediaThumbView: View {
     let mine: Bool
     var maxWidth: CGFloat = 230
     var maxHeight: CGFloat = 280
+    /// Сколько места реально оставила лента: ширина пузыря не может быть
+    /// больше неё даже на узком устройстве.
+    var availableWidth: CGFloat = 230
 
     @Environment(\.nx) var p
     @State var data: Data?
@@ -54,12 +57,11 @@ struct NXMediaThumbView: View {
 
     private var size: (width: CGFloat, height: CGFloat) {
         if isSticker { return (148, 148) }
-        let width = CGFloat(media.width ?? 4)
-        let height = CGFloat(media.height ?? 3)
-        guard width > 0, height > 0 else { return (200, 150) }
-        let scale = min(maxWidth / width, maxHeight / height, 1)
-        return (max(140, (width * scale).rounded()),
-                max(96, (height * scale).rounded()))
+        let limit = max(1, min(maxWidth, availableWidth))
+        let fitted = NXPhotoBubbleLayout.size(pixelWidth: media.width,
+                                               pixelHeight: media.height,
+                                               availableWidth: limit)
+        return (fitted.width, fitted.height)
     }
 
     private func load() async {
@@ -86,22 +88,41 @@ struct NXVoiceBubbleView: View {
     let session: Session
     let media: NXMedia
     let mine: Bool
+    var availableWidth: CGFloat = 214
 
     @Environment(\.nx) var p
     @State var loading = false
+    @State var failed = false
 
     private var player: AndroidVoicePlayer { AndroidVoicePlayer.shared }
 
     private var bars: [Int] {
+        let fixed = NXAudioBubbleLayout.playButton + 2 * NXAudioBubbleLayout.spacing
+            + NXAudioBubbleLayout.trailingTextWidth
+        let raw = Int((max(1, availableWidth) - fixed)
+            / (NXAudioBubbleLayout.barWidth + NXAudioBubbleLayout.barSpacing))
+        let count = min(NXAudioBubbleLayout.maxBars, max(1, raw))
         let values = media.waveform ?? []
-        return AndroidVoiceRecorder.compact(values, count: 28)
+        return values.isEmpty
+            ? Array(repeating: NXAudioBubbleLayout.placeholderBar, count: count)
+            : NXAudioBubbleLayout.compact(values, count: count)
+    }
+
+    private var waveWidth: CGFloat {
+        NXAudioBubbleLayout.waveformWidth(barCount: bars.count)
+    }
+
+    private var contentWidth: CGFloat {
+        let natural = NXAudioBubbleLayout.playButton + 2 * NXAudioBubbleLayout.spacing
+            + waveWidth + NXAudioBubbleLayout.trailingTextWidth
+        return min(max(1, availableWidth), natural)
     }
 
     private var tint: Color { mine ? p.bubbleOutText : p.accent }
     private var dim: Color { mine ? p.bubbleOutText.opacity(0.35) : p.textTertiary.opacity(0.45) }
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: NXAudioBubbleLayout.spacing) {
             Button {
                 play()
             } label: {
@@ -109,6 +130,10 @@ struct NXVoiceBubbleView: View {
                     Circle().fill(tint.opacity(0.16))
                     if loading {
                         ProgressView().tint(tint)
+                    } else if failed {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(p.danger)
                     } else {
                         Image(systemName: player.isPlaying(media.mediaId) ? "pause.fill" : "play.fill")
                             .font(.system(size: 13, weight: .semibold))
@@ -120,31 +145,36 @@ struct NXVoiceBubbleView: View {
             }
             .buttonStyle(.plain)
 
-            HStack(alignment: .center, spacing: 2) {
+            HStack(alignment: .center, spacing: NXAudioBubbleLayout.barSpacing) {
                 ForEach(Array(bars.enumerated()), id: \.offset) { index, value in
                     Capsule()
                         .fill(Double(index) / Double(max(bars.count - 1, 1)) <= player.progress
                               ? tint : dim)
-                        .frame(width: 2, height: max(3, CGFloat(value) / 100 * 26))
+                        .frame(width: NXAudioBubbleLayout.barWidth,
+                               height: max(3, CGFloat(value) / 100
+                                           * NXAudioBubbleLayout.waveformHeight))
                 }
             }
-            .frame(width: 112, height: 26)
+            .frame(width: waveWidth, height: NXAudioBubbleLayout.waveformHeight)
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onEnded { value in
                         guard player.isPlaying(media.mediaId) else { return }
-                        player.seek(fraction: Double(value.location.x / 112))
+                        guard waveWidth > 0 else { return }
+                        player.seek(fraction: Double(value.location.x / waveWidth))
                     }
             )
 
             Text(Self.duration(media.duration ?? 0))
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(mine ? p.bubbleOutText.opacity(0.75) : p.textTertiary)
+                .frame(width: NXAudioBubbleLayout.trailingTextWidth, alignment: .trailing)
         }
-        .frame(width: 214, alignment: .leading)
+        .frame(width: contentWidth, alignment: .leading)
     }
 
     private func play() {
+        failed = false
         if player.isPlaying(media.mediaId) {
             player.stop()
             return
@@ -156,7 +186,10 @@ struct NXVoiceBubbleView: View {
         loading = true
         Task {
             defer { loading = false }
-            guard let url = try? await session.mediaFile(for: media) else { return }
+            guard let url = try? await session.mediaFile(for: media) else {
+                failed = true
+                return
+            }
             player.toggle(media: media, url: url)
         }
     }
@@ -176,6 +209,7 @@ struct NXVideoThumbView: View {
     let session: Session
     let media: NXMedia
     let mine: Bool
+    var availableWidth: CGFloat = 230
 
     @Environment(\.nx) var p
     @State var data: Data?
@@ -233,13 +267,14 @@ struct NXVideoThumbView: View {
     }
 
     private var size: (width: CGFloat, height: CGFloat) {
-        if isNote { return (196, 196) }
-        let width = CGFloat(media.width ?? 16)
-        let height = CGFloat(media.height ?? 9)
-        guard width > 0, height > 0 else { return (220, 160) }
-        let scale = min(230 / width, 280 / height, 1)
-        return (max(160, (width * scale).rounded()),
-                max(120, (height * scale).rounded()))
+        if isNote {
+            let side = NXVideoNoteBubbleLayout.side(availableWidth: min(170, max(1, availableWidth)))
+            return (side, side)
+        }
+        let fitted = NXPhotoBubbleLayout.size(pixelWidth: media.width,
+                                               pixelHeight: media.height,
+                                               availableWidth: min(230, max(1, availableWidth)))
+        return (fitted.width, fitted.height)
     }
 
     private func play() {
@@ -252,6 +287,162 @@ struct NXVideoThumbView: View {
             defer { loading = false }
             guard let url = try? await session.mediaFile(for: media) else { return }
             AndroidVideoPlayer.open(url: url, round: isNote)
+        }
+    }
+}
+
+// MARK: - Видеокружки inline
+
+/// Видеокружок, который играет прямо в ленте. SwiftUI-пузырь остаётся
+/// статичной круглой миниатюрой, а настоящий TextureView+MediaPlayer
+/// добавляется поверх него в текущую Activity через `InlineVideoOverlay`.
+/// Тап по кружку переключает play/pause, уход с экрана/скролл/клавиатура
+/// останавливают и убирают оверлей. Полноэкранная Activity для кружков больше
+/// не используется; обычное видео (`NXVideoThumbView`) не затронуто.
+struct NXInlineVideoNoteView: View {
+    let session: Session
+    let media: NXMedia
+    let mine: Bool
+    var availableWidth: CGFloat = 170
+
+    @Environment(\.nx) var p
+    @State var thumb: Data?
+    @State var frame: CGRect = .zero
+    @State var state: NXVideoNoteState = .idle
+    @State var loading = false
+    @State var failed = false
+
+    private var side: CGFloat {
+        NXVideoNoteBubbleLayout.side(availableWidth: availableWidth)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            Button {
+                tapped()
+            } label: {
+                ZStack {
+                    if let image = thumb.flatMap(NXImageTools.image) {
+                        image.resizable().scaledToFill()
+                    } else {
+                        LinearGradient(colors: [p.accentSoft, p.field],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                    }
+
+                    if !state.isActive {
+                        Circle()
+                            .fill(Color.black.opacity(0.42))
+                            .frame(width: 46, height: 46)
+                        if loading {
+                            ProgressView().tint(.white)
+                        } else if failed {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(.white)
+                        } else {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.leading, 3)
+                        }
+                    }
+
+                    if let duration = media.duration, duration > 0 {
+                        VStack {
+                            Spacer()
+                            HStack {
+                                Spacer()
+                                Text(NXVoiceBubbleView.duration(duration))
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(.black.opacity(0.45), in: Capsule())
+                            }
+                        }
+                        .padding(8)
+                    }
+                }
+                .frame(width: side, height: side)
+                .clipShape(Circle())
+                .scaleEffect(NXVideoNoteBubbleLayout.scale(isPlaying: state.isPlaying))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Видеосообщение")
+            .onAppear {
+                frame = proxy.frame(in: .global)
+            }
+            .onChange(of: proxy.frame(in: .global)) { _, value in
+                frame = value
+                if state.isActive, value.width > 1 {
+                    _ = AndroidInlineVideo.move(id: media.mediaId,
+                                                x: Double(value.minX), y: Double(value.minY),
+                                                width: Double(side), height: Double(side))
+                }
+            }
+        }
+        .frame(width: side, height: side)
+        .task(id: media.mediaId) {
+            await loadThumbnail()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                let next = AndroidInlineVideo.status(id: media.mediaId)
+                if next != state {
+                    state = next
+                    if next == .error { failed = true }
+                }
+            }
+        }
+        .onDisappear {
+            _ = AndroidInlineVideo.hide(id: media.mediaId)
+        }
+    }
+
+    private func loadThumbnail() async {
+        if let thumbnail = media.thumbnail {
+            thumb = thumbnail
+        } else if let cached = AndroidMediaStore.shared.cachedFile(for: media),
+                  let bytes = try? Data(contentsOf: cached) {
+            thumb = bytes
+        }
+    }
+
+    private func tapped() {
+        if state.isActive {
+            _ = AndroidInlineVideo.toggle(id: media.mediaId)
+            return
+        }
+        guard !loading else { return }
+        failed = false
+        if let cached = AndroidMediaStore.shared.cachedFile(for: media) {
+            start(cached)
+            return
+        }
+        loading = true
+        Task {
+            let url = try? await session.mediaFile(for: media)
+            loading = false
+            guard let url else {
+                failed = true
+                return
+            }
+            start(url)
+        }
+    }
+
+    private func start(_ url: URL) {
+        guard frame.width > 1, frame.height > 1 else {
+            failed = true
+            return
+        }
+        let ok = AndroidInlineVideo.show(id: media.mediaId, path: url.path,
+                                         x: Double(frame.minX), y: Double(frame.minY),
+                                         width: Double(side), height: Double(side),
+                                         scale: Double(NXVideoNoteBubbleLayout.playingScale))
+        if ok {
+            state = .loading
+        } else {
+            failed = true
         }
     }
 }

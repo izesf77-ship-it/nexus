@@ -43,12 +43,12 @@
 //  без него (fail closed), поэтому plaintext-медиа здесь не появляется.
 //
 
+import AVFoundation
 import Combine
 import Foundation
 import SwiftUI
 
 #if canImport(LiveKit)
-import AVFoundation
 import LiveKit
 #endif
 
@@ -63,6 +63,37 @@ enum NXCallMediaError: LocalizedError, Equatable {
         case .unavailable(let reason): return reason
         case .failed(let reason): return reason
         }
+    }
+}
+
+/// Чистая политика переключения камеры. Вынесена из `NXLiveKitNativeClient`,
+/// чтобы переходы front → back → front и откат при ошибке можно было проверить
+/// тестом без LiveKit-комнаты и реальной камеры.
+///
+/// Правило одно: позиция меняется ТОЛЬКО при подтверждённом успехе, когда
+/// устройство действительно сообщило запрошенную позицию. UI (зеркало и
+/// `isFrontCamera`) переключает NXCallService уже после успешного возврата
+/// `flipCamera()`, поэтому ошибка не должна оставлять «наполовину
+/// повёрнутое» состояние.
+enum NXLiveKitCameraFlip {
+    /// Следующая позиция для переключения. nil — текущая позиция неизвестна
+    /// (`.unspecified`), переключать нечего.
+    static func target(from position: AVCaptureDevice.Position) -> AVCaptureDevice.Position? {
+        switch position {
+        case .front: return .back
+        case .back: return .front
+        default: return nil
+        }
+    }
+
+    /// Итоговая позиция после попытки переключения: подтверждённая устройством
+    /// запрошенная позиция либо прежняя. `reported == nil` и любое расхождение
+    /// с запросом — не успех.
+    static func resolve(current: AVCaptureDevice.Position,
+                        requested: AVCaptureDevice.Position,
+                        reported: AVCaptureDevice.Position?) -> AVCaptureDevice.Position {
+        guard let reported, reported == requested else { return current }
+        return reported
     }
 }
 
@@ -257,7 +288,8 @@ final class NXLiveKitNativeClient: NSObject {
     /// «первый connect не удался» (последний приходит исключением connect()).
     private var didConnectOnce = false
     /// Текущая позиция камеры: flipCamera() переключает её, а не всегда
-    /// ставит заднюю.
+    /// ставит заднюю. Всегда синхронизируется с фактическим устройством
+    /// (`CameraCapturer.position`), а не только с намерением.
     private var cameraPosition: AVCaptureDevice.Position = .front
 
     var isE2EEActive: Bool { e2eeActive }
@@ -317,6 +349,10 @@ final class NXLiveKitNativeClient: NSObject {
                     enabled: true,
                     captureOptions: CameraCaptureOptions(position: cameraPosition)
                 )
+                // Устройство могло открыть другую камеру (например, на нём нет
+                // фронтальной). Держим намерение = факту, иначе следующий
+                // flipCamera()/повторное включение выберут не ту позицию.
+                syncCameraPositionFromTrack()
                 await refreshLocalVideo()
             } catch {
                 // Камера не поднялась — это ещё не повод терять аудиозвонок,
@@ -403,6 +439,7 @@ final class NXLiveKitNativeClient: NSObject {
         e2eeKeyProvider = nil
         e2eeActive = false
         didConnectOnce = false
+        cameraPosition = .front
         box.remoteTrack = nil
         box.localTrack = nil
         onRemoteVideoChanged?()
@@ -422,6 +459,7 @@ final class NXLiveKitNativeClient: NSObject {
                 enabled: true,
                 captureOptions: CameraCaptureOptions(position: cameraPosition)
             )
+            syncCameraPositionFromTrack()
             await refreshLocalVideo()
         } else {
             try await room.localParticipant.setCamera(enabled: false)
@@ -432,22 +470,56 @@ final class NXLiveKitNativeClient: NSObject {
 
     func flipCamera() async throws {
         guard let room else { throw NXCallMediaError.failed("LiveKit-комната не подключена") }
-        // В SDK v2 позиция камеры задаётся через capture options: сначала
-        // выключаем текущую публикацию, затем публикуем с другой камерой.
-        let previous = cameraPosition
-        cameraPosition = previous == .front ? .back : .front
+        // Переключаем камеру внутри уже опубликованного трека. Прежний путь
+        // setCamera(false) → setCamera(true, captureOptions:) не работает:
+        // при существующей camera-публикации SDK только mute/unmute-ит её и
+        // игнорирует новые captureOptions (LocalParticipant.setCamera,
+        // LiveKit Swift 2.21.0), поэтому позиция камеры не менялась.
+        guard let publication = room.localParticipant.localVideoTracks.first(where: {
+            $0.source == .camera
+        }), let track = publication.track as? LocalVideoTrack else {
+            throw NXCallMediaError.failed("Камера не опубликована: переключать нечего")
+        }
+        // Выключенная камера (muted) не должна «переворачиваться» запуском
+        // захвата в фоне: железо камеры ожило бы, а UI всё ещё показывал
+        // «камера выключена». Честная ошибка, состояние не меняется.
+        guard !publication.isMuted else {
+            throw NXCallMediaError.failed("Камера выключена — включите её, чтобы перевернуть")
+        }
+        guard let capturer = track.capturer as? CameraCapturer else {
+            throw NXCallMediaError.failed("Камера не управляется CameraCapturer: переключение недоступно")
+        }
+        // Позицию берём у фактического устройства: после reconnect или
+        // выбора камеры по умолчанию кэш мог разойтись с реальностью.
+        let current = capturer.position
+        guard let target = NXLiveKitCameraFlip.target(from: current) else {
+            throw NXCallMediaError.failed("Текущая позиция камеры неизвестна: переключение невозможно")
+        }
         do {
-            try await room.localParticipant.setCamera(enabled: false)
-            try await room.localParticipant.setCamera(
-                enabled: true,
-                captureOptions: CameraCaptureOptions(position: cameraPosition)
-            )
+            // CameraCapturer.set(cameraPosition:) перезапускает захват на
+            // устройстве нужной позиции. Публикация, sender и frame cryptor
+            // остаются прежними: аудио и E2EE не затрагиваются, звонок не
+            // прерывается.
+            let switched = try await capturer.set(cameraPosition: target)
+            guard switched else {
+                throw NXCallMediaError.failed("Камера не переключилась")
+            }
+            // Успех подтверждаем фактом: устройство должно сообщить новую
+            // позицию. Иначе cameraPosition/зеркало не меняем.
+            let confirmed = NXLiveKitCameraFlip.resolve(current: current,
+                                                        requested: target,
+                                                        reported: capturer.position)
+            guard confirmed == target else {
+                throw NXCallMediaError.failed("Камера осталась в прежней позиции")
+            }
+            cameraPosition = confirmed
+        } catch let error as NXCallMediaError {
+            throw error
         } catch {
-            // Не оставляем состояние камеры «наполовину повёрнутым»: если
-            // новая позиция не поднялась, возвращаем прежнюю.
-            cameraPosition = previous
             throw NXCallMediaError.failed("Не удалось повернуть камеру: \(error.localizedDescription)")
         }
+        // Трек тот же, но превью должно перерисоваться/получить сигнал
+        // onLocalVideoChanged; публикация не пересоздаётся.
         await refreshLocalVideo()
     }
 
@@ -481,6 +553,21 @@ final class NXLiveKitNativeClient: NSObject {
             .track as? VideoTrack
         box.localTrack = track
         onLocalVideoChanged?()
+    }
+
+    /// Синхронизирует `cameraPosition` с фактическим устройством камеры.
+    /// Вызывается после публикации/включения камеры: SDK мог выбрать другую
+    /// позицию, если запрошенной камеры на устройстве нет.
+    private func syncCameraPositionFromTrack() {
+        guard let room,
+              let track = room.localParticipant.localVideoTracks
+                .first(where: { $0.source == .camera })?
+                .track as? LocalVideoTrack,
+              let capturer = track.capturer as? CameraCapturer else { return }
+        let actual = capturer.position
+        if actual == .front || actual == .back {
+            cameraPosition = actual
+        }
     }
 }
 

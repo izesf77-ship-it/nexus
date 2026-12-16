@@ -67,6 +67,8 @@ final class NXVoicePlayer: ObservableObject {
     private var timer: Timer?
 
     func toggle(media: NXMedia, url: URL) {
+        // Голосовое и встроенный видеокружок не должны звучать одновременно.
+        NXInlineVideoNoteController.pauseActive()
         if currentId == media.mediaId, let player {
             if player.isPlaying {
                 player.pause()
@@ -165,16 +167,44 @@ struct WaveformView: View {
     let tint: Color
     let dim: Color
 
+    /// Ширина столбика и промежуток, при которых волна заполняет отведённую
+    /// ширину и не вылезает за неё. При малом числе столбиков ширина
+    /// ограничивается, а промежутки растут; при большом — сжимается всё.
+    static func metrics(count: Int, width: CGFloat) -> (bar: CGFloat, spacing: CGFloat) {
+        let total = max(count, 1)
+        let available = max(width, 0.1)
+        let maxBar: CGFloat = 3.5
+        if total == 1 {
+            return (min(maxBar, available), 0)
+        }
+        var spacing: CGFloat = 2
+        var bar = (available - spacing * CGFloat(total - 1)) / CGFloat(total)
+        if bar > maxBar {
+            bar = maxBar
+            spacing = max(1.5, (available - bar * CGFloat(total)) / CGFloat(total - 1))
+        }
+        if bar < 1 {
+            spacing = 0.5
+            bar = max(0.5, (available - spacing * CGFloat(total - 1)) / CGFloat(total))
+        }
+        let used = bar * CGFloat(total) + spacing * CGFloat(total - 1)
+        if used > available {
+            let scale = available / used
+            bar *= scale
+            spacing *= scale
+        }
+        return (bar, spacing)
+    }
+
     var body: some View {
         GeometryReader { geo in
             let count = max(bars.count, 1)
-            let spacing: CGFloat = 2
-            let width = max(1.5, (geo.size.width - spacing * CGFloat(count - 1)) / CGFloat(count))
-            HStack(alignment: .center, spacing: spacing) {
+            let metrics = WaveformView.metrics(count: count, width: geo.size.width)
+            HStack(alignment: .center, spacing: metrics.spacing) {
                 ForEach(Array(bars.enumerated()), id: \.offset) { index, value in
                     Capsule()
                         .fill(Double(index) / Double(max(count - 1, 1)) <= progress ? tint : dim)
-                        .frame(width: width, height: max(3, CGFloat(value) / 100 * geo.size.height))
+                        .frame(width: metrics.bar, height: max(3, CGFloat(value) / 100 * geo.size.height))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -186,6 +216,7 @@ struct WaveformView: View {
 
 struct MediaContent: View {
     @EnvironmentObject private var session: AppSession
+    @Environment(\.nxChatWidth) private var chatWidth
 
     let message: ChatMessage
     let media: NXMedia
@@ -193,11 +224,17 @@ struct MediaContent: View {
     let onOpen: (MediaViewerItem) -> Void
     let onCancelUpload: () -> Void
 
+    private var availableMediaWidth: CGFloat {
+        NXChatMetrics.mediaAvailableWidth(transcriptWidth: chatWidth)
+    }
+
     var body: some View {
         ZStack {
             switch media.kind {
-            case .photo, .video, .videoNote:
-                visual
+            case .photo, .video:
+                visualButton
+            case .videoNote:
+                inlineVideoNote
             case .voice:
                 VoiceBubble(media: media, isOutgoing: isOutgoing)
             case .document, .audio:
@@ -214,8 +251,17 @@ struct MediaContent: View {
         }
     }
 
-    private var visual: some View {
-        let size = MediaContent.size(for: media)
+    /// Видеокружок остаётся в ленте: тап запускает или ставит на паузу
+    /// встроенный плеер. Пока файл ещё отправляется, тап не перехватываем —
+    /// сверху висит оверлей загрузки с кнопкой отмены.
+    private var inlineVideoNote: some View {
+        InlineVideoNoteBubble(media: media,
+                              side: NXVideoNoteBubbleLayout.side(availableWidth: availableMediaWidth))
+            .allowsHitTesting(message.status != .sending)
+    }
+
+    private var visualButton: some View {
+        let size = MediaContent.size(for: media, transcriptWidth: chatWidth)
         return Button {
             onOpen(MediaViewerItem.item(for: media))
         } label: {
@@ -231,7 +277,7 @@ struct MediaContent: View {
                         .foregroundStyle(NXColor.textSecondary)
                 }
 
-                if media.kind == .video || media.kind == .videoNote {
+                if media.kind == .video {
                     ZStack {
                         Circle().fill(.black.opacity(0.45)).frame(width: 38, height: 38)
                         Image(systemName: "play.fill")
@@ -241,7 +287,7 @@ struct MediaContent: View {
                     }
                 }
 
-                if media.kind != .videoNote, let duration = media.duration, duration > 0 {
+                if let duration = media.duration, duration > 0 {
                     VStack {
                         Spacer()
                         HStack {
@@ -258,14 +304,7 @@ struct MediaContent: View {
                 }
             }
             .frame(width: size.width, height: size.height)
-            .clipShape(media.kind == .videoNote
-                       ? AnyShape(Circle())
-                       : AnyShape(RoundedRectangle(cornerRadius: 16, style: .continuous)))
-            .overlay {
-                if media.kind == .videoNote {
-                    Circle().stroke(.white.opacity(0.16), lineWidth: 1)
-                }
-            }
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -312,26 +351,23 @@ struct MediaContent: View {
                 .buttonStyle(.plain)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .clipShape(media.kind == .videoNote
+                   ? AnyShape(Circle())
+                   : AnyShape(RoundedRectangle(cornerRadius: 16, style: .continuous)))
     }
 
-    static func size(for media: NXMedia) -> CGSize {
+    /// Размер кадра вложения с учётом доступной ширины ленты. Видеокружок
+    /// всегда квадратный; фото/видео сохраняют пропорцию в пределах лимитов.
+    static func size(for media: NXMedia,
+                     transcriptWidth: CGFloat = NXChatMetrics.fallbackTranscriptWidth) -> CGSize {
+        let available = NXChatMetrics.mediaAvailableWidth(transcriptWidth: transcriptWidth)
         if media.kind == .videoNote {
-            return CGSize(width: 170, height: 170)
+            let side = NXVideoNoteBubbleLayout.side(availableWidth: available)
+            return CGSize(width: side, height: side)
         }
-        let maxWidth: CGFloat = 230
-        let maxHeight: CGFloat = 300
-        var width = maxWidth
-        var height = width / media.aspectRatio
-        if height > maxHeight {
-            height = maxHeight
-            width = height * media.aspectRatio
-        }
-        if width < 132 {
-            width = 132
-            height = width / media.aspectRatio
-        }
-        return CGSize(width: width.rounded(), height: height.rounded())
+        return NXPhotoBubbleLayout.size(pixelWidth: media.width,
+                                        pixelHeight: media.height,
+                                        availableWidth: available)
     }
 }
 
@@ -363,15 +399,20 @@ struct VoiceBubble: View {
         isOutgoing ? bubbleStyle.outgoingMeta : bubbleStyle.incomingMeta
     }
     private var bars: [Int] {
-        if let waveform = media.waveform, !waveform.isEmpty { return waveform }
-        return Array(repeating: 14, count: 40)
+        NXAudioBubbleLayout.displayBars(for: media.waveform)
+    }
+    private var waveformWidth: CGFloat {
+        NXAudioBubbleLayout.waveformWidth(barCount: bars.count)
     }
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: NXAudioBubbleLayout.spacing) {
             Button(action: play) {
                 ZStack {
-                    Circle().fill(tint.opacity(0.14)).frame(width: 36, height: 36)
+                    Circle()
+                        .fill(tint.opacity(0.14))
+                        .frame(width: NXAudioBubbleLayout.playButton,
+                               height: NXAudioBubbleLayout.playButton)
                     if loading {
                         ProgressView().scaleEffect(0.7).tint(tint)
                     } else {
@@ -381,6 +422,8 @@ struct VoiceBubble: View {
                             .offset(x: active && player.isPlaying ? 0 : 1)
                     }
                 }
+                .frame(width: NXAudioBubbleLayout.playButton,
+                       height: NXAudioBubbleLayout.playButton)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(active && player.isPlaying ? "Пауза" : "Воспроизвести")
@@ -399,12 +442,23 @@ struct VoiceBubble: View {
                                 }
                         )
                 }
-                .frame(height: 24)
+                .frame(width: waveformWidth, height: NXAudioBubbleLayout.waveformHeight)
 
                 HStack(spacing: 8) {
-                    Text(MediaFormat.duration(media.duration))
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(durationColor)
+                    if failed {
+                        HStack(spacing: 3) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 9, weight: .semibold))
+                            Text("Не удалось")
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .foregroundStyle(NXColor.danger)
+                        .accessibilityLabel("Не удалось загрузить голосовое")
+                    } else {
+                        Text(MediaFormat.duration(media.duration))
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(durationColor)
+                    }
                     if active {
                         Button {
                             player.cycleRate()
@@ -418,15 +472,10 @@ struct VoiceBubble: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    if failed {
-                        Text("Не удалось загрузить")
-                            .font(.system(size: 10))
-                            .foregroundStyle(NXColor.danger)
-                    }
                 }
+                .frame(width: waveformWidth, alignment: .leading)
             }
         }
-        .frame(width: 214)
     }
 
     private var rateLabel: String {
@@ -435,12 +484,12 @@ struct VoiceBubble: View {
 
     private func play() {
         guard !loading else { return }
+        failed = false
         if let url = MediaStore.shared.cachedFile(for: media) {
             player.toggle(media: media, url: url)
             return
         }
         loading = true
-        failed = false
         Task {
             do {
                 let url = try await MediaStore.shared.file(for: media)
@@ -459,6 +508,7 @@ struct VoiceBubble: View {
 struct DocumentBubble: View {
     @EnvironmentObject private var session: AppSession
     @Environment(\.nxBubbleStyle) private var bubbleStyle
+    @Environment(\.nxChatWidth) private var chatWidth
 
     let media: NXMedia
     let isOutgoing: Bool
@@ -468,6 +518,10 @@ struct DocumentBubble: View {
 
     private var accentTint: Color {
         isOutgoing ? bubbleStyle.outgoingText : bubbleStyle.incomingAccent
+    }
+    private var contentWidth: CGFloat {
+        NXDocumentBubbleLayout.width(
+            availableWidth: NXChatMetrics.mediaAvailableWidth(transcriptWidth: chatWidth))
     }
 
     var body: some View {
@@ -505,7 +559,7 @@ struct DocumentBubble: View {
                                                     : bubbleStyle.incomingMeta)
                 }
             }
-            .frame(width: 230)
+            .frame(width: contentWidth, alignment: .leading)
         }
         .buttonStyle(.plain)
     }
@@ -593,6 +647,7 @@ struct MediaViewer: View {
             // Открытие вложения вытесняет голосовое: два звука одновременно
             // не должны играть, а плеер общий на всё приложение.
             NXVoicePlayer.shared.stop()
+            NXInlineVideoNoteController.pauseActive()
             await load()
         }
         .sheet(isPresented: $showShare) {

@@ -31,6 +31,11 @@ struct ChatView: View {
     @State var photoTarget: NXMedia?
     @State var showPhoto = false
     @State var recorder = AndroidVoiceRecorder()
+    @State var showStickers = false
+    /// Ширина ленты (dp) для расчёта компактных media-баблов. Приходит из
+    /// GeometryReader ленты, а не из догадки о ширине экрана.
+    @State var listWidth: CGFloat = 393
+    @State var backDrag: CGFloat = 0
 
     /// Набор реакций тот же, что на iOS: шесть самых употребимых эмодзи.
     /// Полный пикер здесь не нужен — он превратил бы панель в клавиатуру.
@@ -52,9 +57,9 @@ struct ChatView: View {
 
                 if let target = session.actionTarget {
                     actionOverlay(target)
-                }
             }
-            .navigationTitle(chat.displayTitle)
+        }
+        .navigationTitle(chat.displayTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigation) {
@@ -126,6 +131,7 @@ struct ChatView: View {
             .onDisappear {
                 recorder.cancel()
                 AndroidVoicePlayer.shared.stop()
+                AndroidInlineVideo.hideAll()
             }
             .sheet(isPresented: $showForward) {
                 if let message = forwardMessage {
@@ -148,7 +154,48 @@ struct ChatView: View {
                     NXPhotoViewer(session: session, media: media) { showPhoto = false }
                 }
             }
+            .sheet(isPresented: $showStickers) {
+                AndroidStickerPicker { data in
+                    showStickers = false
+                    Task { await session.sendSticker(data: data) }
+                }
+            }
         }
+        .offset(x: backDrag)
+        .background(p.bg.ignoresSafeArea())
+        .simultaneousGesture(backSwipeGesture)
+        .onChange(of: composerFocused) { _, _ in AndroidInlineVideo.hideAll() }
+    }
+
+    /// Свайп от левого края: контент следует за пальцем, короткий свайп
+    /// возвращается пружиной, длинный — возвращает к списку чатов. Жест
+    /// одновременный, поэтому вертикальный скролл и другие жесты не ломаются.
+    private var backSwipeGesture: some Gesture {
+        DragGesture(minimumDistance: NXEdgeSwipeBack.minimumDistance)
+            .onChanged { value in
+                guard let offset = NXEdgeSwipeBack.offset(startX: value.startLocation.x,
+                                                          translation: value.translation) else { return }
+                backDrag = offset
+                AndroidInlineVideo.hideAll()
+            }
+            .onEnded { value in
+                guard let offset = NXEdgeSwipeBack.offset(startX: value.startLocation.x,
+                                                          translation: value.translation) else {
+                    withAnimation(.easeOut(duration: 0.18)) { backDrag = 0 }
+                    return
+                }
+                if NXEdgeSwipeBack.shouldDismiss(offset: offset, containerWidth: listWidth) {
+                    withAnimation(.easeOut(duration: 0.18)) { backDrag = max(listWidth, 320) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                        backDrag = 0
+                        session.closeChat()
+                    }
+                } else {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+                        backDrag = 0
+                    }
+                }
+            }
     }
 
     var subtitle: String {
@@ -190,34 +237,58 @@ struct ChatView: View {
     // MARK: - Лента
 
     var messageList: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 6) {
-                    if session.isLoadingMessages {
-                        ProgressView()
-                            .tint(p.accent)
-                            .padding(.top, 24)
+        GeometryReader { geo in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        if session.isLoadingMessages {
+                            ProgressView()
+                                .tint(p.accent)
+                                .padding(.top, 24)
+                        }
+                        ForEach(session.messages) { message in
+                            bubble(message)
+                                .id(message.id)
+                        }
                     }
-                    ForEach(session.messages) { message in
-                        bubble(message)
-                            .id(message.id)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                }
+                .simultaneousGesture(TapGesture().onEnded {
+                    // Тап по свободной области ленты прячет клавиатуру. Тап по
+                    // самому полю ввода остаётся в composer и снова её поднимает.
+                    composerFocused = false
+                })
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 10)
+                        .onChanged { _ in AndroidInlineVideo.hideAll() }
+                )
+                .onChange(of: session.messages.count) { _, _ in
+                    if let last = session.messages.last {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo(last.id, anchor: .bottom)
+                        }
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
             }
-            .onChange(of: session.messages.count) { _, _ in
-                if let last = session.messages.last {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    }
-                }
+            .onAppear {
+                if geo.size.width > 0 { listWidth = geo.size.width }
+            }
+            .onChange(of: geo.size.width) { _, value in
+                if value > 0 { listWidth = value }
             }
         }
     }
 
     func bubble(_ message: ChatMessage) -> some View {
         let mine = message.senderId == session.me?.id
+        let isSticker = message.media?.kind == .sticker
+        let isVideoNote = message.media?.kind == .videoNote
+        let mediaOnlyWidth: CGFloat? = {
+            guard let media = message.media, message.text.isEmpty,
+                  message.system == nil, media.kind != .sticker else { return nil }
+            return NXChatBubbleLayout.mediaOnlyBubbleWidth(for: media, listWidth: listWidth)
+        }()
         return HStack {
             if mine { Spacer(minLength: 48) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
@@ -254,7 +325,8 @@ struct ChatView: View {
                             .foregroundStyle(mine ? p.bubbleOutText.opacity(0.7) : p.textTertiary)
                     }
                     if let media = message.media {
-                        mediaBody(media, mine: mine)
+                        mediaBody(media, mine: mine,
+                                  availableWidth: NXChatBubbleLayout.mediaAvailableWidth(listWidth: listWidth))
                         if let progress = message.uploadProgress, progress < 1 {
                             ProgressView(value: progress)
                                 .tint(mine ? p.bubbleOutText : p.accent)
@@ -319,16 +391,20 @@ struct ChatView: View {
                         .padding(.top, 2)
                 }
             }
-            .padding(.horizontal, message.media?.kind == .sticker ? 0 : 12)
-            .padding(.vertical, message.media?.kind == .sticker ? 0 : 8)
+            .padding(.horizontal, isSticker ? 0 : 12)
+            .padding(.vertical, isSticker ? 0 : 8)
+            .frame(width: mediaOnlyWidth, alignment: .leading)
             .background {
-                if message.media?.kind != .sticker {
+                if !isSticker && !isVideoNote {
                     (mine ? p.bubbleOut : p.bubbleIn)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .onTapGesture {
                 guard !isSystem else { return }
+                // Видеокружок проигрывается inline: тап по нему обрабатывает
+                // сам плеер, а не меню действий с сообщением.
+                if isVideoNote { return }
                 composerFocused = false
                 // Фото открывается на весь экран: это первое, чего ждёт
                 // человек от снимка. Действия с сообщением остаются на
@@ -363,14 +439,22 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    func mediaBody(_ media: NXMedia, mine: Bool) -> some View {
+    func mediaBody(_ media: NXMedia, mine: Bool, availableWidth: CGFloat) -> some View {
         switch media.kind {
-        case .photo, .sticker:
+        case .photo:
+            NXMediaThumbView(session: session, media: media, mine: mine,
+                             availableWidth: availableWidth)
+        case .sticker:
             NXMediaThumbView(session: session, media: media, mine: mine)
         case .voice:
-            NXVoiceBubbleView(session: session, media: media, mine: mine)
-        case .video, .videoNote:
-            NXVideoThumbView(session: session, media: media, mine: mine)
+            NXVoiceBubbleView(session: session, media: media, mine: mine,
+                              availableWidth: availableWidth)
+        case .video:
+            NXVideoThumbView(session: session, media: media, mine: mine,
+                             availableWidth: availableWidth)
+        case .videoNote:
+            NXInlineVideoNoteView(session: session, media: media, mine: mine,
+                                  availableWidth: availableWidth)
         case .document, .audio:
             NXDocumentBubbleView(session: session, media: media, mine: mine)
         default:
@@ -520,6 +604,35 @@ struct ChatView: View {
                             .frame(width: 34, height: 38)
                     }
                     .buttonStyle(.plain)
+
+                    Button {
+                        composerFocused = false
+                        showAttach = false
+                        showStickers = true
+                    } label: {
+                        Image(systemName: "face.smiling")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(p.accent)
+                            .frame(width: 32, height: 38)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Стикеры")
+
+                    Button {
+                        composerFocused = false
+                        AndroidVideoNotes.record(onFinish: { url, duration in
+                            Task { await session.sendVideoNote(file: url, duration: duration) }
+                        }, onError: { message in
+                            session.error = message
+                        })
+                    } label: {
+                        Image(systemName: "video")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(p.accent)
+                            .frame(width: 32, height: 38)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Видеосообщение")
 
                     TextField("Сообщение", text: Binding(
                         get: { session.composer },

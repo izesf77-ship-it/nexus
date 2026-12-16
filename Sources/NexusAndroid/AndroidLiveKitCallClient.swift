@@ -114,6 +114,20 @@ final class AndroidLiveKitCallClient: NXCallMediaClient {
     private var lastReportedState: NXCallMediaState = .pending
     private var pumpTask: Task<Void, Never>?
 
+    /// Результат настоящего переключения камеры из Kotlin
+    /// (`cameraSwitched` / `cameraSwitchFailed`).
+    private enum CameraSwitchOutcome: Sendable {
+        case switched
+        case failed(String)
+    }
+
+    /// Пока ждём подтверждения из Kotlin, второй запрос отклоняется, а
+    /// `isFrontCamera`/зеркало не меняются: NXCallService переключит их только
+    /// после успешного возврата `flipCamera()`.
+    private var cameraSwitchWaiter: CheckedContinuation<CameraSwitchOutcome, Never>?
+    private var cameraSwitchTimeoutTask: Task<Void, Never>?
+    private static let cameraSwitchTimeoutNanos: UInt64 = 6_000_000_000
+
     init(callID: String) {
         self.callID = callID
     }
@@ -176,6 +190,7 @@ final class AndroidLiveKitCallClient: NXCallMediaClient {
     /// Событие `ended` после этого не переотправляется: disconnect — это уже
     /// терминальное действие вызывающей стороны.
     func disconnect() async {
+        finishCameraSwitch(.failed("Звонок завершён."))
         pumpTask?.cancel()
         pumpTask = nil
         ended = true
@@ -206,9 +221,37 @@ final class AndroidLiveKitCallClient: NXCallMediaClient {
     }
 
     func flipCamera() async throws {
-        guard connectStarted, !ended, AndroidLiveKit.switchCamera() else {
+        guard connectStarted, !ended else { throw AndroidLiveKitCallError.notConnected }
+        guard cameraSwitchWaiter == nil else {
+            throw AndroidLiveKitCallError.launchFailed("Переключение камеры уже выполняется.")
+        }
+        // Kotlin принимает запрос и отвечает событием только после настоящего
+        // CameraSwitchHandler.onCameraSwitchDone (или cameraSwitchFailed).
+        // Возврат из этого метода = камера действительно сменилась.
+        guard AndroidLiveKit.switchCamera() else {
             throw AndroidLiveKitCallError.notConnected
         }
+        let outcome: CameraSwitchOutcome = await withCheckedContinuation { continuation in
+            cameraSwitchWaiter = continuation
+            cameraSwitchTimeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: Self.cameraSwitchTimeoutNanos)
+                guard let self, !Task.isCancelled else { return }
+                self.finishCameraSwitch(.failed("Камера не подтвердила переключение. Попробуйте ещё раз."))
+            }
+        }
+        if case .failed(let message) = outcome {
+            throw AndroidLiveKitCallError.launchFailed(message)
+        }
+    }
+
+    /// Единственная точка завершения ожидания переключения камеры. Повторный
+    /// вызов (таймаут после события или событие после таймаута) безопасен.
+    private func finishCameraSwitch(_ outcome: CameraSwitchOutcome) {
+        cameraSwitchTimeoutTask?.cancel()
+        cameraSwitchTimeoutTask = nil
+        guard let waiter = cameraSwitchWaiter else { return }
+        cameraSwitchWaiter = nil
+        waiter.resume(returning: outcome)
     }
 
     /// Ротация E2EE-ключа живого звонка (сменилась MLS-эпоха). Пересоздавать
@@ -295,6 +338,10 @@ final class AndroidLiveKitCallClient: NXCallMediaClient {
         case "cameraSwitched":
             isFrontCamera = event.front ?? isFrontCamera
             onLocalVideoChanged?()
+            finishCameraSwitch(.switched)
+        case "cameraSwitchFailed":
+            // Зеркало и isFrontCamera не трогаем: переключение не состоялось.
+            finishCameraSwitch(.failed(event.message ?? "Не удалось переключить камеру."))
         case "speaker":
             isSpeakerEnabled = event.enabled ?? false
             let route: NXCallAudioRoute = isSpeakerEnabled ? .speaker : .receiver
@@ -377,6 +424,7 @@ final class AndroidLiveKitCallClient: NXCallMediaClient {
     private func terminate(reason: String, message: String?) {
         guard !ended else { return }
         ended = true
+        finishCameraSwitch(.failed("Звонок завершён."))
         pumpTask?.cancel()
         pumpTask = nil
         // Kotlin уже затирает ключ в finishSession(); здесь снимаем

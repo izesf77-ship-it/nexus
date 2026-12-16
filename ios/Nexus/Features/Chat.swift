@@ -65,6 +65,9 @@ struct DialogueView: View {
     @State private var showGroupInfo = false
     @State private var members: [String: APIChatMember] = [:]
     @FocusState private var inputFocused: Bool
+    /// Сдвиг экрана за пальцем при свайпе от левого края. GestureState сам
+    /// возвращает экран на место пружиной, если порог не пройден.
+    @GestureState private var backDrag: CGFloat = 0
 
     /// Ключ чата в состоянии сессии. До первого реального действия это
     /// локальный id черновика, после — id канонического серверного чата.
@@ -141,6 +144,11 @@ struct DialogueView: View {
                 composer
             }
         }
+        // Сдвигаем содержимое, но не фон под ним: при свайпе слева
+        // открывается полоса NXColor.bg, а не чёрная дыра навигации.
+        .offset(x: backDrag)
+        .background(NXColor.bg.ignoresSafeArea())
+        .simultaneousGesture(backSwipeGesture)
         .toolbar(.hidden, for: .navigationBar)
         .preference(key: NXChatOpenKey.self, value: true)
         .sheet(isPresented: $showBackgrounds) {
@@ -291,6 +299,30 @@ struct DialogueView: View {
             // объявила «отправляет фото…».
             if phase == .background { photoActivity = false }
         }
+    }
+
+    // MARK: Свайп «назад»
+
+    /// Возврат к списку чатов свайпом от левого края. Жест одновременный со
+    /// ScrollView, поэтому вертикальная прокрутка и долгие нажатия не
+    /// страдают; срабатывает только у края и только при горизонтальном
+    /// движении вправо.
+    private var backSwipeGesture: some Gesture {
+        DragGesture(minimumDistance: NXEdgeSwipeBack.minimumDistance)
+            .updating($backDrag) { value, state, transaction in
+                guard let offset = NXEdgeSwipeBack.offset(startX: value.startLocation.x,
+                                                          translation: value.translation) else { return }
+                state = offset
+                transaction.animation = NXMotion.enabled(.spring(response: 0.3, dampingFraction: 0.86))
+            }
+            .onEnded { value in
+                guard let offset = NXEdgeSwipeBack.offset(startX: value.startLocation.x,
+                                                          translation: value.translation) else { return }
+                guard NXEdgeSwipeBack.shouldDismiss(offset: offset,
+                                                    containerWidth: UIScreen.main.bounds.width) else { return }
+                inputFocused = false
+                dismiss()
+            }
     }
 
     // MARK: Шапка
@@ -463,37 +495,49 @@ struct DialogueView: View {
     // MARK: Лента
 
     private var transcript: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    if isLoading && items.isEmpty {
-                        skeleton
-                    } else if items.isEmpty && !isLoading {
-                        emptyChat
-                    }
+        GeometryReader { geo in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        if isLoading && items.isEmpty {
+                            skeleton
+                        } else if items.isEmpty && !isLoading {
+                            emptyChat
+                        }
 
-                    ForEach(Array(items.enumerated()), id: \.element.id) { pair in
-                        messageRow(pair.element, at: pair.offset, proxy: proxy)
-                    }
+                        ForEach(Array(items.enumerated()), id: \.element.id) { pair in
+                            messageRow(pair.element, at: pair.offset, proxy: proxy)
+                        }
 
-                    Color.clear.frame(height: 1).id("bottom")
+                        Color.clear.frame(height: 1).id("bottom")
+                    }
+                    .padding(.vertical, 12)
                 }
-                .padding(.vertical, 12)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .scrollIndicators(.hidden)
-            .onChange(of: items.count) { _, _ in
-                withAnimation(NXMotion.enabled(.easeOut(duration: 0.2))) {
+                .scrollDismissesKeyboard(.interactively)
+                .scrollIndicators(.hidden)
+                // Тап по свободной области ленты убирает клавиатуру, но не
+                // мешает кнопкам, вложениям и контекстному меню: жест идёт
+                // одновременно с ними. Тап по полю ввода снова фокусирует
+                // TextField штатным образом.
+                .simultaneousGesture(TapGesture().onEnded {
+                    if inputFocused { inputFocused = false }
+                })
+                .onChange(of: items.count) { _, _ in
+                    withAnimation(NXMotion.enabled(.easeOut(duration: 0.2))) {
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                    }
+                    Task { await session.markRead(chat) }
+                }
+                .onChange(of: isLoading) { _, _ in
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
-                Task { await session.markRead(chat) }
+                .onAppear {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
             }
-            .onChange(of: isLoading) { _, _ in
-                proxy.scrollTo("bottom", anchor: .bottom)
-            }
-            .onAppear {
-                proxy.scrollTo("bottom", anchor: .bottom)
-            }
+            // Ширина ленты реальна (split view, поворот, маленький экран):
+            // вложения считают лимиты от неё, а не от константы.
+            .environment(\.nxChatWidth, geo.size.width)
         }
         // Пузыри, текст, цитаты и реакции читают цвета отсюда: один источник
         // для всего содержимого ленты, без протаскивания конфига в каждый View.
@@ -727,6 +771,45 @@ struct DialogueView: View {
             .padding(.bottom, 4)
             .accessibilityLabel("Прикрепить")
 
+            // Стикеры и видеокружок — отдельные кнопки рядом с полем ввода,
+            // а не только внутри меню «+».
+            Button {
+                inputFocused = false
+                withAnimation(NXMotion.enabled(NXMotion.quick)) {
+                    showEmoji = false
+                    showAttachments = false
+                    showStickers = true
+                }
+            } label: {
+                Image(systemName: "square.grid.2x2")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(NXColor.accent)
+                    .frame(width: 30, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, 4)
+            .accessibilityLabel("Стикеры")
+
+            Button {
+                inputFocused = false
+                withAnimation(NXMotion.enabled(NXMotion.quick)) {
+                    showEmoji = false
+                    showAttachments = false
+                    showStickers = false
+                }
+                showVideoNote = true
+            } label: {
+                Image(systemName: "video")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(NXColor.accent)
+                    .frame(width: 30, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, 4)
+            .accessibilityLabel("Видеосообщение")
+
             HStack(alignment: .bottom, spacing: 6) {
                 TextField("Сообщение", text: $draft, axis: .vertical)
                     .font(NXFont.message)
@@ -959,6 +1042,7 @@ struct MessageRow: View {
     @EnvironmentObject private var session: AppSession
     /// Цвета пузырей чата; по умолчанию — цвета темы.
     @Environment(\.nxBubbleStyle) private var bubbleStyle
+    @Environment(\.nxChatWidth) private var chatWidth
 
     let message: ChatMessage
     /// Сообщение, на которое это отвечает. nil — цель не загружена или ответа нет.
@@ -988,6 +1072,16 @@ struct MessageRow: View {
     @State private var showReportDialog = false
     @State private var outcome: ReportOutcome?
     @State private var viewer: MediaViewerItem?
+    /// Для сообщения только с вложением ширина пузыря фиксируется по
+    /// содержимому. Иначе `Spacer` в строке меты (и цитата) растягивают
+    /// VStack до 320 pt: фото стоит слева, а справа остаётся пустое поле.
+    private var mediaOnlyBubbleWidth: CGFloat? {
+        guard let media = message.media,
+              message.text.isEmpty,
+              message.system == nil,
+              !message.isSticker else { return nil }
+        return NXChatBubbleLayout.mediaOnlyBubbleWidth(for: media, transcriptWidth: chatWidth)
+    }
 
     private enum ReportOutcome: Identifiable {
         case sent
@@ -1093,6 +1187,7 @@ struct MessageRow: View {
             .padding(message.isSticker
                      ? EdgeInsets(top: 2, leading: 2, bottom: 2, trailing: 2)
                      : EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
+            .frame(width: mediaOnlyBubbleWidth, alignment: .leading)
             .background {
                 // Стикер — не сообщение в рамке: пузырь вокруг него превращает
                 // картинку в фото с подписью.

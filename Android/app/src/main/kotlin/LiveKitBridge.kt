@@ -29,6 +29,12 @@ import android.util.Log
  *  - takeEvents() -> JSON-массив событий (пустая строка — событий нет)
  *  - sdkVersion() -> прибитая версия io.livekit:livekit-android
  *
+ * События переключения камеры: `cameraSwitched` (front=true — фронтальная)
+ * приходит только после подтверждённого CameraSwitchHandler'onCameraSwitchDone;
+ * `cameraSwitchFailed` (message) — когда камеры нужной позиции нет, камера
+ * выключена или capturer вернул ошибку. До одного из этих событий Swift-слой
+ * не имеет права менять зеркало/состояние камеры.
+ *
  * E2EE обязателен: `e2eeKeyBase64URL` — Base64URL(no padding) 32-байтного
  * MLS-ключа звонка (docs/calls/E2EE.md), `callID` — серверный id звонка, к
  * которому ключ привязан. Без ключа/без callID launchCall возвращает false и
@@ -311,6 +317,20 @@ object LiveKitBridge {
 
     internal fun postCameraSwitched(front: Boolean, callID: String? = null) {
         val payload = StringBuilder("{\"type\":\"cameraSwitched\",\"front\":").append(front)
+        if (!callID.isNullOrBlank()) payload.append(",\"callID\":").append(jsonQuote(callID))
+        payload.append('}')
+        postEvent(payload.toString())
+    }
+
+    /**
+     * Переключение камеры не состоялось (камера выключена, второй камеры нет,
+     * capturer вернул ошибку или не ответил). Состояние звонка/зеркало не
+     * меняются; Swift-слой получает настоящую причину, а не молчаливый успех.
+     */
+    internal fun postCameraSwitchFailed(message: String, callID: String? = null) {
+        Log.w(TAG, "camera switch failed: $message")
+        val payload = StringBuilder("{\"type\":\"cameraSwitchFailed\",\"message\":")
+            .append(jsonQuote(message))
         if (!callID.isNullOrBlank()) payload.append(",\"callID\":").append(jsonQuote(callID))
         payload.append('}')
         postEvent(payload.toString())

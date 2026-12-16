@@ -20,11 +20,16 @@ import io.livekit.android.room.track.CameraPosition
 import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoTrack
+import io.livekit.android.room.track.video.CameraCapturerUtils
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import livekit.org.webrtc.CameraVideoCapturer
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.coroutines.resume
 
 /**
  * Одна живая LiveKit-комната на процесс: подключение, публикация микрофона и
@@ -51,6 +56,8 @@ import kotlinx.coroutines.launch
  */
 object LiveKitCallSession {
     private const val TAG = "NexusLiveKitSession"
+    /** Сколько ждём CameraSwitchHandler, прежде чем честно сказать «не ответила». */
+    private const val CAMERA_SWITCH_TIMEOUT_MS = 5_000L
 
     /** Колбэки для Activity: перерисовать интерфейс / закрыть экран. */
     interface Listener {
@@ -124,6 +131,14 @@ object LiveKitCallSession {
 
     @Volatile
     private var frontCamera: Boolean = true
+
+    /**
+     * Защита от параллельных нажатий «переключить камеру»: пока один захват
+     * перезапускается, второй запрос получает честную ошибку, а не гонку
+     * двух switchCamera на одном capturer.
+     */
+    @Volatile
+    private var cameraSwitchInProgress: Boolean = false
 
     /**
      * true только после E2EEState.OK от SDK. Ключ в SDK и «шифрование
@@ -207,6 +222,7 @@ object LiveKitCallSession {
         speakerEnabled = config.video
         currentRoute = if (config.video) "speaker" else "earpiece"
         frontCamera = true
+        cameraSwitchInProgress = false
         e2eeActive = false
         e2eeRotationGrace = false
         e2eeKeyProvider = null
@@ -336,26 +352,139 @@ object LiveKitCallSession {
         val current = room ?: return false
         val sc = scope ?: return false
         sc.launch {
+            if (cameraSwitchInProgress) {
+                LiveKitBridge.postCameraSwitchFailed("Переключение камеры уже выполняется", callID)
+                return@launch
+            }
+            cameraSwitchInProgress = true
             try {
-                val track = current.localParticipant
-                    .getTrackPublication(Track.Source.CAMERA)?.track as? LocalVideoTrack
-                if (track == null) {
-                    LiveKitBridge.postError("Камера выключена", callID)
-                    return@launch
+                when (val outcome = performCameraSwitch(current)) {
+                    is CameraSwitchOutcome.Switched -> {
+                        // Зеркало/состояние меняются только после того, как
+                        // capturer подтвердил переключение. До этого — ни
+                        // frontCamera, ни localRenderer.setMirror не трогаем.
+                        if (ending.get() || room == null) return@launch
+                        frontCamera = outcome.front
+                        localRenderer?.setMirror(outcome.front)
+                        LiveKitBridge.postCameraSwitched(outcome.front, callID)
+                        notifyState("connected")
+                    }
+                    is CameraSwitchOutcome.Failed -> {
+                        if (ending.get() || room == null) return@launch
+                        Log.w(TAG, "switchCamera failed: ${outcome.message}")
+                        LiveKitBridge.postError("Переключение камеры: ${outcome.message}", callID)
+                        LiveKitBridge.postCameraSwitchFailed(outcome.message, callID)
+                    }
                 }
-                frontCamera = !frontCamera
-                track.switchCamera(position = if (frontCamera) CameraPosition.FRONT else CameraPosition.BACK)
-                localRenderer?.setMirror(frontCamera)
-                LiveKitBridge.postCameraSwitched(frontCamera, callID)
-                notifyState("connected")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 Log.w(TAG, "switchCamera failed", e)
-                LiveKitBridge.postError("Переключение камеры: ${e.message ?: e.javaClass.simpleName}", callID)
+                if (!ending.get() && room != null) {
+                    val message = "Переключение камеры: ${e.message ?: e.javaClass.simpleName}"
+                    LiveKitBridge.postError(message, callID)
+                    LiveKitBridge.postCameraSwitchFailed(message, callID)
+                }
+            } finally {
+                cameraSwitchInProgress = false
             }
         }
         return true
+    }
+
+    /**
+     * Настоящее переключение камеры опубликованного трека.
+     *
+     * `LocalVideoTrack.switchCamera(position)` из SDK 2.32.0 сам по себе не
+     * годится: он возвращает Unit, ошибку только пишет в лог, а если камера
+     * нужной позиции не найдена — молча переключает на «следующую». Здесь
+     * позиция ищется явно (без fallback), переключение идёт через
+     * [CameraVideoCapturer.switchCamera] с CameraSwitchHandler, и успехом
+     * считается только колбэк onCameraSwitchDone с ожидаемой стороной.
+     * Публикация, sender, аудио и E2EE при этом не пересоздаются.
+     */
+    private suspend fun performCameraSwitch(current: Room): CameraSwitchOutcome {
+        val ctx = appContext ?: return CameraSwitchOutcome.Failed("Android-контекст недоступен")
+        val publication = current.localParticipant.getTrackPublication(Track.Source.CAMERA)
+            ?: return CameraSwitchOutcome.Failed("Камера не опубликована")
+        if (publication.muted) return CameraSwitchOutcome.Failed("Камера выключена")
+        val track = publication.track as? LocalVideoTrack
+            ?: return CameraSwitchOutcome.Failed("Камера не опубликована")
+        val capturer = track.capturer as? CameraVideoCapturer
+            ?: return CameraSwitchOutcome.Failed("Камера не поддерживает переключение")
+        val enumerator = try {
+            CameraCapturerUtils.createCameraEnumerator(ctx)
+        } catch (e: Throwable) {
+            Log.w(TAG, "camera enumerator unavailable", e)
+            return CameraSwitchOutcome.Failed("Список камер недоступен")
+        }
+        // Текущая позиция — из фактических options трека (их выставляет SDK
+        // при создании трека и обновляем мы после успешного переключения),
+        // а не из отдельного флага, который мог разойтись с реальностью.
+        val currentPosition = track.options.position
+            ?: if (frontCamera) CameraPosition.FRONT else CameraPosition.BACK
+        val targetPosition = CameraSwitchPolicy.target(currentPosition)
+        val targetDeviceId = CameraSwitchPolicy.findDeviceId(enumerator, targetPosition)
+            ?: return CameraSwitchOutcome.Failed(
+                if (targetPosition == CameraPosition.FRONT) "Фронтальная камера недоступна"
+                else "Задняя камера недоступна",
+            )
+        if (targetDeviceId == track.options.deviceId) {
+            return CameraSwitchOutcome.Failed("Другая камера не найдена")
+        }
+        val expectedFront = targetPosition == CameraPosition.FRONT
+        val callback = withTimeoutOrNull(CAMERA_SWITCH_TIMEOUT_MS) {
+            switchCameraCapturer(capturer, targetDeviceId)
+        } ?: return CameraSwitchOutcome.Failed("Камера не ответила на переключение")
+        val reportedFront = when (callback) {
+            is CameraSwitchCallback.Failed -> return CameraSwitchOutcome.Failed(callback.message)
+            is CameraSwitchCallback.Switched -> callback.front
+        }
+        val confirmedFront = CameraSwitchPolicy.resolve(expectedFront, reportedFront)
+            ?: return CameraSwitchOutcome.Failed("Камера осталась в прежней позиции")
+        // options трека — источник истины для следующих переключений и
+        // restartTrack: без этого SDK считал бы текущей прежнюю камеру.
+        track.options = track.options.copy(deviceId = targetDeviceId, position = targetPosition)
+        return CameraSwitchOutcome.Switched(confirmedFront)
+    }
+
+    /**
+     * Переключает capturer и ждёт настоящий колбэк WebRTC: onCameraSwitchDone
+     * с isFrontFacing либо onCameraSwitchError/исключение — Failed.
+     * Колбэк приходит с камерного потока — продолжение coroutine безопасно
+     * возобновляется из любого потока.
+     */
+    private suspend fun switchCameraCapturer(
+        capturer: CameraVideoCapturer,
+        deviceId: String,
+    ): CameraSwitchCallback = suspendCancellableCoroutine { continuation ->
+        val handler = object : CameraVideoCapturer.CameraSwitchHandler {
+            override fun onCameraSwitchDone(isFrontFacing: Boolean) {
+                if (continuation.isActive) {
+                    continuation.resume(CameraSwitchCallback.Switched(isFrontFacing))
+                }
+            }
+
+            override fun onCameraSwitchError(errorDescription: String?) {
+                if (continuation.isActive) {
+                    continuation.resume(
+                        CameraSwitchCallback.Failed(
+                            "Камера вернула ошибку: ${errorDescription ?: "неизвестно"}",
+                        ),
+                    )
+                }
+            }
+        }
+        try {
+            capturer.switchCamera(handler, deviceId)
+        } catch (e: Throwable) {
+            Log.w(TAG, "camera capturer switch threw", e)
+            if (continuation.isActive) {
+                continuation.resume(
+                    CameraSwitchCallback.Failed("Камера не переключилась: ${e.message ?: e.javaClass.simpleName}"),
+                )
+            }
+        }
     }
 
     fun setSpeakerEnabled(enabled: Boolean): Boolean {
@@ -596,6 +725,9 @@ object LiveKitCallSession {
             localVideoTrack = track
             track.addRenderer(renderer)
         }
+        // Позиция трека — факт от SDK: на устройстве без фронтальной камеры
+        // SDK мог открыть заднюю. Зеркало должно соответствовать факту.
+        track.options.position?.let { frontCamera = it == CameraPosition.FRONT }
         renderer.setMirror(frontCamera)
         renderer.visibility = View.VISIBLE
     }
@@ -708,6 +840,7 @@ object LiveKitCallSession {
             e2eeKeyProvider = null
             e2eeActive = false
             e2eeRotationGrace = false
+            cameraSwitchInProgress = false
             config?.let { LiveKitE2EE.zeroize(it.e2eeKey) }
             started.set(false)
             connectStarted = false
@@ -736,4 +869,16 @@ object LiveKitCallSession {
         AudioDevice.BluetoothHeadset::class.java,
         AudioDevice.Speakerphone::class.java,
     )
+
+    /** Исход настоящего переключения камеры. */
+    private sealed class CameraSwitchOutcome {
+        data class Switched(val front: Boolean) : CameraSwitchOutcome()
+        data class Failed(val message: String) : CameraSwitchOutcome()
+    }
+
+    /** Ответ CameraSwitchHandler: успех со стороной камеры либо ошибка. */
+    private sealed class CameraSwitchCallback {
+        data class Switched(val front: Boolean) : CameraSwitchCallback()
+        data class Failed(val message: String) : CameraSwitchCallback()
+    }
 }

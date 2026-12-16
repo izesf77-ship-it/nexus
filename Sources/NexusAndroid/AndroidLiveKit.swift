@@ -35,7 +35,7 @@ import SkipFuse
 /// Событие из Kotlin-части звонка. Поля опциональны: `type` говорит, какие из
 /// них заполнены.
 struct AndroidLiveKitEvent {
-    /// state | error | microphone | camera | cameraSwitched | speaker |
+    /// state | error | microphone | camera | cameraSwitched | cameraSwitchFailed | speaker |
     /// audioRoute | audioFocus | participants | remoteVideo | speaking | e2ee |
     /// ended
     let type: String
@@ -44,6 +44,8 @@ struct AndroidLiveKitEvent {
     /// user | remote | error | permission | connect | activity_closed |
     /// e2ee | e2ee_key_missing | bad_args | ...
     var reason: String?
+    /// Для error/ended — текст ошибки; для cameraSwitchFailed — причина, по
+    /// которой камера не переключилась (состояние и зеркало не меняются).
     var message: String?
     var enabled: Bool?
     /// Для cameraSwitched: true — фронтальная камера.
@@ -234,6 +236,9 @@ enum AndroidLiveKit {
         #endif
     }
 
+    /// Принимает запрос на переключение камеры. true — запрос поставлен в
+    /// очередь; настоящий результат придёт событием `cameraSwitched` или
+    /// `cameraSwitchFailed`. false — активного звонка/комнаты нет.
     static func switchCamera() -> Bool {
         #if os(Android)
         guard let bridge else { return false }
