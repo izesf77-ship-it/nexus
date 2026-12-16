@@ -364,7 +364,7 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
             RecordingFileCleanup.discard(outputFileURL)
             isProcessing = false
             elapsed = 0
-            error = "Запись не удалась"
+            self.error = "Запись не удалась"
             return
         }
 
@@ -384,7 +384,7 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
             RecordingFileCleanup.discard(outputFileURL)
             isProcessing = false
             elapsed = 0
-            error = "Не удалось подготовить видео"
+            self.error = "Не удалось подготовить видео"
             return
         }
 
