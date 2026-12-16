@@ -406,6 +406,7 @@ struct DialogueView: View {
             // канонический чат, а затем запускает обычный путь звонка.
             Task {
                 guard let target = await session.canonicalChatForAction(liveChat) else { return }
+                await session.prepareCallGroup(for: target)
                 NXCallService.shared.startCall(chat: target, kind: kind)
             }
         } label: {

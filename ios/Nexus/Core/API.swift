@@ -625,6 +625,24 @@ struct CiphertextPayload: Encodable {
 struct CommitPayload: Encodable {
     let commit: String
     let welcome: String
+    /// True only when this commit creates a new MLS group for a direct chat
+    /// (initial bootstrap or a reinstall/reset). The server allows either
+    /// participant to send it; clients order such resets by chat_seq.
+    let rekey: Bool?
+
+    init(commit: String, welcome: String, rekey: Bool? = nil) {
+        self.commit = commit
+        self.welcome = welcome
+        self.rekey = rekey
+    }
+}
+
+extension APIMessage {
+    /// Client marker on a direct-chat group-creation commit.
+    var isDirectRekeyCommit: Bool {
+        if case .bool(let value) = payload["rekey"] { return value }
+        return false
+    }
 }
 
 enum JSONValue: Codable {

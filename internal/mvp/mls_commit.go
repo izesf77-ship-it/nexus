@@ -45,6 +45,12 @@ package mvp
 // changes). Group chats are deliberately not restricted: their bootstrap flow
 // is different and the creator is not the only side that may commit first.
 //
+// The reset protocol supersedes this for current clients: a group-creation
+// commit carries `"rekey": true` and may be sent by either participant. Such
+// resets are ordered by the same per-chat serialization and identified by
+// chat_seq, so the newest reset wins in both clients. Old clients never send
+// the marker and remain subject to the creator-only guard.
+//
 // The guard runs inside the same serialized transaction as the advisory lock,
 // before the delivery send, so a rejected bootstrap stores nothing and queues
 // no outbox event. Two concurrent initial commits therefore produce exactly
@@ -59,6 +65,7 @@ package mvp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strconv"
@@ -149,7 +156,7 @@ func (s *Server) sendMLSCommitSerialized(ctx context.Context, claims delivery.Cl
 
 	// The lock is held across the whole send. This is what turns "two commits
 	// race for the same epoch" into a defined order.
-	if err := directBootstrapGuard(ctx, tx, chatID, claims.UserID); err != nil {
+	if err := directBootstrapGuard(ctx, tx, chatID, claims.UserID, req.Payload); err != nil {
 		return delivery.SendResult{}, err
 	}
 	res, err := s.delivery.Send(ctx, claims, chatID, req)
@@ -166,13 +173,16 @@ func (s *Server) sendMLSCommitSerialized(ctx context.Context, claims delivery.Cl
 	return res, nil
 }
 
-// directBootstrapGuard allows the first non-deleted mls_commit of a direct chat
-// only from the chat's creator. It is called with the per-chat advisory lock
-// held and before the delivery send, so rejecting here stores no message and
-// queues no outbox event. The guard is intentionally no-op for every other chat
-// type, including groups. After the first commit exists, either participant
-// may commit again (roster changes); the check does not care who sent it.
-func directBootstrapGuard(ctx context.Context, tx pgx.Tx, chatID, userID string) error {
+// directBootstrapGuard allows the first non-deleted mls_commit of a legacy
+// direct chat only from the chat's creator. A commit that explicitly marks
+// itself as a group (re)creation (`rekey: true`) is allowed from either
+// participant: current clients resolve such concurrent resets by chat_seq.
+// It is called with the per-chat advisory lock held and before the delivery
+// send, so rejecting here stores no message and queues no outbox event. The
+// guard is intentionally no-op for every other chat type, including groups.
+// After the first commit exists, either participant may commit again (roster
+// changes); the check does not care who sent it.
+func directBootstrapGuard(ctx context.Context, tx pgx.Tx, chatID, userID string, payload []byte) error {
 	var chatType, createdBy string
 	var hasCommit bool
 	err := tx.QueryRow(ctx, `
@@ -192,10 +202,20 @@ func directBootstrapGuard(ctx context.Context, tx pgx.Tx, chatID, userID string)
 	if err != nil {
 		return err
 	}
+	// A new client marks an intentional group (re)creation with `rekey: true`.
+	// Either participant may then start a fresh MLS group (for example after a
+	// reinstalled app lost its private keys). Clients order such resets by the
+	// server-assigned chat_seq: the newest reset wins, so this cannot recreate
+	// the permanent fork the creator-only rule was protecting against. Old
+	// clients do not send the marker and remain subject to the guard.
+	var marker struct {
+		Rekey bool `json:"rekey"`
+	}
+	_ = json.Unmarshal(payload, &marker)
 	// Empty created_by means legacy/restored data with no designated creator;
 	// letting either participant bootstrap is safer than making the chat
 	// impossible to start. New direct chats always have created_by set.
-	if chatType != "direct" || hasCommit || createdBy == "" || createdBy == userID {
+	if chatType != "direct" || hasCommit || createdBy == "" || createdBy == userID || marker.Rekey {
 		return nil
 	}
 	return errGroupBootstrapPending

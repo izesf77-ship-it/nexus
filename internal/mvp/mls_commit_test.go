@@ -454,3 +454,38 @@ func TestChatExposesCreatedBy(t *testing.T) {
 		t.Fatalf("direct chat %s missing from raw list", chat.ID)
 	}
 }
+
+// A client that lost its MLS state (for example after a reinstall) marks the
+// group-creation commit with `rekey: true`. Either participant may then start
+// a fresh group; clients order resets by chat_seq so the newest one wins.
+func TestDirectChatRekeyCommitFromNonCreatorAllowed(t *testing.T) {
+	e := newEnv(t)
+	alice := e.register("alice")
+	bob := e.register("bobby")
+	a1 := e.login(alice, newULID(), "Alice iPhone")
+	b1 := e.login(bob, newULID(), "Bob iPhone")
+	chat := e.createDirectChat(t, a1, bob.UserID)
+	if chat.CreatedBy != alice.UserID {
+		t.Fatalf("created_by = %q, want %q", chat.CreatedBy, alice.UserID)
+	}
+
+	body := map[string]any{
+		"client_msg_id": newClientMsgID(),
+		"type":          "mls_commit",
+		"payload":       map[string]any{"commit": "AAAA", "welcome": "BBBB", "rekey": true},
+	}
+	status, raw := rawJSONRequest(t, e, http.MethodPost, "/v1/chats/"+chat.ID+"/messages",
+		b1.Token, b1.ID, body)
+	if status != http.StatusCreated {
+		t.Fatalf("non-creator rekey commit: status %d body=%s, want 201", status, raw)
+	}
+	if got := countScalar(t, e, `SELECT count(*) FROM messages WHERE chat_id = $1`, chat.ID); got != 1 {
+		t.Fatalf("messages after accepted rekey = %d, want 1", got)
+	}
+	if got := countScalar(t, e, `SELECT count(*) FROM device_outbox WHERE chat_id = $1`, chat.ID); got != 1 {
+		t.Fatalf("outbox rows after accepted rekey = %d, want 1", got)
+	}
+	if got := countScalar(t, e, `SELECT last_seq FROM chats WHERE id = $1`, chat.ID); got != 1 {
+		t.Fatalf("chat last_seq after accepted rekey = %d, want 1", got)
+	}
+}

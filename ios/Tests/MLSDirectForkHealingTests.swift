@@ -110,9 +110,11 @@ final class MLSDirectForkHealingTests: XCTestCase {
                         seq: Int64,
                         chatId: String,
                         sender: String,
-                        id: String? = nil) throws -> APIMessage {
+                        id: String? = nil,
+                        rekey: Bool = false) throws -> APIMessage {
         var payload: [String: Any] = ["commit": commit.base64EncodedString()]
         if let welcome { payload["welcome"] = welcome.base64EncodedString() }
+        if rekey { payload["rekey"] = true }
         return try item(id: id ?? "commit-\(seq)",
                         seq: seq,
                         type: "mls_commit",
@@ -353,19 +355,47 @@ final class MLSDirectForkHealingTests: XCTestCase {
                                            hasWelcome: true))
     }
 
-    func testCreateGroupPolicyAllowsCreatorAndLegacyOnly() {
+    func testNewerPeerRekeyReplacesLocalGroupEvenForCreator() throws {
+        let chatId = uniqueChatID("peer-reset")
+        let alice = try inMemory("alice")
+        let bob = try inMemory("bob")
+        let chat = try directChat(id: chatId, createdBy: userA)
+
+        // A (creator) still has a stale local group.
+        XCTAssertTrue(alice.createGroup(chatId))
+
+        // B lost its state and starts a fresh group with a current A key package.
+        let aliceKP = try XCTUnwrap(alice.keyPackage())
+        XCTAssertTrue(bob.createGroup(chatId))
+        let reset = try XCTUnwrap(bob.addMember(groupId: chatId, keyPackage: aliceKP))
+        let resetEvent = try commit(reset.commit, welcome: reset.welcome,
+                                    seq: 7, chatId: chatId, sender: userB,
+                                    id: "peer-reset-7", rekey: true)
+
+        let mls = chatCore(alice, userId: userA)
+        let report = mls.decodeWithReport([resetEvent], chat: chat)
+
+        XCTAssertEqual(report.appliedCommitCount, 1)
+        XCTAssertEqual(alice.epoch(groupId: chatId), bob.epoch(groupId: chatId),
+                       "creator must adopt a newer rekey commit from the peer")
+        let message = try XCTUnwrap(bob.encrypt(groupId: chatId, plaintext: try payload("new group")))
+        let processed = try XCTUnwrap(alice.process(groupId: chatId, message: message))
+        XCTAssertEqual(try plaintext(processed.1), "new group")
+    }
+
+    func testCreateGroupPolicyAllowsAnyParticipant() {
         XCTAssertTrue(MLSChat.mayCreateDirectGroup(createdBy: userA, localUserId: userA),
                       "создатель создаёт группу как раньше")
         XCTAssertTrue(MLSChat.mayCreateDirectGroup(createdBy: nil, localUserId: userB),
                       "старый сервер без created_by — прежнее поведение")
         XCTAssertTrue(MLSChat.mayCreateDirectGroup(createdBy: "", localUserId: userB))
-        XCTAssertFalse(MLSChat.mayCreateDirectGroup(createdBy: userA, localUserId: userB),
-                       "не-создатель обязан ждать Welcome создателя")
+        XCTAssertTrue(MLSChat.mayCreateDirectGroup(createdBy: userA, localUserId: userB),
+                      "any participant may start or restart a direct MLS group")
     }
 
     // MARK: - ensureGroup: запрет новой группы без Welcome создателя
 
-    func testNonCreatorEnsureGroupRefusesToCreateOwnGroupWithoutCreatorWelcome() async throws {
+    func testNonCreatorCanCreateGroupWithoutCreatorWelcome() async throws {
         let chatId = uniqueChatID("no-creator-welcome")
         let bob = try inMemory("device-b")
         let chat = try directChat(id: chatId, createdBy: userA)
@@ -376,25 +406,18 @@ final class MLSDirectForkHealingTests: XCTestCase {
             return MessagesPage(messages: [], hasMore: false)
         }
 
+        // With the reset protocol a non-creator may create its own group.
+        // The harness has no reachable API for the peer KeyPackage, so the
+        // call is expected to stop at that network step after createGroup.
         do {
             try await mls.ensureGroup(for: chat)
-            XCTFail("не-создатель не должен создавать MLS-группу без Welcome создателя")
-        } catch let error as ChatCryptoError {
-            guard case .groupNotReady(let detail) = error else {
-                XCTFail("ожидалась groupNotReady, пришло: \(error)")
-                return
-            }
-            XCTAssertEqual(detail, "MLS-группа ещё не создана создателем чата")
-            XCTAssertEqual(error.localizedDescription,
-                           "Группа не готова: MLS-группа ещё не создана создателем чата")
         } catch {
-            XCTFail("неожиданная ошибка: \(error)")
+            // Expected network failure after local createGroup in this harness.
         }
 
-        XCTAssertEqual(probe.pageCount, 1,
-                       "до запрета создания должен пройти bootstrap истории")
-        XCTAssertNil(mls.localEpoch(chatId: chatId),
-                     "createGroup не должен вызываться для не-создателя")
+        XCTAssertEqual(probe.pageCount, 1)
+        XCTAssertNotNil(mls.localEpoch(chatId: chatId),
+                        "non-creator must create a local group instead of waiting for the creator")
     }
 
     // MARK: - ensureGroup: bootstrap входит в Welcome создателя до createGroup

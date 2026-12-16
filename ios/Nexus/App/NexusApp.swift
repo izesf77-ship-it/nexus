@@ -1939,6 +1939,49 @@ final class AppSession: ObservableObject {
         let commit = item.payload["commit"]?.stringValue.flatMap { Data(base64Encoded: $0) }
         let welcome = item.payload["welcome"]?.stringValue.flatMap { Data(base64Encoded: $0) }
 
+        // Group-creation commits of the current protocol: after a reinstall
+        // either side may start a fresh direct MLS group; the newest reset by
+        // server chat_seq wins. A peer reset replaces our local group, so the
+        // former "only the chat creator may bootstrap" gate is gone.
+        if chat?.type == "direct", item.isDirectRekeyCommit {
+            let ownUserId = userId ?? ""
+            if item.senderId == ownUserId {
+                MLSDirectResetLog.record(item.chatSeq, for: chatId)
+                return true
+            }
+            if item.chatSeq <= MLSDirectResetLog.seq(for: chatId) {
+                return true
+            }
+            guard let welcome else {
+                NexusDiagnostics.record(.mlsCommitFailed, result: "missing_welcome",
+                                        fields: [.chatID: chatId,
+                                                 .chatSeq: String(item.chatSeq),
+                                                 .transport: transport,
+                                                 .errorClass: "missing_welcome",
+                                                 .missing: "welcome"])
+                return false
+            }
+            guard crypto.joinGroup(groupId: chatId, welcome: welcome) else {
+                NexusDiagnostics.record(.mlsCommitFailed, result: "failed",
+                                        fields: [.chatID: chatId,
+                                                 .chatSeq: String(item.chatSeq),
+                                                 .transport: transport,
+                                                 .errorClass: "join_failed"])
+                NexusLog.error("reset join_group: \(CryptoBridge.lastError())")
+                return false
+            }
+            MLSDirectResetLog.record(item.chatSeq, for: chatId)
+            NexusDiagnostics.record(.mlsJoined, fields: [
+                .chatID: chatId,
+                .chatSeq: String(item.chatSeq),
+                .epoch: String(crypto.epoch(groupId: chatId) ?? 0),
+                .transport: transport,
+            ])
+            notifyMLSEpochChanged(chatId: chatId, previous: nil)
+            rememberPeerFromMembers(chatId)
+            return true
+        }
+
         if crypto.epoch(groupId: chatId) == nil {
             guard let welcome else {
                 NexusDiagnostics.record(.mlsCommitFailed, result: "missing_welcome",
@@ -2933,6 +2976,18 @@ final class AppSession: ObservableObject {
         try await task.value
     }
 
+    /// Ensures a direct chat has a usable MLS group before a call. With the
+    /// rekey-reset protocol either participant may create a fresh group; the
+    /// peer adopts the newer reset commit.
+    func prepareCallGroup(for chat: APIChat) async {
+        guard chat.type == "direct" else { return }
+        do {
+            try await ensureGroup(for: chat)
+        } catch {
+            NexusLog.error("call mls group: \(error.localizedDescription)")
+        }
+    }
+
     private func establishGroup(for chat: APIChat) async throws {
         guard let crypto else { throw NXError.mls("криптоядро недоступно") }
         if chat.type == "group" {
@@ -2954,6 +3009,7 @@ final class AppSession: ObservableObject {
             await bootstrapDirectGroupFromHistory(chat)
         }
 
+        var createdGroup = false
         if crypto.epoch(groupId: chat.id) == nil {
             // Не-создатель не создаёт параллельную группу: пока Welcome
             // создателя не пришёл/не найден, честно ждём его. Старый сервер
@@ -2967,6 +3023,7 @@ final class AppSession: ObservableObject {
             guard crypto.createGroup(chat.id) else {
                 throw NXError.mls("create_group: \(CryptoBridge.lastError())")
             }
+            createdGroup = true
             notifyMLSEpochChanged(chatId: chat.id, previous: previousEpoch)
         }
 
@@ -3024,6 +3081,7 @@ final class AppSession: ObservableObject {
                 guard crypto.createGroup(chat.id) else {
                     throw NXError.mls("create_group: \(CryptoBridge.lastError())")
                 }
+                createdGroup = true
                 notifyMLSEpochChanged(chatId: chat.id, previous: beforeRetryCreate)
                 let beforeRetryAdd = crypto.epoch(groupId: chat.id)
                 addition = crypto.addMember(groupId: chat.id, keyPackage: keyPackage.package)
@@ -3063,13 +3121,17 @@ final class AppSession: ObservableObject {
 
         // Сервер принимает только MLS-типы, поэтому commit и welcome едут
         // одним конвертом: commit — участникам, welcome — новому устройству.
-        _ = try await api.sendEnvelope(
+        let commitResult = try await api.sendEnvelope(
             chatId: chat.id,
             clientMsgId: UUID().uuidString.lowercased(),
             type: "mls_commit",
             payload: CommitPayload(commit: addition.commit.base64EncodedString(),
-                                   welcome: addition.welcome.base64EncodedString())
+                                   welcome: addition.welcome.base64EncodedString(),
+                                   rekey: createdGroup ? true : nil)
         )
+        if createdGroup {
+            MLSDirectResetLog.record(commitResult.chatSeq, for: chat.id)
+        }
 
         guard try groupIsUsable(chat.id) else {
             throw NXError.mls("после add_member в группе всё ещё нет собеседника")

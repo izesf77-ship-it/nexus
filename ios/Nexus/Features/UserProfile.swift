@@ -389,6 +389,9 @@ struct UserProfileView: View {
             if let chat = knownChat, session.isDraftChat(chat.id) {
                 existingChat = await session.canonicalChatForAction(chat)
             }
+            if let existingChat {
+                await session.prepareCallGroup(for: existingChat)
+            }
             NXCallService.shared.startCall(with: person, kind: kind, existingChat: existingChat)
         }
     }

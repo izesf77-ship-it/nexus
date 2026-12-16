@@ -19,6 +19,37 @@
 import Foundation
 
 /// Ошибки уровня переписки, а не криптоядра.
+/// Tracks which direct-chat group-creation commit currently owns the local MLS
+/// group. Group-creation commits carry `rekey: true`; either participant may
+/// create one, and the server's per-chat `chat_seq` order decides the winner
+/// (newest reset wins). The mapping survives restarts; a reinstall removes both
+/// this map and the MLS store, which is harmless because there is no local
+/// group to protect then.
+enum MLSDirectResetLog {
+    private static let defaultsKey = "nexus.mls.directResetSeq"
+
+    private static func all() -> [String: Int64] {
+        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+              let value = try? JSONDecoder().decode([String: Int64].self, from: data)
+        else { return [:] }
+        return value
+    }
+
+    static func seq(for chatID: String) -> Int64 {
+        all()[chatID] ?? 0
+    }
+
+    static func record(_ seq: Int64, for chatID: String) {
+        guard seq > 0 else { return }
+        var map = all()
+        guard seq > (map[chatID] ?? 0) else { return }
+        map[chatID] = seq
+        if let data = try? JSONEncoder().encode(map) {
+            UserDefaults.standard.set(data, forKey: defaultsKey)
+        }
+    }
+}
+
 enum ChatCryptoError: LocalizedError {
     case cryptoUnavailable
     case noPeer
@@ -464,6 +495,7 @@ final class MLSChat {
             await bootstrapDirectGroupFromHistory(chat)
         }
 
+        var createdGroup = false
         if crypto.epoch(groupId: chat.id) == nil {
             // Не-создатель не имеет права создавать параллельную группу:
             // его Welcome уже мог быть отправлен создателем, и вторая группа
@@ -483,6 +515,7 @@ final class MLSChat {
                                                  .errorClass: "create_group_failed"])
                 throw ChatCryptoError.groupNotReady("create_group: \(CryptoBridge.lastError())")
             }
+            createdGroup = true
             NexusDiagnostics.record(.mlsGroupCreated, fields: [
                 .chatID: chat.id,
                 .epoch: String(crypto.epoch(groupId: chat.id) ?? 0),
@@ -537,8 +570,12 @@ final class MLSChat {
             clientMsgId: UUID().uuidString.lowercased(),
             type: "mls_commit",
             payload: CommitPayload(commit: addition.commit.base64EncodedString(),
-                                   welcome: addition.welcome.base64EncodedString())
+                                   welcome: addition.welcome.base64EncodedString(),
+                                   rekey: createdGroup ? true : nil)
         )
+        if createdGroup {
+            MLSDirectResetLog.record(commitResult.chatSeq, for: chat.id)
+        }
         NexusDiagnostics.record(.mlsCommitApplied, fields: [
             .chatID: chat.id,
             .chatSeq: String(commitResult.chatSeq),
@@ -560,8 +597,13 @@ final class MLSChat {
     /// истории не нашлось Welcome создателя. `createdBy == nil` — старый
     /// сервер, поведение прежнее; создатель создаёт; не-создатель ждёт.
     static func mayCreateDirectGroup(createdBy: String?, localUserId: String) -> Bool {
-        guard let createdBy, !createdBy.isEmpty else { return true }
-        return createdBy == localUserId
+        // Group-creation commits now carry `rekey: true`, and the server lets
+        // either participant send them; chat_seq (newest wins) resolves a
+        // simultaneous creation. Anyone may therefore start or restart a
+        // direct MLS group; the creator is no longer a gate.
+        _ = createdBy
+        _ = localUserId
+        return true
     }
 
     /// Условия починки fork'а личного чата. Лечим только когда:
@@ -1036,6 +1078,52 @@ final class MLSChat {
                              transport: String = "rest") -> CommitOutcome {
         let commit = item.payload["commit"]?.stringValue.flatMap { Data(base64Encoded: $0) }
         let welcome = item.payload["welcome"]?.stringValue.flatMap { Data(base64Encoded: $0) }
+
+        // Group-creation commits from the new protocol: either participant may
+        // start a fresh MLS group after a reinstall, and the newest reset by
+        // server chat_seq wins. Adopt a newer peer reset even when a local
+        // group already exists; ignore older/own echoes.
+        if chat?.type == "direct", item.isDirectRekeyCommit {
+            if item.senderId == userId {
+                MLSDirectResetLog.record(item.chatSeq, for: chatId)
+                return .duplicate
+            }
+            if item.chatSeq > 0, let seen = lastCommitSeq[chatId], item.chatSeq <= seen {
+                return .duplicate
+            }
+            if item.chatSeq <= MLSDirectResetLog.seq(for: chatId) {
+                return .duplicate
+            }
+            guard let welcome else {
+                NexusDiagnostics.record(.mlsCommitFailed, result: "missing_welcome",
+                                        fields: [.chatID: chatId,
+                                                 .chatSeq: String(item.chatSeq),
+                                                 .transport: transport,
+                                                 .errorClass: "missing_welcome",
+                                                 .missing: "welcome"])
+                return .missingWelcome
+            }
+            guard crypto.joinGroup(groupId: chatId, welcome: welcome) else {
+                NexusDiagnostics.record(.mlsCommitFailed, result: "failed",
+                                        fields: [.chatID: chatId,
+                                                 .chatSeq: String(item.chatSeq),
+                                                 .transport: transport,
+                                                 .errorClass: "join_failed"])
+                NexusLog.error("reset join_group: \(CryptoBridge.lastError())")
+                return .failed
+            }
+            MLSDirectResetLog.record(item.chatSeq, for: chatId)
+            lastCommitSeq[chatId] = max(lastCommitSeq[chatId] ?? 0, item.chatSeq)
+            NexusDiagnostics.record(.mlsJoined, fields: [
+                .chatID: chatId,
+                .chatSeq: String(item.chatSeq),
+                .epoch: String(crypto.epoch(groupId: chatId) ?? 0),
+                .transport: transport,
+            ])
+            Self.notifyEpochChanged(chatId: chatId, previous: nil,
+                                    current: crypto.epoch(groupId: chatId))
+            return .joined
+        }
 
         if crypto.epoch(groupId: chatId) == nil {
             guard let welcome else {
