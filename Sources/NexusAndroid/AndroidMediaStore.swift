@@ -136,17 +136,20 @@ enum NXMediaDrafts {
     }
 
     static func sticker(data: Data) -> NXMediaDraft? {
-        guard let jpeg = NXImageTools.squareJPEG(from: data, side: 512, quality: 90) else { return nil }
-        let url = AndroidMediaStore.shared.outboxURL(name: "Стикер.jpg")
+        guard let png = NXImageTools.squarePNG(from: data, side: 512) else { return nil }
+        let url = AndroidMediaStore.shared.outboxURL(name: "Стикер.png")
         do {
-            try jpeg.write(to: url, options: .atomic)
+            try png.write(to: url, options: .atomic)
         } catch {
             return nil
         }
-        let thumb = NXImageTools.thumbnail(from: jpeg,
-                                           maxDimension: 320,
-                                           limit: NXMediaLimits.thumbnailBytes)
-        return NXMediaDraft(kind: .sticker, name: "Стикер.jpg", mime: "image/jpeg", localURL: url,
+        let thumb = NXImageTools.thumbnailPNG(from: png,
+                                              maxDimension: 240,
+                                              limit: NXMediaLimits.thumbnailBytes)
+            ?? NXImageTools.thumbnail(from: png,
+                                      maxDimension: 320,
+                                      limit: NXMediaLimits.thumbnailBytes)
+        return NXMediaDraft(kind: .sticker, name: "Стикер.png", mime: "image/png", localURL: url,
                             width: 512, height: 512,
                             duration: nil, waveform: nil, thumbnail: thumb)
     }

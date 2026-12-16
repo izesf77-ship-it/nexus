@@ -83,6 +83,29 @@ enum AndroidBridge {
         #endif
     }
 
+    /// Квадрат-стикер с сохранением альфа-канала (PNG).
+    static func squarePng(_ source: String, _ destination: String, side: Int) -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let ok: Bool? = try? media.squarePng(source, destination, side)
+        return ok ?? false
+        #else
+        return false
+        #endif
+    }
+
+    /// Прозрачная PNG-миниатюра в лимит MLS-конверта.
+    static func thumbnailPng(_ source: String, _ destination: String,
+                             maxDimension: Int, limit: Int) -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let ok: Bool? = try? media.thumbnailPng(source, destination, maxDimension, limit)
+        return ok ?? false
+        #else
+        return false
+        #endif
+    }
+
     // MARK: - Видео
 
     static func videoSize(_ path: String) -> (width: Int, height: Int, rotation: Int) {

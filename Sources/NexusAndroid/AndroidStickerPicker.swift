@@ -32,7 +32,7 @@ struct AndroidStickerImage: View {
     let size: CGFloat
 
     @Environment(\.nx) var p
-    @State private var data: Data?
+    @State var data: Data?
 
     var body: some View {
         Group {
@@ -64,13 +64,13 @@ struct AndroidStickerPicker: View {
     @Environment(\.dismiss) var dismiss
     @Environment(\.nx) var p
 
-    @State private var openPackID: String?
-    @State private var isCreatingPack = false
-    @State private var newPackTitle = ""
-    @State private var isRenamingPack = false
-    @State private var renameTitle = ""
-    @State private var pendingDeletePackID: String?
-    @State private var errorMessage: String?
+    @State var openPackID: String?
+    @State var isCreatingPack = false
+    @State var newPackTitle = ""
+    @State var isRenamingPack = false
+    @State var renameTitle = ""
+    @State var pendingDeletePackID: String?
+    @State var errorMessage: String?
 
     private var store: AndroidStickerStore { .shared }
 

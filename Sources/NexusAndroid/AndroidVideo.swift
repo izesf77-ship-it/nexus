@@ -14,18 +14,57 @@ import Foundation
 import NexusCore
 
 enum AndroidVideoNotes {
+    /// Кружок короче полусекунды — случайный тап, а не сообщение.
+    static let minimumDuration: Double = 0.5
+    /// Поколение опроса: новый вызов record() вытесняет старый опрос, чтобы
+    /// после отмены и повторного открытия камеры не оставались два ожидающих
+    /// наблюдателя за одной очередью событий.
+    private static var generation = 0
+
     /// Открывает круглую камеру. Файл пишется сразу в outbox, поэтому
     /// отмена — это удаление одного файла, а не уборка в галерее.
+    ///
+    /// Activity сообщает о результате через MediaBridge:
+    /// * `videoNote` с путём файла и duration > 0 — запись подтверждена;
+    /// * `videoNote` с тем же путём и duration = 0 — экран закрыли/отменили
+    ///   без результата (опрос прекращается молча, ошибку не показываем);
+    /// * `videoError` — реальная ошибка камеры/разрешений.
+    ///
+    /// События приходят в общую очередь, поэтому videoNote принимается только
+    /// с тем же именем файла, которое выдал этот вызов: иначе запоздавшее
+    /// событие прошлой сессии могло бы отправить старый/чужой файл.
     static func record(onFinish: @escaping (URL, Double) -> Void,
                        onError: @escaping (String) -> Void) {
         #if os(Android)
         let file = AndroidMediaStore.shared.outboxURL(name: "video-note.mp4")
+        let expectedName = file.lastPathComponent
+        generation += 1
+        let token = generation
         AndroidBridge.openVideoNoteRecorder(file.path)
-        // Пишем до 60 секунд, но человек может и передумать, и просто
-        // задержаться на экране — двух минут хватает с запасом.
-        AndroidBridge.pollEvents(seconds: 120) { events in
-            if let note = events.first(where: { $0.kind == "videoNote" }), let path = note.path {
-                onFinish(URL(fileURLWithPath: path), note.duration ?? 0)
+        // Пишем до 60 секунд, но человек может долго проверять предпросмотр —
+        // пяти минут хватает с запасом. Отмена/отправка закрывают опрос сразу.
+        AndroidBridge.pollEvents(seconds: 300) { events in
+            if generation != token { return true }
+            if let note = events.first(where: { isExpectedVideoNote($0, name: expectedName) }),
+               let path = note.path {
+                let duration = note.duration ?? 0
+                // duration = 0 — сигнал отмены этой же сессии (тот же путь):
+                // файла нет, пузырь не создаём и ошибку не показываем.
+                if duration <= 0 {
+                    return true
+                }
+                let url = URL(fileURLWithPath: path)
+                var size: Int64 = 0
+                if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                   let number = attributes[.size] as? NSNumber {
+                    size = number.int64Value
+                }
+                guard duration >= minimumDuration, size > 0 else {
+                    try? FileManager.default.removeItem(at: url)
+                    onError("Запись не получилась")
+                    return true
+                }
+                onFinish(url, duration)
                 return true
             }
             if let failure = events.first(where: { $0.kind == "videoError" }) {
@@ -38,6 +77,16 @@ enum AndroidVideoNotes {
         onError("Запись доступна только на устройстве")
         #endif
     }
+
+    #if os(Android)
+    /// Событие videoNote принадлежит этому вызову, только если имя файла
+    /// совпадает с выданным outbox-путём. Путь может отличаться префиксом
+    /// каталога (symlink/нормализация), поэтому сравниваем последний компонент.
+    private static func isExpectedVideoNote(_ event: AndroidMediaEvent, name: String) -> Bool {
+        guard event.kind == "videoNote", let path = event.path, !path.isEmpty else { return false }
+        return URL(fileURLWithPath: path).lastPathComponent == name
+    }
+    #endif
 }
 
 enum AndroidVideoPlayer {

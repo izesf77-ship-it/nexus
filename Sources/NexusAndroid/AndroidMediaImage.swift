@@ -71,6 +71,36 @@ enum NXImageTools {
         #endif
     }
 
+    /// Квадрат-стикер, сохраняющий прозрачность (PNG).
+    static func squarePNG(from data: Data, side: Int) -> Data? {
+        #if os(Android)
+        guard let source = temporary(data, name: "square-alpha-in.bin") else { return nil }
+        defer { try? FileManager.default.removeItem(at: source) }
+        let destination = temporaryURL(name: "square-alpha-out.png")
+        defer { try? FileManager.default.removeItem(at: destination) }
+        guard AndroidBridge.squarePng(source.path, destination.path, side: side) else { return nil }
+        return try? Data(contentsOf: destination)
+        #else
+        return nil
+        #endif
+    }
+
+    /// Миниатюра стикера с альфа-каналом; уменьшает сторону, пока PNG не
+    /// влезет в лимит MLS-конверта.
+    static func thumbnailPNG(from data: Data, maxDimension: Int, limit: Int) -> Data? {
+        #if os(Android)
+        guard let source = temporary(data, name: "thumb-alpha-in.bin") else { return nil }
+        defer { try? FileManager.default.removeItem(at: source) }
+        let destination = temporaryURL(name: "thumb-alpha-out.png")
+        defer { try? FileManager.default.removeItem(at: destination) }
+        guard AndroidBridge.thumbnailPng(source.path, destination.path,
+                                         maxDimension: maxDimension, limit: limit) else { return nil }
+        return try? Data(contentsOf: destination)
+        #else
+        return nil
+        #endif
+    }
+
     /// Полноразмерный JPEG: галерея может отдать PNG, WebP или HEIC, а
     /// дескриптор обещает получателю `image/jpeg`. Перекодирование заодно
     /// снимает EXIF с координатами — в чужой чат он ехать не должен.

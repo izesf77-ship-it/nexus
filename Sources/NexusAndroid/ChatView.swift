@@ -36,6 +36,7 @@ struct ChatView: View {
     /// GeometryReader ленты, а не из догадки о ширине экрана.
     @State var listWidth: CGFloat = 393
     @State var backDrag: CGFloat = 0
+    @Environment(\.scenePhase) var scenePhase
 
     /// Набор реакций тот же, что на iOS: шесть самых употребимых эмодзи.
     /// Полный пикер здесь не нужен — он превратил бы панель в клавиатуру.
@@ -165,6 +166,14 @@ struct ChatView: View {
         .background(p.bg.ignoresSafeArea())
         .simultaneousGesture(backSwipeGesture)
         .onChange(of: composerFocused) { _, _ in AndroidInlineVideo.hideAll() }
+        .onChange(of: session.actionTarget?.id) { _, _ in AndroidInlineVideo.hideAll() }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase != .active else { return }
+            AndroidInlineVideo.hideAll()
+            // Сворачивание/входящий звонок во время записи не должны
+            // оставлять микрофон и MediaRecorder работать в фоне.
+            if recorder.isActive { recorder.cancel() }
+        }
     }
 
     /// Свайп от левого края: контент следует за пальцем, короткий свайп
@@ -589,141 +598,107 @@ struct ChatView: View {
     }
 
     var composerBar: some View {
-        Group {
-            if recorder.isRecording {
-                recordingBar
+        HStack(alignment: .bottom, spacing: 8) {
+            if recorder.isActive {
+                AndroidVoiceRecordingBar(recorder: recorder,
+                                         onTake: { take in sendVoiceTake(take) },
+                                         showsSend: false)
             } else {
-                HStack(alignment: .bottom, spacing: 8) {
-                    Button {
-                        composerFocused = false
-                        showAttach = true
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(p.accent)
-                            .frame(width: 34, height: 38)
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        composerFocused = false
-                        showAttach = false
-                        showStickers = true
-                    } label: {
-                        Image(systemName: "face.smiling")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(p.accent)
-                            .frame(width: 32, height: 38)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Стикеры")
-
-                    Button {
-                        composerFocused = false
-                        AndroidVideoNotes.record(onFinish: { url, duration in
-                            Task { await session.sendVideoNote(file: url, duration: duration) }
-                        }, onError: { message in
-                            session.error = message
-                        })
-                    } label: {
-                        Image(systemName: "video")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(p.accent)
-                            .frame(width: 32, height: 38)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Видеосообщение")
-
-                    TextField("Сообщение", text: Binding(
-                        get: { session.composer },
-                        set: { session.composer = $0 }
-                    ), axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 15))
-                        .foregroundStyle(p.text)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(p.field)
-                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        // SkipUI принимает только целое число строк.
-                        .lineLimit(5)
-                        .focused($composerFocused)
-
-                    if canSend {
-                        Button {
-                            Task { await session.send() }
-                        } label: {
-                            Image(systemName: session.editing == nil ? "arrow.up" : "checkmark")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 38, height: 38)
-                                .background(p.accentSolid)
-                                .clipShape(Circle())
-                        }
-                    } else {
-                        Button {
-                            Task { await recorder.start() }
-                        } label: {
-                            Image(systemName: "mic.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(p.accent)
-                                .frame(width: 38, height: 38)
-                                .background(p.field)
-                                .clipShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                    }
+                Button {
+                    composerFocused = false
+                    showAttach = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(p.accent)
+                        .frame(width: 34, height: 38)
                 }
+                .buttonStyle(.plain)
+
+                Button {
+                    composerFocused = false
+                    showAttach = false
+                    showStickers = true
+                } label: {
+                    Image(systemName: "face.smiling")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(p.accent)
+                        .frame(width: 32, height: 38)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Стикеры")
+
+                Button {
+                    composerFocused = false
+                    AndroidInlineVideo.hideAll()
+                    AndroidVideoNotes.record(onFinish: { url, duration in
+                        Task { await session.sendVideoNote(file: url, duration: duration) }
+                    }, onError: { message in
+                        session.error = message
+                    })
+                } label: {
+                    Image(systemName: "video")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(p.accent)
+                        .frame(width: 32, height: 38)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Видеосообщение")
+
+                TextField("Сообщение", text: Binding(
+                    get: { session.composer },
+                    set: { session.composer = $0 }
+                ), axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 15))
+                    .foregroundStyle(p.text)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(p.field)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    // SkipUI принимает только целое число строк.
+                    .lineLimit(5)
+                    .focused($composerFocused)
+            }
+
+            // Кнопка микрофона/отправки записи остаётся смонтированной и во
+            // время записи: иначе смена composer-ветки отменит жест удержания.
+            if recorder.isActive || !canSend {
+                AndroidVoiceMicButton(recorder: recorder,
+                                      onTake: { take in sendVoiceTake(take) })
+            } else {
+                Button {
+                    Task { await session.send() }
+                } label: {
+                    Image(systemName: session.editing == nil ? "arrow.up" : "checkmark")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 38, height: 38)
+                        .background(p.accentSolid)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
+        .animation(.easeOut(duration: 0.16), value: recorder.isActive)
+        .onChange(of: recorder.isActive) { _, active in
+            if active {
+                composerFocused = false
+                AndroidInlineVideo.hideAll()
+            }
+        }
+        .onChange(of: recorder.error) { _, message in
+            if let message { session.error = message }
+        }
     }
 
-    var recordingBar: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(p.danger)
-                .frame(width: 9, height: 9)
-            Text(NXVoiceBubbleView.duration(recorder.elapsed))
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(p.text)
-
-            HStack(alignment: .center, spacing: 2) {
-                ForEach(0..<24) { index in
-                    Capsule()
-                        .fill(index % 3 == 0 ? p.accent : p.textTertiary.opacity(0.4))
-                        .frame(width: 2, height: max(CGFloat(3), CGFloat(recorder.level) * 24))
-                }
-            }
-            .frame(height: 26)
-
-            Spacer(minLength: 4)
-
-            Button("Отмена") {
-                recorder.cancel()
-            }
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(p.textSecondary)
-            .buttonStyle(.plain)
-
-            Button {
-                Task {
-                    if let result = await recorder.stop() {
-                        await session.sendVoice(file: result.url,
-                                                duration: result.duration,
-                                                waveform: result.waveform)
-                    }
-                }
-            } label: {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
-                    .background(p.accentSolid)
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
+    private func sendVoiceTake(_ take: AndroidVoiceTake) {
+        Task {
+            await session.sendVoice(file: take.url,
+                                    duration: take.duration,
+                                    waveform: take.waveform)
         }
     }
 
@@ -799,6 +774,7 @@ struct ChatView: View {
             }
             attachRow(title: "Видеосообщение", icon: "video") {
                 showAttach = false
+                AndroidInlineVideo.hideAll()
                 AndroidVideoNotes.record(onFinish: { url, duration in
                     Task { await session.sendVideoNote(file: url, duration: duration) }
                 }, onError: { message in

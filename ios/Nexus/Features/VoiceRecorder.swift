@@ -6,6 +6,10 @@
 //  Пишем AAC в m4a — маленький файл, который понимают и iOS, и сервер
 //  (сервер видит только шифротекст, но формат нужен для длительности).
 //
+//  Рекордер отвечает только за файл и аудиосессию. Жест (удержание/свайпы)
+//  живёт в композере, а чистая логика жеста — в RecordingRules.swift, чтобы
+//  её можно было проверить без микрофона и SwiftUI.
+//
 
 import Foundation
 import AVFoundation
@@ -15,6 +19,9 @@ import UIKit
 @MainActor
 final class VoiceRecorder: NSObject, ObservableObject {
     @Published private(set) var isRecording = false
+    /// Идёт запрос разрешения/настройка сессии. Нужен, чтобы двойное нажатие
+    /// не запускало две записи и чтобы композер мог показать подготовку.
+    @Published private(set) var isStarting = false
     @Published private(set) var elapsed: TimeInterval = 0
     @Published private(set) var levels: [CGFloat] = []
     @Published var error: String?
@@ -25,34 +32,78 @@ final class VoiceRecorder: NSObject, ObservableObject {
     private var allLevels: [CGFloat] = []
     private var interruption: NSObjectProtocol?
     private var background: NSObjectProtocol?
+    private var mediaReset: NSObjectProtocol?
+    /// Поколение запуска. cancel()/повторный старт увеличивают его, поэтому
+    /// запоздавший ответ permission-запроса не начнёт запись после отмены.
+    private var generation = 0
+
+    /// Запись уже идёт или вот-вот начнётся (ждём разрешение).
+    var isActive: Bool { isRecording || isStarting }
+    /// Отправлять имеет смысл только запись, перешагнувшую минимальный порог.
+    var canSend: Bool { isRecording && elapsed >= VoiceRecordingRules.minimumDuration }
+    var elapsedText: String { VoiceRecordingRules.format(elapsed) }
 
     func start() async -> Bool {
-        guard !isRecording else { return true }
+        if isRecording { return true }
+        guard !isStarting else { return false }
+        isStarting = true
+        generation += 1
+        let token = generation
+        error = nil
+        defer {
+            if token == generation { isStarting = false }
+        }
         guard await Self.permission() else {
+            guard token == generation else { return false }
             error = "Разрешите доступ к микрофону в Настройках"
             return false
         }
+        guard token == generation, !isRecording else { return false }
+        // Если экран уже ушёл в фон (например, пока висел системный запрос
+        // разрешения), не начинаем запись «в кармане».
+        guard UIApplication.shared.applicationState != .background else {
+            error = "Запись остановлена: приложение ушло в фон"
+            return false
+        }
+
+        var url: URL?
         do {
             let session = AVAudioSession.sharedInstance()
+            // allowBluetooth: гарнитура остаётся рабочим микрофоном, а не
+            // только выводом (тот же набор опций, что был проверен раньше).
             try session.setCategory(.playAndRecord, mode: .spokenAudio,
                                     options: [.defaultToSpeaker, .allowBluetooth])
             try session.setActive(true)
 
-            let url = MediaOutbox.url(for: "voice.m4a")
+            let target = MediaOutbox.url(for: "voice.m4a")
+            url = target
             let settings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatMPEG4AAC,
                 AVSampleRateKey: 44_100,
                 AVNumberOfChannelsKey: 1,
                 AVEncoderBitRateKey: 64_000
             ]
-            let recorder = try AVAudioRecorder(url: url, settings: settings)
+            let recorder = try AVAudioRecorder(url: target, settings: settings)
             recorder.isMeteringEnabled = true
-            recorder.prepareToRecord()
-            guard recorder.record() else {
-                throw NXMediaError.corrupt("микрофон не начал запись")
+            let prepared = recorder.prepareToRecord()
+            guard prepared, recorder.record() else {
+                recorder.stop()
+                RecordingFileCleanup.discard(target)
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                self.error = "Микрофон не начал запись"
+                return false
+            }
+            // Ни одного await между проверкой поколения и стартом нет, но
+            // оставляем проверку перед публикацией состояния: так код
+            // устойчив к будущим правкам с дополнительными await.
+            guard token == generation else {
+                recorder.stop()
+                RecordingFileCleanup.discard(target)
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                return false
             }
             self.recorder = recorder
-            self.fileURL = url
+            self.fileURL = target
             self.elapsed = 0
             self.levels = []
             self.allLevels = []
@@ -62,67 +113,75 @@ final class VoiceRecorder: NSObject, ObservableObject {
             Haptics.tap()
             return true
         } catch {
-            self.error = error.localizedDescription
+            if let url { RecordingFileCleanup.discard(url) }
+            self.error = "Не удалось начать запись: \(error.localizedDescription)"
             cleanup()
             return false
         }
     }
 
-    /// Stops and returns a draft ready for the outbox. Returns nil when the
-    /// recording was too short to be a message.
+    /// Останавливает запись и возвращает черновик для outbox. nil — если
+    /// запись слишком короткая или файл пустой; такой файл уже удалён.
     func stop() -> NXMediaDraft? {
-        guard let recorder, let fileURL else { return nil }
+        guard isRecording, let recorder, let url = fileURL else { return nil }
+        // currentTime снимаем до stop(): после остановки AVAudioRecorder
+        // сбрасывает счётчик, а длительность нужна для пузыря и лимитов.
         let duration = recorder.currentTime
         recorder.stop()
         stopTimer()
         removeObservers()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        isRecording = false
         self.recorder = nil
-
-        guard duration >= 0.35 else {
-            try? FileManager.default.removeItem(at: fileURL)
-            self.fileURL = nil
-            error = "Слишком коротко"
-            cleanup()
-            return nil
-        }
-        let attributes = try? fileURL.resourceValues(forKeys: [.fileSizeKey])
-        guard (attributes?.fileSize ?? 0) > 0 else {
-            try? FileManager.default.removeItem(at: fileURL)
-            error = "Запись не сохранилась"
-            cleanup()
-            return nil
-        }
-        let draft = NXMediaDraft(kind: .voice,
-                                 name: "Голосовое сообщение.m4a",
-                                 mime: "audio/mp4",
-                                 localURL: fileURL,
-                                 duration: duration,
-                                 waveform: Self.waveform(from: allLevels))
         self.fileURL = nil
-        self.elapsed = 0
-        self.levels = []
-        self.allLevels = []
-        return draft
+        self.isRecording = false
+        self.isStarting = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+
+        let size = RecordingFileCleanup.size(of: url)
+        switch VoiceRecordingRules.validate(duration: duration, fileSize: size) {
+        case .tooShort:
+            RecordingFileCleanup.discard(url)
+            resetMeters()
+            error = "Слишком коротко"
+            return nil
+        case .emptyFile:
+            RecordingFileCleanup.discard(url)
+            resetMeters()
+            error = "Запись не сохранилась"
+            return nil
+        case .ready:
+            let draft = NXMediaDraft(kind: .voice,
+                                     name: "Голосовое сообщение.m4a",
+                                     mime: "audio/mp4",
+                                     localURL: url,
+                                     duration: duration,
+                                     waveform: VoiceRecordingRules.compactWaveform(allLevels))
+            resetMeters()
+            return draft
+        }
     }
 
     func cancel() {
+        // Поколение меняется до остановки: если в этот момент ждали ответ
+        // permission-запроса, start() после пробуждения увидит чужой token.
+        generation += 1
+        isStarting = false
         recorder?.stop()
-        if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
         cleanup()
         isRecording = false
-        elapsed = 0
-        levels = []
-        allLevels = []
+        resetMeters()
     }
 
     // MARK: - Таймер и уровни
 
     private func startTimer() {
-        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+        stopTimer()
+        // .common, а не .default: во время удержания пальца RunLoop может
+        // находиться в tracking-режиме, и таймер обязан продолжать тикать.
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     private func tick() {
@@ -134,7 +193,9 @@ final class VoiceRecorder: NSObject, ObservableObject {
         let level = CGFloat(sqrt(normalized))
         allLevels.append(level)
         levels.append(level)
-        if levels.count > 48 { levels.removeFirst() }
+        if levels.count > VoiceRecordingRules.liveBars {
+            levels.removeFirst(levels.count - VoiceRecordingRules.liveBars)
+        }
         elapsed = recorder.currentTime
     }
 
@@ -143,14 +204,22 @@ final class VoiceRecorder: NSObject, ObservableObject {
         timer = nil
     }
 
+    private func resetMeters() {
+        elapsed = 0
+        levels = []
+        allLevels = []
+    }
+
     private func cleanup() {
         stopTimer()
         removeObservers()
         recorder = nil
-        if let fileURL, !isRecording { try? FileManager.default.removeItem(at: fileURL) }
+        if let fileURL { RecordingFileCleanup.discard(fileURL) }
         fileURL = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
+
+    // MARK: - Прерывания
 
     private func observeSession() {
         removeObservers()
@@ -174,13 +243,24 @@ final class VoiceRecorder: NSObject, ObservableObject {
                     self.error = "Запись остановлена: приложение ушло в фон"
                 }
             }
+        mediaReset = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.isRecording else { return }
+                    self.cancel()
+                    self.error = "Запись прервана: аудиосистема перезапущена"
+                }
+            }
     }
 
     private func removeObservers() {
-        if let interruption { NotificationCenter.default.removeObserver(interruption) }
-        if let background { NotificationCenter.default.removeObserver(background) }
+        let center = NotificationCenter.default
+        if let interruption { center.removeObserver(interruption) }
+        if let background { center.removeObserver(background) }
+        if let mediaReset { center.removeObserver(mediaReset) }
         interruption = nil
         background = nil
+        mediaReset = nil
     }
 
     private static func permission() async -> Bool {
@@ -191,14 +271,10 @@ final class VoiceRecorder: NSObject, ObservableObject {
         }
     }
 
-    static func waveform(from samples: [CGFloat], bars: Int = 48) -> [Int] {
-        guard !samples.isEmpty else { return Array(repeating: 10, count: bars) }
-        return (0..<bars).map { index in
-            let position = bars == 1 ? 0 : Double(index) / Double(bars - 1)
-            let sampleIndex = min(samples.count - 1,
-                                  max(0, Int(position * Double(samples.count - 1))))
-            return max(10, min(100, Int(samples[sampleIndex] * 100)))
-        }
+    /// Оставлено для совместимости: старые вызовы waveform(from:) продолжают
+    /// работать, а логика живёт в VoiceRecordingRules и покрыта тестами.
+    nonisolated static func waveform(from samples: [CGFloat], bars: Int = VoiceRecordingRules.waveformBars) -> [Int] {
+        VoiceRecordingRules.compactWaveform(samples, bars: bars)
     }
 }
 
@@ -208,52 +284,74 @@ struct VoiceRecordingBar: View {
     let cancelArmed: Bool
     let onCancel: () -> Void
     let onSend: () -> Void
+    /// false — если композер держит собственную кнопку отправки (например,
+    /// постоянную кнопку микрофона/отправки рядом с полем ввода).
+    var showsSend: Bool = true
+
+    private let liveBars = 24
+
+    private var bars: [CGFloat] {
+        let tail = Array(recorder.levels.suffix(liveBars))
+        return tail.isEmpty
+            ? Array(repeating: CGFloat(VoiceRecordingRules.minimumBar) / 100, count: liveBars)
+            : tail
+    }
+
+    private var waveTint: Color { cancelArmed ? NXColor.danger : NXColor.accent }
 
     var body: some View {
-        HStack(spacing: 10) {
-            Button(role: .destructive, action: onCancel) {
-                Image(systemName: "trash")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(NXColor.danger)
-                    .frame(width: 36, height: 36)
-                    .background(NXColor.danger.opacity(0.12), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Отменить запись")
+        VStack(spacing: 6) {
+            statusRow
+                .accessibilityHidden(true)
 
-            Circle()
-                .fill(NXColor.danger)
-                .frame(width: 8, height: 8)
-                .opacity(recorder.isRecording ? 1 : 0.3)
-
-            Text(timeString)
-                .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                .foregroundStyle(NXColor.text)
-                .frame(width: 44, alignment: .leading)
-
-            HStack(alignment: .center, spacing: 2) {
-                ForEach(Array(recorder.levels.suffix(32).enumerated()), id: \.offset) { _, level in
-                    Capsule()
-                        .fill(NXColor.accent.opacity(0.85))
-                        .frame(width: 2.5, height: max(3, level * 26))
+            HStack(spacing: 8) {
+                Button(role: .destructive, action: onCancel) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(cancelArmed ? NXColor.accentText : NXColor.danger)
+                        .frame(width: 34, height: 34)
+                        .background(
+                            Circle().fill(cancelArmed ? NXColor.danger : NXColor.danger.opacity(0.12))
+                        )
+                        .scaleEffect(cancelArmed ? 1.08 : 1)
                 }
-                if recorder.levels.isEmpty {
-                    Text(locked ? "Запись зафиксирована" : "Говорите…")
-                        .font(NXFont.caption)
-                        .foregroundStyle(NXColor.textSecondary)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Отменить запись")
+
+                Circle()
+                    .fill(NXColor.danger)
+                    .frame(width: 8, height: 8)
+                    .opacity(recorder.isRecording ? 1 : 0.3)
+
+                Text(recorder.elapsedText)
+                    .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(NXColor.text)
+                    .frame(width: 42, alignment: .leading)
+                    .accessibilityLabel("Длительность записи")
+                    .accessibilityValue(recorder.elapsedText)
+
+                HStack(alignment: .center, spacing: 2) {
+                    ForEach(Array(bars.enumerated()), id: \.offset) { _, level in
+                        Capsule()
+                            .fill(waveTint.opacity(0.85))
+                            .frame(width: 2.5, height: max(3, level * 26))
+                    }
+                }
+                .frame(height: 26, alignment: .center)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if showsSend {
+                    Button(action: onSend) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(NXColor.accentText)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(NXColor.accentSolid))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Отправить голосовое")
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button(action: onSend) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(NXColor.accentText)
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(NXColor.accentSolid))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Отправить голосовое")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -261,22 +359,38 @@ struct VoiceRecordingBar: View {
         .overlay(alignment: .top) {
             Rectangle().fill(NXColor.hairline).frame(height: 0.6)
         }
-        .overlay(alignment: .top) {
-            if !locked {
-                Text(cancelArmed ? "Отпустите, чтобы отменить" : "Вверх — зафиксировать · влево — отмена")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(cancelArmed ? NXColor.danger : NXColor.textSecondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .offset(y: -26)
-                    .transition(.opacity)
-            }
-        }
+        .animation(NXMotion.enabled(NXMotion.quick), value: cancelArmed)
+        .animation(NXMotion.enabled(NXMotion.quick), value: locked)
     }
 
-    private var timeString: String {
-        let total = Int(recorder.elapsed.rounded())
-        return String(format: "%d:%02d", total / 60, total % 60)
+    private var statusRow: some View {
+        HStack(spacing: 5) {
+            if locked {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 9, weight: .semibold))
+            }
+            Text(statusText)
+                .font(.system(size: 11, weight: .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(statusColor)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(statusBackground))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var statusText: String {
+        if cancelArmed { return "Отпустите, чтобы отменить" }
+        if locked { return "Запись зафиксирована · нажмите ↑, чтобы отправить" }
+        return "Вверх — зафиксировать · влево — отмена"
+    }
+
+    private var statusColor: Color {
+        cancelArmed ? NXColor.danger : (locked ? NXColor.accent : NXColor.textSecondary)
+    }
+
+    private var statusBackground: Color {
+        cancelArmed ? NXColor.danger.opacity(0.12) : NXColor.card.opacity(0.7)
     }
 }

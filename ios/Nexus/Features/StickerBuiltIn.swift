@@ -91,22 +91,19 @@ enum StickerCatalog {
     }
 }
 
-/// Рисует встроенный стикер: однотонный фон во весь квадрат и эмодзи по
-/// центру. Формат непрозрачный (`format.opaque = true`), фон залит целиком,
-/// поэтому даже если PNG хранит альфа-канал, он полностью непрозрачен и
-/// перекодирование в JPEG ничего не заливает.
+/// Рисует встроенный стикер: эмодзи по центру на прозрачном фоне. Это
+/// настоящий стикер без «фотографической» плашки; PNG хранит альфа-канал, а
+/// отправка сохраняет его (см. MediaImport.sticker → PNG).
 enum StickerBuiltInRenderer {
     static func pngData(for recipe: StickerRecipe, side: Int = StickerCatalog.stickerSide) -> Data? {
         guard side > 0 else { return nil }
         let size = CGSize(width: side, height: side)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        format.opaque = true
+        format.opaque = false
         let renderer = UIGraphicsImageRenderer(size: size, format: format)
         let image = renderer.image { context in
-            let hex = UInt32(recipe.backgroundHex, radix: 16) ?? 0xF2F2F2
-            UIColor(hex: hex).setFill()
-            context.fill(CGRect(origin: .zero, size: size))
+            context.cgContext.clear(CGRect(origin: .zero, size: size))
             draw(emoji: recipe.emoji, in: size)
         }
         return image.pngData()

@@ -89,7 +89,33 @@ final class Stage17CameraStickerTests: XCTestCase {
         XCTAssertFalse(custom.isBuiltIn)
     }
 
-    func testBuiltInURLGeneratesOpaquePNG512() throws {
+    func testStickerImportKeepsPNGTransparencyOnTheWire() throws {
+        let size = CGSize(width: 64, height: 64)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            context.cgContext.clear(CGRect(origin: .zero, size: size))
+            UIColor.systemBlue.setFill()
+            context.cgContext.fillEllipse(in: CGRect(x: 12, y: 12, width: 40, height: 40))
+        }
+        let draft = try XCTUnwrap(MediaImport.sticker(image))
+        defer { try? FileManager.default.removeItem(at: draft.localURL) }
+
+        XCTAssertEqual(draft.kind, .sticker)
+        XCTAssertEqual(draft.mime, "image/png")
+        XCTAssertTrue(draft.name.hasSuffix(".png"))
+        XCTAssertNotNil(draft.thumbnail, "миниатюра стикера должна помещаться в MLS-конверт")
+        let data = try Data(contentsOf: draft.localURL)
+        XCTAssertEqual(Array(data.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
+        let decoded = try XCTUnwrap(UIImage(data: data))
+        let cgImage = try XCTUnwrap(decoded.cgImage)
+        XCTAssertFalse(cgImage.alphaInfo == .none || cgImage.alphaInfo == .noneSkipFirst
+                       || cgImage.alphaInfo == .noneSkipLast,
+                       "отправляемый стикер должен сохранять альфа-канал")
+    }
+
+    func testBuiltInURLGeneratesTransparentPNG512() throws {
         let store = makeStore(renderBuiltInAssets: true)
         let sticker = builtInSticker("builtin-animals-03")
         let url = store.url(for: sticker)
@@ -101,6 +127,11 @@ final class Stage17CameraStickerTests: XCTestCase {
         let image = try XCTUnwrap(UIImage(data: data))
         XCTAssertEqual(Int(image.size.width), 512)
         XCTAssertEqual(Int(image.size.height), 512)
+        // Стикер больше не «фотографическая» плашка: фон прозрачный.
+        let cgImage = try XCTUnwrap(image.cgImage)
+        XCTAssertFalse(cgImage.alphaInfo == .none || cgImage.alphaInfo == .noneSkipFirst
+                       || cgImage.alphaInfo == .noneSkipLast,
+                       "встроенный стикер должен иметь альфа-канал")
 
         // Второй вызов не перерисовывает файл и возвращает тот же путь.
         XCTAssertEqual(store.url(for: sticker), url)

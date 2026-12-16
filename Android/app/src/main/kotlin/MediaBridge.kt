@@ -88,6 +88,40 @@ object MediaBridge {
         return writeJpeg(scaled, dst, quality)
     }
 
+    /**
+     * Квадрат для стикера с сохранением альфа-канала. В отличие от
+     * [squareJpeg] не заливает фон и пишет PNG, поэтому прозрачный стикер
+     * остаётся прозрачным при отправке через MLS/media-E2EE.
+     */
+    @JvmStatic
+    fun squarePng(src: String, dst: String, side: Int): Boolean {
+        val bitmap = decode(src, null) ?: return false
+        val edge = minOf(bitmap.width, bitmap.height)
+        if (edge <= 0) return false
+        val x = (bitmap.width - edge) / 2
+        val y = (bitmap.height - edge) / 2
+        val cropped = Bitmap.createBitmap(bitmap, x, y, edge, edge)
+        val scaled = Bitmap.createScaledBitmap(cropped, side, side, true)
+        return writePng(scaled, dst)
+    }
+
+    /**
+     * Прозрачная PNG-миниатюра, которая обязана влезть в один MLS-конверт.
+     * Уменьшаем сторону, а не меняем формат: иначе alpha потеряется.
+     */
+    @JvmStatic
+    fun thumbnailPng(src: String, dst: String, maxDim: Int, maxBytes: Int): Boolean {
+        var dimension = maxDim
+        repeat(5) {
+            val bitmap = decode(src, dimension) ?: return false
+            val scaled = scale(bitmap, dimension)
+            val bytes = compressPng(scaled) ?: return false
+            if (bytes.size <= maxBytes) return writeBytes(bytes, dst)
+            dimension = maxOf(24, (dimension * 0.72).toInt())
+        }
+        return false
+    }
+
     // ----------------------------------------------------------------- video
 
     @JvmStatic
@@ -442,6 +476,18 @@ object MediaBridge {
 
     private fun writeJpeg(bitmap: Bitmap, path: String, quality: Int): Boolean {
         val bytes = compress(bitmap, quality) ?: return false
+        return writeBytes(bytes, path)
+    }
+
+    private fun compressPng(bitmap: Bitmap): ByteArray? = try {
+        val out = java.io.ByteArrayOutputStream()
+        if (bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) out.toByteArray() else null
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun writePng(bitmap: Bitmap, path: String): Boolean {
+        val bytes = compressPng(bitmap) ?: return false
         return writeBytes(bytes, path)
     }
 

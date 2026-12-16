@@ -2,7 +2,6 @@ package nexus.android
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import java.io.File
@@ -11,10 +10,9 @@ import java.io.FileOutputStream
 /**
  * Реализация рендера встроенного стикера для [StickerBridge].
  *
- * Формат непрозрачный: фон заливается во весь квадрат, поэтому при
- * перекодировании в JPEG существующим путём отправки
- * (`Session.sendSticker(data:)` → `NXImageTools.squareJPEG`) альфа не даёт
- * чёрных углов. Превью и отправленный стикер выглядят одинаково.
+ * Фон прозрачный (ARGB_8888): это настоящий стикер, а не плашка. Отправка
+ * сохраняет PNG с альфа-каналом (`NXImageTools.squarePNG` /
+ * `NXMediaDrafts.sticker`), поэтому прозрачность не теряется и у получателя.
  *
  * Запись атомарная: сначала `<name>.tmp`, затем rename. Если что-то упало,
  * временный файл удаляется, а старый (если был) не считается новым.
@@ -35,7 +33,6 @@ object StickerRenderer {
             val tile = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             bitmap = tile
             val canvas = Canvas(tile)
-            canvas.drawColor(background(backgroundHex))
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 typeface = Typeface.create("sans-serif", Typeface.NORMAL)
                 textSize = size * EMOJI_SIZE_RATIO
@@ -55,14 +52,6 @@ object StickerRenderer {
         } finally {
             bitmap?.recycle()
         }
-    }
-
-    /** "#FFRRGGBB" из цвета фона; некорректный hex — нейтральный серый. */
-    private fun background(hex: String): Int = try {
-        val clean = hex.trim().removePrefix("#").takeLast(6).padStart(6, '0')
-        Color.parseColor("#FF$clean")
-    } catch (t: Throwable) {
-        Color.rgb(242, 242, 242)
     }
 
     private fun writePng(bitmap: Bitmap, file: File): Boolean {

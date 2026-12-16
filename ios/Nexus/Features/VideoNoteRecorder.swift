@@ -2,9 +2,14 @@
 //  VideoNoteRecorder.swift
 //  NEXUS
 //
-//  Видеокружок: фронтальная камера, круглый предпросмотр, удержание,
-//  фиксация и отмена. Пишем в mp4/mov без перекодирования в UI-потоке:
-//  запись идёт на камеру, а миниатюра и метаданные считаются после остановки.
+//  Видеокружок: большой круглый предпросмотр камеры, удержание, фиксация,
+//  отмена и обязательный предпросмотр записи перед отправкой. Файл пишется
+//  сразу в outbox, поэтому отмена — это удаление одного файла, а не уборка в
+//  галерее. Камера и микрофон останавливаются, пока показывается предпросмотр,
+//  и освобождаются при уходе экрана, сворачивании и прерывании аудиосессии.
+//
+//  Автоотправки здесь нет: запись превращается в черновик (NXMediaDraft),
+//  который композер отправляет только после явного подтверждения.
 //
 
 import Foundation
@@ -16,12 +21,21 @@ import UIKit
 final class VideoNoteRecorder: NSObject, ObservableObject {
     @Published private(set) var isRecording = false
     @Published private(set) var isProcessing = false
+    @Published private(set) var isReady = false
     @Published private(set) var elapsed: TimeInterval = 0
     @Published private(set) var isFrontCamera = true
+    /// Готовый черновик для предпросмотра. Пока он не подтверждён, файл
+    /// принадлежит рекордеру и удаляется при отмене/уходе экрана.
+    @Published private(set) var draft: NXMediaDraft?
+    /// Ошибка требует настройки: показываем кнопку «Открыть Настройки».
+    @Published private(set) var needsSettings = false
+    /// Фатальная ошибка экрана (камера недоступна, запись не удалась).
     @Published var error: String?
+    /// Короткое сообщение, не требующее закрывать экран («Слишком коротко»,
+    /// «Не удалось переключить камеру»).
+    @Published var notice: String?
 
     let session = AVCaptureSession()
-    var onFinish: ((NXMediaDraft) -> Void)?
 
     private let output = AVCaptureMovieFileOutput()
     private var videoInput: AVCaptureDeviceInput?
@@ -31,108 +45,95 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
     private var fileURL: URL?
     private var cancelled = false
     private var configured = false
+    private var tearingDown = false
+    private var draftHandedOff = false
+    private var foreground = true
+    private var suspendedByInterruption = false
+    private var observers: [NSObjectProtocol] = []
+    private let sessionQueue = DispatchQueue(label: "nexus.video-note.session", qos: .userInitiated)
+    /// Поколение запуска/остановки сессии: stopSession() увеличивает его,
+    /// поэтому запоздавший startRunning() не сделает isReady=true после ухода.
+    private var sessionGeneration = 0
+
+    // MARK: - Подготовка
 
     func prepare() async -> Bool {
-        guard await Self.permission(for: .video), await Self.permission(for: .audio) else {
+        error = nil
+        needsSettings = false
+        guard !tearingDown else { return false }
+        foreground = UIApplication.shared.applicationState != .background
+        let cameraOK = await Self.permission(for: .video)
+        let micOK = await Self.permission(for: .audio)
+        // Экран мог закрыться, пока висел системный запрос разрешения.
+        guard !tearingDown else { return false }
+        guard cameraOK, micOK else {
+            needsSettings = true
             error = "Нужны камера и микрофон. Разрешите доступ в Настройках."
             return false
         }
-        guard !configured else { return true }
+        // Пока висел системный запрос разрешения, приложение могли свернуть:
+        // не поднимаем камеру в фоне, а показываем ошибку с «Повторить».
+        guard UIApplication.shared.applicationState != .background else {
+            foreground = false
+            error = "Приложение ушло в фон"
+            return false
+        }
+        if !configured { configureSession() }
+        guard configured else { return false }
+        suspendedByInterruption = false
+        observe()
+        await startSessionIfNeeded()
+        guard !tearingDown else { return false }
+        if !isReady, error == nil {
+            error = "Камера не запустилась"
+            return false
+        }
+        return isReady
+    }
+
+    private func configureSession() {
+        guard !configured else { return }
         session.beginConfiguration()
         session.sessionPreset = .high
         do {
             try addVideoInput(position: .front)
-            if let audio = AVCaptureDevice.default(for: .audio) {
-                let input = try AVCaptureDeviceInput(device: audio)
-                if session.canAddInput(input) {
-                    session.addInput(input)
-                    audioInput = input
-                }
+            guard let audio = AVCaptureDevice.default(for: .audio) else {
+                throw NXMediaError.corrupt("микрофон не найден")
             }
-            if session.canAddOutput(output) {
-                session.addOutput(output)
-                output.maxRecordedDuration = CMTime(seconds: NXMediaLimits.videoNoteSeconds,
-                                                    preferredTimescale: 600)
+            let input = try AVCaptureDeviceInput(device: audio)
+            guard session.canAddInput(input) else {
+                throw NXMediaError.corrupt("микрофон занят")
+            }
+            session.addInput(input)
+            audioInput = input
+            guard session.canAddOutput(output) else {
+                throw NXMediaError.corrupt("камера занята")
+            }
+            session.addOutput(output)
+            output.maxRecordedDuration = CMTime(seconds: VideoNoteRecordingRules.maximumDuration,
+                                                preferredTimescale: 600)
+            if let connection = output.connection(with: .video),
+               connection.isVideoOrientationSupported {
+                connection.videoOrientation = .portrait
             }
             session.commitConfiguration()
+            configured = true
         } catch {
             session.commitConfiguration()
+            // Не оставляем полунастроенную сессию: повторный prepare() должен
+            // начинать с чистого листа, а не падать на занятых входах.
+            if let videoInput {
+                session.removeInput(videoInput)
+                self.videoInput = nil
+            }
+            if let audioInput {
+                session.removeInput(audioInput)
+                self.audioInput = nil
+            }
+            if session.outputs.contains(where: { $0 === output }) {
+                session.removeOutput(output)
+            }
             self.error = "Камера недоступна: \(error.localizedDescription)"
-            return false
-        }
-        configured = true
-        let session = self.session
-        DispatchQueue.global(qos: .userInitiated).async {
-            session.startRunning()
-        }
-        return true
-    }
-
-    func startRecording() {
-        guard !isRecording, configured else { return }
-        let url = MediaOutbox.url(for: "video-note.mov")
-        if let connection = output.connection(with: .video),
-           connection.isVideoOrientationSupported {
-            connection.videoOrientation = .portrait
-        }
-        cancelled = false
-        fileURL = url
-        startedAt = Date()
-        elapsed = 0
-        output.startRecording(to: url, recordingDelegate: self)
-        isRecording = true
-        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, let startedAt = self.startedAt else { return }
-                self.elapsed = min(NXMediaLimits.videoNoteSeconds,
-                                   Date().timeIntervalSince(startedAt))
-                if self.elapsed >= NXMediaLimits.videoNoteSeconds {
-                    self.stop()
-                }
-            }
-        }
-        Haptics.tap()
-    }
-
-    func stop() {
-        guard isRecording else { return }
-        isRecording = false
-        isProcessing = true
-        stopTimer()
-        output.stopRecording()
-    }
-
-    func cancel() {
-        cancelled = true
-        isRecording = false
-        isProcessing = false
-        stopTimer()
-        if output.isRecording { output.stopRecording() }
-        if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
-        fileURL = nil
-        elapsed = 0
-    }
-
-    func flip() {
-        guard !isRecording else { return }
-        let next: AVCaptureDevice.Position = isFrontCamera ? .back : .front
-        session.beginConfiguration()
-        if let videoInput { session.removeInput(videoInput) }
-        do {
-            try addVideoInput(position: next)
-            session.commitConfiguration()
-            isFrontCamera = next == .front
-        } catch {
-            session.commitConfiguration()
-            self.error = "Не удалось переключить камеру"
-        }
-    }
-
-    func teardown() {
-        if isRecording || output.isRecording { cancel() }
-        let session = self.session
-        DispatchQueue.global(qos: .userInitiated).async {
-            if session.isRunning { session.stopRunning() }
         }
     }
 
@@ -148,9 +149,419 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
         videoInput = input
     }
 
+    // MARK: - Сессия камеры
+
+    private func startSessionIfNeeded() async {
+        guard configured, foreground, !tearingDown, draft == nil,
+              !isRecording, !isProcessing, error == nil, !suspendedByInterruption else { return }
+        sessionGeneration += 1
+        let generation = sessionGeneration
+        let session = self.session
+        let started: Bool = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            sessionQueue.async {
+                if !session.isRunning { session.startRunning() }
+                continuation.resume(returning: session.isRunning)
+            }
+        }
+        guard generation == sessionGeneration, foreground, !tearingDown else { return }
+        isReady = started
+    }
+
+    private func stopSession() {
+        sessionGeneration += 1
+        isReady = false
+        let session = self.session
+        sessionQueue.async {
+            if session.isRunning { session.stopRunning() }
+        }
+    }
+
+    private func restartCameraIfAllowed() {
+        guard foreground, !tearingDown, !suspendedByInterruption,
+              configured, error == nil, draft == nil,
+              !isRecording, !isProcessing else { return }
+        Task { await startSessionIfNeeded() }
+    }
+
+    // MARK: - Запись
+
+    func startRecording() {
+        guard !isRecording, !isProcessing, isReady, configured,
+              error == nil, draft == nil, videoInput != nil, !output.isRecording else { return }
+        let url = MediaOutbox.url(for: "video-note.mov")
+        cancelled = false
+        notice = nil
+        fileURL = url
+        startedAt = Date()
+        elapsed = 0
+        if let connection = output.connection(with: .video),
+           connection.isVideoOrientationSupported {
+            connection.videoOrientation = .portrait
+        }
+        output.startRecording(to: url, recordingDelegate: self)
+        isRecording = true
+        startTimer()
+        Haptics.tap()
+    }
+
+    func stop() {
+        guard isRecording else { return }
+        isRecording = false
+        isProcessing = true
+        stopTimer()
+        if output.isRecording { output.stopRecording() }
+    }
+
+    /// Отмена активной записи или уже остановленной, но ещё не превращённой
+    /// в черновик. Если запись завершена и ждёт подтверждения — удаляет файл.
+    func cancel() {
+        if isRecording {
+            cancelled = true
+            isRecording = false
+            isProcessing = true
+            stopTimer()
+            if output.isRecording {
+                output.stopRecording()
+            } else {
+                finishCancelled(at: fileURL)
+            }
+            return
+        }
+        if isProcessing {
+            cancelled = true
+            return
+        }
+        discardPreview(restartCamera: false)
+    }
+
+    /// «Переснять» на экране предпросмотра: удалить черновик и вернуть камеру.
+    func retake() {
+        discardPreview(restartCamera: true)
+    }
+
+    /// Подтверждение отправки: черновик переходит композеру, рекордер больше
+    /// не удаляет его файл. Сам draft остаётся опубликованным до ухода экрана,
+    /// чтобы предпросмотр не мигал камерой во время dismiss-анимации.
+    func takeDraft() -> NXMediaDraft? {
+        guard let draft, !draftHandedOff else { return nil }
+        draftHandedOff = true
+        notice = nil
+        return draft
+    }
+
+    private func discardPreview(restartCamera: Bool) {
+        if let draft, !draftHandedOff {
+            RecordingFileCleanup.discard(draft.localURL)
+        }
+        draft = nil
+        draftHandedOff = false
+        elapsed = 0
+        startedAt = nil
+        notice = nil
+        if restartCamera {
+            restartCameraIfAllowed()
+        }
+    }
+
+    func flip() {
+        guard !isRecording, !isProcessing, configured, isReady, draft == nil,
+              error == nil, let previous = videoInput else { return }
+        let previousFront = isFrontCamera
+        let next: AVCaptureDevice.Position = previousFront ? .back : .front
+        session.beginConfiguration()
+        session.removeInput(previous)
+        videoInput = nil
+        do {
+            try addVideoInput(position: next)
+            session.commitConfiguration()
+            isFrontCamera = next == .front
+            Haptics.tap()
+        } catch {
+            // Всё ещё внутри beginConfiguration: возвращаем прежнюю камеру,
+            // чтобы неудачный flip не оставил экран без изображения.
+            do {
+                try addVideoInput(position: previousFront ? .front : .back)
+                session.commitConfiguration()
+                notice = "Не удалось переключить камеру"
+            } catch {
+                session.commitConfiguration()
+                self.error = "Камера недоступна"
+                isReady = false
+            }
+        }
+    }
+
+    // MARK: - Таймер
+
+    private func startTimer() {
+        stopTimer()
+        // .common нужен, чтобы таймер шёл во время удержания пальца.
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    private func tick() {
+        guard isRecording, let startedAt else { return }
+        elapsed = VideoNoteRecordingRules.clamp(Date().timeIntervalSince(startedAt))
+        if elapsed >= VideoNoteRecordingRules.maximumDuration {
+            stop()
+        }
+    }
+
     private func stopTimer() {
         timer?.invalidate()
         timer = nil
+    }
+
+    // MARK: - Завершение файла
+
+    private func matches(_ expected: URL?, _ actual: URL) -> Bool {
+        guard let expected else { return false }
+        return expected.standardizedFileURL.path == actual.standardizedFileURL.path
+    }
+
+    private func resetAfterCancelled() {
+        isRecording = false
+        isProcessing = false
+        stopTimer()
+        cancelled = false
+        fileURL = nil
+        elapsed = 0
+        startedAt = nil
+        restartCameraIfAllowed()
+    }
+
+    private func finishCancelled(at url: URL?) {
+        if let url { RecordingFileCleanup.discard(url) }
+        fileURL = nil
+        cancelled = false
+        isProcessing = false
+        elapsed = 0
+        startedAt = nil
+    }
+
+    private func finishRecording(at outputFileURL: URL, error: Error?) async {
+        stopTimer()
+        isRecording = false
+        let wasCancelled = cancelled || tearingDown || !matches(fileURL, outputFileURL)
+        let failed = (error as NSError?).map {
+            ($0.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool) == false
+        } ?? false
+
+        if wasCancelled {
+            resetAfterCancelled()
+            RecordingFileCleanup.discard(outputFileURL)
+            return
+        }
+
+        fileURL = nil
+        startedAt = nil
+
+        if failed {
+            RecordingFileCleanup.discard(outputFileURL)
+            isProcessing = false
+            elapsed = 0
+            error = "Запись не удалась"
+            return
+        }
+
+        guard RecordingFileCleanup.size(of: outputFileURL) > 0 else {
+            RecordingFileCleanup.discard(outputFileURL)
+            isProcessing = false
+            elapsed = 0
+            notice = "Видео не сохранилось"
+            return
+        }
+
+        guard let prepared = await MediaImport.video(from: outputFileURL,
+                                                      name: "Видеосообщение.mov",
+                                                      kind: .videoNote,
+                                                      squareThumbnail: true,
+                                                      copy: false) else {
+            RecordingFileCleanup.discard(outputFileURL)
+            isProcessing = false
+            elapsed = 0
+            error = "Не удалось подготовить видео"
+            return
+        }
+
+        // Пока считалась длительность/миниатюра, экран могли закрыть или
+        // нажать «отмену». Тогда файл уже никому не нужен.
+        guard !tearingDown, !cancelled else {
+            RecordingFileCleanup.discard(prepared.localURL)
+            isProcessing = false
+            elapsed = 0
+            cancelled = false
+            return
+        }
+
+        switch VideoNoteRecordingRules.validate(duration: prepared.duration ?? 0,
+                                                fileSize: RecordingFileCleanup.size(of: prepared.localURL)) {
+        case .ready:
+            elapsed = VideoNoteRecordingRules.clamp(prepared.duration ?? 0)
+            draft = prepared
+            draftHandedOff = false
+            isProcessing = false
+            notice = nil
+            // Предпросмотр идёт без живой камеры: освобождаем её и микрофон.
+            stopSession()
+        case .tooShort:
+            RecordingFileCleanup.discard(prepared.localURL)
+            isProcessing = false
+            elapsed = 0
+            notice = "Слишком коротко — удерживайте дольше"
+            restartCameraIfAllowed()
+        case .emptyFile:
+            RecordingFileCleanup.discard(prepared.localURL)
+            isProcessing = false
+            elapsed = 0
+            notice = "Видео не сохранилось"
+            restartCameraIfAllowed()
+        }
+    }
+
+    // MARK: - Наблюдатели
+
+    private func observe() {
+        guard observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                                            object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleBackground() }
+        })
+        observers.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification,
+                                            object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleForeground() }
+        })
+        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification,
+                                            object: nil, queue: .main) { [weak self] note in
+            Task { @MainActor in self?.handleAudioInterruption(note) }
+        })
+        observers.append(center.addObserver(forName: AVCaptureSession.wasInterruptedNotification,
+                                            object: session, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleCaptureInterrupted() }
+        })
+        observers.append(center.addObserver(forName: AVCaptureSession.interruptionEndedNotification,
+                                            object: session, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleCaptureResumed() }
+        })
+        observers.append(center.addObserver(forName: AVCaptureSession.runtimeErrorNotification,
+                                            object: session, queue: .main) { [weak self] note in
+            Task { @MainActor in self?.handleRuntimeError(note) }
+        })
+    }
+
+    private func removeObservers() {
+        let center = NotificationCenter.default
+        for observer in observers { center.removeObserver(observer) }
+        observers.removeAll()
+    }
+
+    private func handleBackground() {
+        guard !tearingDown else { return }
+        foreground = false
+        if isRecording {
+            abortActiveRecording(notice: "Запись остановлена: приложение ушло в фон")
+        }
+        stopSession()
+    }
+
+    private func handleForeground() {
+        guard !tearingDown else { return }
+        foreground = true
+        guard configured, error == nil, draft == nil,
+              !isRecording, !isProcessing, !suspendedByInterruption else { return }
+        Task { await startSessionIfNeeded() }
+    }
+
+    private func handleAudioInterruption(_ note: Notification) {
+        let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
+            .flatMap(AVAudioSession.InterruptionType.init(rawValue:))
+        switch type {
+        case .began:
+            suspendedByInterruption = true
+            if isRecording {
+                abortActiveRecording(notice: "Запись прервана")
+            }
+            stopSession()
+        case .ended:
+            suspendedByInterruption = false
+            restartCameraIfAllowed()
+        default:
+            break
+        }
+    }
+
+    private func handleCaptureInterrupted() {
+        suspendedByInterruption = true
+        isReady = false
+        if isRecording {
+            abortActiveRecording(notice: "Запись прервана")
+        }
+    }
+
+    private func handleCaptureResumed() {
+        suspendedByInterruption = false
+        restartCameraIfAllowed()
+    }
+
+    private func handleRuntimeError(_ note: Notification) {
+        if isRecording || output.isRecording {
+            cancelled = true
+            isRecording = false
+            stopTimer()
+            if output.isRecording { output.stopRecording() }
+        }
+        isProcessing = false
+        elapsed = 0
+        startedAt = nil
+        stopSession()
+        error = "Камера недоступна"
+    }
+
+    /// Прерывает активную запись и ждёт delegate, который удалит файл.
+    /// Если output уже не пишет (запись не успела начаться), чистим сразу.
+    private func abortActiveRecording(notice text: String) {
+        guard isRecording || output.isRecording else { return }
+        cancelled = true
+        isRecording = false
+        isProcessing = true
+        stopTimer()
+        notice = text
+        if output.isRecording {
+            output.stopRecording()
+        } else {
+            finishCancelled(at: fileURL)
+        }
+    }
+
+    // MARK: - Уборка
+
+    /// Вызывается при исчезновении экрана. Отменяет активную запись, удаляет
+    /// неподтверждённый черновик, снимает наблюдателей и останавливает камеру.
+    /// Подтверждённый (переданный композеру) черновик не трогаем.
+    func teardown() {
+        tearingDown = true
+        removeObservers()
+        stopTimer()
+        if isRecording || isProcessing || output.isRecording {
+            cancelled = true
+            isRecording = false
+            isProcessing = false
+            if output.isRecording { output.stopRecording() }
+        }
+        if let draft, !draftHandedOff {
+            RecordingFileCleanup.discard(draft.localURL)
+        }
+        draft = nil
+        if let fileURL {
+            RecordingFileCleanup.discard(fileURL)
+            self.fileURL = nil
+        }
+        stopSession()
     }
 
     private static func permission(for media: AVMediaType) async -> Bool {
@@ -175,39 +586,12 @@ extension VideoNoteRecorder: AVCaptureFileOutputRecordingDelegate {
                                 from connections: [AVCaptureConnection],
                                 error: Error?) {
         Task { @MainActor in
-            self.isRecording = false
-            self.stopTimer()
-            let failed = (error as NSError?).map {
-                ($0.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool) == false
-            } ?? false
-            guard !self.cancelled, !failed else {
-                try? FileManager.default.removeItem(at: outputFileURL)
-                self.isProcessing = false
-                self.fileURL = nil
-                if failed, self.error == nil {
-                    self.error = "Запись не удалась"
-                }
-                return
-            }
-            self.fileURL = nil
-            self.elapsed = 0
-            self.startedAt = nil
-            if let draft = await MediaImport.video(from: outputFileURL,
-                                                   name: "Видеосообщение.mov",
-                                                   kind: .videoNote,
-                                                   squareThumbnail: true,
-                                                   copy: false) {
-                self.isProcessing = false
-                self.onFinish?(draft)
-            } else {
-                try? FileManager.default.removeItem(at: outputFileURL)
-                self.isProcessing = false
-                self.error = "Не удалось подготовить видео"
-            }
+            await self.finishRecording(at: outputFileURL, error: error)
         }
     }
 }
 
+/// Живой предпросмотр камеры. Круглую маску и обрезку делает SwiftUI.
 struct VideoNotePreview: UIViewRepresentable {
     let session: AVCaptureSession
 
@@ -232,99 +616,223 @@ struct VideoNotePreview: UIViewRepresentable {
     }
 }
 
+/// Зацикленный предпросмотр уже записанного кружка. Без контролов плеера:
+/// решение «Отправить / Переснять» принимает экран, а не системное меню.
+struct VideoNoteLoopPreview: UIViewRepresentable {
+    let url: URL
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> PlayerView {
+        let view = PlayerView()
+        view.backgroundColor = .black
+        view.playerLayer.videoGravity = .resizeAspectFill
+
+        let item = AVPlayerItem(url: url)
+        let player = AVPlayer(playerItem: item)
+        player.actionAtItemEnd = .none
+        view.playerLayer.player = player
+        context.coordinator.player = player
+
+        let center = NotificationCenter.default
+        context.coordinator.observers.append(
+            center.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak player] _ in
+                player?.seek(to: .zero)
+                player?.play()
+            }
+        )
+        // Приложение умеет играть звук в фоне (звонки), поэтому предпросмотр
+        // обязан замолчать при сворачивании, а не озвучивать чат из кармана.
+        context.coordinator.observers.append(
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak player] _ in
+                player?.pause()
+            }
+        )
+        context.coordinator.observers.append(
+            center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak player] _ in
+                player?.play()
+            }
+        )
+        player.play()
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: PlayerView, coordinator: Coordinator) {
+        coordinator.player?.pause()
+        coordinator.player = nil
+        uiView.playerLayer.player = nil
+        let center = NotificationCenter.default
+        for observer in coordinator.observers { center.removeObserver(observer) }
+        coordinator.observers.removeAll()
+    }
+
+    final class Coordinator {
+        var player: AVPlayer?
+        var observers: [NSObjectProtocol] = []
+    }
+
+    final class PlayerView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer {
+            layer as! AVPlayerLayer
+        }
+    }
+}
+
 struct VideoNoteRecorderView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var recorder = VideoNoteRecorder()
-    @State private var holding = false
+    @State private var gesture = VoiceRecordingGesture()
     @State private var locked = false
-    @State private var cancelArmed = false
     @State private var preparing = true
 
     let onFinish: (NXMediaDraft) -> Void
 
+    init(onFinish: @escaping (NXMediaDraft) -> Void) {
+        self.onFinish = onFinish
+    }
+
+    private var showingReview: Bool { recorder.draft != nil }
+    private var cameraLive: Bool {
+        recorder.error == nil && !preparing && recorder.isReady
+            && recorder.draft == nil && !recorder.isProcessing
+    }
+
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
+        GeometryReader { proxy in
+            let side = min(420, proxy.size.width - 44, max(200, proxy.size.height * 0.5))
+            ZStack {
+                Color.black.ignoresSafeArea()
 
-            VStack(spacing: 0) {
-                header
-                Spacer(minLength: 12)
-
-                ZStack {
-                    Circle()
-                        .fill(Color.white.opacity(0.06))
-                        .frame(width: 304, height: 304)
-
-                    if preparing {
-                        ProgressView().tint(.white)
-                    } else if recorder.error != nil {
-                        errorState
-                    } else {
-                        VideoNotePreview(session: recorder.session)
-                            .frame(width: 288, height: 288)
-                            .clipShape(Circle())
-                            .overlay {
-                                Circle().stroke(Color.white.opacity(0.14), lineWidth: 1)
-                            }
-                            .overlay {
-                                if recorder.isProcessing {
-                                    ZStack {
-                                        Color.black.opacity(0.45)
-                                        ProgressView().tint(.white)
-                                    }
-                                    .clipShape(Circle())
-                                }
-                            }
-                    }
-
-                    Circle()
-                        .trim(from: 0, to: min(1, recorder.elapsed / NXMediaLimits.videoNoteSeconds))
-                        .stroke(NXColor.danger, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .frame(width: 300, height: 300)
-                        .opacity(recorder.isRecording ? 1 : 0)
-
-                    if recorder.isRecording {
-                        VStack(spacing: 2) {
-                            Text(timeString)
-                                .font(.system(size: 15, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.white)
-                            Text(locked ? "Зафиксировано" : "Отпустите для отправки")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.72))
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(.black.opacity(0.42), in: Capsule())
-                        .offset(y: 124)
-                    }
+                VStack(spacing: 0) {
+                    header
+                    Spacer(minLength: 8)
+                    stage(side: side)
+                    Spacer(minLength: 12)
+                    controls
                 }
-
-                Spacer(minLength: 16)
-                controls
+                .padding(.bottom, 20)
             }
-            .padding(.bottom, 24)
         }
         .statusBarHidden(true)
-        .onAppear {
-            recorder.onFinish = { draft in
-                onFinish(draft)
-                dismiss()
-            }
-            Task {
-                let ok = await recorder.prepare()
-                preparing = false
-                if !ok { Haptics.error() }
-            }
-        }
+        .onAppear { startPreparing() }
         .onDisappear { recorder.teardown() }
     }
+
+    // MARK: - Сцена
+
+    private func stage(side: CGFloat) -> some View {
+        ZStack {
+            Circle()
+                .fill(Color.white.opacity(0.06))
+                .frame(width: side + 16, height: side + 16)
+
+            if showingReview, let draft = recorder.draft {
+                VideoNoteLoopPreview(url: draft.localURL)
+                    .frame(width: side, height: side)
+                    .clipShape(Circle())
+                    .overlay {
+                        Circle().stroke(Color.white.opacity(0.14), lineWidth: 1)
+                    }
+            } else if recorder.error != nil, !preparing {
+                errorState(recorder.error ?? "Камера недоступна")
+                    .frame(width: side, height: side)
+            } else if preparing || !cameraLive {
+                if recorder.isProcessing {
+                    VideoNotePreview(session: recorder.session)
+                        .frame(width: side, height: side)
+                        .clipShape(Circle())
+                        .overlay {
+                            ZStack {
+                                Color.black.opacity(0.45)
+                                ProgressView().tint(.white)
+                            }
+                            .clipShape(Circle())
+                        }
+                } else {
+                    ProgressView().tint(.white)
+                }
+            } else {
+                VideoNotePreview(session: recorder.session)
+                    .frame(width: side, height: side)
+                    .clipShape(Circle())
+                    .overlay {
+                        Circle().stroke(Color.white.opacity(0.14), lineWidth: 1)
+                    }
+            }
+
+            if recorder.isRecording {
+                Circle()
+                    .trim(from: 0, to: min(1, recorder.elapsed / VideoNoteRecordingRules.maximumDuration))
+                    .stroke(NXColor.danger, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: side + 8, height: side + 8)
+
+                recordingBadge(side: side)
+            }
+        }
+        .frame(width: side + 16, height: side + 16)
+    }
+
+    private func recordingBadge(side: CGFloat) -> some View {
+        VStack(spacing: 2) {
+            Text(VideoNoteRecordingRules.format(recorder.elapsed))
+                .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white)
+            Text(locked ? "Зафиксировано" : (gesture.cancelArmed ? "Отпустите, чтобы отменить" : "Отпустите — предпросмотр"))
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(gesture.cancelArmed ? NXColor.danger : .white.opacity(0.72))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.black.opacity(0.45), in: Capsule())
+        .offset(y: side * 0.33)
+    }
+
+    private func errorState(_ message: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "video.slash")
+                .font(.system(size: 30, weight: .light))
+                .foregroundStyle(.white.opacity(0.7))
+            Text(message)
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.85))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 230)
+            Button {
+                startPreparing()
+            } label: {
+                Text("Повторить")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(.white.opacity(0.14), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            if recorder.needsSettings {
+                Button {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    Text("Открыть Настройки")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(NXColor.accent)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // MARK: - Шапка
 
     private var header: some View {
         HStack {
             Button {
-                recorder.cancel()
-                dismiss()
+                close()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 15, weight: .semibold))
@@ -332,6 +840,7 @@ struct VideoNoteRecorderView: View {
                     .frame(width: 38, height: 38)
                     .background(.white.opacity(0.12), in: Circle())
             }
+            .buttonStyle(.plain)
             .accessibilityLabel("Закрыть")
 
             Spacer()
@@ -351,23 +860,70 @@ struct VideoNoteRecorderView: View {
                     .frame(width: 38, height: 38)
                     .background(.white.opacity(0.12), in: Circle())
             }
-            .disabled(recorder.isRecording)
-            .opacity(recorder.isRecording ? 0.4 : 1)
+            .disabled(!canFlip)
+            .opacity(canFlip ? 1 : 0.4)
             .accessibilityLabel("Переключить камеру")
         }
         .padding(.horizontal, 18)
         .padding(.top, 8)
     }
 
+    private var canFlip: Bool {
+        cameraLive && !recorder.isRecording && !recorder.isProcessing && recorder.draft == nil
+    }
+
+    // MARK: - Управление
+
+    @ViewBuilder
     private var controls: some View {
-        VStack(spacing: 12) {
-            if locked && recorder.isRecording {
+        if showingReview, let draft = recorder.draft {
+            VStack(spacing: 12) {
+                Text("Проверьте кружок перед отправкой")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.55))
+
+                HStack(spacing: 12) {
+                    Button {
+                        gesture.reset()
+                        locked = false
+                        recorder.retake()
+                    } label: {
+                        Text("Переснять")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 48)
+                            .background(.white.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Переснять видео")
+
+                    Button {
+                        confirm(draft)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.up")
+                            Text("Отправить")
+                        }
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(NXColor.accentText)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background(NXColor.accentSolid, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Отправить видеосообщение")
+                }
+                .padding(.horizontal, 24)
+            }
+        } else if locked && recorder.isRecording {
+            VStack(spacing: 12) {
                 Button {
-                    recorder.stop()
+                    stopLocked()
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "stop.fill")
-                        Text("Отправить")
+                        Text("Завершить")
                     }
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
@@ -375,74 +931,121 @@ struct VideoNoteRecorderView: View {
                     .padding(.vertical, 14)
                     .background(NXColor.danger, in: Capsule())
                 }
-            } else {
-                ZStack {
-                    Circle()
-                        .stroke(.white.opacity(0.35), lineWidth: 3)
-                        .frame(width: 82, height: 82)
-                    Circle()
-                        .fill(recorder.isRecording ? NXColor.danger : .white)
-                        .frame(width: recorder.isRecording ? 42 : 66,
-                               height: recorder.isRecording ? 42 : 66)
-                        .animation(NXMotion.enabled(NXMotion.quick), value: recorder.isRecording)
-                }
-                .contentShape(Circle())
-                .gesture(recordGesture)
-                .opacity(preparing || recorder.error != nil ? 0.35 : 1)
-                .allowsHitTesting(!preparing && recorder.error == nil)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Завершить запись")
 
-                Text(cancelArmed ? "Отпустите, чтобы отменить"
-                                 : "Удерживайте · вверх — зафиксировать · влево — отмена")
+                Text("Запись зафиксирована")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(cancelArmed ? NXColor.danger : .white.opacity(0.55))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+        } else {
+            VStack(spacing: 10) {
+                recordButton
+
+                Text(hintText)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(gesture.cancelArmed ? NXColor.danger : .white.opacity(0.55))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 20)
+
+                if let notice = recorder.notice {
+                    Text(notice)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(NXColor.warning)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
+                }
             }
         }
+    }
+
+    private var hintText: String {
+        if recorder.isRecording {
+            return "Отпустите — предпросмотр · вверх — зафиксировать"
+        }
+        return "Удерживайте · вверх — зафиксировать · влево — отмена"
+    }
+
+    private var recordButton: some View {
+        ZStack {
+            Circle()
+                .stroke(.white.opacity(0.35), lineWidth: 3)
+                .frame(width: 82, height: 82)
+            Circle()
+                .fill(recorder.isRecording ? NXColor.danger : .white)
+                .frame(width: recorder.isRecording ? 42 : 66,
+                       height: recorder.isRecording ? 42 : 66)
+                .animation(NXMotion.enabled(NXMotion.quick), value: recorder.isRecording)
+        }
+        .contentShape(Circle())
+        .gesture(recordGesture)
+        .opacity(cameraLive || recorder.isRecording ? 1 : 0.35)
+        .allowsHitTesting(cameraLive || recorder.isRecording)
+        .accessibilityLabel("Записать видеосообщение")
+        .accessibilityHint("Удерживайте, вверх — зафиксировать, влево — отмена")
     }
 
     private var recordGesture: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
-                guard !preparing, recorder.error == nil else { return }
-                if !holding {
-                    holding = true
+                guard recorder.error == nil, recorder.draft == nil,
+                      !recorder.isProcessing, !preparing,
+                      recorder.isReady, !locked else { return }
+                if !gesture.isHolding {
+                    gesture.begin()
+                    locked = false
                     recorder.startRecording()
                 }
-                if value.translation.height < -52 { locked = true }
-                cancelArmed = value.translation.width < -90
+                gesture.update(translation: value.translation)
+                if gesture.isLocked { locked = true }
             }
             .onEnded { _ in
-                holding = false
-                if cancelArmed {
+                guard gesture.isHolding else { return }
+                let cancel = gesture.cancelArmed
+                let wasLocked = gesture.isLocked
+                gesture.reset()
+                if cancel {
+                    locked = false
+                    // Отмена возвращает к живой камере, а не закрывает экран:
+                    // можно сразу записать заново.
                     recorder.cancel()
-                    dismiss()
-                } else if !locked {
+                } else if !wasLocked {
                     recorder.stop()
+                } else {
+                    locked = true
                 }
             }
     }
 
-    private var errorState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "video.slash")
-                .font(.system(size: 30, weight: .light))
-                .foregroundStyle(.white.opacity(0.7))
-            Text(recorder.error ?? "Камера недоступна")
-                .font(.system(size: 13))
-                .foregroundStyle(.white.opacity(0.8))
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 240)
-            Button("Открыть Настройки") {
-                if let url = URL(string: UIApplication.openSettingsURLString) {
-                    UIApplication.shared.open(url)
-                }
-            }
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(NXColor.accent)
+    // MARK: - Действия
+
+    private func startPreparing() {
+        preparing = true
+        Task {
+            _ = await recorder.prepare()
+            preparing = false
+            if recorder.error != nil { Haptics.error() }
         }
     }
 
-    private var timeString: String {
-        let total = Int(recorder.elapsed.rounded())
-        return String(format: "0:%02d", total)
+    private func stopLocked() {
+        gesture.reset()
+        locked = false
+        recorder.stop()
+    }
+
+    private func confirm(_ draft: NXMediaDraft) {
+        guard let handed = recorder.takeDraft() else { return }
+        gesture.reset()
+        locked = false
+        onFinish(handed)
+        dismiss()
+    }
+
+    private func close() {
+        gesture.reset()
+        locked = false
+        recorder.cancel()
+        dismiss()
     }
 }

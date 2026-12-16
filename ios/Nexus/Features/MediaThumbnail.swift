@@ -29,6 +29,23 @@ enum NXThumbnail {
         return best
     }
 
+    /// Прозрачная PNG-миниатюра для стикеров. JPEG залил бы альфу чёрным,
+    /// поэтому здесь PNG; если он не влезает в лимит MLS-конверта,
+    /// уменьшаем сторону, а не меняем формат. `nil` — вызывающий код может
+    /// откатиться на JPEG, но только как осознанный fallback.
+    static func png(from image: UIImage,
+                    maxDimension: CGFloat = 240,
+                    limit: Int = NXMediaLimits.thumbnailBytes) -> Data? {
+        var dimension = max(maxDimension, 1)
+        for _ in 0..<5 {
+            let resized = scaled(image, maxDimension: dimension, opaque: false)
+            if let data = resized.pngData(), data.count <= limit { return data }
+            dimension *= 0.72
+            if dimension < 24 { break }
+        }
+        return nil
+    }
+
     static func square(_ image: UIImage, side: CGFloat = 320) -> UIImage {
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
@@ -41,7 +58,7 @@ enum NXThumbnail {
         }
     }
 
-    static func scaled(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+    static func scaled(_ image: UIImage, maxDimension: CGFloat, opaque: Bool = true) -> UIImage {
         let longest = max(image.size.width, image.size.height)
         guard longest > maxDimension, longest > 0 else { return image }
         let scale = maxDimension / longest
@@ -49,7 +66,7 @@ enum NXThumbnail {
                             height: floor(image.size.height * scale))
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
-        format.opaque = true
+        format.opaque = opaque
         return UIGraphicsImageRenderer(size: target, format: format).image { _ in
             image.draw(in: CGRect(origin: .zero, size: target))
         }

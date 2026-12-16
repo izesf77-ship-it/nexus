@@ -136,7 +136,11 @@ struct DialogueView: View {
                         onPhotos: { showAttachments = false; showPhotoPicker = true },
                         onCamera: { showAttachments = false; showCamera = true },
                         onFile: { showAttachments = false; showFiles = true },
-                        onVideoNote: { showAttachments = false; showVideoNote = true },
+            onVideoNote: {
+                showAttachments = false
+                NXInlineVideoNoteController.pauseActive()
+                showVideoNote = true
+            },
                         onStickers: { showAttachments = false; showStickers = true }
                     )
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -270,10 +274,14 @@ struct DialogueView: View {
             // Начало/остановка записи голосового: серверу уходит «voice», а
             // остановка — явным кадром kind: "none". Решение принимает сессия.
             if recording {
+                inputFocused = false
                 session.beginRecording(chatID: chat.id)
             } else {
                 session.endOutgoingTyping(chatID: chat.id)
             }
+        }
+        .onChange(of: voice.error) { _, message in
+            if let message { session.error = message }
         }
         .onChange(of: showPhotoPicker) { _, shown in
             if shown {
@@ -283,7 +291,7 @@ struct DialogueView: View {
             }
         }
         .onDisappear {
-            if voice.isRecording { voice.cancel() }
+            if voice.isActive { voice.cancel() }
             // Эфемерное состояние диалога не должно пережить сам экран:
             // исходящий набор гасим, входящий индикатор убираем сразу, а не
             // ждём expires_at.
@@ -434,6 +442,7 @@ struct DialogueView: View {
     private func headerCallButton(icon: String, label: String, kind: APICallKind) -> some View {
         Button {
             Haptics.tap()
+            NXInlineVideoNoteController.pauseActive()
             // Звонок — первое реальное действие: для черновика он создаёт
             // канонический чат, а затем запускает обычный путь звонка.
             Task {
@@ -691,16 +700,21 @@ struct DialogueView: View {
                 }
             }
 
-            Group {
+            // Верхняя панель записи показывается поверх обычного composer,
+            // а не заменяет его веткой if/else: кнопка микрофона остаётся
+            // смонтированной, поэтому удержание, свайп и lock не теряют жест
+            // в момент появления записи. Визуально input заменён баром.
+            ZStack(alignment: .bottom) {
+                normalComposer
+                    .opacity(voice.isRecording ? 0 : 1)
                 if voice.isRecording {
                     VoiceRecordingBar(recorder: voice,
                                       locked: voiceLocked,
                                       cancelArmed: voiceCancelArmed,
                                       onCancel: cancelVoice,
                                       onSend: sendVoice)
+                        .background(NXColor.bg)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
-                } else {
-                    normalComposer
                 }
             }
             .animation(NXMotion.enabled(NXMotion.smooth), value: voice.isRecording)
@@ -798,6 +812,7 @@ struct DialogueView: View {
                     showAttachments = false
                     showStickers = false
                 }
+                NXInlineVideoNoteController.pauseActive()
                 showVideoNote = true
             } label: {
                 Image(systemName: "video")
@@ -894,6 +909,7 @@ struct DialogueView: View {
 
     private func beginVoice() {
         guard !voice.isRecording, !voiceStarting else { return }
+        NXInlineVideoNoteController.pauseActive()
         voiceStarting = true
         voiceReleasePending = false
         voiceLocked = false

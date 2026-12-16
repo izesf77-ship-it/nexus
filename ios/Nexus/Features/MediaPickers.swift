@@ -34,16 +34,21 @@ enum MediaImport {
 
     /// Квадрат по центру. Общий для стикеров и для аватара в профиле:
     /// вписывание с полями здесь не годится, нужен именно кроп.
-    static func square(_ image: UIImage, side target: CGFloat = 512) -> UIImage? {
+    static func square(_ image: UIImage, side target: CGFloat = 512,
+                       opaque: Bool = true) -> UIImage? {
         guard image.size.width > 0, image.size.height > 0 else { return nil }
         let side = min(image.size.width, image.size.height)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        format.opaque = true
+        format.opaque = opaque
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: target, height: target), format: format)
         return renderer.image { context in
-            context.cgContext.setFillColor(UIColor.black.cgColor)
-            context.cgContext.fill(CGRect(x: 0, y: 0, width: target, height: target))
+            if opaque {
+                context.cgContext.setFillColor(UIColor.black.cgColor)
+                context.cgContext.fill(CGRect(x: 0, y: 0, width: target, height: target))
+            } else {
+                context.cgContext.clear(CGRect(x: 0, y: 0, width: target, height: target))
+            }
             let scale = target / side
             image.draw(in: CGRect(x: -(image.size.width - side) / 2 * scale,
                                   y: -(image.size.height - side) / 2 * scale,
@@ -52,16 +57,22 @@ enum MediaImport {
         }
     }
 
-    /// Стикер: квадрат 512×512, отправляется как обычное изображение.
+    /// Стикер: квадрат 512×512 PNG с альфа-каналом. Прозрачный фон
+    /// сохраняется и в файле, и в миниатюре; MLS-конверт и media-E2EE
+    /// переносят PNG байт-в-байт, а получатель декодирует его как обычное
+    /// изображение. JPEG для стикеров больше не используется, иначе альфа
+    /// потерялась бы при перекодировании.
     static func sticker(_ image: UIImage) -> NXMediaDraft? {
-        guard let square = square(image), let data = square.jpegData(compressionQuality: 0.9) else {
+        guard let square = square(image, opaque: false),
+              let data = square.pngData() else {
             return nil
         }
-        let name = "Стикер \(Self.stamp()).jpg"
+        let name = "Стикер \(Self.stamp()).png"
         guard let url = try? MediaOutbox.write(data, name: name) else { return nil }
-        return NXMediaDraft(kind: .sticker, name: name, mime: "image/jpeg", localURL: url,
+        return NXMediaDraft(kind: .sticker, name: name, mime: "image/png", localURL: url,
                             width: 512, height: 512,
-                            thumbnail: NXThumbnail.jpeg(from: square))
+                            thumbnail: NXThumbnail.png(from: square)
+                                ?? NXThumbnail.jpeg(from: square))
     }
 
     static func video(from source: URL,

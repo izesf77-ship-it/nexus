@@ -174,6 +174,8 @@ struct NXVoiceBubbleView: View {
     }
 
     private func play() {
+        // Видеокружок и голосовое не должны звучать одновременно.
+        AndroidInlineVideo.hideAll()
         failed = false
         if player.isPlaying(media.mediaId) {
             player.stop()
@@ -385,7 +387,9 @@ struct NXInlineVideoNoteView: View {
         .task(id: media.mediaId) {
             await loadThumbnail()
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 150_000_000)
+                let delay: UInt64 = state.isActive ? 150_000_000 : 1_000_000_000
+                try? await Task.sleep(nanoseconds: delay)
+                guard state.isActive else { continue }
                 let next = AndroidInlineVideo.status(id: media.mediaId)
                 if next != state {
                     state = next
@@ -435,6 +439,7 @@ struct NXInlineVideoNoteView: View {
             failed = true
             return
         }
+        AndroidVoicePlayer.shared.stop()
         let ok = AndroidInlineVideo.show(id: media.mediaId, path: url.path,
                                          x: Double(frame.minX), y: Double(frame.minY),
                                          width: Double(side), height: Double(side),
