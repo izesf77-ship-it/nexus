@@ -309,7 +309,13 @@ struct NXInlineVideoNoteView: View {
 
     @Environment(\.nx) var p
     @State var thumb: Data?
-    @State var frame: CGRect = .zero
+    /// Геометрия пузыря в dp. Четыре скаляра вместо CGRect: на Android
+    /// Foundation.CGRect и SkipSwiftUI.CGRect — разные типы, и явное имя
+    /// типа в состоянии неоднозначно. Frame читаем через GeometryProxy.
+    @State var frameX: CGFloat = 0
+    @State var frameY: CGFloat = 0
+    @State var frameWidth: CGFloat = 0
+    @State var frameHeight: CGFloat = 0
     @State var state: NXVideoNoteState = .idle
     @State var loading = false
     @State var failed = false
@@ -372,10 +378,17 @@ struct NXInlineVideoNoteView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Видеосообщение")
             .onAppear {
-                frame = proxy.frame(in: .global)
+                let rect = proxy.frame(in: .global)
+                frameX = rect.minX
+                frameY = rect.minY
+                frameWidth = rect.width
+                frameHeight = rect.height
             }
             .onChange(of: proxy.frame(in: .global)) { _, value in
-                frame = value
+                frameX = value.minX
+                frameY = value.minY
+                frameWidth = value.width
+                frameHeight = value.height
                 if state.isActive, value.width > 1 {
                     _ = AndroidInlineVideo.move(id: media.mediaId,
                                                 x: Double(value.minX), y: Double(value.minY),
@@ -435,13 +448,13 @@ struct NXInlineVideoNoteView: View {
     }
 
     private func start(_ url: URL) {
-        guard frame.width > 1, frame.height > 1 else {
+        guard frameWidth > 1, frameHeight > 1 else {
             failed = true
             return
         }
         AndroidVoicePlayer.shared.stop()
         let ok = AndroidInlineVideo.show(id: media.mediaId, path: url.path,
-                                         x: Double(frame.minX), y: Double(frame.minY),
+                                         x: Double(frameX), y: Double(frameY),
                                          width: Double(side), height: Double(side),
                                          scale: Double(NXVideoNoteBubbleLayout.playingScale))
         if ok {

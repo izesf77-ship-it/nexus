@@ -267,6 +267,7 @@ struct ChatView: View {
                     // Тап по свободной области ленты прячет клавиатуру. Тап по
                     // самому полю ввода остаётся в composer и снова её поднимает.
                     composerFocused = false
+                    AndroidInlineVideo.hideAll()
                 })
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 10)

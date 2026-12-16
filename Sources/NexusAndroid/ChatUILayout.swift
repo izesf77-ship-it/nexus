@@ -12,8 +12,8 @@
 //  пузырь на всю ленту, и фото оказывалось слева от пустого поля.
 //
 
-import Foundation
 import SwiftUI
+import NexusCore
 
 // MARK: - Окружение ленты
 
