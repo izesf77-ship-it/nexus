@@ -338,7 +338,7 @@ final class AndroidStickerStore {
     }
 
     func toggleFavorite(_ sticker: AndroidSticker) {
-        guard sticker(withID: sticker.id) != nil else { return }
+        guard self.sticker(withID: sticker.id) != nil else { return }
         if let index = favoriteIDs.firstIndex(of: sticker.id) {
             favoriteIDs.remove(at: index)
         } else {
@@ -348,7 +348,7 @@ final class AndroidStickerStore {
     }
 
     func recordUse(_ sticker: AndroidSticker) {
-        guard sticker(withID: sticker.id) != nil else { return }
+        guard self.sticker(withID: sticker.id) != nil else { return }
         recentIDs.removeAll { $0 == sticker.id }
         recentIDs.insert(sticker.id, at: 0)
         if recentIDs.count > Self.maxRecents {
