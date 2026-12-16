@@ -640,7 +640,7 @@ struct CommitPayload: Encodable {
 extension APIMessage {
     /// Client marker on a direct-chat group-creation commit.
     var isDirectRekeyCommit: Bool {
-        if case .bool(let value) = payload["rekey"] { return value }
+        if case .bool(let value)? = payload["rekey"] { return value }
         return false
     }
 }
