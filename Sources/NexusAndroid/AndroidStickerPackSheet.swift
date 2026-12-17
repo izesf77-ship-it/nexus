@@ -420,7 +420,7 @@ struct AndroidStickerPackSheet: View {
 }
 
 /// Превью стикера из байтов manifest до сохранения набора.
-private struct AndroidStickerBytesImage: View {
+struct AndroidStickerBytesImage: View {
     let data: Data
     let size: CGFloat
 
