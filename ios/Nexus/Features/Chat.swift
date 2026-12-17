@@ -61,6 +61,10 @@ struct DialogueView: View {
     @State private var forwardTarget: ChatMessage?
     @State private var deleteTarget: ChatMessage?
     @State private var showStickers = false
+    /// Набор стикера, по которому тапнули в ленте: открывает окно набора.
+    @State private var stickerPackRef: NXStickerPackRef?
+    /// Набор, на который нужно сразу перейти в панели стикеров.
+    @State private var pendingStickerPackID: String?
     @State private var showEmoji = false
     @State private var showGroupInfo = false
     @State private var members: [String: APIChatMember] = [:]
@@ -133,15 +137,10 @@ struct DialogueView: View {
                 }
                 if showAttachments {
                     AttachmentPanel(
-                        onPhotos: { showAttachments = false; showPhotoPicker = true },
-                        onCamera: { showAttachments = false; showCamera = true },
-                        onFile: { showAttachments = false; showFiles = true },
-            onVideoNote: {
-                showAttachments = false
-                NXInlineVideoNoteController.pauseActive()
-                showVideoNote = true
-            },
-                        onStickers: { showAttachments = false; showStickers = true }
+            onPhotos: { showAttachments = false; showPhotoPicker = true },
+            onCamera: { showAttachments = false; showCamera = true },
+            onFile: { showAttachments = false; showFiles = true },
+            onStickers: { showAttachments = false; showStickers = true }
                     )
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -179,10 +178,31 @@ struct DialogueView: View {
                           sourceVerified: source.verified)
         }
         .sheet(isPresented: $showStickers) {
-            StickerPicker { sticker in
+            StickerPicker(initialPackID: pendingStickerPackID,
+                          onSync: { await session.syncStickerPacks() },
+                          onDeletePack: { pack in await session.removeStickerPack(pack) }) { sticker in
+                // Набор передаётся вместе со стикером: получатель увидит
+                // название/автора и сможет сохранить набор целиком.
+                let pack = StickerStore.shared.pack(containing: sticker)
                 let url = StickerStore.shared.url(for: sticker)
-                Task { await session.sendSticker(url, to: chat) }
+                Task { await session.sendSticker(url, to: chat, pack: pack) }
             }
+        }
+        .sheet(item: $stickerPackRef) { ref in
+            StickerPackSheet(ref: ref,
+                             api: session.api,
+                             accountSeed: DeviceIdentity.storedAccountKey()?.rawRepresentation,
+                             userID: session.userId ?? "",
+                             crypto: CryptoKitPrimitives(),
+                             onOpenCollection: { packID in
+                                 pendingStickerPackID = packID
+                                 // Окно набора уже закрывается; панель
+                                 // стикеров открываем после анимации, иначе
+                                 // две презентации столкнутся.
+                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                     showStickers = true
+                                 }
+                             })
         }
         .confirmationDialog("Удалить сообщение?",
                             isPresented: Binding(get: { deleteTarget != nil },
@@ -232,14 +252,21 @@ struct DialogueView: View {
             Task { await importPhotos(items) }
         }
         .fileImporter(isPresented: $showFiles,
-                      allowedContentTypes: [.data],
+                      allowedContentTypes: [.item],
                       allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result else { return }
+            guard case .success(let urls) = result else {
+                session.error = "Не удалось открыть выбранный файл"
+                return
+            }
             // Files — всегда документ: байты, имя, расширение и MIME файла
             // сохраняются как есть. Изображения и видео идут только через
             // PhotosPicker и становятся .photo/.video, а не подделкой.
             let drafts = urls.compactMap { MediaImport.document(from: $0) }
-            sendDrafts(drafts)
+            if drafts.isEmpty {
+                session.error = "Не удалось прочитать файл. Проверьте, что он доступен на устройстве."
+            } else {
+                sendDrafts(drafts)
+            }
         }
         .task {
             draft = Drafts.text(for: chat.id)
@@ -601,7 +628,8 @@ struct DialogueView: View {
                     withAnimation(NXMotion.smooth) {
                         proxy.scrollTo(id, anchor: .center)
                     }
-                }
+                },
+                onStickerPack: { ref in stickerPackRef = ref }
             )
             .id(message.id)
             .padding(.top, first ? 7 : 2)
@@ -1084,6 +1112,9 @@ struct MessageRow: View {
     let onReact: (String) -> Void
     let onForward: () -> Void
     let onJumpTo: (String) -> Void
+    /// Тап по стикеру с метаданными набора открывает окно набора. nil —
+    /// сообщение без метаданных (старое), тап ничего не делает.
+    var onStickerPack: ((NXStickerPackRef) -> Void)? = nil
 
     @State private var showReportDialog = false
     @State private var outcome: ReportOutcome?
@@ -1167,6 +1198,12 @@ struct MessageRow: View {
                                 .background(.black.opacity(0.35), in: Capsule())
                                 .padding(6)
                             }
+                        }
+                        // Тап по стикеру из набора открывает окно набора;
+                        // для стикеров без метаданных и остальных вложений
+                        // модификатор не добавляет никаких жестов.
+                        .nxStickerPackTap(message.isSticker ? message.stickerPack : nil) { ref in
+                            onStickerPack?(ref)
                         }
                 }
 

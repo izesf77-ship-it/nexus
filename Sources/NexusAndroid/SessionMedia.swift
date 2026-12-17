@@ -16,7 +16,8 @@ extension Session {
     /// Отправляет уже подготовленные файлы. Каждый — отдельным сообщением,
     /// подпись ставится на первое: так же ведёт себя iOS-клиент, и так
     /// альбом из десяти фото не превращается в десять одинаковых подписей.
-    public func sendMedia(_ drafts: [NXMediaDraft], caption: String = "") async {
+    public func sendMedia(_ drafts: [NXMediaDraft], caption: String = "",
+                          stickerPack: NXStickerPackRef? = nil) async {
         guard let open = openChat, let core = self.chat, !drafts.isEmpty else { return }
         // Медиа — такое же первое реальное действие, как текст: только здесь
         // черновик превращается в серверный чат (и MLS-группу).
@@ -45,7 +46,8 @@ extension Session {
                                       createdAt: Date(),
                                       status: .sending,
                                       media: media,
-                                      uploadProgress: 0)
+                                      uploadProgress: 0,
+                                      stickerPack: stickerPack)
             messages.append(pending)
             NexusDiagnostics.record(.messageSendStarted, fields: [
                 .chatID: chat.id,
@@ -57,7 +59,8 @@ extension Session {
             do {
                 media = try await upload(media, chat: chat, clientMsgId: clientMsgId)
                 let result = try await core.send(media: media, text: text, to: chat,
-                                                 clientMsgId: clientMsgId)
+                                                 clientMsgId: clientMsgId,
+                                                 stickerPack: stickerPack)
                 // Отправленный файл уже лежит расшифрованным: переносим его
                 // из outbox в кэш, чтобы пузырь не скачивал сам себя.
                 if let path = media.localPath {
@@ -72,7 +75,8 @@ extension Session {
                                             text: text,
                                             createdAt: Date(),
                                             status: .sent,
-                                            media: media)
+                                            media: media,
+                                            stickerPack: stickerPack)
                 if let index = messages.firstIndex(where: { $0.id == clientMsgId }) {
                     messages[index] = confirmed
                 }
@@ -116,12 +120,13 @@ extension Session {
         await sendMedia([draft])
     }
 
-    public func sendSticker(data: Data) async {
+    public func sendSticker(data: Data, pack: AndroidStickerPack? = nil) async {
         guard let draft = NXMediaDrafts.sticker(data: data) else {
             error = "Не удалось прочитать стикер"
             return
         }
-        await sendMedia([draft])
+        let ref = await stickerPackRef(for: pack)
+        await sendMedia([draft], stickerPack: ref)
     }
 
     /// Документ любого типа. Файл уже в outbox, имя и MIME пришли от

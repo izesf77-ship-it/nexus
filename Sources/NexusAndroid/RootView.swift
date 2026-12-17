@@ -65,8 +65,6 @@ struct RootView: View {
                     FeedView(session: session, store: feed)
                 case 1:
                     ChatsView(session: session)
-                case 2:
-                    ChannelView(session: session)
                 default:
                     ProfileView(session: session)
                 }
@@ -96,7 +94,6 @@ struct NXTabBar: View {
     private let items: [(icon: String, title: String)] = [
         ("newspaper", "Лента"),
         ("bubble.left.and.bubble.right", "Чаты"),
-        ("megaphone", "Канал"),
         ("person.crop.circle", "Профиль"),
     ]
 

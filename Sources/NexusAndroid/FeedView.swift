@@ -297,7 +297,7 @@ struct FeedView: View {
                 .foregroundStyle(p.text)
             Text(store.mode == .forYou
                  ? "Выберите интересы — и здесь появятся публикации по вашим темам."
-                 : "Подпишитесь на авторов и каналы, чтобы видеть их публикации здесь.")
+                : "Подпишитесь на авторов, чтобы видеть их публикации здесь.")
                 .font(.system(size: 13.5))
                 .foregroundStyle(p.textSecondary)
                 .multilineTextAlignment(.center)

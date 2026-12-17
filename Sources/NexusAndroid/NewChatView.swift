@@ -168,7 +168,8 @@ struct NewChatView: View {
 
     func search() async {
         isSearching = true
-        results = await session.searchUsers(query)
+        // Channels are temporarily hidden, including the official account.
+        results = (await session.searchUsers(query)).filter { !$0.official }
         isSearching = false
     }
 }

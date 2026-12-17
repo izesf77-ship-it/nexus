@@ -130,7 +130,7 @@ final class FeedStore {
                 ? try await api.feedForYou(cursor: nil)
                 : try await api.feedFollowing(sort: sort.rawValue, cursor: nil)
             let known = Set(posts.map(\.id))
-            let fresh = page.posts.filter { !known.contains($0.id) }
+            let fresh = page.posts.filter { $0.channel == nil && !known.contains($0.id) }
             pending = fresh
             newPosts = fresh.count
         } catch {
@@ -147,7 +147,9 @@ final class FeedStore {
     }
 
     private func apply(page: FeedPage, replace: Bool) {
-        var incoming = page.posts
+        // Channels are temporarily hidden from NEXUS Feed. Filter channel
+        // posts at the source so no channel author/avatar leaks into the UI.
+        var incoming = page.posts.filter { $0.channel == nil }
         if replace {
             seen = Set(incoming.map(\.id))
             posts = incoming

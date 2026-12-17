@@ -29,6 +29,12 @@ public final class Session {
     public var error: String?
     public var isWorking = false
     public var serverNote: String?
+    /// Username of the locally cached account, if any. The recovery key is
+    /// held only in AndroidKeyStore-backed storage and never displayed.
+    public var savedUsername: String?
+    /// True while automatic sign-in with the cached account is available;
+    /// used by LoginView to offer a retry after a network failure.
+    public var storedSessionAvailable = false
 
     public var me: APIUser?
     public var chats: [APIChat] = []
@@ -74,6 +80,9 @@ public final class Session {
     /// Seed аккаунта. Живёт только в памяти: он появляется из escrow в момент
     /// входа и исчезает при выходе. На диск не попадает.
     private var accountSeed: Data?
+    /// Seed аккаунта для стикерной синхронизации (запечатывание packKey).
+    /// Только чтение; на диск не попадает — как и сам accountSeed.
+    public var stickerAccountSeed: Data? { accountSeed }
     private var deviceId: String
     private var crypto: CryptoBridge?
     var chat: MLSChat?
@@ -143,23 +152,91 @@ public final class Session {
 
     // MARK: - Запуск
 
+    /// Opens the app without waiting for the network. A cached session is
+    /// restored in the background with a hard timeout; a missing/unreachable
+    /// session always falls back to the login screen with a retry.
+    ///
+    /// This method is main-actor isolated: Session is the source of truth for
+    /// the splash/login switch, and the phase mutation must be visible to
+    /// SwiftUI immediately after the network await.
+    @MainActor
     public func start() async {
+        guard phase == .launching else { return }
+        let cached = AndroidSecureStore.load()
+        savedUsername = cached?.username
+        if let cached, cached.autoLogin {
+            storedSessionAvailable = true
+            logger.info("session.bootstrap.cached user=\(cached.username)")
+            await restoreSavedSession(cached)
+            return
+        }
+        // No automatic session: show the login screen now, check the server
+        // in the background, and let the user retry from there.
+        phase = .signedOut
+        logger.info("session.phase=signedOut cached=\(cached != nil)")
+        Task { await self.probeServer() }
+    }
+
+    /// Health check that never blocks the splash/login transition.
+    @MainActor
+    public func probeServer() async {
         do {
             let url = URL(string: "/healthz", relativeTo: baseURL)!.absoluteURL
             var request = URLRequest(url: url)
-            request.timeoutInterval = 8
+            request.timeoutInterval = 6
             let (_, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode == 200 {
                 serverNote = "Сервер доступен"
+                logger.info("session.probe=ok")
             } else {
                 serverNote = "Сервер ответил неожиданно"
+                logger.info("session.probe=unexpected")
             }
         } catch {
             serverNote = "Сервер недоступен: \(error.localizedDescription)"
+            logger.info("session.probe=unreachable")
         }
-        try? await Task.sleep(nanoseconds: 900_000_000)
+    }
+
+    /// Re-attempts the cached sign-in from LoginView after a timeout/offline
+    /// launch. Does nothing when no cached account is present.
+    @MainActor
+    public func retrySavedSession() async {
+        guard !isWorking, let cached = AndroidSecureStore.load(),
+              !cached.username.isEmpty, !cached.recoveryKey.isEmpty else { return }
+        phase = .launching
+        storedSessionAvailable = true
+        await restoreSavedSession(cached)
+    }
+
+    /// Auto sign-in with a hard deadline. The auth attempt is invalidated when
+    /// the deadline fires, so a late response can never commit into a session
+    /// the person already left.
+    @MainActor
+    private func restoreSavedSession(_ cached: AndroidSecureStore.Credentials) async {
+        serverNote = "Восстанавливаем сессию…"
+        error = nil
+        isWorking = true
+        let restoreTask = Task { await self.signIn(username: cached.username,
+                                                   recoveryKey: cached.recoveryKey) }
+        let timeoutTask = Task {
+            try? await Task.sleep(nanoseconds: 9_000_000_000)
+            guard self.phase == .launching else { return }
+            self.authEpoch.invalidate()
+            self.isWorking = false
+            self.error = "Сервер не ответил. Проверьте подключение и повторите попытку."
+            self.serverNote = "Сервер недоступен"
+            self.phase = .signedOut
+            logger.info("session.bootstrap.timeout")
+        }
+        await restoreTask.value
+        timeoutTask.cancel()
+        isWorking = false
         if phase == .launching {
             phase = .signedOut
+            if error == nil {
+                error = "Не удалось восстановить сессию. Войдите по ключу или повторите попытку."
+            }
         }
     }
 
@@ -168,6 +245,7 @@ public final class Session {
     /// Вход по имени и ключу восстановления. Ключ не отправляется на сервер:
     /// из него выводится `auth_secret`, сервер отдаёт запечатанный ключ
     /// аккаунта, и только этот ключ подписывает сертификат устройства.
+    @MainActor
     public func signIn(username rawUsername: String, recoveryKey input: String) async {
         let attempt = authEpoch.begin()
         error = nil
@@ -199,13 +277,30 @@ public final class Session {
             try await establish(seed: seed, username: username,
                                 credential: .ticket(fetched.ticket),
                                 attempt: attempt)
+            // Login completed and authEpoch is still current. Remember the
+            // account so the next launch can restore it; the key is encrypted
+            // by AndroidKeyStore in SecureStore.kt.
+            if authEpoch.isCurrent(attempt), phase == .signedIn {
+                let saved = AndroidSecureStore.save(username: username,
+                                                    recoveryKey: key.text,
+                                                    autoLogin: true)
+                storedSessionAvailable = saved
+                savedUsername = username
+                logger.info("session.phase=signedIn saved=\(saved)")
+            }
         } catch let apiError as APIError {
-            if authEpoch.isCurrent(attempt) { self.error = Session.describe(apiError) }
+            if authEpoch.isCurrent(attempt) {
+                self.error = Session.describe(apiError)
+                logger.info("session.signin.failed api")
+            }
         } catch is SessionAuthError {
             // Сессию отменил выход или более новый вход: новое состояние не
             // трогаем и ошибку не показываем — человек ничего не сломал.
         } catch {
-            if authEpoch.isCurrent(attempt) { self.error = Session.describe(error) }
+            if authEpoch.isCurrent(attempt) {
+                self.error = Session.describe(error)
+                logger.info("session.signin.failed")
+            }
         }
     }
 
@@ -374,6 +469,12 @@ public final class Session {
         channel = nil
         channelMessages = []
         pendingInvite = nil
+        // Explicit logout must not auto-sign-in on the next launch, but the
+        // cached credential is kept (encrypted by AndroidKeyStore) until the
+        // person signs in again or clears app data. It is not an MLS/account
+        // key reset.
+        AndroidSecureStore.setAutoLogin(false)
+        storedSessionAvailable = false
         phase = .signedOut
         // WS гасится синхронно (stopRealtime + unbind) ещё до регистрации
         // teardown; detach общего сервиса (end/reject активного звонка,
@@ -1089,7 +1190,9 @@ public final class Session {
     public func startChat(with user: APIUser) async {
         guard phase == .signedIn else { return }
         if user.official == true || user.id == NXSystemIdentity.userID {
-            _ = await openSystemChannelChat()
+            // Channels are temporarily hidden from the UI. Keep the system
+            // chat and its server data, but do not open it from search/links.
+            self.error = "Каналы временно недоступны."
             return
         }
         if let existing = existingDirectChat(peerID: user.id) {
@@ -1255,7 +1358,7 @@ public final class Session {
         do {
             let user = try await api.lookup(username: username)
             if user.official == true || user.id == NXSystemIdentity.userID {
-                _ = await openSystemChannelChat()
+                self.error = "Каналы временно недоступны."
                 return
             }
             await startChat(with: user)

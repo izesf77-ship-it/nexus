@@ -3,10 +3,13 @@
 //  NexusAndroid
 //
 //  Система стикеров Android: встроенные emoji-паки + пользовательские наборы
-//  из фото, избранное и недавние. Данные живут только на устройстве: в чат
-//  стикер уходит обычным изображением через существующий
-//  `Session.sendSticker(data:)` (MLS-конверт + медиа-E2EE), а не отдельным
-//  протоколом.
+//  из фото, избранное, недавние и сохранённые чужие наборы (UserSavedPacks).
+//
+//  Формат наборов и синхронизации общий с iOS — `Core/StickerPacks.swift`
+//  (NXStickerPackRef / NXStickerPackManifest / NXStickerPackCrypto). Поэтому
+//  набор, отправленный с iPhone, сохраняется на Android и наоборот. В чат
+//  стикер по-прежнему уходит обычным изображением через MLS + медиа-E2EE;
+//  метаданные набора — необязательное поле MLS-payload.
 //
 //  Каталог встроенных паков (id, названия, порядок эмодзи, цвета фона)
 //  ОБЯЗАН совпадать с iOS: ios/Nexus/Features/StickerBuiltIn.swift. Меняя
@@ -45,13 +48,26 @@ struct AndroidSticker: Identifiable, Codable, Equatable, Hashable {
 /// хранится). Встроенные наборы строятся из каталога, пользовательские
 /// кодируются в state.json целиком.
 struct AndroidStickerPack: Identifiable, Codable, Equatable {
-    let id: String
+    /// `var`: локальный legacy-набор «Мои стикеры» получает стабильный
+    /// серверный id при первой публикации (см. publishPack).
+    var id: String
     var title: String
     let builtIn: Bool
     var stickers: [AndroidSticker]
     var createdAt: Date
+    var author: String? = nil
+    var authorID: String? = nil
+    var revision: Int? = nil
+    var packKey: Data? = nil
+    var shareToken: String? = nil
+    /// true — набор сохранён из чужой коллекции (read-only в пикере).
+    var saved: Bool? = nil
+    var publishedDigest: Data? = nil
+    var serverAvailable: Bool? = nil
 
     var cover: AndroidSticker? { stickers.first }
+    var isSavedCollectionPack: Bool { saved == true }
+    var isOwnedCustomPack: Bool { !builtIn && saved != true }
 }
 
 // MARK: - Встроенный каталог
@@ -150,6 +166,9 @@ final class AndroidStickerStore {
     static let shared = AndroidStickerStore()
 
     private(set) var customPacks: [AndroidStickerPack] = []
+    /// Наборы, сохранённые из чужих сообщений/коллекций. Read-only: их
+    /// состав обновляется с сервера, а не из локального фото-пикера.
+    private(set) var savedPacks: [AndroidStickerPack] = []
     private(set) var favoriteIDs: [String] = []
     private(set) var recentIDs: [String] = []
 
@@ -157,8 +176,8 @@ final class AndroidStickerStore {
     static let defaultPackID = "custom-mine"
     static let defaultPackTitle = "Мои стикеры"
 
-    /// Все наборы: сначала встроенные, затем пользовательские.
-    var packs: [AndroidStickerPack] { builtInPacks + customPacks }
+    /// Все наборы: сначала встроенные, затем собственные, затем сохранённые.
+    var packs: [AndroidStickerPack] { builtInPacks + customPacks + savedPacks }
 
     var favoriteStickers: [AndroidSticker] { favoriteIDs.compactMap { sticker(withID: $0) } }
     var recentStickers: [AndroidSticker] { recentIDs.compactMap { sticker(withID: $0) } }
@@ -176,6 +195,10 @@ final class AndroidStickerStore {
         }
     }
 
+    private let minePackIDKey = "sticker.minePackID"
+    /// id набора «Мои стикеры». Обычно legacy `custom-mine`; после первой
+    /// публикации — его серверный UUID.
+    private var minePackID: String
     private let stateFileName = "state.json"
     private let directory: URL
     private let fm = FileManager.default
@@ -183,6 +206,8 @@ final class AndroidStickerStore {
     /// - Parameter root: каталог файлов и state.json. nil —
     ///   `<app>/nexus/stickers` (NexusPaths.appDirectory()).
     init(root: URL? = nil) {
+        self.minePackID = UserDefaults.standard.string(forKey: "sticker.minePackID")
+            ?? AndroidStickerStore.defaultPackID
         if let root {
             directory = root
         } else {
@@ -231,9 +256,29 @@ final class AndroidStickerStore {
         packs.first { $0.id == id }
     }
 
+    /// Набор, которому принадлежит стикер: нужен при отправке, чтобы
+    /// приложить к сообщению метаданные именно этого набора.
+    func pack(containing sticker: AndroidSticker) -> AndroidStickerPack? {
+        if let builtIn = AndroidStickerCatalog.builtInPacks.first(where: {
+            $0.recipes.contains { $0.stickerID == sticker.id }
+        }) {
+            return AndroidStickerPack(id: builtIn.id,
+                                      title: builtIn.title,
+                                      builtIn: true,
+                                      stickers: builtIn.recipes.map {
+                                          AndroidSticker(id: $0.stickerID,
+                                                         addedAt: AndroidStickerCatalog.builtInAddedAt)
+                                      },
+                                      createdAt: AndroidStickerCatalog.builtInAddedAt)
+        }
+        return (customPacks + savedPacks).first { pack in
+            pack.stickers.contains { $0.id == sticker.id }
+        }
+    }
+
     func sticker(withID id: String) -> AndroidSticker? {
         if let builtIn = AndroidStickerCatalog.builtInSticker(id: id) { return builtIn }
-        for pack in customPacks {
+        for pack in customPacks + savedPacks {
             if let sticker = pack.stickers.first(where: { $0.id == id }) { return sticker }
         }
         return nil
@@ -258,24 +303,41 @@ final class AndroidStickerStore {
     func renamePack(_ packID: String, title: String) -> Bool {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
-              let index = customPacks.firstIndex(where: { $0.id == packID }) else { return false }
+              let index = customPacks.firstIndex(where: { $0.id == packID }),
+              customPacks[index].isOwnedCustomPack else { return false }
         customPacks[index].title = trimmed
         persist()
         return true
     }
 
-    /// Удаляет пользовательский набор, файлы его стикеров и ссылки на них в
-    /// избранном/недавних. Встроенные наборы удалить нельзя.
+    /// Удаляет набор из личной коллекции (свой или сохранённый), файлы его
+    /// стикеров и ссылки на них в избранном/недавних. Встроенные наборы
+    /// удалить нельзя; серверную копию удаляет вызывающий UI.
     @discardableResult
     func deletePack(_ packID: String) -> Bool {
-        guard let index = customPacks.firstIndex(where: { $0.id == packID }) else { return false }
-        let removed = customPacks.remove(at: index)
+        let removed: AndroidStickerPack
+        if let index = customPacks.firstIndex(where: { $0.id == packID }) {
+            removed = customPacks.remove(at: index)
+        } else if let index = savedPacks.firstIndex(where: { $0.id == packID }) {
+            removed = savedPacks.remove(at: index)
+        } else {
+            return false
+        }
+        // Удалили «Мои стикеры» — следующий фото-стикер без набора создаст
+        // новый набор с новым id, а не переиспользует удалённый серверный.
+        if removed.id == minePackID {
+            let fresh = UUID().uuidString.lowercased()
+            minePackID = fresh
+            UserDefaults.standard.set(fresh, forKey: minePackIDKey)
+        }
         let removedIDs = Set(removed.stickers.map(\.id))
-        for sticker in removed.stickers {
+        let stillUsed = Set((customPacks + savedPacks).flatMap { $0.stickers.map(\.id) })
+        for sticker in removed.stickers where !stillUsed.contains(sticker.id) {
             try? fm.removeItem(at: url(for: sticker))
         }
-        favoriteIDs.removeAll { removedIDs.contains($0) }
-        recentIDs.removeAll { removedIDs.contains($0) }
+        let goneIDs = removedIDs.subtracting(stillUsed)
+        favoriteIDs.removeAll { goneIDs.contains($0) }
+        recentIDs.removeAll { goneIDs.contains($0) }
         persist()
         return true
     }
@@ -284,15 +346,17 @@ final class AndroidStickerStore {
 
     /// Добавляет фото-стикер в пользовательский набор (квадрат 512×512 JPEG).
     /// `packID == nil` — в «Мои стикеры» (создаётся при необходимости).
-    /// Встроенный набор фотографиями не наполняется — nil.
+    /// Встроенный набор фотографиями не наполняется — nil. Сохранённые чужие
+    /// наборы read-only.
     @discardableResult
     func add(data: Data, to packID: String? = nil) -> AndroidSticker? {
-        let targetID = packID ?? Self.defaultPackID
+        let targetID = packID ?? minePackID
         guard !AndroidStickerCatalog.isBuiltIn(targetID) else { return nil }
         let index: Int
         if let existing = customPacks.firstIndex(where: { $0.id == targetID }) {
+            guard customPacks[existing].isOwnedCustomPack else { return nil }
             index = existing
-        } else if targetID == Self.defaultPackID {
+        } else if targetID == minePackID {
             index = ensureDefaultPack()
         } else {
             return nil
@@ -315,6 +379,7 @@ final class AndroidStickerStore {
         guard !sticker.isBuiltIn else { return }
         var removed = false
         for index in customPacks.indices {
+            guard customPacks[index].isOwnedCustomPack else { continue }
             let before = customPacks[index].stickers.count
             customPacks[index].stickers.removeAll { $0.id == sticker.id }
             if customPacks[index].stickers.count != before { removed = true }
@@ -327,6 +392,7 @@ final class AndroidStickerStore {
 
     func remove(_ sticker: AndroidSticker, fromPack packID: String) {
         guard let index = customPacks.firstIndex(where: { $0.id == packID }),
+              customPacks[index].isOwnedCustomPack,
               customPacks[index].stickers.contains(where: { $0.id == sticker.id }) else { return }
         remove(sticker)
     }
@@ -357,6 +423,375 @@ final class AndroidStickerStore {
         persist()
     }
 
+    // MARK: - Синхронизация наборов (UserSavedPacks)
+
+    /// Ошибки публикации/сохранения набора. Текст показывается в окне набора.
+    enum SyncError: LocalizedError {
+        case notOwner
+        case unreadable
+        case noAccountKey
+        case unavailable
+        case conflict
+        case server(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .notOwner: return "Менять можно только свой набор"
+            case .unreadable: return "Не удалось прочитать стикеры набора"
+            case .noAccountKey: return "Войдите заново, чтобы синхронизировать набор с аккаунтом"
+            case .unavailable: return "Набор больше недоступен на сервере"
+            case .conflict: return "Набор изменился на другом устройстве. Обновите коллекцию и повторите"
+            case .server(let message): return message
+            }
+        }
+    }
+
+    /// Собирает manifest из локального состава пользовательского набора.
+    /// Встроенные и сохранённые чужие наборы не публикуются.
+    func localManifest(for pack: AndroidStickerPack, revision: Int) -> NXStickerPackManifest? {
+        guard !pack.builtIn, pack.saved != true else { return nil }
+        guard let token = pack.shareToken, token.count >= NXStickerPackLimits.minTokenLength else { return nil }
+        var items: [NXStickerPackItem] = []
+        for sticker in pack.stickers where !sticker.isBuiltIn {
+            let file = url(for: sticker)
+            guard let data = try? Data(contentsOf: file), !data.isEmpty,
+                  data.count <= NXStickerPackLimits.maxStickerBytes else { continue }
+            let mime = data.starts(with: [0x89, 0x50, 0x4E, 0x47]) ? "image/png" : "image/jpeg"
+            items.append(NXStickerPackItem(id: sticker.id, mime: mime, data: data))
+        }
+        guard !items.isEmpty else { return nil }
+        return NXStickerPackManifest(id: pack.id,
+                                     title: pack.title,
+                                     author: pack.author,
+                                     authorID: pack.authorID,
+                                     revision: max(1, revision),
+                                     createdAt: pack.createdAt.timeIntervalSince1970,
+                                     stickers: items,
+                                     shareToken: token)
+    }
+
+    /// Отпечаток локального состава для сравнения с последней публикацией.
+    func contentSignature(for pack: AndroidStickerPack) -> Data? {
+        guard let manifest = localManifest(for: pack, revision: 1) else { return nil }
+        return NXStickerPackCrypto.contentDigest(manifest)
+    }
+
+    /// Ссылка набора для MLS-сообщения (для встроенного — только состав).
+    func packRef(for pack: AndroidStickerPack) -> NXStickerPackRef? {
+        let ref: NXStickerPackRef
+        if pack.builtIn {
+            ref = NXStickerPackRef(id: pack.id, title: pack.title, author: "NEXUS",
+                                   authorID: nil, revision: 1, builtIn: true,
+                                   stickerIDs: pack.stickers.map(\.id), key: nil, token: nil)
+        } else {
+            let revision = max(pack.revision ?? 1, 1)
+            ref = NXStickerPackRef(id: pack.id, title: pack.title, author: pack.author,
+                                   authorID: pack.authorID, revision: revision, builtIn: false,
+                                   stickerIDs: pack.stickers.map(\.id), key: pack.packKey,
+                                   token: pack.shareToken)
+        }
+        guard let clean = ref.validated(),
+              clean.encodedByteCount <= NXStickerPackLimits.maxRefBytes else { return nil }
+        return clean
+    }
+
+    /// Публикует (или обновляет) пользовательский набор на сервере. Тот же
+    /// алгоритм, что на iOS: неизменённый набор не перезаливается, при
+    /// конфликте ревизии берётся актуальная с сервера.
+    @discardableResult
+    func publishPack(_ packID: String,
+                     api: APIClient,
+                     accountSeed: Data?,
+                     userID: String,
+                     author: String?,
+                     crypto: CryptoPrimitives) async throws -> AndroidStickerPack {
+        guard let index = customPacks.firstIndex(where: { $0.id == packID }) else {
+            throw SyncError.notOwner
+        }
+        var pack = customPacks[index]
+        guard !pack.builtIn else { throw SyncError.notOwner }
+        if !NXStickerPackRef.isValidCustomPackID(pack.id) {
+            let oldID = pack.id
+            var fresh = UUID().uuidString.lowercased()
+            while customPacks.contains(where: { $0.id == fresh })
+                    || savedPacks.contains(where: { $0.id == fresh }) {
+                fresh = UUID().uuidString.lowercased()
+            }
+            pack.id = fresh
+            if oldID == minePackID || oldID == Self.defaultPackID {
+                minePackID = fresh
+                UserDefaults.standard.set(fresh, forKey: minePackIDKey)
+            }
+        }
+        if pack.packKey == nil || pack.packKey?.count != NXStickerPackLimits.packKeyLength {
+            pack.packKey = NXStickerPackCrypto.newPackKey()
+        }
+        if pack.shareToken == nil || pack.shareToken?.isEmpty == true {
+            pack.shareToken = NXStickerPackCrypto.newToken()
+        }
+        if pack.author == nil || pack.author?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
+            let clean = author?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let clean, !clean.isEmpty { pack.author = clean }
+        }
+        if !userID.isEmpty { pack.authorID = userID }
+        guard let key = pack.packKey, key.count == NXStickerPackLimits.packKeyLength,
+              let token = pack.shareToken, token.count >= NXStickerPackLimits.minTokenLength else {
+            throw SyncError.unreadable
+        }
+        customPacks[index] = pack
+        persist()
+
+        guard var manifest = localManifest(for: pack, revision: (pack.revision ?? 0) + 1),
+              let signature = NXStickerPackCrypto.contentDigest(manifest) else {
+            throw SyncError.unreadable
+        }
+        if let published = pack.publishedDigest, published == signature,
+           let revision = pack.revision, revision >= 1 {
+            return pack
+        }
+        guard let seed = accountSeed,
+              let accountKey = NXStickerPackCrypto.deriveAccountKey(seed: seed, userID: userID, crypto: crypto),
+              let keyWrap = NXStickerPackCrypto.wrapPackKey(key, accountKey: accountKey,
+                                                            userID: userID, packID: pack.id,
+                                                            crypto: crypto),
+              let tokenHash = NXStickerPackCrypto.tokenHash(token, crypto: crypto) else {
+            throw SyncError.noAccountKey
+        }
+        var expected = pack.publishedDigest == nil ? 0 : (pack.revision ?? 0)
+        var sealed = NXStickerPackCrypto.sealManifest(manifest, packKey: key)
+        var result: NXStickerPackUploadResult
+        do {
+            guard let sealed else { throw SyncError.unreadable }
+            result = try await api.stickerPackUpload(packID: pack.id, bundle: sealed,
+                                                     tokenHash: tokenHash, ownerKeyWrap: keyWrap,
+                                                     expectedRevision: expected)
+        } catch let error as APIError where error.code == "revision_conflict" {
+            let entries = try await api.stickerPacksSaved()
+            guard let entry = entries.first(where: { $0.packID == pack.id && $0.role == "owner" }) else {
+                throw SyncError.conflict
+            }
+            expected = entry.revision
+            guard let retryManifest = localManifest(for: pack, revision: expected + 1),
+                  let retrySealed = NXStickerPackCrypto.sealManifest(retryManifest, packKey: key) else {
+                throw SyncError.unreadable
+            }
+            manifest = retryManifest
+            sealed = retrySealed
+            result = try await api.stickerPackUpload(packID: pack.id, bundle: retrySealed,
+                                                     tokenHash: tokenHash, ownerKeyWrap: keyWrap,
+                                                     expectedRevision: expected)
+        } catch let error as APIError where error.code == "pack_deleted" {
+            throw SyncError.unavailable
+        }
+        pack.revision = result.revision
+        pack.publishedDigest = signature
+        pack.serverAvailable = true
+        if let current = customPacks.firstIndex(where: { $0.id == pack.id }) {
+            customPacks[current] = pack
+        }
+        persist()
+        return pack
+    }
+
+    /// Импортирует расшифрованный manifest в личную коллекцию. Повторный
+    /// импорт того же packID обновляет состав, а не создаёт дубликат.
+    @discardableResult
+    func importRemotePack(manifest raw: NXStickerPackManifest,
+                          owner: Bool,
+                          packKey: Data?,
+                          token: String?,
+                          serverAvailable: Bool) -> AndroidStickerPack? {
+        guard let manifest = raw.validated() else { return nil }
+        let all = customPacks + savedPacks
+        let previous = all.first(where: { $0.id == manifest.id })
+        let previousIDs = Set(previous?.stickers.map(\.id) ?? [])
+        var addedAtByID: [String: Date] = [:]
+        for pack in all {
+            for sticker in pack.stickers where addedAtByID[sticker.id] == nil {
+                addedAtByID[sticker.id] = sticker.addedAt
+            }
+        }
+        var stickers: [AndroidSticker] = []
+        var importedIDs = Set<String>()
+        for item in manifest.stickers {
+            let localID = NXStickerPackCrypto.importedStickerID(packID: manifest.id, sourceID: item.id)
+            let sticker = AndroidSticker(id: localID, addedAt: addedAtByID[localID] ?? Date())
+            do {
+                try item.data.write(to: directory.appendingPathComponent(sticker.fileName), options: .atomic)
+            } catch {
+                continue
+            }
+            stickers.append(sticker)
+            importedIDs.insert(localID)
+        }
+        guard !stickers.isEmpty else { return nil }
+        let complete = stickers.count == manifest.stickers.count
+        let signature: Data? = {
+            var copy = manifest
+            copy.revision = 1
+            copy.createdAt = nil
+            return NXStickerPackCrypto.manifestDigest(copy)
+        }()
+        let imported = AndroidStickerPack(id: manifest.id,
+                                          title: manifest.title,
+                                          builtIn: false,
+                                          stickers: stickers,
+                                          createdAt: Date(timeIntervalSince1970: manifest.createdAt ?? Date().timeIntervalSince1970),
+                                          author: manifest.author,
+                                          authorID: manifest.authorID,
+                                          revision: complete ? manifest.revision : 0,
+                                          packKey: packKey,
+                                          shareToken: token ?? manifest.shareToken,
+                                          saved: !owner,
+                                          publishedDigest: signature,
+                                          serverAvailable: serverAvailable)
+        if owner {
+            if let index = customPacks.firstIndex(where: { $0.id == manifest.id }) {
+                customPacks[index] = imported
+            } else {
+                customPacks.append(imported)
+            }
+            savedPacks.removeAll { $0.id == manifest.id }
+        } else {
+            if customPacks.contains(where: { $0.id == manifest.id }) {
+                return customPacks.first(where: { $0.id == manifest.id })
+            }
+            if let index = savedPacks.firstIndex(where: { $0.id == manifest.id }) {
+                savedPacks[index] = imported
+            } else {
+                savedPacks.append(imported)
+            }
+        }
+        let removed = previousIDs.subtracting(importedIDs)
+        if !removed.isEmpty {
+            let stillKnown = Set((customPacks + savedPacks).flatMap { $0.stickers.map(\.id) })
+            for id in removed where !stillKnown.contains(id) {
+                favoriteIDs.removeAll { $0 == id }
+                recentIDs.removeAll { $0 == id }
+                try? fm.removeItem(at: directory.appendingPathComponent(id + ".jpg"))
+            }
+        }
+        persist()
+        return imported
+    }
+
+    /// Сверяет личную коллекцию с аккаунтом (UserSavedPacks). Ничего не
+    /// удаляет локально: набор, исчезнувший на сервере, остаётся с пометкой
+    /// serverAvailable == false.
+    @discardableResult
+    func syncSavedPacks(api: APIClient,
+                        accountSeed: Data?,
+                        userID: String,
+                        crypto: CryptoPrimitives) async -> Bool {
+        guard !userID.isEmpty else { return false }
+        guard let entries = try? await api.stickerPacksSaved() else { return false }
+        let accountKey = accountSeed.flatMap {
+            NXStickerPackCrypto.deriveAccountKey(seed: $0, userID: userID, crypto: crypto)
+        }
+        var seen = Set<String>()
+        for entry in entries {
+            seen.insert(entry.packID)
+            let isOwner = entry.role == "owner"
+            if isOwner {
+                guard let localIndex = customPacks.firstIndex(where: { $0.id == entry.packID }) else {
+                    guard let key = unwrapKey(entry, accountKey: accountKey, userID: userID, crypto: crypto),
+                          let bundle = try? await api.stickerPackBundle(packID: entry.packID),
+                          let manifest = NXStickerPackCrypto.openManifest(bundle.data, packKey: key, expectedPackID: entry.packID) else {
+                        continue
+                    }
+                    importRemotePack(manifest: manifest, owner: true, packKey: key,
+                                     token: manifest.shareToken, serverAvailable: true)
+                    continue
+                }
+                let local = customPacks[localIndex]
+                if let known = local.publishedDigest, let signature = contentSignature(for: local),
+                   signature != known {
+                    continue
+                }
+                if local.revision == entry.revision, entry.available {
+                    if local.serverAvailable == false {
+                        customPacks[localIndex].serverAvailable = true
+                    }
+                    continue
+                }
+                guard entry.available else {
+                    customPacks[localIndex].serverAvailable = false
+                    customPacks[localIndex].revision = entry.revision
+                    continue
+                }
+                let key = local.packKey ?? unwrapKey(entry, accountKey: accountKey, userID: userID, crypto: crypto)
+                guard let key,
+                      let bundle = try? await api.stickerPackBundle(packID: entry.packID),
+                      let manifest = NXStickerPackCrypto.openManifest(bundle.data, packKey: key, expectedPackID: entry.packID) else {
+                    continue
+                }
+                if let revision = customPacks[localIndex].revision, revision >= manifest.revision, revision > 0 {
+                    customPacks[localIndex].serverAvailable = true
+                    continue
+                }
+                importRemotePack(manifest: manifest, owner: true, packKey: key,
+                                 token: manifest.shareToken, serverAvailable: true)
+            } else {
+                guard let localIndex = savedPacks.firstIndex(where: { $0.id == entry.packID }) else {
+                    guard entry.available,
+                          let key = unwrapKey(entry, accountKey: accountKey, userID: userID, crypto: crypto),
+                          let bundle = try? await api.stickerPackBundle(packID: entry.packID),
+                          let manifest = NXStickerPackCrypto.openManifest(bundle.data, packKey: key, expectedPackID: entry.packID) else {
+                        continue
+                    }
+                    importRemotePack(manifest: manifest, owner: false, packKey: key,
+                                     token: manifest.shareToken, serverAvailable: true)
+                    continue
+                }
+                if !entry.available {
+                    if savedPacks[localIndex].serverAvailable != false {
+                        savedPacks[localIndex].serverAvailable = false
+                        savedPacks[localIndex].revision = entry.revision
+                    }
+                    continue
+                }
+                if savedPacks[localIndex].revision == entry.revision, entry.revision > 0 {
+                    if savedPacks[localIndex].serverAvailable == false {
+                        savedPacks[localIndex].serverAvailable = true
+                    }
+                    continue
+                }
+                let key = savedPacks[localIndex].packKey ?? unwrapKey(entry, accountKey: accountKey, userID: userID, crypto: crypto)
+                guard let key,
+                      let bundle = try? await api.stickerPackBundle(packID: entry.packID),
+                      let manifest = NXStickerPackCrypto.openManifest(bundle.data, packKey: key, expectedPackID: entry.packID) else {
+                    continue
+                }
+                importRemotePack(manifest: manifest, owner: false, packKey: key,
+                                 token: manifest.shareToken, serverAvailable: true)
+            }
+        }
+        for index in savedPacks.indices where !seen.contains(savedPacks[index].id) {
+            if savedPacks[index].serverAvailable != false {
+                savedPacks[index].serverAvailable = false
+            }
+        }
+        for index in customPacks.indices where !seen.contains(customPacks[index].id) {
+            if customPacks[index].publishedDigest != nil,
+               customPacks[index].serverAvailable != false {
+                customPacks[index].serverAvailable = false
+            }
+        }
+        persist()
+        return true
+    }
+
+    /// Разворачивает pack_key_wrap из записи UserSavedPacks.
+    private func unwrapKey(_ entry: NXStickerPackSavedEntry,
+                           accountKey: Data?,
+                           userID: String,
+                           crypto: CryptoPrimitives) -> Data? {
+        guard let accountKey else { return nil }
+        return NXStickerPackCrypto.unwrapPackKey(entry.keyWrap, accountKey: accountKey,
+                                                  userID: userID, packID: entry.packID,
+                                                  crypto: crypto)
+    }
+
     // MARK: Персистентность
 
     private struct StickerState: Codable {
@@ -364,15 +799,17 @@ final class AndroidStickerStore {
         var customPacks: [AndroidStickerPack]
         var favoriteIDs: [String]
         var recentIDs: [String]
+        /// Появилось в версии 3; старые state.json (v2) декодируются с nil.
+        var savedPacks: [AndroidStickerPack]?
     }
 
     private var stateURL: URL { directory.appendingPathComponent(stateFileName) }
 
     private func ensureDefaultPack() -> Int {
-        if let index = customPacks.firstIndex(where: { $0.id == Self.defaultPackID }) {
+        if let index = customPacks.firstIndex(where: { $0.id == minePackID }) {
             return index
         }
-        customPacks.append(AndroidStickerPack(id: Self.defaultPackID, title: Self.defaultPackTitle,
+        customPacks.append(AndroidStickerPack(id: minePackID, title: Self.defaultPackTitle,
                                               builtIn: false, stickers: [], createdAt: Date()))
         return customPacks.count - 1
     }
@@ -382,29 +819,55 @@ final class AndroidStickerStore {
               let state = try? JSONDecoder().decode(StickerState.self, from: data) else { return }
         // Стикер без файла (чистка/переустановка) не показываем; пустой
         // пользовательский набор оставляем — в него можно добавить фото.
-        customPacks = state.customPacks.map { pack in
-            AndroidStickerPack(id: pack.id,
-                               title: pack.title,
-                               builtIn: false,
-                               stickers: pack.stickers.filter {
-                                   !$0.isBuiltIn && fm.fileExists(atPath: url(for: $0).path)
-                               },
-                               createdAt: pack.createdAt)
-        }
-        let customIDs = Set(customPacks.flatMap { $0.stickers.map(\.id) })
+        // Потерянные стикеры синхронизируемого набора помечаем revision = 0:
+        // при следующей синхронизации сервер отдаст набор заново.
+        customPacks = state.customPacks.map { restoredPack($0, savedCollection: false) }
+        savedPacks = (state.savedPacks ?? []).map { restoredPack($0, savedCollection: true) }
+            .filter { pack in !customPacks.contains(where: { $0.id == pack.id }) }
+        let knownIDs = Set((customPacks + savedPacks).flatMap { $0.stickers.map(\.id) })
         favoriteIDs = Self.uniqued(state.favoriteIDs.filter {
-            AndroidStickerCatalog.isBuiltIn($0) || customIDs.contains($0)
+            AndroidStickerCatalog.isBuiltIn($0) || knownIDs.contains($0)
         })
         recentIDs = Self.uniqued(state.recentIDs.filter {
-            AndroidStickerCatalog.isBuiltIn($0) || customIDs.contains($0)
+            AndroidStickerCatalog.isBuiltIn($0) || knownIDs.contains($0)
         })
     }
 
+    /// Восстанавливает набор из state.json: builtIn вычисляется каталогом,
+    /// стикеры без файла отбрасываются.
+    private func restoredPack(_ pack: AndroidStickerPack, savedCollection: Bool) -> AndroidStickerPack {
+        let isBuiltIn = pack.builtIn || AndroidStickerCatalog.isBuiltIn(pack.id)
+        guard !isBuiltIn else {
+            return AndroidStickerPack(id: pack.id, title: pack.title, builtIn: true,
+                                      stickers: pack.stickers, createdAt: pack.createdAt)
+        }
+        let filtered = pack.stickers.filter {
+            !$0.isBuiltIn && fm.fileExists(atPath: url(for: $0).path)
+        }
+        let lostStickers = filtered.count != pack.stickers.count
+        let hadServerCopy = pack.shareToken != nil || pack.saved == true || pack.revision != nil
+        let revision: Int? = lostStickers && hadServerCopy ? 0 : pack.revision
+        return AndroidStickerPack(id: pack.id,
+                                  title: pack.title,
+                                  builtIn: false,
+                                  stickers: filtered,
+                                  createdAt: pack.createdAt,
+                                  author: pack.author,
+                                  authorID: pack.authorID,
+                                  revision: revision,
+                                  packKey: pack.packKey,
+                                  shareToken: pack.shareToken,
+                                  saved: savedCollection ? true : (pack.saved == true),
+                                  publishedDigest: pack.publishedDigest,
+                                  serverAvailable: pack.serverAvailable)
+    }
+
     private func persist() {
-        let state = StickerState(version: 2,
+        let state = StickerState(version: 3,
                                  customPacks: customPacks,
                                  favoriteIDs: favoriteIDs,
-                                 recentIDs: recentIDs)
+                                 recentIDs: recentIDs,
+                                 savedPacks: savedPacks)
         do {
             let data = try JSONEncoder().encode(state)
             try data.write(to: stateURL, options: .atomic)

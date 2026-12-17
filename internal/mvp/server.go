@@ -195,6 +195,16 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("DELETE /v1/attachments/uploads/{id}", s.auth(s.AbortUpload))
 	mux.HandleFunc("GET /v1/attachments/{id}", s.auth(s.DownloadAttachment))
 
+	// Sticker pack sync (UserSavedPacks). The bundle is ciphertext encrypted by
+	// the client with a key that only travels inside the MLS envelope; the
+	// server holds a capability-token hash and per-user sealed keys.
+	mux.HandleFunc("GET /v1/sticker-packs/saved", s.auth(s.StickerPackListSaved))
+	mux.HandleFunc("PUT /v1/sticker-packs/{id}/bundle", s.auth(s.StickerPackUploadBundle))
+	mux.HandleFunc("GET /v1/sticker-packs/{id}/bundle", s.auth(s.StickerPackBundle))
+	mux.HandleFunc("POST /v1/sticker-packs/{id}/save", s.auth(s.StickerPackSave))
+	mux.HandleFunc("DELETE /v1/sticker-packs/{id}/save", s.auth(s.StickerPackRemove))
+	mux.HandleFunc("DELETE /v1/sticker-packs/{id}", s.auth(s.StickerPackDelete))
+
 	return mux
 }
 

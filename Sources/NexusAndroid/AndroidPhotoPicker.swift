@@ -21,7 +21,7 @@ enum AndroidPhotoPicker {
     static func pickImage(onPicked: @escaping (Data) -> Void) {
         #if os(Android)
         AndroidBridge.pickImage()
-        AndroidBridge.pollEvents(seconds: 300) { events in
+        AndroidBridge.pollEvents(channel: "gallery", kinds: ["picked", "videoError"], seconds: 300) { events in
             guard let picked = events.first(where: { $0.kind == "picked" }), let path = picked.path else {
                 return false
             }

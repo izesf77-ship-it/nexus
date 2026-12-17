@@ -121,7 +121,7 @@ final class FeedStore: ObservableObject {
                 ? try await api.feedForYou(cursor: nil)
                 : try await api.feedFollowing(sort: sort.rawValue, cursor: nil)
             let known = Set(posts.map(\.id))
-            let fresh = page.posts.filter { !known.contains($0.id) }
+            let fresh = page.posts.filter { $0.channel == nil && !known.contains($0.id) }
             pending = fresh
             newPosts = fresh.count
         } catch {
@@ -138,7 +138,9 @@ final class FeedStore: ObservableObject {
     }
 
     private func apply(page: FeedPage, replace: Bool) {
-        var incoming = page.posts
+        // Channels are temporarily hidden from NEXUS Feed; their posts must
+        // not leak into the main/following feed.
+        var incoming = page.posts.filter { $0.channel == nil }
         if replace {
             seen = Set(incoming.map(\.id))
             posts = incoming
@@ -340,7 +342,7 @@ final class FeedStore: ObservableObject {
     func bookmarks() async -> [FeedPost] {
         guard let api else { return [] }
         do {
-            return try await api.feedBookmarks().posts
+            return try await api.feedBookmarks().posts.filter { $0.channel == nil }
         } catch {
             self.error = message(error)
             return []

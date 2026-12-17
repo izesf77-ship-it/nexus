@@ -138,9 +138,26 @@ enum MediaImport {
             finalName += "." + source.pathExtension
         }
 
-        guard let copied = try? MediaOutbox.copy(from: source, name: finalName) else { return nil }
+        // File providers (iCloud Drive, third-party providers, "On My iPhone"
+        // with a security-scoped URL) may refuse a bare copyItem until the
+        // coordinated read has downloaded/materialised the file. Fall back to
+        // a coordinated copy instead of silently returning no draft.
+        guard let copied = copyDocument(from: source, name: finalName) else { return nil }
         let resolvedMime = mime.flatMap { $0.isEmpty ? nil : $0 } ?? mimeType(for: source)
         return NXMediaDraft(kind: .document, name: finalName, mime: resolvedMime, localURL: copied)
+    }
+
+    private static func copyDocument(from source: URL, name: String) -> URL? {
+        if let copied = try? MediaOutbox.copy(from: source, name: name) {
+            return copied
+        }
+        let coordinator = NSFileCoordinator()
+        var coordinationError: NSError?
+        var copied: URL?
+        coordinator.coordinate(readingItemAt: source, options: [], error: &coordinationError) { readURL in
+            copied = try? MediaOutbox.copy(from: readURL, name: name)
+        }
+        return copied
     }
 
     /// MIME по содержимому файла, а не только по расширению: Files может

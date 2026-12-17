@@ -597,7 +597,7 @@ struct FeedSearchView: View {
                     } else if let result {
                         results(result)
                     } else {
-                        Text("Ищите публикации, людей, каналы и хештеги.")
+                        Text("Ищите публикации, людей и хештеги.")
                             .font(.system(size: 13))
                             .foregroundStyle(p.textTertiary)
                             .padding(.top, 20)
@@ -689,42 +689,17 @@ struct FeedSearchView: View {
             }
         }
 
-        if let channels = result.channels, !channels.isEmpty {
-            section("Каналы") {
-                ForEach(channels) { channel in
-                    HStack(spacing: 10) {
-                        NXAvatar(name: channel.title, size: 36, url: channel.avatarURL)
-                        VStack(alignment: .leading, spacing: 1) {
-                            HStack(spacing: 4) {
-                                Text(channel.title)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(p.text)
-                                    .lineLimit(1)
-                                if channel.verified {
-                                    NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 14))
-                                }
-                            }
-                            Text("@" + channel.handle)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(p.textSecondary)
-                        }
-                        Spacer()
-                    }
-                    .padding(.vertical, 4)
-                }
-            }
-        }
-
-        if let posts = result.posts, !posts.isEmpty {
+        let visiblePosts = (result.posts ?? []).filter { $0.channel == nil }
+        if !visiblePosts.isEmpty {
             section("Публикации") {
-                ForEach(posts) { post in
+                ForEach(visiblePosts) { post in
                     FeedCompactPostRow(post: post) { openPost = post }
                 }
             }
         }
 
-        if (result.posts?.isEmpty ?? true) && (result.users?.isEmpty ?? true)
-            && (result.channels?.isEmpty ?? true) && (result.hashtags?.isEmpty ?? true) {
+        if visiblePosts.isEmpty && (result.users?.isEmpty ?? true)
+            && (result.hashtags?.isEmpty ?? true) {
             Text("Ничего не нашлось")
                 .font(.system(size: 13))
                 .foregroundStyle(p.textTertiary)
@@ -837,7 +812,7 @@ struct FeedBookmarksView: View {
             }
         }
         .task {
-            posts = await store.bookmarks()
+            posts = (await store.bookmarks()).filter { $0.channel == nil }
             loading = false
         }
     }

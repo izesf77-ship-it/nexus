@@ -13,8 +13,9 @@
 //      }
 //
 //  onPick отдаёт байты файла стикера (PNG встроенного или JPEG
-//  пользовательского). Отправка — существующий `Session.sendSticker(data:)`:
-//  квадрат 512×512 → NXMF-шифрование → MLS-конверт, тот же путь, что у фото.
+//  пользовательского) и набор, из которого он выбран. Отправка —
+//  `Session.sendSticker(data:pack:)`: квадрат 512×512 → NXMF-шифрование →
+//  MLS-конверт, тот же путь, что у фото; метаданные набора едут в MLS-payload.
 //
 //  Сетка собрана из HStack-рядов, а не LazyVGrid: в SkipUI LazyVGrid есть не
 //  везде (см. ChatBackground.swift). Контекстных меню нет — избранное и
@@ -59,7 +60,12 @@ struct AndroidStickerImage: View {
 }
 
 struct AndroidStickerPicker: View {
-    let onPick: (Data) -> Void
+    let onPick: (Data, AndroidStickerPack?) -> Void
+    /// Синхронизация коллекции с аккаунтом (UserSavedPacks) при открытии.
+    let onSync: (() async -> Void)?
+    /// Удаление набора из коллекции с серверной частью. false — сервер
+    /// отказал, локальная копия остаётся.
+    let onDeletePack: ((AndroidStickerPack) async -> Bool)?
 
     @Environment(\.dismiss) var dismiss
     @Environment(\.nx) var p
@@ -73,6 +79,16 @@ struct AndroidStickerPicker: View {
     @State var errorMessage: String?
 
     private var store: AndroidStickerStore { .shared }
+
+    init(initialPackID: String? = nil,
+         onSync: (() async -> Void)? = nil,
+         onDeletePack: ((AndroidStickerPack) async -> Bool)? = nil,
+         onPick: @escaping (Data, AndroidStickerPack?) -> Void) {
+        self.onSync = onSync
+        self.onDeletePack = onDeletePack
+        self.onPick = onPick
+        _openPackID = State(initialValue: initialPackID)
+    }
 
     var body: some View {
         ZStack {
@@ -93,6 +109,10 @@ struct AndroidStickerPicker: View {
                     home
                 }
             }
+        }
+        .task {
+            // Локальные наборы видны сразу; серверные подтягиваются следом.
+            await onSync?()
         }
     }
 
@@ -259,8 +279,7 @@ struct AndroidStickerPicker: View {
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(p.text)
                                 .lineLimit(1)
-                            Text(pack.builtIn ? "Встроенный · \(pack.stickers.count)"
-                                              : "\(pack.stickers.count) стикеров")
+                            Text(packSummary(pack))
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(p.textTertiary)
                         }
@@ -293,8 +312,9 @@ struct AndroidStickerPicker: View {
     }
 
     private func deleteConfirmRow(packID: String, title: String) -> some View {
-        HStack(spacing: 10) {
-            Text("Удалить «\(title)» со стикерами?")
+        let saved = store.pack(withID: packID)?.isSavedCollectionPack == true
+        return HStack(spacing: 10) {
+            Text(saved ? "Убрать «\(title)» из коллекции?" : "Удалить «\(title)» со стикерами?")
                 .font(.system(size: 12.5))
                 .foregroundStyle(p.textSecondary)
                 .lineLimit(2)
@@ -327,7 +347,21 @@ struct AndroidStickerPicker: View {
                 if pendingDeletePackID == pack.id {
                     deleteConfirmRow(packID: pack.id, title: pack.title)
                 }
-                if !pack.builtIn {
+                if pack.serverAvailable == false {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Набор удалён или недоступен на сервере. Копия на устройстве сохранена.")
+                            .font(.system(size: 12))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .foregroundStyle(p.textSecondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                if pack.isOwnedCustomPack {
                     if isRenamingPack {
                         renameRow(pack)
                     } else {
@@ -363,7 +397,9 @@ struct AndroidStickerPicker: View {
                     }
                 }
                 if pack.stickers.isEmpty {
-                    Text("В наборе пока нет стикеров. Добавьте фото — оно обрежется в квадрат 512×512 и останется на устройстве.")
+                    Text(pack.isOwnedCustomPack
+                         ? "В наборе пока нет стикеров. Добавьте фото — оно обрежется в квадрат 512×512 и останется на устройстве."
+                         : "В наборе пока нет стикеров.")
                         .font(.system(size: 12.5))
                         .foregroundStyle(p.textTertiary)
                         .multilineTextAlignment(.center)
@@ -371,11 +407,11 @@ struct AndroidStickerPicker: View {
                         .padding(.horizontal, 18)
                         .padding(.top, 6)
                 }
-                if !pack.builtIn {
+                if pack.isOwnedCustomPack || pack.isSavedCollectionPack {
                     Button {
                         pendingDeletePackID = pack.id
                     } label: {
-                        Text("Удалить набор")
+                        Text(pack.isSavedCollectionPack ? "Удалить из коллекции" : "Удалить набор")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(p.danger)
                     }
@@ -470,7 +506,7 @@ struct AndroidStickerPicker: View {
                         .frame(width: 26, height: 24)
                 }
                 .buttonStyle(.plain)
-                if !sticker.isBuiltIn {
+                if pack.isOwnedCustomPack && !sticker.isBuiltIn {
                     Button {
                         store.remove(sticker, fromPack: pack.id)
                     } label: {
@@ -494,7 +530,8 @@ struct AndroidStickerPicker: View {
             return
         }
         store.recordUse(sticker)
-        onPick(data)
+        let pack = store.pack(containing: sticker)
+        onPick(data, pack)
         dismiss()
     }
 
@@ -511,15 +548,31 @@ struct AndroidStickerPicker: View {
     }
 
     private func deletePack(_ id: String) {
-        guard store.deletePack(id) else { return }
+        guard let pack = store.pack(withID: id) else { return }
         if openPackID == id { openPackID = nil }
         pendingDeletePackID = nil
         isRenamingPack = false
+        if let onDeletePack {
+            Task { @MainActor in
+                if !(await onDeletePack(pack)) {
+                    errorMessage = "Не удалось удалить набор с сервера. Проверьте соединение."
+                }
+            }
+        } else if !pack.builtIn {
+            _ = store.deletePack(id)
+        }
     }
 
     private func closePack() {
         openPackID = nil
         isRenamingPack = false
         pendingDeletePackID = nil
+    }
+
+    private func packSummary(_ pack: AndroidStickerPack) -> String {
+        if pack.builtIn { return "Встроенный · \(pack.stickers.count)" }
+        if pack.serverAvailable == false { return "Недоступен на сервере · \(pack.stickers.count)" }
+        if pack.isSavedCollectionPack { return "Сохранённый · \(pack.stickers.count)" }
+        return "\(pack.stickers.count) стикеров"
     }
 }

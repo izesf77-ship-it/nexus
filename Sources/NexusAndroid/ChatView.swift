@@ -32,6 +32,10 @@ struct ChatView: View {
     @State var showPhoto = false
     @State var recorder = AndroidVoiceRecorder()
     @State var showStickers = false
+    /// Набор стикера, по которому тапнули: открывает окно набора.
+    @State var stickerPackRef: NXStickerPackRef?
+    /// Набор, на который нужно сразу перейти в панели стикеров.
+    @State var pendingStickerPackID: String?
     /// Ширина ленты (dp) для расчёта компактных media-баблов. Приходит из
     /// GeometryReader ленты, а не из догадки о ширине экрана.
     @State var listWidth: CGFloat = 393
@@ -156,9 +160,20 @@ struct ChatView: View {
                 }
             }
             .sheet(isPresented: $showStickers) {
-                AndroidStickerPicker { data in
+                AndroidStickerPicker(initialPackID: pendingStickerPackID,
+                                     onSync: { await session.syncStickerPacks() },
+                                     onDeletePack: { pack in await session.removeStickerPack(pack) }) { data, pack in
                     showStickers = false
-                    Task { await session.sendSticker(data: data) }
+                    Task { await session.sendSticker(data: data, pack: pack) }
+                }
+            }
+            .sheet(item: $stickerPackRef) { ref in
+                AndroidStickerPackSheet(ref: ref, session: session) { packID in
+                    pendingStickerPackID = packID
+                    Task {
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        showStickers = true
+                    }
                 }
             }
         }
@@ -422,6 +437,13 @@ struct ChatView: View {
                 if let media = message.media, media.kind == .photo {
                     photoTarget = media
                     showPhoto = true
+                    return
+                }
+                // Стикер из набора: тап открывает окно набора (название,
+                // автор, состав, «Добавить набор»). Действия с сообщением
+                // по-прежнему доступны долгим нажатием.
+                if isSticker, let ref = message.stickerPack {
+                    stickerPackRef = ref
                     return
                 }
                 session.actionTarget = message
@@ -773,16 +795,6 @@ struct ChatView: View {
                 showAttach = false
                 Task { await recorder.start() }
             }
-            attachRow(title: "Видеосообщение", icon: "video") {
-                showAttach = false
-                AndroidInlineVideo.hideAll()
-                AndroidVideoNotes.record(onFinish: { url, duration in
-                    Task { await session.sendVideoNote(file: url, duration: duration) }
-                }, onError: { message in
-                    session.error = message
-                })
-            }
-
             Button("Закрыть") { showAttach = false }
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(p.textSecondary)

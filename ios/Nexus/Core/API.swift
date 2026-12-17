@@ -1703,6 +1703,52 @@ actor APIClient {
                                                     environment: environment,
                                                     voip: voip))
     }
+
+    // MARK: - сырые запросы
+
+    /// Запрос с бинарным телом или не-JSON ответом (bundle стикер-набора).
+    /// Авторизация, refresh и X-Device-Id — те же, что у `perform`; не-2xx
+    /// превращается в APIError так же. Метод internal, чтобы стикерная часть
+    /// жила в отдельном файле и не трогала JSON-транспорт.
+    func rawRequest(_ method: String,
+                    _ path: String,
+                    body: Data? = nil,
+                    headers: [String: String] = [:],
+                    authenticated: Bool = true,
+                    allowRetry: Bool = true) async throws -> (Data, HTTPURLResponse) {
+        var req = URLRequest(url: url(path))
+        req.httpMethod = method
+        req.timeoutInterval = 60
+        req.httpBody = body
+        req.setValue(UUID().uuidString, forHTTPHeaderField: "X-Request-Id")
+        for (name, value) in headers {
+            req.setValue(value, forHTTPHeaderField: name)
+        }
+        if authenticated, let token {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let deviceId {
+            req.setValue(deviceId, forHTTPHeaderField: "X-Device-Id")
+        }
+        let (data, response) = try await urlSession.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        if http.statusCode == 401, authenticated, allowRetry {
+            do {
+                _ = try await coordinatedRefresh()
+            } catch {
+                onSessionExpired?()
+                throw SessionExpiredError()
+            }
+            return try await rawRequest(method, path, body: body, headers: headers,
+                                        authenticated: authenticated, allowRetry: false)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw decodeError(data, status: http.statusCode)
+        }
+        return (data, http)
+    }
 }
 
 // MARK: - Звонки

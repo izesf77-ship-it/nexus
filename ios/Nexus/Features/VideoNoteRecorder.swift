@@ -78,7 +78,7 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
             error = "Приложение ушло в фон"
             return false
         }
-        if !configured { configureSession() }
+        if !configured { await configureSession() }
         guard configured else { return false }
         suspendedByInterruption = false
         observe()
@@ -91,49 +91,73 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
         return isReady
     }
 
-    private func configureSession() {
+    /// Configures the capture session on the session queue. Doing this on the
+    /// main thread can block for seconds when the camera is busy (for example
+    /// while a call or another camera app owns it), which looked like a frozen
+    /// recorder. The @MainActor state is updated only after the queue returns.
+    private func configureSession() async {
         guard !configured else { return }
-        session.beginConfiguration()
-        session.sessionPreset = .high
-        do {
-            try addVideoInput(position: .front)
-            guard let audio = AVCaptureDevice.default(for: .audio) else {
-                throw NXMediaError.corrupt("микрофон не найден")
+        let session = self.session
+        let output = self.output
+        let result: Result<(AVCaptureDeviceInput, AVCaptureDeviceInput), Error> =
+            await withCheckedContinuation { (continuation: CheckedContinuation<Result<(AVCaptureDeviceInput, AVCaptureDeviceInput), Error>, Never>) in
+                sessionQueue.async {
+                    var addedVideo: AVCaptureDeviceInput?
+                    var addedAudio: AVCaptureDeviceInput?
+                    session.beginConfiguration()
+                    session.sessionPreset = .high
+                    do {
+                        guard let videoDevice = AVCaptureDevice.default(.builtInWideAngleCamera,
+                                                                        for: .video,
+                                                                        position: .front) else {
+                            throw NXMediaError.corrupt("камера не найдена")
+                        }
+                        let video = try AVCaptureDeviceInput(device: videoDevice)
+                        guard session.canAddInput(video) else {
+                            throw NXMediaError.corrupt("камера занята")
+                        }
+                        session.addInput(video)
+                        addedVideo = video
+                        guard let audioDevice = AVCaptureDevice.default(for: .audio) else {
+                            throw NXMediaError.corrupt("микрофон не найден")
+                        }
+                        let audio = try AVCaptureDeviceInput(device: audioDevice)
+                        guard session.canAddInput(audio) else {
+                            throw NXMediaError.corrupt("микрофон занят")
+                        }
+                        session.addInput(audio)
+                        addedAudio = audio
+                        guard session.canAddOutput(output) else {
+                            throw NXMediaError.corrupt("камера занята")
+                        }
+                        session.addOutput(output)
+                        output.maxRecordedDuration = CMTime(seconds: VideoNoteRecordingRules.maximumDuration,
+                                                            preferredTimescale: 600)
+                        if let connection = output.connection(with: .video),
+                           connection.isVideoOrientationSupported {
+                            connection.videoOrientation = .portrait
+                        }
+                        session.commitConfiguration()
+                        continuation.resume(returning: .success((video, audio)))
+                    } catch {
+                        if let addedVideo { session.removeInput(addedVideo) }
+                        if let addedAudio { session.removeInput(addedAudio) }
+                        session.commitConfiguration()
+                        continuation.resume(returning: .failure(error))
+                    }
+                }
             }
-            let input = try AVCaptureDeviceInput(device: audio)
-            guard session.canAddInput(input) else {
-                throw NXMediaError.corrupt("микрофон занят")
-            }
-            session.addInput(input)
-            audioInput = input
-            guard session.canAddOutput(output) else {
-                throw NXMediaError.corrupt("камера занята")
-            }
-            session.addOutput(output)
-            output.maxRecordedDuration = CMTime(seconds: VideoNoteRecordingRules.maximumDuration,
-                                                preferredTimescale: 600)
-            if let connection = output.connection(with: .video),
-               connection.isVideoOrientationSupported {
-                connection.videoOrientation = .portrait
-            }
-            session.commitConfiguration()
+        switch result {
+        case .success(let inputs):
+            videoInput = inputs.0
+            audioInput = inputs.1
             configured = true
-        } catch {
-            session.commitConfiguration()
-            // Не оставляем полунастроенную сессию: повторный prepare() должен
-            // начинать с чистого листа, а не падать на занятых входах.
-            if let videoInput {
-                session.removeInput(videoInput)
-                self.videoInput = nil
-            }
-            if let audioInput {
-                session.removeInput(audioInput)
-                self.audioInput = nil
-            }
-            if session.outputs.contains(where: { $0 === output }) {
-                session.removeOutput(output)
-            }
-            self.error = "Камера недоступна: \(error.localizedDescription)"
+            error = nil
+        case .failure(let failure):
+            videoInput = nil
+            audioInput = nil
+            configured = false
+            error = "Камера недоступна: \(failure.localizedDescription)"
         }
     }
 
@@ -198,9 +222,15 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
            connection.isVideoOrientationSupported {
             connection.videoOrientation = .portrait
         }
-        output.startRecording(to: url, recordingDelegate: self)
         isRecording = true
         startTimer()
+        // Never start the movie writer on the main thread: opening the camera
+        // and audio track can block for a noticeable time on a busy device.
+        // All output operations run serially on sessionQueue.
+        let output = self.output
+        sessionQueue.async {
+            output.startRecording(to: url, recordingDelegate: self)
+        }
         Haptics.tap()
     }
 
@@ -209,7 +239,10 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
         isRecording = false
         isProcessing = true
         stopTimer()
-        if output.isRecording { output.stopRecording() }
+        let output = self.output
+        sessionQueue.async {
+            if output.isRecording { output.stopRecording() }
+        }
     }
 
     /// Отмена активной записи или уже остановленной, но ещё не превращённой
@@ -220,10 +253,14 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
             isRecording = false
             isProcessing = true
             stopTimer()
-            if output.isRecording {
-                output.stopRecording()
-            } else {
-                finishCancelled(at: fileURL)
+            let output = self.output
+            let currentFile = fileURL
+            sessionQueue.async {
+                if output.isRecording {
+                    output.stopRecording()
+                } else {
+                    Task { @MainActor in self.finishCancelled(at: currentFile) }
+                }
             }
             return
         }
@@ -232,6 +269,17 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
             return
         }
         discardPreview(restartCamera: false)
+    }
+
+    /// Deadline escape hatch for `prepare()`. If AVCaptureSession.startRunning
+    /// is wedged by a busy camera, the view must show an error with Retry
+    /// instead of an endless spinner. A late start result is ignored because
+    /// the session generation was advanced.
+    func failPreparationIfStillNotReady() {
+        guard !isReady, draft == nil, !isRecording, !isProcessing else { return }
+        sessionGeneration += 1
+        error = "Камера не запустилась. Проверьте, что её не занимает другое приложение, и повторите."
+        isReady = false
     }
 
     /// «Переснять» на экране предпросмотра: удалить черновик и вернуть камеру.
@@ -1022,7 +1070,17 @@ struct VideoNoteRecorderView: View {
     private func startPreparing() {
         preparing = true
         Task {
-            _ = await recorder.prepare()
+            let prepareTask = Task { _ = await recorder.prepare() }
+            let timeout = Task {
+                try? await Task.sleep(nanoseconds: 9_000_000_000)
+                if preparing {
+                    recorder.failPreparationIfStillNotReady()
+                    preparing = false
+                    Haptics.error()
+                }
+            }
+            _ = await prepareTask.value
+            timeout.cancel()
             preparing = false
             if recorder.error != nil { Haptics.error() }
         }

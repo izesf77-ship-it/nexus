@@ -64,7 +64,9 @@ struct MainShell: View {
     @State private var showDiagnostics = false
 
     private var unread: Int {
-        session.chats.reduce(0) { $0 + $1.unread }
+        // The official channel is temporarily hidden from the UI; its unread
+        // count must not leak into the chat tab badge.
+        session.chats.filter { !$0.official }.reduce(0) { $0 + $1.unread }
     }
 
     var body: some View {

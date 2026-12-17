@@ -20,7 +20,6 @@ struct FeedTab: View {
 
     @State private var showComposer = false
     @State private var showSearch = false
-    @State private var showChannelCreate = false
     @State private var showInterests = false
     @State private var showBookmarks = false
     @State private var selectedPost: FeedPost?
@@ -56,9 +55,6 @@ struct FeedTab: View {
         .sheet(isPresented: $showSearch) {
             FeedSearchView(store: store)
         }
-        .sheet(isPresented: $showChannelCreate) {
-            FeedChannelCreateSheet()
-        }
         .sheet(isPresented: $showBookmarks) {
             FeedBookmarksView(store: store)
         }
@@ -89,7 +85,6 @@ struct FeedTab: View {
             Spacer()
             iconButton("magnifyingglass") { showSearch = true }
             iconButton("bookmark") { showBookmarks = true }
-            iconButton("megaphone") { showChannelCreate = true }
             Button {
                 Haptics.tap()
                 showComposer = true
@@ -274,7 +269,7 @@ struct FeedTab: View {
                 .foregroundStyle(NXColor.text)
             Text(store.mode == .forYou
                  ? "Выберите интересы — и здесь появятся публикации по вашим темам."
-                 : "Подпишитесь на авторов и каналы, чтобы видеть их публикации здесь.")
+                 : "Подпишитесь на авторов, чтобы видеть их публикации здесь.")
                 .font(.system(size: 13.5))
                 .foregroundStyle(NXColor.textSecondary)
                 .multilineTextAlignment(.center)

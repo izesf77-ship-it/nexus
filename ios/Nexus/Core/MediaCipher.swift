@@ -43,6 +43,52 @@ enum NXMediaCipher {
         randomBytes(4)
     }
 
+    /// Random bytes for non-media secrets (sticker pack keys/tokens). Uses the
+    /// same source as the media key so both platforms share one guarantee.
+    static func randomData(_ count: Int) -> Data {
+        randomBytes(count)
+    }
+
+    /// SHA-256 of an in-memory payload. The media pipeline hashes files; the
+    /// sticker sync also needs the hash of a capability token and of a small
+    /// manifest so the client can send the server exactly what it will check.
+    static func sha256(data: Data) -> Data? {
+        #if canImport(CryptoKit)
+        return Data(SHA256.hash(data: data))
+        #else
+        var out = NexusBuf(ptr: nil, len: 0)
+        let status = data.withUnsafeBytes { raw in
+            nexus_sha256(raw.bindMemory(to: UInt8.self).baseAddress, data.count, &out)
+        }
+        guard status == 0, let ptr = out.ptr else { return nil }
+        defer { nexus_buf_free(out) }
+        return Data(bytes: ptr, count: out.len)
+        #endif
+    }
+
+    /// Seals a small in-memory payload: `nonce(12) ‖ ciphertext ‖ tag`.
+    /// Used for the sticker pack manifest. The nonce is random and the AAD
+    /// binds the ciphertext to one pack id, so a bundle copied to another pack
+    /// or another account does not open.
+    static func sealData(_ plaintext: Data, key: Data, aad: Data) -> Data? {
+        guard key.count == 32, !plaintext.isEmpty, plaintext.count <= 8 * 1024 * 1024 else { return nil }
+        let nonce = randomBytes(12)
+        guard let combined = sealBlock(key: key, nonce: nonce, aad: aad, plaintext: plaintext) else {
+            return nil
+        }
+        var sealed = nonce
+        sealed.append(combined)
+        return sealed
+    }
+
+    /// Opens a payload sealed by `sealData`. `nil` means wrong key, tampered
+    /// bytes or a payload bound to another pack.
+    static func openData(_ sealed: Data, key: Data, aad: Data) -> Data? {
+        guard key.count == 32, sealed.count > 12 + 16, sealed.count <= 8 * 1024 * 1024 + 64 else { return nil }
+        let combined = sealed.dropFirst(12)
+        return openBlock(key: key, combined: Data(combined), aad: aad)
+    }
+
     private static func randomBytes(_ count: Int) -> Data {
         var generator = SystemRandomNumberGenerator()
         var bytes = [UInt8](repeating: 0, count: count)

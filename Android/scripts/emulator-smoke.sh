@@ -122,6 +122,11 @@ adb logcat -d -b crash -v threadtime > "$OUT/emulator-crash.txt" 2>/dev/null || 
 adb logcat -d -b events -v threadtime > "$OUT/emulator-events.txt" 2>/dev/null || true
 adb shell dumpsys activity activities > "$OUT/emulator-activities.txt" 2>/dev/null || true
 adb shell dumpsys window > "$OUT/emulator-window.txt" 2>/dev/null || true
+# The process being alive on MainActivity is not enough: an app stuck on its
+# in-app splash also passes that check. Capture the Compose accessibility tree
+# (best effort) and require the session bootstrap phase marker below.
+adb shell uiautomator dump /sdcard/nexus-ui.xml >/dev/null 2>&1 || true
+adb pull /sdcard/nexus-ui.xml "$OUT/emulator-ui.xml" >/dev/null 2>&1 || true
 
 PID="$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' || true)"
 echo "process pid: '${PID}'"
@@ -142,6 +147,24 @@ if ! grep -q "starting app" "$OUT/emulator-logcat.txt"; then
 fi
 if ! grep -q "starting activity" "$OUT/emulator-logcat.txt"; then
     fail "app startup log 'starting activity' (MainActivity.onCreate) is missing"
+fi
+
+# Session.start() must have completed: phase=signedOut means the login screen
+# was reached, phase=signedIn means a cached session restored. Either proves
+# the app left the splash. JNI/Rust failures before this marker fail here too.
+PHASE_MARKER="$(grep -o 'session\.phase=[a-zA-Z]*' "$OUT/emulator-logcat.txt" 2>/dev/null | tail -1 || true)"
+if [[ -z "$PHASE_MARKER" ]]; then
+    fail "app stayed on splash: no session.phase=signedOut/signedIn marker (Session.start did not complete)"
+fi
+echo "session bootstrap marker: $PHASE_MARKER"
+if [[ -s "$OUT/emulator-ui.xml" ]]; then
+    if grep -Eq 'С возвращением|Войти|Имя пользователя|Ключ восстановления' "$OUT/emulator-ui.xml"; then
+        echo "UI dump exposes the login screen"
+    elif grep -q 'сквозное шифрование' "$OUT/emulator-ui.xml"; then
+        fail "UI is still on the in-app SplashView after ${WAIT}s (session bootstrap phase marker exists, but the view did not leave splash)"
+    else
+        echo "::warning::UI dump did not expose login text; phase marker is the proof (SkipUI semantics may be absent)"
+    fi
 fi
 
 # --- crash / native-load failure detection ----------------------------------

@@ -154,6 +154,18 @@ enum AndroidBridge {
         #endif
     }
 
+    /// Path to the native copy of the iOS LaunchMark brand asset, or nil if
+    /// the resource is unavailable. SplashView decodes it via UIImage(data:).
+    static func launchLogoPath() -> String? {
+        #if os(Android)
+        guard let media else { return nil }
+        let path: String? = try? media.launchLogoPath()
+        return path
+        #else
+        return nil
+        #endif
+    }
+
     // MARK: - Голос
 
     static func startVoice(_ path: String) -> Bool {
@@ -319,18 +331,17 @@ enum AndroidBridge {
         #endif
     }
 
-    /// Опрашивает события, пока `handler` не вернёт true или не выйдет время.
-    /// Опрос, а не колбэк: галерея и камера — отдельные активности, и вернуть
-    /// управление в Swift можно только через уже запущенный процесс.
-    static func pollEvents(seconds: Double, handler: @escaping ([AndroidMediaEvent]) -> Bool) {
+    /// Registers a typed waiter for MediaBridge events. Events are no longer
+    /// drained by whoever happens to poll first: an old picker/recorder cannot
+    /// steal and discard a later document/videoNote result. `channel` replays
+    /// the latest request for the same UI action, cancelling the previous one.
+    /// The callback runs on MainActor.
+    static func pollEvents(channel: String, kinds: Set<String>, seconds: Double,
+                           handler: @escaping ([AndroidMediaEvent]) -> Bool) {
         #if os(Android)
         Task { @MainActor in
-            let deadline = Date().addingTimeInterval(seconds)
-            while Date() < deadline {
-                let events = drainEvents()
-                if !events.isEmpty, handler(events) { return }
-                try? await Task.sleep(nanoseconds: 250_000_000)
-            }
+            AndroidMediaEventRouter.shared.register(channel: channel, kinds: kinds,
+                                                    seconds: seconds, handler: handler)
         }
         #endif
     }

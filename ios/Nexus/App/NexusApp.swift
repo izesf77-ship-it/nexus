@@ -1255,7 +1255,9 @@ final class AppSession: ObservableObject {
     func searchUsers(_ query: String) async -> [APIUser] {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard trimmed.count >= 3 else { return [] }
-        return (try? await api.searchUsers(trimmed)) ?? []
+        // Channels are temporarily hidden, so the official channel account
+        // must not appear in people search either.
+        return ((try? await api.searchUsers(trimmed)) ?? []).filter { !$0.official }
     }
 
     // MARK: - Ленивый личный чат
@@ -1335,7 +1337,10 @@ final class AppSession: ObservableObject {
     func startChat(with user: APIUser) async -> APIChat? {
         guard phase == .signedIn else { return nil }
         if user.official == true || user.id == NXSystemIdentity.userID {
-            return await systemChatModel()
+            // Keep the official system chat and its history on the server,
+            // but temporarily hide its UI entry points.
+            self.error = "Каналы временно недоступны."
+            return nil
         }
         if let existing = existingDirectChat(peerID: user.id) { return existing }
         if let fresh = try? await api.chats() {
@@ -1505,15 +1510,7 @@ final class AppSession: ObservableObject {
         do {
             let user = try await api.lookup(username: username)
             if user.official == true {
-                let system = try await api.systemChat()
-                if chatModels[system.chatId] == nil {
-                    await refreshChats()
-                }
-                if let chat = chatModels[system.chatId] {
-                    pendingChat = chat
-                } else if let chat = try await api.chats().first(where: { $0.id == system.chatId }) {
-                    pendingChat = chat
-                }
+                self.error = "Каналы временно недоступны."
                 return
             }
             if let chat = await startChat(with: user) {
@@ -2531,11 +2528,75 @@ final class AppSession: ObservableObject {
         }
     }
 
-    func sendSticker(_ url: URL, to chat: APIChat) async {
+    // MARK: - Наборы стикеров (UserSavedPacks)
+
+    /// Seed аккаунта для запечатывания packKey. На iOS он лежит в Keychain;
+    /// nil — аккаунт ещё не привязан или ключ недоступен.
+    private var stickerAccountSeed: Data? {
+        DeviceIdentity.storedAccountKey()?.rawRepresentation
+    }
+
+    /// Синхронизирует личную коллекцию наборов с аккаунтом. Вызывается при
+    /// открытии панели стикеров: на новом устройстве сохранённые наборы
+    /// подтягиваются из UserSavedPacks.
+    func syncStickerPacks() async {
+        guard let userId else { return }
+        _ = await StickerStore.shared.syncSavedPacks(api: api,
+                                                     accountSeed: stickerAccountSeed,
+                                                     userID: userId,
+                                                     crypto: CryptoKitPrimitives())
+    }
+
+    /// Удаление набора из коллекции: сохранённый чужой набор убирается из
+    /// аккаунта, свой — вместе с серверной копией. Локальная копия удаляется
+    /// только после успеха (или если сервер уже не знает набор).
+    func removeStickerPack(_ pack: StickerPack) async -> Bool {
+        let store = StickerStore.shared
+        guard !pack.builtIn else { return false }
+        do {
+            if pack.isSavedCollectionPack {
+                try await api.stickerPackRemoveSaved(packID: pack.id)
+            } else if pack.packKey != nil {
+                try await api.stickerPackDelete(packID: pack.id)
+            }
+            _ = store.deletePack(pack.id)
+            return true
+        } catch let error as APIError where error.code == "not_found" {
+            _ = store.deletePack(pack.id)
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Метаданные набора для MLS-сообщения. Свой набор сначала публикуется
+    /// (или обновляется) на сервере; встроенный — без сети. Ошибка публикации
+    /// не отменяет отправку стикера: сообщение уйдёт с тем, что уже известно
+    /// локально, а окно набора честно покажет недоступность.
+    private func stickerPackRef(for pack: StickerPack?) async -> NXStickerPackRef? {
+        guard let pack else { return nil }
+        let store = StickerStore.shared
+        if pack.isOwnedCustomPack, let userId {
+            let name = me?.displayName ?? me?.username
+            if let published = try? await store.publishPack(pack.id,
+                                                            api: api,
+                                                            accountSeed: stickerAccountSeed,
+                                                            userID: userId,
+                                                            author: name,
+                                                            crypto: CryptoKitPrimitives()) {
+                return store.packRef(for: published)
+            }
+        }
+        return store.packRef(for: pack)
+    }
+
+    func sendSticker(_ url: URL, to chat: APIChat, pack: StickerPack? = nil) async {
         guard let data = try? Data(contentsOf: url),
               let image = UIImage(data: data),
               let draft = MediaImport.sticker(image) else { return }
-        await sendMedia([draft], caption: "", to: chat)
+        let ref = await stickerPackRef(for: pack)
+        await sendMedia([draft], caption: "", to: chat, stickerPack: ref)
     }
 
     /// Общий расчёт чипов: его используют и оптимистичный тап, и событие с
@@ -2570,7 +2631,8 @@ final class AppSession: ObservableObject {
     /// Each draft becomes its own message, in the order it was picked. A caption
     /// belongs to the first one, which is how a multi-photo send reads in a
     /// chat: one line of text, then the rest of the frames.
-    func sendMedia(_ drafts: [NXMediaDraft], caption: String, to chat: APIChat) async {
+    func sendMedia(_ drafts: [NXMediaDraft], caption: String, to chat: APIChat,
+                   stickerPack: NXStickerPackRef? = nil) async {
         guard !drafts.isEmpty else { return }
         // Медиа — такое же первое реальное действие, как текст: только здесь
         // черновик превращается в серверный чат и MLS-группу.
@@ -2606,7 +2668,8 @@ final class AppSession: ObservableObject {
                                       createdAt: Date(),
                                       status: .sending,
                                       media: media,
-                                      uploadProgress: 0)
+                                      uploadProgress: 0,
+                                      stickerPack: stickerPack)
             messages[chatID, default: []].append(pending)
             cache.saveMessages(messages[chatID] ?? [], for: chatID)
             updatePreview(for: chatID, text: index == 0 && !trimmed.isEmpty
@@ -2622,14 +2685,16 @@ final class AppSession: ObservableObject {
             let task = Task { await self.uploadAndSend(clientMsgId: clientMsgId,
                                                        media: media,
                                                        text: pending.text,
-                                                       chat: target) }
+                                                       chat: target,
+                                                       stickerPack: stickerPack) }
             uploadTasks[clientMsgId] = task
             await task.value
         }
     }
 
     private func uploadAndSend(clientMsgId: String, media initial: NXMedia,
-                               text: String, chat: APIChat) async {
+                               text: String, chat: APIChat,
+                               stickerPack: NXStickerPackRef? = nil) async {
         defer { uploadTasks[clientMsgId] = nil }
         do {
             try Task.checkCancellation()
@@ -2642,7 +2707,8 @@ final class AppSession: ObservableObject {
 
             let payload = NXMessagePayload(v: 2,
                                            text: text.isEmpty ? nil : text,
-                                           media: media.wire)
+                                           media: media.wire,
+                                           stickerPack: stickerPack)
             let data = try JSONEncoder().encode(payload)
             NexusDiagnostics.record(.mlsEncryptStarted, fields: [.chatID: chat.id,
                                                                  .kind: "media"])
@@ -2861,7 +2927,8 @@ final class AppSession: ObservableObject {
             let task = Task { await self.uploadAndSend(clientMsgId: message.id,
                                                        media: media,
                                                        text: message.text,
-                                                       chat: target) }
+                                                       chat: target,
+                                                       stickerPack: message.stickerPack) }
             uploadTasks[message.id] = task
             return
         }

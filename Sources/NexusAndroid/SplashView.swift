@@ -8,25 +8,31 @@
 //
 
 import SwiftUI
+import Foundation
 
 struct SplashView: View {
     @State var appeared = false
+    @State var logo: Image?
 
     var body: some View {
         ZStack {
             NXPalette.brandGradient.ignoresSafeArea()
 
             VStack(spacing: 18) {
-                Text("N")
-                    .font(.system(size: 58, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 112, height: 112)
-                    .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 32, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 32, style: .continuous)
-                            .stroke(.white.opacity(0.32), lineWidth: 1)
+                ZStack {
+                    if let logo {
+                        logo
+                            .resizable()
+                            .scaledToFit()
+                            .scaleEffect(appeared ? 1 : 0.88)
+                    } else {
+                        // The real LaunchMark asset is loaded below; never
+                        // replace it permanently with a text glyph.
+                        ProgressView()
+                            .tint(.white)
                     }
-                    .scaleEffect(appeared ? 1 : 0.88)
+                }
+                    .frame(width: 112, height: 112)
 
                 VStack(spacing: 6) {
                     Text("NEXUS")
@@ -41,9 +47,17 @@ struct SplashView: View {
             }
         }
         .onAppear {
+            loadBrandMark()
             withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) {
                 appeared = true
             }
+        }
+    }
+
+    private func loadBrandMark() {
+        guard logo == nil, let path = AndroidBridge.launchLogoPath() else { return }
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
+            logo = NXImageTools.image(from: data)
         }
     }
 }

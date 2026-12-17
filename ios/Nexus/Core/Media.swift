@@ -212,14 +212,21 @@ struct NXMessagePayload: Codable {
     /// более — что его автор подтверждён. Старые конверты не содержат поле,
     /// поэтому оно опционально.
     var forwardedVerified: Bool?
+    /// Набор стикера, из которого отправлена картинка. Необязательное поле:
+    /// старые клиенты его не знают и продолжают показывать стикер как
+    /// обычную картинку, а старые сообщения декодируются с nil. Лежит внутри
+    /// MLS-конверта, как и остальные метаданные сообщения.
+    var stickerPack: NXStickerPackRef?
 
     init(v: Int = 2, text: String?, media: NXMediaWire?,
-         forwardedFrom: String? = nil, forwardedVerified: Bool? = nil) {
+         forwardedFrom: String? = nil, forwardedVerified: Bool? = nil,
+         stickerPack: NXStickerPackRef? = nil) {
         self.v = v
         self.text = text
         self.media = media
         self.forwardedFrom = forwardedFrom
         self.forwardedVerified = forwardedVerified
+        self.stickerPack = stickerPack
     }
 }
 

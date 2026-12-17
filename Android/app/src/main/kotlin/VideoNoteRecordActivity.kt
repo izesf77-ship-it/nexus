@@ -92,6 +92,7 @@ class VideoNoteRecordActivity : AppCompatActivity() {
     private var recording: Recording? = null
     private var binding = false
     private var cameraReady = false
+    private var bindGeneration = 0
 
     private var phase = Phase.CAMERA
     private var frontCamera = true
@@ -104,6 +105,8 @@ class VideoNoteRecordActivity : AppCompatActivity() {
     private var recordingLocked = false
     private var cancelArmed = false
     private var abortCurrent = false
+    private var recordingStarted = false
+    private var recordingStartToken = 0
     private var stopTap = false
     private var touchDownX = 0f
     private var touchDownY = 0f
@@ -624,6 +627,19 @@ class VideoNoteRecordActivity : AppCompatActivity() {
     private fun bindCamera() {
         if (binding || cameraReady || isFinishing || isDestroyed || phase != Phase.CAMERA) return
         binding = true
+        bindGeneration += 1
+        val generation = bindGeneration
+        // CameraX can leave the bind future pending forever when the camera is
+        // held by another app or a broken vendor HAL. Do not leave the user on
+        // a black screen with no controls: show a real error and let them retry.
+        handler.postDelayed({
+            if (generation == bindGeneration && binding && !cameraReady &&
+                phase == Phase.CAMERA && !isFinishing && !isDestroyed
+            ) {
+                binding = false
+                fail("Камера не ответила. Попробуйте ещё раз.")
+            }
+        }, 9_000)
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
             binding = false
@@ -797,9 +813,12 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         recordingLocked = false
         cancelArmed = false
         stopTap = false
+        recordingStartToken += 1
+        val startToken = recordingStartToken
+        recordingStarted = false
         val options = FileOutputOptions.Builder(target).build()
         try {
-            recording = capture.output
+        recording = capture.output
                 .prepareRecording(this, options)
                 .withAudioEnabled()
                 .start(ContextCompat.getMainExecutor(this)) { event -> handleVideoEvent(event) }
@@ -826,6 +845,11 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         flipButton.isEnabled = false
         updateHint()
         handler.post(ticker)
+        handler.postDelayed({
+            if (phase == Phase.RECORDING && startToken == recordingStartToken && !recordingStarted) {
+                fail("Запись не началась. Попробуйте ещё раз.")
+            }
+        }, 8_000)
     }
 
     private fun stopRecording() {
@@ -886,6 +910,10 @@ class VideoNoteRecordActivity : AppCompatActivity() {
     }
 
     private fun handleVideoEvent(event: VideoRecordEvent) {
+        if (event is VideoRecordEvent.Start) {
+            recordingStarted = true
+            return
+        }
         if (event !is VideoRecordEvent.Finalize) return
         handler.removeCallbacks(ticker)
         recording = null

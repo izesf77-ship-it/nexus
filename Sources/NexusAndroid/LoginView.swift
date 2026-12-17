@@ -37,6 +37,19 @@ struct LoginView: View {
                     if let error = session.error {
                         errorBox(error)
                     }
+                    if session.storedSessionAvailable && !session.isWorking {
+                        Button {
+                            Task { await session.retrySavedSession() }
+                        } label: {
+                            Text("Повторить вход сохранённой сессией")
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundStyle(p.accent)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 46)
+                                .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
                     submitButton
                     signUpButton
                     footer
@@ -159,6 +172,14 @@ struct LoginView: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(note.hasPrefix("Сервер доступен") ? p.online : p.textTertiary)
             }
+            Button {
+                Task { await session.probeServer() }
+            } label: {
+                Text("Проверить сервер")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(p.accent)
+            }
+            .buttonStyle(.plain)
             Text("Нет аккаунта? Его можно создать здесь же: почта, код из письма и ключ восстановления.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(p.textTertiary)

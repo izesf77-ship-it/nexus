@@ -43,7 +43,7 @@ enum AndroidVideoNotes {
         AndroidBridge.openVideoNoteRecorder(file.path)
         // Пишем до 60 секунд, но человек может долго проверять предпросмотр —
         // пяти минут хватает с запасом. Отмена/отправка закрывают опрос сразу.
-        AndroidBridge.pollEvents(seconds: 300) { events in
+        AndroidBridge.pollEvents(channel: "video-note", kinds: ["videoNote", "videoError"], seconds: 300) { events in
             if generation != token { return true }
             if let note = events.first(where: { isExpectedVideoNote($0, name: expectedName) }),
                let path = note.path {

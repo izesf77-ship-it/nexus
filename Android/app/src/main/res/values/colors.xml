@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Same deep brand background as the iOS LaunchMark. -->
+    <color name="nexus_splash_background">#070A25</color>
+</resources>

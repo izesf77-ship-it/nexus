@@ -16,12 +16,18 @@ struct ChatsView: View {
     @State var showNewChat = false
     @State var showContacts = false
 
+    /// Channels are temporarily hidden from the UI (including the official
+    /// system channel). The server data and MLS state stay untouched.
+    private var visibleChats: [APIChat] {
+        session.chats.filter { $0.type != "system" }
+    }
+
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottomTrailing) {
                 p.bg.ignoresSafeArea()
 
-                if session.chats.isEmpty {
+                if visibleChats.isEmpty {
                     emptyState
                 } else {
                     list
@@ -71,7 +77,7 @@ struct ChatsView: View {
 
     var list: some View {
         List {
-            ForEach(session.chats) { chat in
+            ForEach(visibleChats) { chat in
                 Button {
                     Task { await session.open(chat) }
                 } label: {

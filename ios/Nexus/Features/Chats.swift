@@ -17,7 +17,6 @@ struct ChatsTab: View {
     @State private var people: [APIUser] = []
     @State private var showNewChat = false
     @State private var showNewGroup = false
-    @State private var showNewChannel = false
     @State private var showCreateMenu = false
     @State private var deleteTarget: ChatItem?
     @State private var showContacts = false
@@ -26,10 +25,16 @@ struct ChatsTab: View {
     @State private var profileItem: ChatItem?
     @State private var previewItem: ChatItem?
 
+    /// Channels are temporarily hidden from the UI, including the official
+    /// system channel. Their chats/MLS/server data remain intact.
+    private var visibleChats: [ChatItem] {
+        session.chats.filter { !$0.official }
+    }
+
     private var filtered: [ChatItem] {
         let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return session.chats }
-        return session.chats.filter {
+        guard !value.isEmpty else { return visibleChats }
+        return visibleChats.filter {
             $0.title.localizedCaseInsensitiveContains(value)
                 || ($0.peerUsername?.localizedCaseInsensitiveContains(value) ?? false)
         }
@@ -100,13 +105,9 @@ struct ChatsTab: View {
                     }
                 }
             }
-            .sheet(isPresented: $showNewChannel) {
-                FeedChannelCreateSheet()
-            }
             .confirmationDialog("Создать", isPresented: $showCreateMenu, titleVisibility: .visible) {
                 Button("Новый чат") { showNewChat = true }
                 Button("Новая группа") { showNewGroup = true }
-                Button("Новый канал") { showNewChannel = true }
                 Button("Отмена", role: .cancel) {}
             }
             .confirmationDialog("Удалить чат?",
@@ -126,7 +127,7 @@ struct ChatsTab: View {
                      : "Чат исчезнет из списка, история на этом устройстве удалится. У собеседника переписка останется.")
             }
             .task {
-                if session.chats.isEmpty {
+                if visibleChats.isEmpty {
                     await session.refreshChats()
                 }
                 consumePendingChat()
@@ -142,7 +143,9 @@ struct ChatsTab: View {
                 guard !Task.isCancelled else { return }
                 let found = await session.searchUsers(value)
                 guard !Task.isCancelled else { return }
-                people = found.filter { $0.id != session.userId }
+                // Search must not surface the official channel account while
+                // channels are hidden.
+                people = found.filter { $0.id != session.userId && !$0.official }
             }
             .onChange(of: session.pendingChat?.id) { _, _ in
                 consumePendingChat()
@@ -192,9 +195,9 @@ struct ChatsTab: View {
     }
 
     private var subtitle: String {
-        let total = session.chats.count
+        let total = visibleChats.count
         if total == 0 { return "Личные диалоги" }
-        let unread = session.chats.reduce(0) { $0 + $1.unread }
+        let unread = visibleChats.reduce(0) { $0 + $1.unread }
         // Раньше здесь стояло «\(total) диалогов» без согласования. С
         // появлением официального канала у каждого аккаунта есть минимум один
         // чат, поэтому «1 диалогов» видел бы каждый новый пользователь.
@@ -208,13 +211,13 @@ struct ChatsTab: View {
 
     @ViewBuilder
     private var content: some View {
-        if session.chats.isEmpty && session.isLoadingChats {
+        if visibleChats.isEmpty && session.isLoadingChats {
             ScrollView {
                 NXChatSkeleton()
                     .padding(.top, 4)
             }
             .scrollIndicators(.hidden)
-        } else if session.chats.isEmpty {
+        } else if visibleChats.isEmpty {
             if let error = session.error, !error.isEmpty {
                 NXEmptyState(icon: "wifi.exclamationmark",
                              title: "Нет связи",
@@ -406,7 +409,12 @@ struct ChatsTab: View {
     /// поэтому сразу забираем и очищаем — иначе повторный вход в чаты снова
     /// открывал бы тот же диалог.
     private func consumePendingChat() {
-        guard let chat = session.pendingChat else { return }
+        guard let chat = session.pendingChat, !chat.isOfficial else {
+            // Channels are hidden; drop an official-channel deep link instead
+            // of rendering a channel screen.
+            session.pendingChat = nil
+            return
+        }
         session.pendingChat = nil
         pendingChat = chat
         openChat = true

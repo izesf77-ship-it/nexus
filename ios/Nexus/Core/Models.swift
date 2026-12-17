@@ -43,6 +43,10 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     /// Галочка источника на момент пересылки. nil у старых сообщений и у
     /// источников без подтверждения.
     var forwardedVerified: Bool? = nil
+    /// Набор стикера из MLS-payload: нужен, чтобы по тапу открыть окно набора
+    /// и предложить сохранить его. nil у старых сообщений и у стикеров,
+    /// отправленных до появления синхронизации наборов.
+    var stickerPack: NXStickerPackRef? = nil
 
     var isPending: Bool { status == .sending }
     var isDeleted: Bool { deletedAt != nil }

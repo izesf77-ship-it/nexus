@@ -789,9 +789,11 @@ final class MLSChat {
     /// приходит снаружи, чтобы оптимистичный пузырь и подтверждение сервера
     /// были одной строкой, а не двумя.
     func send(media: NXMedia, text: String, to chat: APIChat,
-              replyTo: String? = nil, clientMsgId: String) async throws -> SendResult {
+              replyTo: String? = nil, clientMsgId: String,
+              stickerPack: NXStickerPackRef? = nil) async throws -> SendResult {
         try await ensureGroup(for: chat)
-        let payload = NXMessagePayload(text: text.isEmpty ? nil : text, media: media.wire)
+        let payload = NXMessagePayload(text: text.isEmpty ? nil : text, media: media.wire,
+                                       stickerPack: stickerPack)
         let plaintext = try JSONEncoder().encode(payload)
         NexusDiagnostics.record(.mlsEncryptStarted, fields: [.chatID: chat.id,
                                                              .kind: "media"])
@@ -1313,6 +1315,7 @@ final class MLSChat {
         var forwarded: String?
         var forwardedVerified: Bool?
         var media: NXMedia?
+        var stickerPack: NXStickerPackRef?
         if let payload = try? JSONDecoder().decode(NXMessagePayload.self, from: processed.1),
            payload.v >= 2 {
             // JSON-конверт v2. Пустой конверт (без текста и без медиа) — не
@@ -1327,6 +1330,9 @@ final class MLSChat {
             forwarded = payload.forwardedFrom
             forwardedVerified = payload.forwardedVerified
             media = payload.media.map(NXMedia.init(wire:))
+            // Повреждённая или неизвестной версии ссылка не должна ломать
+            // показ стикера: сообщение остаётся, окно набора не открывается.
+            stickerPack = payload.stickerPack?.validated()
         } else if let raw = String(data: processed.1, encoding: .utf8), !raw.isEmpty {
             // Legacy v1 (или v2-конверт, который не разобрался): весь plaintext
             // — текст сообщения. Текст, случайно начинающийся с фигурной
@@ -1352,7 +1358,8 @@ final class MLSChat {
                            editedAt: item.editedAt.flatMap { DateParsing.date(from: $0) },
                            reactions: item.reactions,
                            forwardedFrom: forwarded,
-                           forwardedVerified: forwardedVerified)
+                           forwardedVerified: forwardedVerified,
+                           stickerPack: stickerPack)
     }
 }
 

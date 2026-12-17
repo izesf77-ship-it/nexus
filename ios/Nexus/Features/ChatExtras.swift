@@ -69,7 +69,6 @@ struct AttachmentPanel: View {
     let onPhotos: () -> Void
     let onCamera: () -> Void
     let onFile: () -> Void
-    let onVideoNote: () -> Void
     let onStickers: () -> Void
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
@@ -79,8 +78,7 @@ struct AttachmentPanel: View {
             item("Фото", "photo.on.rectangle", 0x3E9BFF, onPhotos)
             item("Камера", "camera.fill", 0x34C759, onCamera)
             item("Файл", "doc.fill", 0xFF9F0A, onFile)
-            item("Кружок", "video.circle.fill", 0xFF375F, onVideoNote)
-            item("Стикеры", "face.smiling.inverse", 0xAF52DE, onStickers)
+        item("Стикеры", "face.smiling.inverse", 0xAF52DE, onStickers)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)

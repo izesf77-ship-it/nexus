@@ -168,6 +168,29 @@ object MediaBridge {
         return start(intent)
     }
 
+    /**
+     * Copies the same brand mark iOS uses (LaunchMark@3x) from the native
+     * drawable into cache and returns its path. SwiftUI cannot import
+     * android.graphics, so it decodes the bytes via UIImage(data:).
+     */
+    @JvmStatic
+    fun launchLogoPath(): String? {
+        val ctx = context ?: return null
+        return try {
+            val resId = ctx.resources.getIdentifier("nexus_launch_logo", "drawable", ctx.packageName)
+            if (resId == 0) return null
+            val file = File(ctx.cacheDir, "nexus-launch-logo.png")
+            if (!file.exists() || file.length() == 0L) {
+                ctx.resources.openRawResource(resId).use { input ->
+                    FileOutputStream(file).use { output -> input.copyTo(output) }
+                }
+            }
+            file.absolutePath
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     @JvmStatic
     fun openVideoPlayer(path: String, round: Boolean): Boolean {
         val intent = Intent().apply {
