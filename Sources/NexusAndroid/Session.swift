@@ -121,6 +121,9 @@ public final class Session {
     private var draftCanonical: [String: String] = [:]
     /// Single-flight материализации черновика на собеседника.
     private var draftCreates: [String: Task<APIChat?, Never>] = [:]
+    /// In-flight media uploads, keyed by client message id, so the bubble can
+    /// cancel and the failed state can be retried without duplicating rows.
+    var uploadTasks: [String: Task<Void, Never>] = [:]
     /// Наибольший chat_seq полностью обработанного элемента по чату, включая
     /// NXEK/commit/надгробие: сервер считает NXEK непрочитанным, поэтому рубеж
     /// прочтения только по показанным сообщениям не погасил бы счётчик.
@@ -228,12 +231,14 @@ public final class Session {
             self.serverNote = "Сервер недоступен"
             self.phase = .signedOut
             logger.info("session.bootstrap.timeout")
+            logger.info("session.phase=signedOut reason=timeout")
         }
         await restoreTask.value
         timeoutTask.cancel()
         isWorking = false
         if phase == .launching {
             phase = .signedOut
+            logger.info("session.phase=signedOut restored=false saved=\(storedSessionAvailable)")
             if error == nil {
                 error = "Не удалось восстановить сессию. Войдите по ключу или повторите попытку."
             }

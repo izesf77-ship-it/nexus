@@ -427,6 +427,13 @@ struct ChatView: View {
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .onTapGesture {
                 guard !isSystem else { return }
+                // A failed upload is retried from the bubble; a pending one
+                // must not try to open its still-missing file.
+                if message.status == .failed, message.media != nil {
+                    Task { await session.retryMediaMessage(message) }
+                    return
+                }
+                if message.status == .sending, message.media != nil { return }
                 // Видеокружок проигрывается inline: тап по нему обрабатывает
                 // сам плеер, а не меню действий с сообщением.
                 if isVideoNote { return }
@@ -868,6 +875,18 @@ struct ChatView: View {
 
             Divider().overlay(p.hairline)
 
+            if message.status == .sending, message.media != nil {
+                actionRow("Отменить загрузку", true) {
+                    session.actionTarget = nil
+                    Task { await session.cancelMediaMessage(message) }
+                }
+            }
+            if message.status == .failed, message.media != nil {
+                actionRow("Повторить отправку", false) {
+                    session.actionTarget = nil
+                    Task { await session.retryMediaMessage(message) }
+                }
+            }
             actionRow("Ответить", false) {
                 session.beginReply(message)
                 composerFocused = true

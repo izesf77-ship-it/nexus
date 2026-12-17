@@ -56,60 +56,137 @@ extension Session {
                 .transport: "rest",
             ])
 
-            do {
-                media = try await upload(media, chat: chat, clientMsgId: clientMsgId)
-                let result = try await core.send(media: media, text: text, to: chat,
-                                                 clientMsgId: clientMsgId,
-                                                 stickerPack: stickerPack)
-                // Отправленный файл уже лежит расшифрованным: переносим его
-                // из outbox в кэш, чтобы пузырь не скачивал сам себя.
-                if let path = media.localPath {
-                    AndroidMediaStore.shared.adopt(URL(fileURLWithPath: path), for: media)
-                    media.localPath = nil
-                }
-                AndroidMediaStore.shared.removeOutbox(media.cipherPath)
-                let confirmed = ChatMessage(id: result.messageId,
-                                            chatId: chat.id,
-                                            seq: result.chatSeq,
-                                            senderId: me?.id ?? "",
-                                            text: text,
-                                            createdAt: Date(),
-                                            status: .sent,
-                                            media: media,
-                                            stickerPack: stickerPack)
-                if let index = messages.firstIndex(where: { $0.id == clientMsgId }) {
-                    messages[index] = confirmed
-                }
-                messages.sort { $0.seq < $1.seq }
-                // Своё медиа-сообщение MLS повторно не расшифрует: дескриптор
-                // файла (включая ключ медиа) должен пережить перезапуск в
-                // кэше истории, иначе пузырь исчезнет из чата.
-                upsertCached(confirmed, chatId: chat.id)
-                NexusDiagnostics.record(.messageServerAccepted, fields: [
-                    .chatID: chat.id,
-                    .messageID: result.messageId,
-                    .clientMessageID: clientMsgId,
-                    .chatSeq: String(result.chatSeq),
-                    .httpStatus: result.duplicate == true ? "200" : "201",
-                    .duplicate: result.duplicate == true ? "true" : "false",
-                    .kind: "media",
-                    .transport: "rest",
-                ])
-            } catch {
-                if let index = messages.firstIndex(where: { $0.id == clientMsgId }) {
-                    messages[index].status = .failed
-                    messages[index].uploadProgress = nil
-                }
-                self.error = Session.describe(error)
-                NexusDiagnostics.error(.messageSendFailed, result: "failed", fields: [
-                    .chatID: chat.id,
-                    .clientMessageID: clientMsgId,
-                    .kind: "media",
-                    .transport: "rest",
-                    .errorClass: "send_failed",
-                ])
+            // Track the upload as a task so a bubble can cancel it, and keep
+            // the same code path for a later retry of a failed bubble.
+            let task = Task<Void, Never> {
+                await self.transmitMedia(clientMsgId: clientMsgId,
+                                         text: text,
+                                         initial: media,
+                                         chat: chat,
+                                         core: core,
+                                         stickerPack: stickerPack)
             }
+            uploadTasks[clientMsgId] = task
+            await task.value
         }
+    }
+
+    /// Uploads one already-created pending media message and sends its MLS
+    /// descriptor. Separated from `sendMedia` so retry reuses the same client
+    /// message id and never creates a duplicate bubble.
+    private func transmitMedia(clientMsgId: String,
+                               text: String,
+                               initial: NXMedia,
+                               chat: APIChat,
+                               core: MLSChat,
+                               stickerPack: NXStickerPackRef?) async {
+        defer { uploadTasks[clientMsgId] = nil }
+        var media = initial
+        do {
+            try Task.checkCancellation()
+            media = try await upload(media, chat: chat, clientMsgId: clientMsgId)
+            try Task.checkCancellation()
+            let result = try await core.send(media: media, text: text, to: chat,
+                                             clientMsgId: clientMsgId,
+                                             stickerPack: stickerPack)
+            // Отправленный файл уже лежит расшифрованным: переносим его
+            // из outbox в кэш, чтобы пузырь не скачивал сам себя.
+            if let path = media.localPath {
+                AndroidMediaStore.shared.adopt(URL(fileURLWithPath: path), for: media)
+                media.localPath = nil
+            }
+            AndroidMediaStore.shared.removeOutbox(media.cipherPath)
+            let confirmed = ChatMessage(id: result.messageId,
+                                        chatId: chat.id,
+                                        seq: result.chatSeq,
+                                        senderId: me?.id ?? "",
+                                        text: text,
+                                        createdAt: Date(),
+                                        status: .sent,
+                                        media: media,
+                                        stickerPack: stickerPack)
+            if let index = messages.firstIndex(where: { $0.id == clientMsgId }) {
+                messages[index] = confirmed
+            }
+            messages.sort { $0.seq < $1.seq }
+            // Своё медиа-сообщение MLS повторно не расшифрует: дескриптор
+            // файла (включая ключ медиа) должен пережить перезапуск в
+            // кэше истории, иначе пузырь исчезнет из чата.
+            upsertCached(confirmed, chatId: chat.id)
+            NexusDiagnostics.record(.messageServerAccepted, fields: [
+                .chatID: chat.id,
+                .messageID: result.messageId,
+                .clientMessageID: clientMsgId,
+                .chatSeq: String(result.chatSeq),
+                .httpStatus: result.duplicate == true ? "200" : "201",
+                .duplicate: result.duplicate == true ? "true" : "false",
+                .kind: "media",
+                .transport: "rest",
+            ])
+        } catch {
+            if Task.isCancelled || error is CancellationError {
+                if let index = messages.firstIndex(where: { $0.id == clientMsgId }) {
+                    messages.remove(at: index)
+                }
+                if let uploadId = media.uploadId {
+                    try? await api.abortUpload(uploadId: uploadId)
+                }
+                AndroidMediaStore.shared.removeOutbox(media.localPath)
+                AndroidMediaStore.shared.removeOutbox(media.cipherPath)
+                return
+            }
+            if let index = messages.firstIndex(where: { $0.id == clientMsgId }) {
+                messages[index].status = .failed
+                messages[index].uploadProgress = nil
+            }
+            self.error = Session.describe(error)
+            NexusDiagnostics.error(.messageSendFailed, result: "failed", fields: [
+                .chatID: chat.id,
+                .clientMessageID: clientMsgId,
+                .kind: "media",
+                .transport: "rest",
+                .errorClass: "send_failed",
+            ])
+        }
+    }
+
+    /// Cancels an in-flight upload from the bubble menu and removes the
+    /// unsent message. The server-side partial upload is aborted.
+    public func cancelMediaMessage(_ message: ChatMessage) async {
+        guard message.status == .sending, let media = message.media else { return }
+        uploadTasks[message.id]?.cancel()
+        uploadTasks[message.id] = nil
+        if let uploadId = media.uploadId {
+            try? await api.abortUpload(uploadId: uploadId)
+        }
+        AndroidMediaStore.shared.removeOutbox(media.localPath)
+        AndroidMediaStore.shared.removeOutbox(media.cipherPath)
+        messages.removeAll { $0.id == message.id }
+        error = nil
+    }
+
+    /// Retries a failed media message with the same client message id, media
+    /// key and local outbox file. The bubble becomes "sending" again instead of
+    /// creating a second message.
+    public func retryMediaMessage(_ message: ChatMessage) async {
+        guard phase == .signedIn, message.status == .failed, let media = message.media,
+              let open = openChat else { return }
+        guard let target = await canonicalChatForAction(open), let core = chat else { return }
+        guard let index = messages.firstIndex(where: { $0.id == message.id }) else { return }
+        uploadTasks[message.id]?.cancel()
+        messages[index].status = .sending
+        messages[index].uploadProgress = 0
+        error = nil
+        let task = Task<Void, Never> {
+            await self.transmitMedia(clientMsgId: message.id,
+                                     text: message.text,
+                                     initial: media,
+                                     chat: target,
+                                     core: core,
+                                     stickerPack: message.stickerPack)
+        }
+        uploadTasks[message.id] = task
+        await task.value
     }
 
     public func sendPhoto(data: Data) async {
@@ -233,6 +310,7 @@ extension Session {
         guard let uploadId else { throw NXMediaError.corrupt("сервер не выдал upload id") }
 
         for index in 1...total where !received.contains(index) {
+            try Task.checkCancellation()
             let data = try readChunk(cipherURL, index: index, chunkSize: chunkSize)
             try await api.uploadChunk(uploadId: uploadId, index: index, data: data)
             setProgress(clientMsgId, 0.15 + 0.8 * Double(index) / Double(total))
