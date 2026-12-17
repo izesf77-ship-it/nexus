@@ -1257,7 +1257,7 @@ final class AppSession: ObservableObject {
         guard trimmed.count >= 3 else { return [] }
         // Channels are temporarily hidden, so the official channel account
         // must not appear in people search either.
-        return ((try? await api.searchUsers(trimmed)) ?? []).filter { !$0.official }
+        return ((try? await api.searchUsers(trimmed)) ?? []).filter { $0.official != true }
     }
 
     // MARK: - Ленивый личный чат

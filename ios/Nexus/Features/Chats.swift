@@ -145,7 +145,7 @@ struct ChatsTab: View {
                 guard !Task.isCancelled else { return }
                 // Search must not surface the official channel account while
                 // channels are hidden.
-                people = found.filter { $0.id != session.userId && !$0.official }
+                people = found.filter { $0.id != session.userId && $0.official != true }
             }
             .onChange(of: session.pendingChat?.id) { _, _ in
                 consumePendingChat()

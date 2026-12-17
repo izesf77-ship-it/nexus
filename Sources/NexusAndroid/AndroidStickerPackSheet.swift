@@ -117,7 +117,7 @@ struct AndroidStickerPackSheet: View {
                 if let cover = localPack?.cover {
                     AndroidStickerImage(url: store.url(for: cover), size: 60)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                } else if let first = manifest?.stickers.first, let image = NXImageTools.image(first.data) {
+                } else if let first = manifest?.stickers.first, let image = NXImageTools.image(from: first.data) {
                     image
                         .resizable()
                         .scaledToFill()
@@ -426,7 +426,7 @@ struct AndroidStickerBytesImage: View {
 
     var body: some View {
         Group {
-            if let image = NXImageTools.image(data) {
+            if let image = NXImageTools.image(from: data) {
                 image
                     .resizable()
                     .scaledToFill()
