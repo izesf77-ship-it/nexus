@@ -28,6 +28,10 @@ func testPNG(t *testing.T, size int) []byte {
 }
 
 func (e *env) uploadAvatar(token, deviceID string, data []byte) (int, []byte) {
+	return e.uploadPhoto("/v1/users/me/avatar", token, deviceID, data)
+}
+
+func (e *env) uploadPhoto(path, token, deviceID string, data []byte) (int, []byte) {
 	e.t.Helper()
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
@@ -40,7 +44,7 @@ func (e *env) uploadAvatar(token, deviceID string, data []byte) (int, []byte) {
 	}
 	_ = writer.Close()
 
-	req, _ := http.NewRequest(http.MethodPost, e.http.URL+"/v1/users/me/avatar", &body)
+	req, _ := http.NewRequest(http.MethodPost, e.http.URL+path, &body)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	req.Header.Set("Authorization", "Bearer "+token)
 	if deviceID != "" {
@@ -223,4 +227,69 @@ func TestAvatarCannotBeSomeoneElsesMedia(t *testing.T) {
 	var out map[string]any
 	e.do(http.MethodPatch, "/v1/users/me", bob.Token, bob.ID,
 		map[string]any{"avatar_media_id": mediaID}, http.StatusBadRequest, &out)
+}
+
+func TestProfileGallery(t *testing.T) {
+	e := newEnv(t)
+	alice := e.feedDevice(e.register("alice"), "phone")
+	bob := e.feedDevice(e.register("bobby"), "other")
+	const route = "/v1/users/me/photos"
+	list := func() []string {
+		var ids []string
+		e.do("GET", "/v1/users/"+alice.Acc.UserID+"/photos", bob.Token, bob.ID, nil, 200, &ids)
+		return ids
+	}
+	if len(list()) != 0 {
+		t.Fatal("unexpected initial gallery")
+	}
+	for i := 0; i < 19; i++ {
+		path := route
+		if i == 0 {
+			path = "/v1/users/me/avatar"
+		}
+		status, body := e.uploadPhoto(path, alice.Token, alice.ID, testPNG(t, 32+i))
+		if status != 200 {
+			t.Fatalf("photo %d: %d %s", i, status, body)
+		}
+	}
+	results := make(chan int, 2)
+	image := testPNG(t, 80)
+	for range 2 {
+		go func() { status, _ := e.uploadPhoto(route, alice.Token, alice.ID, image); results <- status }()
+	}
+	a, b := <-results, <-results
+	if !(a == 200 && b == 409 || b == 200 && a == 409) {
+		t.Fatalf("limit race %d/%d", a, b)
+	}
+	ids := list()
+	if len(ids) != 20 {
+		t.Fatalf("got %d", len(ids))
+	}
+	old := ids[19]
+	e.do("PUT", route+"/"+old+"/primary", bob.Token, bob.ID, nil, 404, nil)
+	e.do("DELETE", route+"/"+old, bob.Token, bob.ID, nil, 404, nil)
+	var user User
+	e.do("PUT", route+"/"+old+"/primary", alice.Token, alice.ID, nil, 200, &user)
+	if user.AvatarURL != avatarPath(&old) || list()[0] != old {
+		t.Fatal("primary not reflected")
+	}
+	e.do("DELETE", route+"/"+ids[8], alice.Token, alice.ID, nil, 200, &user)
+	if user.AvatarURL != avatarPath(&old) || len(list()) != 19 {
+		t.Fatal("deleted wrong photo")
+	}
+	e.do("DELETE", route+"/"+old, alice.Token, alice.ID, nil, 200, &user)
+	if user.AvatarURL != avatarPath(&ids[0]) || len(list()) != 18 {
+		t.Fatal("no successor")
+	}
+	e.do("DELETE", "/v1/users/me/avatar", alice.Token, alice.ID, nil, 200, &user)
+	if user.AvatarURL != avatarPath(&ids[1]) || len(list()) != 17 {
+		t.Fatal("legacy delete")
+	}
+	for _, id := range list() {
+		user = User{}
+		e.do("DELETE", route+"/"+id, alice.Token, alice.ID, nil, 200, &user)
+	}
+	if len(list()) != 0 || user.AvatarURL != "" {
+		t.Fatal("last deletion")
+	}
 }

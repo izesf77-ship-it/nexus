@@ -73,8 +73,10 @@ struct ProfileView: View {
 
     var header: some View {
         VStack(spacing: 10) {
-            NXAvatar(name: name, size: 88, url: session.me?.avatarURL)
-                .padding(.top, 10)
+            if let me = session.me {
+                ProfileGallery(api: session.api, user: me, accent: p.accent, update: session.applyProfilePhoto)
+                    .id(me.id)
+            }
 
             HStack(spacing: 5) {
                 Text(name)

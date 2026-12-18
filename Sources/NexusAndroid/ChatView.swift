@@ -1459,7 +1459,7 @@ struct NXChatPeer: View {
     var body: some View {
         NXPanel("Профиль", close: close) {
             VStack(spacing: 8) {
-                NXAvatar(name: name, size: 86, url: user.avatarURL)
+                ProfileGallery(api: session.api, user: user, accent: p.accent, size: 86).id(user.id)
                 HStack(spacing: 5) {
                     Text(name).font(.title2.bold())
                     if user.verified == true { NXVerifiedBadge(size: 19) }

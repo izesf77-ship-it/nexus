@@ -61,6 +61,10 @@ struct NXSettingsScreen: View {
                         Text("Настройки").font(.system(size: 28, weight: .bold)).foregroundStyle(p.text)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    if let me {
+                        ProfileGallery(api: session.api, user: me, accent: p.accent, size: 76, update: session.applyProfilePhoto)
+                            .id(me.id)
+                    }
                     header
                     section("Аккаунт")
                     card {
@@ -343,7 +347,7 @@ struct NXSettingsScreen: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            NXAvatar(name: me?.displayName ?? "Вы", size: 56, url: me?.avatarURL)
+
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {
@@ -510,17 +514,15 @@ struct NXProfileEditScreen: View {
 
     private var avatarRow: some View {
         HStack(spacing: 14) {
-            ZStack {
-                Circle().fill(NXPalette.brandGradient)
-                Text(String(name.prefix(1)).uppercased())
-                    .font(.system(size: 26, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 74, height: 74)
-
+            NXAvatar(name: name, size: 74, url: session.me?.avatarURL)
             VStack(alignment: .leading, spacing: 6) {
                 Button {
-                    AndroidPhotoPicker.pickImage { data in
+                    let owner = session.me?.id
+                    AndroidPhotoPicker.pickFeedImages(maximum: 1, profile: true, crop: true) { photos, failure in
+                        guard session.me?.id == owner, let data = photos.first else {
+                            note = failure
+                            return
+                        }
                         Task {
                             saving = true
                             let ok = await session.updateAvatar(data: data)

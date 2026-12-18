@@ -696,6 +696,7 @@ struct APIError: Codable, Error, LocalizedError {
     var errorDescription: String? {
         switch code {
         case "invalid_request": return detail ?? "Проверьте введённые данные"
+        case "profile_photos_full": return "В профиле уже 20 фотографий. Удалите одну, чтобы добавить новую."
         case "not_found": return "Не найдено"
         case "forbidden": return "Нет доступа"
         case "blocked": return "Пользователь заблокирован"
@@ -1093,7 +1094,16 @@ actor APIClient {
 
     /// Фото профиля: multipart, один запрос. Сервер сам решает, как назвать
     /// файл, и возвращает уже обновлённого пользователя с avatar_url.
-    func uploadAvatar(data: Data) async throws -> APIUser {
+    func profilePhotos(userID: String) async throws -> [String] {
+        try await request("GET", "/v1/users/\(userID)/photos", body: Optional<Empty>.none)
+    }
+
+    func changeProfilePhoto(id: String, delete: Bool) async throws -> APIUser {
+        let path = "/v1/users/me/photos/" + id + (delete ? "" : "/primary")
+        return try await request(delete ? "DELETE" : "PUT", path, body: Optional<Empty>.none)
+    }
+
+    func uploadAvatar(data: Data, galleryOwner: String? = nil) async throws -> APIUser {
         let boundary = "nexus-\(UUID().uuidString)"
         var body = Data()
         func append(_ text: String) { body.append(Data(text.utf8)) }
@@ -1104,7 +1114,8 @@ actor APIClient {
         append("\r\n--\(boundary)--\r\n")
 
         func makeRequest() -> URLRequest {
-            var req = URLRequest(url: url("/v1/users/me/avatar"))
+            var req = URLRequest(url: url(galleryOwner == nil ? "/v1/users/me/avatar" : "/v1/users/me/photos"))
+            if let galleryOwner { req.setValue(galleryOwner, forHTTPHeaderField: "X-Profile-Owner") }
             req.httpMethod = "POST"
             req.timeoutInterval = 60
             req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")

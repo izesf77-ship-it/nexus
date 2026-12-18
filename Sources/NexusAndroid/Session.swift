@@ -1977,12 +1977,17 @@ public final class Session {
         }
     }
 
+    func applyProfilePhoto(_ user: APIUser) {
+        guard me?.id == user.id else { return }
+        me = user
+    }
+
     public func updateAvatar(data: Data) async -> Bool {
         error = nil
         isWorking = true
         defer { isWorking = false }
         do {
-            me = try await api.uploadAvatar(data: data)
+            me = try await api.uploadAvatar(data: data, galleryOwner: me?.id)
             return true
         } catch {
             self.error = Session.describe(error)

@@ -19,7 +19,6 @@ struct ProfileView: View {
     @State private var showQR = false
     @State private var copied = false
     @State private var showVerification = false
-    @State private var photoViewer: PhotoViewerSource?
 
     private var user: APIUser? { session.me }
 
@@ -51,9 +50,6 @@ struct ProfileView: View {
                            displayName: session.myName,
                            verified: session.me?.verified == true)
         }
-        .fullScreenCover(item: $photoViewer) { source in
-            PhotoViewer(source: source)
-        }
         .alert("Подтверждённый аккаунт", isPresented: $showVerification) {
             Button("Понятно", role: .cancel) {}
         } message: {
@@ -69,12 +65,10 @@ struct ProfileView: View {
 
     private var header: some View {
         VStack(spacing: 12) {
-            AvatarView(name: session.myName, size: 92, url: user?.avatarURL)
-                .padding(.top, 8)
-                .contentShape(Circle())
-                .onTapGesture {
-                    photoViewer = PhotoViewerSource.single(user?.avatarURL, id: user?.id ?? "me")
-                }
+            if let user {
+                ProfileGallery(api: session.api, user: user, accent: NXColor.accent, update: session.applyProfilePhoto)
+                    .id(user.id)
+            }
 
             VStack(spacing: 5) {
                 HStack(spacing: 5) {
@@ -272,8 +266,9 @@ struct PublicProfileSheet: View {
                 ScrollView {
                     VStack(spacing: 18) {
                         VStack(spacing: 12) {
-                            AvatarView(name: session.myName, size: 88, url: session.me?.avatarURL)
-                                .padding(.top, 10)
+                            if let user = session.me {
+                                ProfileGallery(api: session.api, user: user, accent: NXColor.accent).id(user.id)
+                            }
 
                             HStack(spacing: 5) {
                                 Text(session.myName)

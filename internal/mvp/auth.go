@@ -708,7 +708,10 @@ func (s *Server) UpdateMe(w http.ResponseWriter, r *http.Request, c session.Clai
 			bio = COALESCE($2::text, bio),
 			username = COALESCE($3::text, username),
 			username_changed_at = CASE WHEN $3::text IS NULL THEN username_changed_at ELSE now() END,
-			avatar_media_id = CASE WHEN $4 THEN $5::text ELSE avatar_media_id END,
+			avatar_media_id = CASE WHEN $4 THEN COALESCE($5::text,profile_photo_ids[1]) ELSE avatar_media_id END,
+            profile_photo_ids = CASE WHEN NOT $4 THEN profile_photo_ids
+                WHEN $5::text IS NULL THEN profile_photo_ids[2:]
+                ELSE array_remove(profile_photo_ids,$5::text) END,
 			updated_at = now()
 		WHERE id = $6`,
 		displayName, bio, username, avatarSet, avatarID, c.UserID); err != nil {

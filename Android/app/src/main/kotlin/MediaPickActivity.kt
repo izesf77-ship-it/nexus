@@ -36,8 +36,10 @@ class MediaPickActivity : AppCompatActivity() {
 
     private val feedPicker = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         val request = intent.getStringExtra("feedRequest") ?: return@registerForActivityResult
-        if (uris.size > 4) {
-            MediaBridge.postPickerError(request, "Можно выбрать до четырёх фотографий")
+        val maximum = intent.getIntExtra("maximum", 4)
+        val profile = intent.getBooleanExtra("profile", false)
+        if (uris.size > maximum) {
+            MediaBridge.postPickerError(request, "Можно выбрать не больше $maximum фото")
             finish()
             return@registerForActivityResult
         }
@@ -60,18 +62,46 @@ class MediaPickActivity : AppCompatActivity() {
                         }
                         val jpeg = File.createTempFile("feed-", ".jpg", cacheDir)
                         photos.add(jpeg)
-                        check(MediaBridge.resizeJpeg(raw.absolutePath, jpeg.absolutePath, 2048, 82))
+                        if (profile) {
+                            check(MediaBridge.profileJpeg(raw.absolutePath, jpeg.absolutePath))
+                        } else {
+                            check(MediaBridge.resizeJpeg(raw.absolutePath, jpeg.absolutePath, 2048, 82))
+                        }
                     } finally {
                         raw.delete()
                     }
+                }
+                if (intent.getBooleanExtra("crop",false) && photos.size == 1) {
+                    val photo = photos.single()
+                    val bitmap = checkNotNull(android.graphics.BitmapFactory.decodeFile(photo.absolutePath))
+                    photo.delete()
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            ProfileCrop(this,bitmap) { output ->
+                                if (output == null) {
+                                    MediaBridge.postFeedImages(request, emptyList())
+                                } else {
+                                    val saved = runCatching {
+                                        photo.outputStream().use { output.compress(android.graphics.Bitmap.CompressFormat.JPEG,88,it) }
+                                    }.getOrDefault(false)
+                                    if (saved) MediaBridge.postFeedImages(request,listOf(photo.absolutePath))
+                                    else {
+                                        photo.delete()
+                                        MediaBridge.postPickerError(request,"Не удалось сохранить фото")
+                                    }
+                                }
+                                finish()
+                            }.present()
+                        }
+                    }
+                    return@Thread
                 }
                 MediaBridge.postFeedImages(request, photos.map { it.absolutePath })
             } catch (_: Exception) {
                 photos.forEach { it.delete() }
                 MediaBridge.postPickerError(request, "Не удалось подготовить фото")
-            } finally {
-                runOnUiThread { finish() }
             }
+            runOnUiThread { finish() }
         }.start()
     }
 
