@@ -62,7 +62,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: xcode-27
+    runs-on: macos-latest
     env:
       # 28 is what Skip's libs.versions.android.sdk.min produces and what the
       # APK manifest actually declares (the old workflow echoed 26 here, which
