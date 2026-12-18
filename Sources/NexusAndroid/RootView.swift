@@ -2,7 +2,7 @@
 //  RootView.swift
 //  NexusAndroid
 //
-//  Состояния приложения: заставка, вход, три вкладки и переписка. Никаких
+//  Состояния приложения: заставка, вход, четыре вкладки и переписка. Никаких
 //  заглушек между ними — переход в чаты возможен только после того, как сервер
 //  выдал токен на подписанный этим устройством сертификат.
 //
@@ -86,6 +86,8 @@ struct RootView: View {
                     FeedView(session: session, store: feed)
                 case 1:
                     ChatsView(session: session)
+                case 2:
+                    NXSettingsScreen(session: session, embedded: true) { tab = 3 }
                 default:
                     ProfileView(session: session)
                 }
@@ -113,14 +115,10 @@ struct NXTabBar: View {
     @Environment(\.nx) var p
     @State var diagnosticsTaps = NexusTripleTapDetector()
 
-    private let items: [(icon: String, title: String)] = [
-        ("newspaper", "Лента"),
-        ("bubble.left.and.bubble.right", "Чаты"),
-        ("person.crop.circle", "Профиль"),
-    ]
+    private let items = ["Новости", "Чаты", "Настройки", "Профиль"]
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 2) {
             ForEach(0..<items.count, id: \.self) { index in
                 item(index)
             }
@@ -128,9 +126,9 @@ struct NXTabBar: View {
         .padding(5)
         .background(p.card, in: Capsule())
         .overlay { Capsule().stroke(p.hairline, lineWidth: 1) }
-        .shadow(color: Color.black.opacity(p.isDark ? 0.20 : 0.08), radius: 10, y: 3)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .shadow(color: Color(hex: 0x0B1020).opacity(0.14), radius: 20, x: 0, y: 8)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 4)
         .background(p.bg)
     }
 
@@ -146,8 +144,8 @@ struct NXTabBar: View {
             }
             withAnimation(.easeOut(duration: 0.18)) { selection = index }
         } label: {
-            VStack(spacing: 3) {
-                Image(systemName: items[index].icon)
+            VStack(spacing: 2) {
+                NXTabSymbol(index: index, selected: active)
                     .font(.system(size: 19, weight: active ? .semibold : .regular))
                     .overlay(alignment: .topTrailing) {
                         if index == 1 && unread > 0 {
@@ -160,13 +158,14 @@ struct NXTabBar: View {
                                 .offset(x: 15, y: -5)
                         }
                     }
-                Text(items[index].title)
-                    .font(.system(size: 12, weight: active ? .semibold : .regular))
+                Text(items[index])
+                    .font(.system(size: 11, weight: active ? .semibold : .regular)).lineLimit(1).minimumScaleFactor(0.76)
             }
             .foregroundStyle(active ? p.accent : p.textSecondary)
             .frame(maxWidth: .infinity)
-            .frame(height: 48)
+            .frame(height: 46)
             .background(active ? p.accentSoft : Color.clear, in: Capsule())
+            .overlay { Capsule().stroke(active ? p.accent.opacity(0.12) : Color.clear, lineWidth: 1) }
         }
         .buttonStyle(.plain)
     }
@@ -177,4 +176,52 @@ enum NexusConfig {
     /// окружения: подмена сервера на лету — это ровно то, чего не должно быть
     /// в сборке, которую человек ставит себе на телефон.
     static let apiURL = URL(string: "https://nexus.valhalla.zoomix-one.ru")!
+}
+
+/// Draw the two SF Symbols missing in SkipUI from basic shapes.
+struct NXTabSymbol: View {
+    let index: Int
+    let selected: Bool
+    @Environment(\.nx) private var p
+    private var ink: Color { selected ? p.accent : p.textSecondary }
+
+    var body: some View {
+        ZStack {
+            switch index {
+            case 0:
+                RoundedRectangle(cornerRadius: 3).stroke(ink, lineWidth: 1.7)
+                    .frame(width: 19, height: 16)
+                VStack(spacing: 2) {
+                    HStack(spacing: 2) {
+                        RoundedRectangle(cornerRadius: 1).fill(ink).frame(width: 6, height: 6)
+                        VStack(spacing: 2) {
+                            Capsule().fill(ink).frame(width: 5, height: 1.5)
+                            Capsule().fill(ink).frame(width: 5, height: 1.5)
+                        }
+                    }
+                    Capsule().fill(ink).frame(width: 13, height: 1.5)
+                }
+            case 1:
+                RoundedRectangle(cornerRadius: 5).stroke(ink, lineWidth: 1.6)
+                    .frame(width: 15, height: 12).offset(x: 3, y: 2)
+                Capsule().fill(ink).frame(width: 2, height: 5).rotationEffect(.degrees(-32)).offset(x: 8, y: 8)
+                RoundedRectangle(cornerRadius: 6).fill(selected ? ink : p.card)
+                    .frame(width: 16, height: 13)
+                    .overlay { RoundedRectangle(cornerRadius: 6).stroke(ink, lineWidth: 1.6) }
+                    .offset(x: -3, y: -2)
+                Capsule().fill(ink).frame(width: 2, height: 5).rotationEffect(.degrees(32)).offset(x: -8, y: 5)
+            case 2:
+                ForEach(0..<4, id: \.self) { i in
+                    RoundedRectangle(cornerRadius: 1).fill(ink).frame(width: 4, height: 20)
+                        .rotationEffect(.degrees(Double(i) * 45))
+                }
+                Circle().fill(ink).frame(width: 16, height: 16)
+                Circle().fill(p.card).frame(width: 7, height: 7)
+            default:
+                Circle().stroke(ink, lineWidth: 1.7).frame(width: 19, height: 19)
+                Circle().fill(ink).frame(width: 6, height: 6).offset(y: -3)
+                Capsule().fill(ink).frame(width: 12, height: 5).offset(y: 4)
+            }
+        }.frame(width: 24, height: 22)
+    }
 }

@@ -18,6 +18,8 @@ import NexusCore
 
 struct NXSettingsScreen: View {
     let session: Session
+    var embedded = false
+    @AppStorage("nexus.text.scale") private var scale = 1.0
     var onClose: () -> Void
 
     @Environment(\.nx) var p
@@ -38,8 +40,12 @@ struct NXSettingsScreen: View {
 
             ScrollView {
                 VStack(spacing: 14) {
+                    if embedded {
+                        Text("Настройки").font(.system(size: 28, weight: .bold)).foregroundStyle(p.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     header
-
+                    section("Аккаунт")
                     card {
                         navRow("Редактировать профиль", detail: nil, icon: "person.crop.circle") {
                             showEdit = true
@@ -54,11 +60,23 @@ struct NXSettingsScreen: View {
                         }
                     }
 
+                    section("Внешний вид")
                     card {
-                        navRow("Оформление", detail: session.appearance.active.name, icon: "paintbrush") {
+                        navRow("Темы и оформление", detail: session.appearance.active.name, icon: "paintbrush") {
                             showStyle = true
                         }
                         divider
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Размер текста").font(p.messageFont).foregroundStyle(p.text)
+                            HStack(spacing: 5) {
+                                sizeChoice("Меньше", 0.9)
+                                sizeChoice("Стандарт", 1.0)
+                                sizeChoice("Больше", 1.15)
+                            }
+                        }.padding(.vertical, 14)
+                    }
+                    section("Уведомления и безопасность")
+                    card {
                         navRow("Уведомления", detail: session.pushStatus, icon: "bell") {
                             AndroidBridge.pushSettings()
                         }
@@ -68,6 +86,7 @@ struct NXSettingsScreen: View {
                         navRow("Ограничения", detail: nil, icon: "shield") { showLimits = true }
                     }
 
+                    section("О приложении")
                     card {
                         infoRow("Платформа", "Android")
                         divider
@@ -76,18 +95,7 @@ struct NXSettingsScreen: View {
                         infoRow("Шифрование", "MLS · RFC 9420")
                     }
 
-                    Button {
-                        session.signOut()
-                        onClose()
-                    } label: {
-                        Text("Выйти из аккаунта")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(p.danger)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 48)
-                            .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
+                    NXConfirmLogout(session: session, onClose: onClose)
 
                     Text("Nexus — продукт компании Zoomix")
                         .font(.system(size: 11))
@@ -149,16 +157,27 @@ struct NXSettingsScreen: View {
             }
             Spacer(minLength: 0)
 
-            Button {
-                onClose()
-            } label: {
-                Text("Готово")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(p.accent)
+            if embedded {
+                Button("Изменить") { showEdit = true }.foregroundStyle(p.accent)
+            } else {
+                Button("Готово", action: onClose).foregroundStyle(p.accent)
             }
-            .buttonStyle(.plain)
         }
         .padding(.bottom, 4)
+    }
+
+    private func section(_ title: String) -> some View {
+        Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(p.textSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
+    }
+
+    private func sizeChoice(_ title: String, _ value: Double) -> some View {
+        Button { scale = value } label: {
+            Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1).minimumScaleFactor(0.78)
+                .foregroundStyle(scale == value ? p.accentText : p.text)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(scale == value ? p.accentSolid : p.field, in: Capsule())
+        }.buttonStyle(.plain)
     }
 
     private var divider: some View {
@@ -538,5 +557,30 @@ enum NXBuildInfo {
     static var version: String {
         let value = AndroidBridge.appVersion()
         return value.isEmpty ? "—" : value
+    }
+}
+
+struct NXConfirmLogout: View {
+    let session: Session
+    let onClose: () -> Void
+    @Environment(\.nx) private var p
+    @State private var confirm = false
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if confirm {
+                Text("Выйти из аккаунта на этом устройстве? Для повторного входа сохраните ключ восстановления.")
+                    .font(.subheadline).foregroundStyle(p.text)
+                HStack {
+                    Button("Отмена") { confirm = false }.foregroundStyle(p.accent)
+                    Spacer()
+                    Button("Выйти") { session.signOut(); onClose() }.foregroundStyle(p.danger)
+                }.frame(minHeight: 44)
+            } else {
+                Button("Выйти из аккаунта") { confirm = true }
+                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(p.danger)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+        }.accountCard(p)
     }
 }

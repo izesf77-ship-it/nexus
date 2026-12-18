@@ -1,47 +1,36 @@
 import SwiftUI
 import Foundation
 
-/// Shared with login. Cache only the public mark and keep file I/O off the UI thread.
-private actor LaunchArtwork {
-    static let shared = LaunchArtwork()
-    private var bytes: Data?
-
-    func load() -> Data? {
-        if let bytes { return bytes }
-        guard let path = AndroidBridge.launchLogoPath() else { return nil }
-        bytes = try? Data(contentsOf: URL(fileURLWithPath: path))
-        return bytes
-    }
-}
-
-struct NXLaunchMark: View {
+/// Same proportions as NexusMark on iOS. Basic shapes render without
+/// UIKit, a resource lookup, or a startup-time network/bitmap dependency.
+struct NXBrandMark: View {
     let size: CGFloat
-    @State private var logo: Image?
-    @State private var loaded = false
 
     var body: some View {
-        ZStack {
-            if let logo {
-                logo.resizable().scaledToFit()
-            } else if loaded {
-                Text("N")
-                    .font(.system(size: size * 0.62, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: size, height: size)
-                    .background(LinearGradient(colors: [Color(hex: 0x918AFF), Color(hex: 0x4738DC)],
-                                               startPoint: .topLeading, endPoint: .bottomTrailing),
-                                in: RoundedRectangle(cornerRadius: size * 0.29))
-            } else {
-                ProgressView().tint(Color(hex: 0x918AFF))
-            }
-        }
-        .frame(width: size, height: size)
-        .task {
-            if let data = await LaunchArtwork.shared.load(), !Task.isCancelled {
-                logo = NXImageTools.image(from: data)
-            }
-            loaded = true
-        }
+        let w = size * 0.68
+        return ZStack {
+            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).fill(NXPalette.brandGradient)
+            Capsule().fill(Color.white).frame(width: w * 0.52, height: w * 0.075)
+                .offset(y: -w * 0.17)
+            edge(w, sign: -1)
+            edge(w, sign: 1)
+            node(w).offset(x: -w * 0.26, y: -w * 0.17)
+            node(w).offset(x: w * 0.26, y: -w * 0.17)
+            node(w).offset(y: w * 0.21)
+            Circle().fill(Color(hex: 0x22D3EE)).frame(width: w * 0.09, height: w * 0.09)
+                .offset(y: -w * 0.0433)
+        }.frame(width: size, height: size)
+         .shadow(color: Color(hex: 0x4F46E5).opacity(0.28), radius: size * 0.14, y: size * 0.06)
+    }
+
+    private func node(_ w: CGFloat) -> some View {
+        Circle().fill(Color.white).frame(width: w * 0.17, height: w * 0.17)
+    }
+
+    private func edge(_ w: CGFloat, sign: CGFloat) -> some View {
+        Capsule().fill(Color.white).frame(width: w * 0.4604, height: w * 0.075)
+            .rotationEffect(.degrees(-55.62 * Double(sign)))
+            .offset(x: w * 0.13 * sign, y: w * 0.02)
     }
 }
 
@@ -57,7 +46,7 @@ struct SplashView: View {
             GeometryReader { proxy in
                 let compact = proxy.size.height < 430
                 VStack(spacing: compact ? 10 : 22) {
-                    NXLaunchMark(size: compact ? 66 : 104)
+                    NXBrandMark(size: compact ? 66 : 104)
                         .shadow(color: Color(hex: 0x5C50FF).opacity(0.35), radius: 25)
                     Text("NEXUS")
                         .font(.system(size: compact ? 19 : 23, weight: .bold))

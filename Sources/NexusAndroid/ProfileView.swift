@@ -31,6 +31,8 @@ struct ProfileView: View {
 
                 ScrollView {
                     VStack(spacing: 16) {
+                        Text("Профиль").font(.system(size: 28, weight: .bold)).tracking(-0.4)
+                            .foregroundStyle(p.text).frame(maxWidth: .infinity, alignment: .leading)
                         header
                         linkCard
                         accountCard
@@ -43,8 +45,7 @@ struct ProfileView: View {
                     .padding(.bottom, 28)
                 }
             }
-            .navigationTitle("Профиль")
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showQR) {
                 ProfileQRSheet(session: session)
             }
@@ -372,17 +373,7 @@ struct ProfileView: View {
     }
 
     var signOutButton: some View {
-        Button {
-            session.signOut()
-        } label: {
-            Text("Выйти из аккаунта")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(p.danger)
-                .frame(maxWidth: .infinity)
-                .frame(height: 48)
-                .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(.plain)
+        NXConfirmLogout(session: session) {}
     }
 
     var footer: some View {

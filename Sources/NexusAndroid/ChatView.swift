@@ -37,6 +37,38 @@ struct ChatView: View {
     @State var showPhoto = false
     @State var recorder = AndroidVoiceRecorder()
     @State var showStickers = false
+    @State private var showEmoji = false
+    @State private var searching = false
+    @State private var searchText = ""
+    @State private var hit = 0
+
+    private var hits: [String] {
+        let term = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard searching, !term.isEmpty else { return [] }
+        return session.messages.reversed().filter {
+            !$0.isDeleted && $0.text.localizedCaseInsensitiveContains(term)
+        }.map { $0.id }
+    }
+
+    private var searchBar: some View {
+        let count = hits.count
+        return HStack(spacing: 6) {
+            TextField("В загруженных сообщениях", text: $searchText)
+                .textFieldStyle(.plain).autocorrectionDisabled().font(.subheadline)
+                .onChange(of: searchText) { _, _ in hit = 0 }
+            Text(count == 0 ? "0" : String(min(count, hit + 1)) + "/" + String(count))
+                .font(.caption).foregroundStyle(p.textSecondary)
+            Button { hit = (hit + 1) % max(count, 1) } label: {
+                Image(systemName: "chevron.up").frame(width: 36, height: 44)
+            }.disabled(count < 2).accessibilityLabel("Предыдущее совпадение")
+            Button { hit = (hit + count - 1) % max(count, 1) } label: {
+                Image(systemName: "chevron.down").frame(width: 36, height: 44)
+            }.disabled(count < 2).accessibilityLabel("Следующее совпадение")
+            Button { searching = false; searchText = ""; hit = 0 } label: {
+                Image(systemName: "xmark.circle.fill").frame(width: 36, height: 44)
+            }.accessibilityLabel("Закрыть поиск")
+        }.padding(.horizontal, 12).background(p.card).foregroundStyle(p.text)
+    }
     /// Набор стикера, по которому тапнули: открывает окно набора.
     @State var stickerPackRef: NXStickerPackRef?
     /// Набор, на который нужно сразу перейти в панели стикеров.
@@ -89,6 +121,7 @@ struct ChatView: View {
                                      dark: p.isDark)
 
                 VStack(spacing: 0) {
+                    if searching { searchBar }
                     messageList
                     if !isSystem {
                         Divider().overlay(p.hairline)
@@ -221,9 +254,13 @@ struct ChatView: View {
         .offset(x: backDrag)
         .background(p.bg.ignoresSafeArea())
         .simultaneousGesture(backSwipeGesture)
-        .onChange(of: composerFocused) { _, _ in AndroidInlineVideo.hideAll() }
+        .onChange(of: composerFocused) { _, focused in
+            if focused { showEmoji = false }
+            AndroidInlineVideo.hideAll()
+        }
         .onChange(of: session.actionTarget?.id) { _, _ in AndroidInlineVideo.hideAll() }
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active { session.flushDrafts() }
             guard phase != .active else { return }
             AndroidInlineVideo.hideAll()
             // Сворачивание/входящий звонок во время записи не должны
@@ -307,7 +344,9 @@ struct ChatView: View {
     // MARK: - Лента
 
     var messageList: some View {
-        GeometryReader { geo in
+        let matches = hits
+        let currentID = matches.indices.contains(hit) ? matches[hit] : nil
+        return GeometryReader { geo in
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 6) {
@@ -323,6 +362,8 @@ struct ChatView: View {
                         }
                         ForEach(session.messages) { message in
                             bubble(message)
+                                .background(currentID == message.id ? p.accentSoft : Color.clear,
+                                            in: RoundedRectangle(cornerRadius: 16))
                                 .id(message.id)
                         }
                     }
@@ -339,7 +380,11 @@ struct ChatView: View {
                     DragGesture(minimumDistance: 10)
                         .onChanged { _ in AndroidInlineVideo.hideAll() }
                 )
+                .onChange(of: currentID) { _, id in
+                    if let id { proxy.scrollTo(id, anchor: .center) }
+                }
                 .onChange(of: session.messages.last?.id) { _, _ in
+                    if searching { return }
                     if let last = session.messages.last {
                         withAnimation(.easeOut(duration: 0.18)) {
                             proxy.scrollTo(last.id, anchor: .bottom)
@@ -636,6 +681,11 @@ struct ChatView: View {
                     session.cancelEdit()
                 }
             }
+            if showEmoji && !recorder.isActive {
+                NXEmojiPanel(pick: { emoji in session.updateComposer(session.composer + emoji) },
+                             stickers: { showEmoji = false; showStickers = true },
+                             close: { showEmoji = false; composerFocused = true })
+            }
             composerBar
         }
         .background(p.card)
@@ -700,15 +750,15 @@ struct ChatView: View {
                 Button {
                     composerFocused = false
                     showAttach = false
-                    showStickers = true
+                    showEmoji.toggle()
                 } label: {
-                    Image(systemName: "face.smiling")
+                    Image(systemName: showEmoji ? "keyboard" : "face.smiling")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(p.accent)
                         .frame(width: 44, height: 46)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Стикеры")
+                .accessibilityLabel("Эмодзи и стикеры")
 
                 if session.composer.isEmpty && session.editing == nil {
                     Button {
@@ -731,10 +781,10 @@ struct ChatView: View {
 
                 TextField("Сообщение", text: Binding(
                     get: { session.composer },
-                    set: { session.composer = $0 }
+                    set: { session.updateComposer($0) }
                 ), axis: .vertical)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 16))
+                    .font(p.messageFont)
                     .foregroundStyle(p.text)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 11)
@@ -808,6 +858,11 @@ struct ChatView: View {
                 .foregroundStyle(p.text)
                 .padding(.bottom, 4)
 
+            attachRow(title: "Найти сообщение", icon: "magnifyingglass") {
+                showMenu = false
+                showEmoji = false
+                searching = true
+            }
             if let preferenceError { Text(preferenceError).foregroundStyle(p.danger) }
             if changing { ProgressView() }
             if !session.isDraftChat(chat.id) {
@@ -1070,15 +1125,18 @@ struct ForwardPicker: View {
     @Environment(\.nx) var p
     @State var busy = false
     @State private var problem: String?
+    @State private var query = ""
 
     var body: some View {
         NavigationStack {
             ZStack {
                 p.bg.ignoresSafeArea()
                 List {
+                    TextField("Имя или @username", text: $query).autocorrectionDisabled()
+                        .textInputAutocapitalization(.never).disabled(busy)
                     if let problem { Text(problem).foregroundStyle(p.danger) }
                     if busy { ProgressView().tint(p.accent) }
-                    if !session.chats.contains(where: { $0.isSaved }) {
+                    if query.isEmpty && !session.chats.contains(where: { $0.isSaved }) {
                         Button {
                             busy = true
                             Task {
@@ -1109,7 +1167,12 @@ struct ForwardPicker: View {
                             }
                         } label: {
                             HStack(spacing: 12) {
-                                NXAvatar(name: chat.displayTitle, size: 44, url: chat.peer?.avatarURL)
+                                if chat.isSaved {
+                                    Image(systemName: "bookmark.fill").foregroundStyle(p.accentText)
+                                        .frame(width: 44, height: 44).background(p.accentSolid, in: Circle())
+                                } else {
+                                    NXAvatar(name: chat.displayTitle, size: 44, url: chat.peer?.avatarURL)
+                                }
                                 HStack(spacing: 4) {
                                     Text(chat.displayTitle)
                                         .font(.system(size: 15, weight: .medium))
@@ -1143,7 +1206,66 @@ struct ForwardPicker: View {
 
     /// Текущий чат исключён: пересылка в него самого — это копия, а не пересылка.
     var targets: [APIChat] {
-        session.chats.filter { $0.id != message.chatId && !$0.isOfficial }
+        let filter = NXChatFilter(query, unreadOnly: false)
+        return session.chats.filter {
+            $0.id != message.chatId && !$0.isOfficial && $0.type != "system" &&
+            filter.matches(title: $0.displayTitle, username: $0.peer?.username, unread: $0.unreadCount)
+        }
     }
 
+}
+
+struct NXEmojiPanel: View {
+    let pick: (String) -> Void
+    let stickers: () -> Void
+    let close: () -> Void
+    @Environment(\.nx) private var p
+    @State private var category = 0
+    private let groups: [(String, [String])] = [
+        ("Часто используемые", ["😀","😂","🥰","😍","🤩","😎","😘","😜","🤔","🙃","😴","🥳","😭","😡","🤯","🥺","👍","👎","❤️","🔥","🎉","💯","🙏","👏"]),
+        ("Смайлы", ["😊","😇","🙂","😉","😌","😔","😢","😤","😱","🤗","🤭","🤫","😬","😮","😲","😳","🥹","😅","😆","😁","😃","😄","😋","😛"]),
+        ("Жесты и люди", ["🤝","✌️","🤞","🤟","🤘","👌","🫶","💪","🙌","👋","🫡","🤙","👀","🧠","🫀","👶","🧑‍💻","🕺","💃","🚶"]),
+        ("Символы", ["✅","❌","⚠️","⭐️","🌟","✨","💬","📌","📎","🔒","🔑","⚡️","💡","🎵","☕️","🍕","⚽️","🚀","🌍","🌙"]),
+    ]
+
+    var body: some View {
+        VStack(spacing: 4) {
+            HStack {
+                Text("Эмодзи").font(.headline).foregroundStyle(p.text)
+                Spacer()
+                Button("Стикеры", action: stickers).foregroundStyle(p.accent).frame(height: 44)
+                Button("Клавиатура", action: close).foregroundStyle(p.accent).frame(height: 44)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(0..<groups.count, id: \.self) { i in
+                        Button { category = i } label: {
+                            Text(groups[i].0).font(.caption).foregroundStyle(i == category ? p.accent : p.textSecondary)
+                                .padding(.horizontal, 10).frame(height: 36)
+                                .background(i == category ? p.accentSoft : p.field, in: Capsule())
+                        }
+                    }
+                }
+            }
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(0..<4, id: \.self) { row in
+                        HStack(spacing: 0) {
+                            ForEach(0..<6, id: \.self) { column in
+                                let index = row * 6 + column
+                                if index < groups[category].1.count {
+                                    let emoji = groups[category].1[index]
+                                    Button { pick(emoji) } label: {
+                                        Text(emoji).font(.system(size: 26)).frame(maxWidth: .infinity, minHeight: 44)
+                                    }
+                                } else {
+                                    Color.clear.frame(maxWidth: .infinity, minHeight: 44)
+                                }
+                            }
+                        }
+                    }
+                }
+            }.frame(maxHeight: 176)
+        }.padding(.horizontal, 12).buttonStyle(.plain)
+    }
 }

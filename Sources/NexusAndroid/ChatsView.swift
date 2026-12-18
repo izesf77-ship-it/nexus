@@ -21,17 +21,55 @@ struct ChatsView: View {
     @State private var unreadOnly = false
     @State private var actionChat: APIChat?
     @State private var showActions = false
+    @State private var found: [APIUser] = []
+    @State private var completedQuery = ""
+    @State private var searchFailed = false
+    @State private var retry = 0
+
+    private var people: [APIUser] {
+        guard filter.searchesPeople, completedQuery == filter.query else { return [] }
+        let existing = Set(visibleChats.compactMap { $0.peer?.id })
+        return found.filter { !existing.contains($0.id) }
+    }
+
+    @MainActor private func searchPeople() async {
+        let term = filter.query
+        found = []
+        completedQuery = ""
+        searchFailed = false
+        guard filter.searchesPeople else { return }
+        do {
+            try await Task.sleep(nanoseconds: 300_000_000)
+            try Task.checkCancellation()
+            let users = try await session.api.searchUsers(term)
+            guard !Task.isCancelled, filter.query == term else { return }
+            found = users.filter { $0.official != true && $0.id != NXSystemIdentity.userID && $0.id != session.me?.id }
+        } catch {
+            guard !Task.isCancelled, term == filter.query else { return }
+            searchFailed = true
+        }
+        completedQuery = term
+    }
+
+    private var subtitle: String {
+        let all = session.chats.filter { !$0.isOfficial && $0.type != "system" }
+        let count = all.count
+        let unread = all.reduce(0) { $0 + $1.unreadCount }
+        let title = String(count) + " " + RussianPlural.of(count, "диалог", "диалога", "диалогов")
+        guard unread > 0 else { return title }
+        return title + " · " + String(unread) + " " + RussianPlural.of(unread, "новое", "новых", "новых")
+    }
 
     private var filter: NXChatFilter { NXChatFilter(query, unreadOnly: unreadOnly) }
 
-    /// Channels are temporarily hidden from the UI (including the official
-    /// system channel). The server data and MLS state stay untouched.
+    // The official system channel stays hidden, as in the iOS chat list.
     private var visibleChats: [APIChat] {
         let current = filter
-        return session.chats.filter {
+        let matches = session.chats.filter {
             $0.type != "system" && !$0.isOfficial &&
                 current.matches(title: $0.displayTitle, username: $0.peer?.username, unread: $0.unreadCount)
         }
+        return matches.filter { $0.isSaved } + matches.filter { !$0.isSaved }
     }
 
     var body: some View {
@@ -63,7 +101,14 @@ struct ChatsView: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
                     }
-                    if visibleChats.isEmpty {
+                    if filter.searchesPeople && completedQuery != filter.query {
+                        ProgressView().padding(8)
+                    } else if searchFailed && filter.searchesPeople {
+                        Button("Повторить поиск людей") { retry += 1 }.foregroundStyle(p.accent)
+                    }
+                    if visibleChats.isEmpty && people.isEmpty && filter.searchesPeople && completedQuery != filter.query {
+                        Spacer()
+                    } else if visibleChats.isEmpty && people.isEmpty {
                         emptyState
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
@@ -71,6 +116,7 @@ struct ChatsView: View {
                     }
                 }
             }
+            .task(id: String(retry) + ":" + (filter.searchesPeople ? filter.query : "")) { await searchPeople() }
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showActions) {
                 if let actionChat {
@@ -87,16 +133,14 @@ struct ChatsView: View {
     }
 
     private var header: some View {
-        let total = session.chats.filter { !$0.isOfficial && $0.type != "system" }.count
         return HStack(spacing: 8) {
-            NXLaunchMark(size: 32)
+            NXBrandMark(size: 30)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Чаты").font(.system(size: 28, weight: .bold)).foregroundStyle(p.text)
-                Text(String(total) + " " + RussianPlural.of(total, "диалог", "диалога", "диалогов"))
+                Text(subtitle).lineLimit(1).minimumScaleFactor(0.75)
                     .font(.system(size: 13)).foregroundStyle(p.textSecondary)
             }
             Spacer(minLength: 2)
-            headerButton("arrow.clockwise", "Обновить") { Task { await session.reloadChats() } }
             headerButton("person.2", "Контакты") { showContacts = true }
             headerButton("square.and.pencil", "Новый чат или группа") { showNewChat = true }
         }.padding(.horizontal, 16).padding(.vertical, 8)
@@ -147,15 +191,35 @@ struct ChatsView: View {
         List {
             ForEach(visibleChats) { chat in
                 row(chat)
-                    .background(p.bg)
+                    .background(p.card)
                     .onTapGesture { Task { await session.open(chat) } }
                     .onLongPressGesture(minimumDuration: 0.45) {
                         actionChat = chat
                         showActions = true
                     }
-                    .listRowBackground(p.bg)
+                    .listRowBackground(p.card)
+            }
+            if !people.isEmpty {
+                Text("Люди").font(.headline).foregroundStyle(p.textSecondary).listRowBackground(p.bg)
+                ForEach(people) { user in
+                    Button {
+                        Task { await session.startChat(with: user) }
+                    } label: {
+                        HStack(spacing: 12) {
+                            NXAvatar(name: user.displayName, size: 50, url: user.avatarURL)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(user.displayName.isEmpty ? user.username : user.displayName)
+                                    .font(.headline).foregroundStyle(p.text).lineLimit(1)
+                                Text("@" + user.username).foregroundStyle(p.textSecondary).font(.subheadline)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(p.textSecondary)
+                        }.padding(.vertical, 6)
+                    }.buttonStyle(.plain).listRowBackground(p.card)
+                }
             }
         }
+        .refreshable { await session.reloadChats() }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
     }
@@ -195,10 +259,12 @@ struct ChatsView: View {
                     }
                 }
                 HStack(spacing: 6) {
-                    Text(preview(chat))
-                        .font(.system(size: 14))
-                        .foregroundStyle(p.textSecondary)
-                        .lineLimit(1)
+                    if let draft = session.draftTexts[chat.id] {
+                        Text("Черновик").font(.system(size: 13, weight: .medium)).foregroundStyle(p.danger)
+                        Text(draft).font(.system(size: 14)).foregroundStyle(p.textSecondary).lineLimit(1)
+                    } else {
+                        Text(preview(chat)).font(.system(size: 14)).foregroundStyle(p.textSecondary).lineLimit(2)
+                    }
                     Spacer(minLength: 4)
                     if chat.unreadCount > 0 {
                         Text("\(chat.unreadCount)")
@@ -276,14 +342,27 @@ struct NXListActions: View {
     @Environment(\.nx) private var p
     @State private var busy = false
     @State private var failed = false
+    @State private var preview = false
 
     var body: some View {
         NXPanel(chat.displayTitle, close: onClose) {
             if busy { ProgressView() }
             if failed { Text("Не удалось обновить чат").foregroundStyle(p.danger) }
+            Button(preview ? "Скрыть предпросмотр" : "Предпросмотр") { preview.toggle() }
+                .foregroundStyle(p.accent).accountCard(p)
+            if preview {
+                NXCachedPreview(session: session, chat: chat)
+            }
+            Button("Открыть") {
+                onClose()
+                Task { await session.open(chat) }
+            }.foregroundStyle(p.accent).accountCard(p)
             action(chat.pinned == true ? "Открепить" : "Закрепить", pin: true)
             action(chat.isMuted ? "Включить уведомления" : "Без звука на 8 часов", pin: false)
             if chat.unreadCount > 0 { action("Отметить прочитанным", pin: nil) }
+            if !chat.isSaved && !chat.isOfficial && chat.type != "system" {
+                NXLeaveAction(session: session, chat: chat, onClose: onClose).disabled(busy)
+            }
         }
     }
 
@@ -305,5 +384,74 @@ struct NXListActions: View {
         }
         .buttonStyle(.plain)
         .disabled(busy)
+    }
+}
+
+/// Uses only already decrypted messages. Never enters the read-receipt path.
+struct NXCachedPreview: View {
+    let session: Session
+    let chat: APIChat
+    @Environment(\.nx) private var p
+
+    var body: some View {
+        let messages = session.previewMessages(chat.id)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Без отметки о прочтении").font(.caption).foregroundStyle(p.textSecondary)
+            if messages.isEmpty {
+                Text("На этом устройстве пока нет сохранённых сообщений.").font(.subheadline)
+            }
+            ForEach(messages) { message in
+                let mine = message.senderId == session.me?.id
+                HStack {
+                    if mine { Spacer(minLength: 32) }
+                    Text(message.isDeleted ? "Сообщение удалено" : message.previewText)
+                        .font(p.messageFont).lineLimit(4)
+                        .foregroundStyle(mine ? p.bubbleOutText : p.bubbleInText)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(p.bubbleFill(mine: mine), in: RoundedRectangle(cornerRadius: p.bubbleRadius))
+                    if !mine { Spacer(minLength: 32) }
+                }
+            }
+        }
+        .padding(12).background(p.field, in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+struct NXLeaveAction: View {
+    let session: Session
+    let chat: APIChat
+    let onClose: () -> Void
+    @Environment(\.nx) private var p
+    @State private var confirming = false
+    @State private var deleting = false
+    @State private var failed = false
+
+    var body: some View {
+        let title = chat.type == "group" ? "Выйти из группы" : "Удалить чат"
+        return VStack(alignment: .leading, spacing: 12) {
+            if confirming {
+                Text(chat.type == "group" ? "Вы перестанете получать сообщения группы. История будет удалена с устройства." : "Диалог исчезнет из вашего списка. У собеседника переписка останется.")
+                    .font(.subheadline).foregroundStyle(p.text)
+                if failed { Text("Не удалось завершить действие. Проверьте соединение и повторите.").foregroundStyle(p.danger) }
+                HStack {
+                    Button("Отмена") { confirming = false; failed = false }.foregroundStyle(p.accent)
+                    Spacer()
+                    if deleting { ProgressView() }
+                    Button(title) {
+                        Task { @MainActor in
+                            guard !deleting else { return }
+                            deleting = true
+                            defer { deleting = false }
+                            do {
+                                try await session.leaveConversation(chat)
+                                onClose()
+                            } catch { failed = true }
+                        }
+                    }.foregroundStyle(p.danger)
+                }.disabled(deleting).frame(minHeight: 44)
+            } else {
+                Button(title) { confirming = true }.foregroundStyle(p.danger).frame(minHeight: 44)
+            }
+        }.accountCard(p)
     }
 }

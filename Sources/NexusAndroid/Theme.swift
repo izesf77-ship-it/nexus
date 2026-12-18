@@ -52,7 +52,7 @@ struct NXPalette {
     let bubbleOpacity: Double
     let messageFont: Font
 
-    init(dark: Bool, theme: NXTheme = .nexus) {
+    init(dark: Bool, theme: NXTheme = .nexus, scale: Double = 1) {
         isDark = dark
         let tone = dark ? theme.dark : theme.light
         bg = Color(hex: tone.background)
@@ -78,9 +78,9 @@ struct NXPalette {
         bubbleRadius = CGFloat(theme.bubble.radius)
         bubbleOpacity = theme.bubble.glass ? min(0.88, theme.bubble.opacity) : theme.bubble.opacity
         switch theme.typeface {
-        case .system: messageFont = .system(size: 16)
-        case .rounded: messageFont = .system(size: 16, design: .rounded)
-        case .serif: messageFont = .system(size: 16, design: .serif)
+        case .system: messageFont = .system(size: 16 * CGFloat(scale))
+        case .rounded: messageFont = .system(size: 16 * CGFloat(scale), design: .rounded)
+        case .serif: messageFont = .system(size: 16 * CGFloat(scale), design: .serif)
         }
     }
 
@@ -126,6 +126,7 @@ extension View {
 struct NXThemed: ViewModifier {
     let theme: NXTheme
     @Environment(\.colorScheme) var scheme
+    @AppStorage("nexus.text.scale") private var scale = 1.0
     @AppStorage("nexus.appearance.mode") private var mode = "system"
     private var overrideScheme: ColorScheme? {
         if mode == "dark" { return .dark }
@@ -134,7 +135,7 @@ struct NXThemed: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content.environment(\.nx, NXPalette(dark: (overrideScheme ?? scheme) == .dark, theme: theme))
+        content.environment(\.nx, NXPalette(dark: (overrideScheme ?? scheme) == .dark, theme: theme, scale: scale))
             .preferredColorScheme(overrideScheme)
     }
 }

@@ -162,6 +162,7 @@ struct NXAppearance: View {
                     }
                 }
             }
+            NXColorEditor(draft: $draft, dark: dark)
             Text("Фон чатов").font(.headline)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
@@ -208,5 +209,79 @@ struct NXAppearance: View {
                 notice = "Не удалось открыть меню отправки"
             }
         } catch { notice = error.localizedDescription }
+    }
+}
+
+/// The same seven tone fields as iOS, with a native RGB slider for each component.
+struct NXColorEditor: View {
+    @Binding var draft: NXTheme
+    let dark: Bool
+    @Environment(\.nx) private var p
+    @State private var selected = 0
+    private let names = ["Акцент", "Фон приложения", "Карточки", "Входящие сообщения",
+                         "Исходящие сообщения", "Конец градиента", "Текст"]
+
+    private var tone: NXThemeTone { dark ? draft.dark : draft.light }
+    private var colors: [UInt32] {
+        [tone.accent, tone.background, tone.surface, tone.bubbleIn, tone.bubbleOut, tone.bubbleOutEnd, tone.text]
+    }
+
+    private func channel(_ part: Int) -> Binding<Double> {
+        Binding(get: {
+            let rgb = NXColorMath.components(colors[selected])
+            return part == 0 ? rgb.0 : (part == 1 ? rgb.1 : rgb.2)
+        }, set: { value in
+            let rgb = NXColorMath.components(colors[selected])
+            let color = NXColorMath.hex(part == 0 ? value : rgb.0, part == 1 ? value : rgb.1, part == 2 ? value : rgb.2)
+            var next = tone
+            switch selected {
+            case 0: next.accent = color
+            case 1: next.background = color
+            case 2: next.surface = color
+            case 3: next.bubbleIn = color
+            case 4: next.bubbleOut = color
+            case 5: next.bubbleOutEnd = color
+            default: next.text = color
+            }
+            if dark { draft.dark = next } else { draft.light = next }
+        })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(dark ? "Цвета · тёмная тема" : "Цвета · светлая тема").font(.headline)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(0..<names.count, id: \.self) { i in
+                        Button { selected = i } label: {
+                            Circle().fill(Color(hex: colors[i])).frame(width: 32, height: 32)
+                                .padding(4).overlay { Circle().stroke(i == selected ? p.accent : p.hairline, lineWidth: 2) }
+                                .padding(2)
+                        }.accessibilityLabel(Text(names[i]))
+                    }
+                }
+            }
+            HStack {
+                Text(names[selected]).font(.subheadline)
+                Spacer()
+                Text(String(format: "#%06X", colors[selected])).font(.caption).foregroundStyle(p.textSecondary)
+            }
+            component("R", 0, .red)
+            component("G", 1, .green)
+            component("B", 2, .blue)
+            if NXColorMath.contrastRatio(tone.text, tone.background) < 4.5 ||
+                NXColorMath.contrastRatio(tone.text, tone.surface) < 4.5 {
+                Text("Текст сливается с фоном. Выберите более контрастные цвета.").font(.caption).foregroundStyle(p.danger)
+            }
+        }.accountCard(p)
+    }
+
+    private func component(_ name: String, _ part: Int, _ tint: Color) -> some View {
+        HStack {
+            Text(name).font(.caption)
+            Slider(value: channel(part), in: 0...1).tint(tint).accessibilityLabel(Text(name))
+            Text(String(Int((channel(part).wrappedValue * 255).rounded())))
+                .font(.caption).frame(width: 28)
+        }
     }
 }

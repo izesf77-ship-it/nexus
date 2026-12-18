@@ -73,6 +73,33 @@ struct AndroidHistoryCache {
         self.primitives = primitives
     }
 
+    // A small, separate file avoids rewriting hundreds of messages on each edit.
+    private var draftsURL: URL {
+        url.deletingLastPathComponent().appendingPathComponent("composer-" + userId + ".bin")
+    }
+
+    private var draftContext: Data { Data(("nexus.drafts.v1|" + userId).utf8) }
+
+    func readDrafts() -> [String: String] {
+        guard let file = try? Data(contentsOf: draftsURL), file.count > Self.nonceBytes,
+              let data = primitives.chachaOpen(key: key, nonce: Data(file.prefix(Self.nonceBytes)),
+                                               aad: draftContext, sealed: Data(file.dropFirst(Self.nonceBytes))),
+              let result = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+        return result
+    }
+
+    func saveDrafts(_ drafts: [String: String]) {
+        if drafts.isEmpty {
+            try? FileManager.default.removeItem(at: draftsURL)
+            return
+        }
+        guard let nonce = Self.randomNonce(), let data = try? JSONEncoder().encode(drafts),
+              let body = primitives.chachaSeal(key: key, nonce: nonce, aad: draftContext, plaintext: data) else { return }
+        var file = nonce
+        file.append(body)
+        try? file.write(to: draftsURL, options: [.atomic])
+    }
+
     private static let maxChats = 100
     private static let maxMessagesPerChat = 300
     private static let maxHandledPerChat = 2000
@@ -118,6 +145,7 @@ struct AndroidHistoryCache {
     /// аккаунта файл не трогает: тот же аккаунт после повторного входа снова
     /// увидит свою переписку.
     func remove() {
+        try? FileManager.default.removeItem(at: draftsURL)
         try? FileManager.default.removeItem(at: url)
     }
 

@@ -94,6 +94,34 @@ public final class Session {
     private var pendingComposerAction: UUID?
     public var isSending: Bool { pendingComposerAction != nil }
     public var composer = ""
+    private(set) var draftTexts: [String: String] = [:]
+    private var draftWrite: Task<Void, Never>?
+
+    func previewMessages(_ id: String) -> [ChatMessage] {
+        Array((decodedHistory[id] ?? []).suffix(20))
+    }
+
+    func updateComposer(_ text: String) {
+        composer = text
+        guard editing == nil, let id = openChat?.id else { return }
+        draftTexts[id] = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+        draftWrite?.cancel()
+        draftWrite = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+            self?.flushDrafts()
+        }
+    }
+
+    func flushDrafts() {
+        draftWrite?.cancel()
+        draftWrite = nil
+        historyCache?.saveDrafts(draftTexts)
+    }
+
+    private func restoredText() -> String {
+        guard let id = openChat?.id else { return "" }
+        return draftTexts[id] ?? ""
+    }
 
     /// Сообщение, на которое отвечают. Полоса над композером и `reply_to`
     /// в конверте — единственное, что видит сервер: текст цитаты он не читает.
@@ -442,6 +470,7 @@ public final class Session {
                                             deviceId: self.deviceId,
                                             userId: result.user.id)
             self.historyCache = cache
+            self.draftTexts = cache?.readDrafts() ?? [:]
             if let snapshot = cache?.load(), !snapshot.isEmpty {
                 self.decodedHistory = snapshot.messages
                 self.handledEnvelopeIDs = snapshot.handled
@@ -535,6 +564,8 @@ public final class Session {
         // Файл кэша не удаляем: тот же аккаунт после повторного входа снова
         // расшифрует его своим seed. Чужой аккаунт кэш не прочитает (AAD и
         // userId в payload) и перезапишет своим при первом сохранении.
+        flushDrafts()
+        draftTexts = [:]
         historyCache = nil
         openChat = nil
         composer = ""
@@ -553,6 +584,36 @@ public final class Session {
         // медиа/аудио/хуки MLS/ключ, sender/provider) выполняется асинхронно
         // и сериализуется со следующим входом через AndroidCallTeardown.drain.
         AndroidCallAppWiring.sessionDidSignOut()
+    }
+
+    @MainActor
+    func leaveConversation(_ item: APIChat) async throws {
+        guard !item.isSaved, !item.isOfficial, item.type == "direct" || item.type == "group",
+              !isDraftChat(item.id), let owner = me?.id, phase == .signedIn else {
+            throw GroupUpdateError.notAllowed
+        }
+        let updates = groupUpdates
+        if item.type == "group" {
+            guard let core = chat, let crypto else { throw GroupUpdateError.unavailable }
+            try await updates.change(item, user: owner, adding: false, owner: owner,
+                                     api: api, core: core, crypto: crypto, leaving: true) {
+                self.phase == .signedIn && self.groupUpdates === updates
+            }
+        } else {
+            try await api.deleteChat(chatId: item.id, commit: nil)
+        }
+        guard groupUpdates === updates, me?.id == owner else { return }
+        if openChat?.id == item.id { closeChat() }
+        chats.removeAll { $0.id == item.id }
+        decodedHistory[item.id] = nil
+        handledEnvelopeIDs[item.id] = nil
+        handledMaxSeqByChat[item.id] = nil
+        unresolvedMinBarrier[item.id] = nil
+        readMarkers[item.id] = nil
+        draftTexts[item.id] = nil
+        flushDrafts()
+        historyCache?.save(decodedHistory, handled: handledEnvelopeIDs)
+        await reloadChats()
     }
 
     func cachedPreview(for message: APIMessage) -> String? {
@@ -604,7 +665,7 @@ public final class Session {
         // MLS-байтов невозможен, и пустой экран до ответа REST выглядел бы как
         // потеря переписки.
         messages = isDraftChat(chat.id) ? [] : (decodedHistory[chat.id] ?? [])
-        composer = ""
+        composer = restoredText()
         replyTarget = nil
         actionTarget = nil
         editing = nil
@@ -615,6 +676,7 @@ public final class Session {
     }
 
     public func closeChat() {
+        flushDrafts()
         // Закрытие черновика удаляет только локальное состояние (draft-
         // профиль/сообщения); серверных мутаций при этом нет. Материализованный
         // чат остаётся настоящим серверным чатом в списке.
@@ -624,7 +686,7 @@ public final class Session {
         pendingComposerAction = nil
         openChat = nil
         messages = []
-        composer = ""
+        composer = restoredText()
         replyTarget = nil
         actionTarget = nil
         editing = nil
@@ -1060,7 +1122,7 @@ public final class Session {
             messages.removeAll { $0.id == messageId }
             if replyTarget?.id == messageId { replyTarget = nil }
             if actionTarget?.id == messageId { actionTarget = nil }
-            if editing?.id == messageId { editing = nil; composer = "" }
+            if editing?.id == messageId { editing = nil; composer = restoredText() }
         }
         await refreshChatsSilently()
     }
@@ -1474,6 +1536,10 @@ public final class Session {
                 merged.sort { $0.seq < $1.seq }
                 decodedHistory[chat.id] = merged
             }
+            if let text = draftTexts.removeValue(forKey: draftID) {
+                draftTexts[chat.id] = text
+                flushDrafts()
+            }
             openChat = chat
             messages = decodedHistory[chat.id] ?? []
         }
@@ -1593,7 +1659,11 @@ public final class Session {
         guard pendingComposerAction == action else { return }
         pendingComposerAction = nil
         guard let chat = resolved, openChat?.id == chat.id, phase == .signedIn else { return }
-        if composer == original && editing == nil { composer = "" }
+        if composer == original && editing == nil {
+            composer = ""
+            draftTexts[chat.id] = nil
+            flushDrafts()
+        }
         if replyTarget?.id == replyId { replyTarget = nil }
         let pendingId = "local-\(UUID().uuidString)"
         messages.append(ChatMessage(id: pendingId,
@@ -1687,7 +1757,7 @@ public final class Session {
 
     public func cancelEdit() {
         editing = nil
-        composer = ""
+        composer = restoredText()
     }
 
     @MainActor
@@ -1710,7 +1780,7 @@ public final class Session {
             if pendingComposerAction == action, openChat?.id == chat.id, editing?.id == message.id,
                composer.trimmingCharacters(in: .whitespacesAndNewlines) == text {
                 editing = nil
-                composer = ""
+                composer = restoredText()
             }
         } catch {
             if let index = messages.firstIndex(where: { $0.id == message.id }) {
@@ -2130,6 +2200,8 @@ public final class Session {
         handledMaxSeqByChat = [:]
         unresolvedMinBarrier = [:]
         readMarkers = [:]
+        flushDrafts()
+        draftTexts = [:]
         historyCache = nil
         self.setPhase(.signedOut)
     }

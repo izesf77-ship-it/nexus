@@ -143,6 +143,9 @@ struct NXGroupRoster: View {
                     }.accountCard(p)
                 }
             }
+            if !chat.isSaved {
+                NXLeaveAction(session: session, chat: chat, onClose: onClose).disabled(busy)
+            }
         }
         .task {
             title = chat.displayTitle

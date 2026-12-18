@@ -64,7 +64,7 @@ struct LoginView: View {
 
     var header: some View {
         VStack(alignment: .leading, spacing: 10) {
-            NXLaunchMark(size: 60)
+            NXBrandMark(size: 60)
 
             Text("С возвращением")
                 .font(.system(size: 26, weight: .bold))

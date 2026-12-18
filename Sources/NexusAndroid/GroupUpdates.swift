@@ -30,13 +30,13 @@ final class AndroidGroupUpdates {
     @MainActor
     func change(_ target: APIChat, user: String, adding: Bool, owner: String,
                 api: APIClient, core: MLSChat, crypto: CryptoBridge,
-                current: () -> Bool) async throws {
+                leaving: Bool = false, current: () -> Bool) async throws {
         let id = target.id
-        guard target.type == "group", user != owner, !user.isEmpty, user != NXSystemIdentity.userID,
+        guard target.type == "group", !target.isSaved, leaving ? (user == owner && !adding) : user != owner, !user.isEmpty, user != NXSystemIdentity.userID,
               active.insert(id).inserted else { throw GroupUpdateError.notAllowed }
         defer { active.remove(id) }
         let roster = try await api.chatMembers(chatId: id)
-        guard current(), roster.contains(where: { $0.userId == owner && $0.canManage }) else {
+        guard current(), roster.contains(where: { $0.userId == owner && (leaving || $0.canManage) }) else {
             throw GroupUpdateError.notAllowed
         }
         // The roster update can succeed before the HTTP response is lost.
@@ -76,9 +76,17 @@ final class AndroidGroupUpdates {
             _ = try await api.addChatMember(chatId: id, userId: user, commit: item.commit, welcome: item.welcome)
             pending[id] = nil
         } else {
-            guard let member, !member.isOwner, let devices = member.deviceIds,
-                  crypto.epoch(groupId: id) != nil else { throw GroupUpdateError.unavailable }
-            let ids = Set(devices)
+            guard let member, leaving || !member.isOwner else { throw GroupUpdateError.unavailable }
+            if leaving && crypto.epoch(groupId: id) == nil && pending[id] == nil {
+                try await api.deleteChat(chatId: id, commit: nil)
+                return
+            }
+            guard let devices = member.deviceIds, crypto.epoch(groupId: id) != nil else {
+                throw GroupUpdateError.unavailable
+            }
+            // The local MLS committer cannot remove its own leaf. End local
+            // membership through DELETE, after retiring the other devices.
+            let ids = Set(devices.filter { !leaving || $0 != crypto.deviceId })
             // Read fresh indices after every commit. Stop on any crypto or transport failure.
             while current() {
                 if let item = pending[id] {
@@ -97,7 +105,11 @@ final class AndroidGroupUpdates {
                 MLSChat.notifyEpochChanged(chatId: id, previous: previous, current: crypto.epoch(groupId: id))
             }
             guard current() else { throw CancellationError() }
-            try await api.removeChatMember(chatId: id, userId: user, commit: nil)
+            if leaving {
+                try await api.deleteChat(chatId: id, commit: nil)
+            } else {
+                try await api.removeChatMember(chatId: id, userId: user, commit: nil)
+            }
         }
     }
 }
