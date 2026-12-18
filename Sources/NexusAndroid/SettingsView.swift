@@ -832,7 +832,7 @@ struct NXMediaStorage: View {
     }
 }
 
-private struct NXAboutAndroid: View {
+struct NXAboutAndroid: View {
     let close: () -> Void
     @Environment(\.nx) private var p
     @State private var taps = 0
