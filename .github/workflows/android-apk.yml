@@ -76,6 +76,16 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Configure Firebase Android client
+        env:
+          FIREBASE_CONFIG: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$FIREBASE_CONFIG" ]; then
+            printf '%s' "$FIREBASE_CONFIG" > Android/app/google-services.json
+          else
+            echo "::warning::FCM is not configured for this APK"
+          fi
+
       - name: Toolchain
         run: |
           xcodebuild -version
