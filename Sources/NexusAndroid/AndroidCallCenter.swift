@@ -289,6 +289,9 @@ final class AndroidCallCenter: NXCallStateObserving {
             return .retry
         }
 
+        if event.type == "message.edited", let item = event.payload,
+           await appSession.applySavedEdit(item) { return .applied }
+
         if event.type == "message.deleted", let deleted = event.deleted {
             await appSession.applyDeletion(chatId: deleted.chatId, messageId: deleted.messageId)
             return .applied

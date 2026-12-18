@@ -1120,6 +1120,25 @@ public final class Session {
         historyCache?.save(decodedHistory, handled: handledEnvelopeIDs)
     }
 
+    /// Reopen only authenticated saved-note edits. Ordinary MLS applications
+    /// must always pass through the one-shot replay guard in ingestLiveMessage.
+    @MainActor func applySavedEdit(_ item: APIMessage) async -> Bool {
+        guard let core = chat, item.editedAt != nil, item.deletedAt == nil,
+              item.type == "mls_application", item.senderId == me?.id,
+              let hex = item.payload["ciphertext_hex"]?.stringValue,
+              let bytes = Data(hexString: hex), SavedHistory.recognizes(bytes),
+              let target = await callKeyChat(groupId: item.chatId),
+              core === chat, target.isSaved, target.id == item.chatId else { return false }
+        let report = core.decodeWithReport([item], chat: target, transport: "ws")
+        guard let updated = report.messages.first else { return false }
+        upsertCached(updated, chatId: target.id)
+        if openChat?.id == target.id, let index = messages.firstIndex(where: { $0.id == updated.id }) {
+            messages[index] = updated
+        }
+        await refreshChatsSilently()
+        return true
+    }
+
     /// Результат live-роутинга MLS-сообщения в чат звонка. Realtime-слой
     /// использует его для ACK: подтверждать можно только `.applied`/`.drop`,
     /// `.retry` означает «не потеряй событие, восстанови историю».
@@ -1153,17 +1172,6 @@ public final class Session {
             return .notApplicable
         }
         guard chatCore === chat, item.chatId == chatId else { return .retry }
-        if target.isSaved, item.editedAt != nil, item.deletedAt == nil {
-            let report = chatCore.decodeWithReport([item], chat: target, transport: "ws")
-            if let updated = report.messages.first {
-                upsertCached(updated, chatId: chatId)
-                if openChat?.id == chatId, let index = messages.firstIndex(where: { $0.id == updated.id }) {
-                    messages[index] = updated
-                }
-                await refreshChatsSilently()
-                return .applied
-            }
-        }
         // Повтор outbox-события уже обработанного конверта — успех, а не
         // ошибка: ключ MLS одноразовый, второй decrypt вернул бы только провал.
         if handledEnvelopeIDs[chatId]?.contains(item.id) == true {
