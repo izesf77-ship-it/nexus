@@ -334,7 +334,21 @@ enum AndroidBridge {
         #endif
     }
 
-    /// Открывает файл во внешнем приложении. false — подходящего нет.
+    static func tapFeedback() {
+        #if os(Android)
+        guard UserDefaults.standard.object(forKey: "nexus.haptics") == nil ||
+                UserDefaults.standard.bool(forKey: "nexus.haptics"), let media else { return }
+        let _: Bool? = try? media.tapFeedback()
+        #endif
+    }
+
+    static func shareFeedText(_ text: String) {
+        #if os(Android)
+        guard let media else { return }
+        let _: Bool? = try? media.shareFeedText(text)
+        #endif
+    }
+
     static func shareTheme(_ json: String) -> Bool {
         #if os(Android)
         guard let media else { return false }

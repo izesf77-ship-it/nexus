@@ -55,6 +55,10 @@ struct RootView: View {
             guard scenePhase == .active, session.phase == .signedIn, let owner = session.me?.id else { return }
             await session.presenceEvents.run(api: session.api, owner: owner)
         }
+        .task(id: scenePhase == .active && session.phase == .signedIn ? session.me?.id : nil) {
+            guard scenePhase == .active, !Task.isCancelled else { return }
+            await session.replenishKeyPackages()
+        }
         .onChange(of: displayedPhase) { _, phase in
             if phase == .signedIn {
                 let preferences = session.appearance
@@ -112,6 +116,7 @@ struct RootView: View {
 }
 
 struct NXTabBar: View {
+    @AppStorage("nexus.animations") private var animations = true
     @Binding var selection: Int
     let unread: Int
     /// Тройной тап по «Чатам» (index 1) открывает скрытую «Диагностику».
@@ -146,7 +151,8 @@ struct NXTabBar: View {
                 onOpenDiagnostics()
                 return
             }
-            withAnimation(.easeOut(duration: 0.18)) { selection = index }
+            AndroidBridge.tapFeedback()
+            withAnimation(animations ? .easeOut(duration: 0.18) : nil) { selection = index }
         } label: {
             VStack(spacing: 2) {
                 NXTabSymbol(index: index, selected: active)
