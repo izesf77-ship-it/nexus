@@ -554,6 +554,7 @@ public final class Session {
     /// прийти и примениться к уже signedOut-сессии.
     @MainActor
     public func signOut() {
+        clearRegistration()
         stopPush()
         restoration = nil
         // Незавершённая попытка входа больше не имеет права коммитить сессию
@@ -2021,6 +2022,14 @@ public final class Session {
     public var pendingRegistration: PendingRegistration?
     private var registrationKey: RecoveryKey?
     private var registrationSeed: Data?
+    private(set) var verifiedRegistration: PendingRegistration?
+
+    func clearRegistration() {
+        pendingRegistration = nil
+        verifiedRegistration = nil
+        registrationSeed = nil
+        registrationKey = nil
+    }
 
     /// Шаг 1: создать ключ аккаунта, запечатать его ключом восстановления и
     /// попросить сервер отправить код. Аккаунта ещё нет.
@@ -2083,12 +2092,11 @@ public final class Session {
         }
     }
 
-    /// Шаг 2: подтвердить код и сразу войти под созданным аккаунтом.
+    /// Шаг 2: подтвердить код, оставаясь на экране регистрации.
     /// nil — успех; иначе текст, который показывается на месте.
     public func verifyRegistration(code rawCode: String) async -> String? {
         guard let pending = pendingRegistration,
-              let key = registrationKey,
-              let seed = registrationSeed else {
+              registrationKey != nil, registrationSeed != nil else {
             return "Регистрация не найдена. Начните заново."
         }
         let code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2100,33 +2108,47 @@ public final class Session {
         do {
             let result = try await api.verifyRegistration(intentId: pending.intentId, code: code)
             try requireCurrentAttempt(attempt)
-            guard let secret = Escrow.authSecret(key: key.raw, username: result.username, crypto: primitives) else {
-                return "Не удалось вывести секрет входа"
-            }
-            try await establish(seed: seed, username: result.username,
-                                credential: .secret(secret),
-                                attempt: attempt)
+            guard result.username == pending.username else { return "Имя аккаунта не совпало" }
+            verifiedRegistration = pending
             pendingRegistration = nil
-            registrationKey = nil
-            registrationSeed = nil
             return nil
         } catch is SessionAuthError {
-            // Регистрацию отменил выход/новый вход: состояние не трогаем.
-            pendingRegistration = nil
-            registrationKey = nil
-            registrationSeed = nil
-            return nil
+            return "Регистрация прервана"
         } catch let apiError as APIError {
             switch apiError.code {
             case "invalid_code": return "Код не подошёл"
             case "code_expired", "already_used", "invalid_intent":
-                pendingRegistration = nil
+                clearRegistration()
                 return "Код истёк. Начните регистрацию заново."
             case "too_many_attempts": return "Слишком много попыток. Подождите немного."
             case "email_taken": return "У этого адреса уже есть аккаунт. Войдите в него."
             case "username_taken": return "Этот username только что заняли. Выберите другой."
             default: return Session.describe(apiError)
             }
+        } catch {
+            return Session.describe(error)
+        }
+    }
+
+    /// Шаг 3: открываем чаты только после подтверждения сохранения ключа.
+    func finishRegistration() async -> String? {
+        guard let verified = verifiedRegistration, let key = registrationKey,
+              let seed = registrationSeed, !isWorking else { return "Вход недоступен" }
+        let attempt = authEpoch.begin()
+        isWorking = true
+        defer { if authEpoch.isCurrent(attempt) { isWorking = false } }
+        do {
+            guard let secret = Escrow.authSecret(key: key.raw, username: verified.username, crypto: primitives) else {
+                return "Не удалось вывести секрет входа"
+            }
+            try await establish(seed: seed, username: verified.username,
+                                credential: .secret(secret), attempt: attempt)
+            try requireCurrentAttempt(attempt)
+            storedSessionAvailable = AndroidSecureStore.save(username: verified.username,
+                                                            recoveryKey: key.text, autoLogin: true)
+            savedUsername = verified.username
+            clearRegistration()
+            return nil
         } catch {
             return Session.describe(error)
         }

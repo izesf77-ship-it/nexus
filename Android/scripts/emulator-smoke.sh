@@ -184,8 +184,8 @@ if [[ -z "$PHASE_MARKER" ]]; then
 fi
 echo "session bootstrap marker: $PHASE_MARKER"
 if [[ -s "$OUT/emulator-ui.xml" ]]; then
-    if grep -Eq 'С возвращением|Войти|Имя пользователя|Ключ восстановления' "$OUT/emulator-ui.xml"; then
-        echo "UI dump exposes the login screen"
+    if grep -Eq 'У меня есть recovery key|С возвращением|Войти|Имя пользователя|Ключ восстановления' "$OUT/emulator-ui.xml"; then
+        echo "UI dump exposes the signed-out screen"
     elif grep -Eq 'Восстанавливаем сессию|Подключение занимает больше времени|сквозное шифрование' "$OUT/emulator-ui.xml"; then
         fail "UI is still on the in-app SplashView after ${WAIT}s (session bootstrap phase marker exists, but the view did not leave splash)"
     else
@@ -206,14 +206,13 @@ if grep -Eq "am_crash.*$PKG|am_anr.*$PKG" "$OUT/emulator-events.txt" 2>/dev/null
     fail "ActivityManager recorded am_crash/am_anr for $PKG"
 fi
 
-# On a fresh CI emulator, verify that the create-account button opens the
-# registration form. Never fill in a field or request a confirmation code.
-if [[ "${GITHUB_ACTIONS:-}" == "true" && "$PHASE_MARKER" == "session.phase=signedOut" ]]; then
-    [[ -s "$OUT/emulator-ui.xml" ]] || fail "No UI evidence from the signed-out emulator"
-    coords="$(python3 - "$OUT/emulator-ui.xml" "$PKG" <<'PY'
+# Verify all three signed-out screens on a clean emulator. No user data or API writes.
+tap_visible_label() {
+    local xml="$1" label="$2" coords tap_x tap_y
+    coords="$(python3 - "$xml" "$PKG" "$label" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
 for node in ET.parse(sys.argv[1]).iter("node"):
-    if node.get("package") != sys.argv[2] or node.get("text") != "Создать аккаунт":
+    if node.get("package") != sys.argv[2] or node.get("text") != sys.argv[3]:
         continue
     limits = list(map(int, re.findall(r'\d+', node.get("bounds",""))))
     if len(limits) == 4:
@@ -223,19 +222,29 @@ for node in ET.parse(sys.argv[1]).iter("node"):
             break
 PY
 )"
-    if [[ -n "$coords" ]]; then
-        adb exec-out screencap -p > "$OUT/login.png"
-        read -r tap_x tap_y <<< "$coords"
-        adb shell input tap "$tap_x" "$tap_y"
-        sleep 3
-        adb shell uiautomator dump /sdcard/nexus-register.xml >/dev/null
-        adb pull /sdcard/nexus-register.xml "$OUT/registration.xml" >/dev/null
-        adb exec-out screencap -p > "$OUT/registration.png"
-        grep -Eq 'Почта|you@example.com|Аккаунт создаётся' "$OUT/registration.xml" || fail "registration form did not open"
-        echo "emulator smoke: registration form opened"
-    else
-        fail "Registration button not exposed by the UI tree"
-    fi
+    [[ -n "$coords" ]] || fail "No visible button for $label"
+    read -r tap_x tap_y <<< "$coords"
+    adb shell input tap "$tap_x" "$tap_y" || fail "Could not tap $label"
+    sleep 3
+}
+
+capture_form() {
+    local screen="$1"
+    adb shell uiautomator dump "/sdcard/nexus-$screen.xml" >/dev/null || fail "Could not inspect $screen"
+    adb pull "/sdcard/nexus-$screen.xml" "$OUT/$screen.xml" >/dev/null || fail "No UI evidence for $screen"
+    adb exec-out screencap -p > "$OUT/$screen.png"
+}
+
+if [[ "${GITHUB_ACTIONS:-}" == "true" && "$PHASE_MARKER" == "session.phase=signedOut" ]]; then
+    [[ -s "$OUT/emulator-ui.xml" ]] || fail "No UI evidence from the signed-out emulator"
+    adb exec-out screencap -p > "$OUT/welcome.png"
+    tap_visible_label "$OUT/emulator-ui.xml" "У меня есть recovery key"
+    capture_form login
+    grep -q 'С возвращением' "$OUT/login.xml" || fail "login form did not open"
+    tap_visible_label "$OUT/login.xml" "Создать аккаунт"
+    capture_form registration
+    grep -Eq 'Почта|you@example.com' "$OUT/registration.xml" || fail "registration form did not open"
+    echo "emulator smoke: welcome, login and registration opened"
 fi
 
 # Show positive evidence in the job log for reviewers.

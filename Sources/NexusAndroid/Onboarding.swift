@@ -43,10 +43,11 @@ struct NXOnboardingScreen: View {
     @State var username = ""
     @State var name = ""
     @State var code = ""
-    @State var step = 1
+    @State var awaitingCode = false
+    private var step: Int { session.verifiedRegistration != nil ? 3 : (awaitingCode ? 2 : 1) }
     @State var working = false
     @State var note: String?
-    @State var recoveryKey = ""
+    private var recoveryKey: String { session.verifiedRegistration?.keyText ?? "" }
     @State var copied = false
 
     var body: some View {
@@ -59,9 +60,12 @@ struct NXOnboardingScreen: View {
                             .font(.system(size: 20, weight: .bold))
                             .foregroundStyle(p.text)
                         Spacer()
-                        Button("Закрыть") { onClose() }
-                            .font(.system(size: 15))
-                            .foregroundStyle(p.textSecondary)
+                        if step != 3 {
+                            Button("Закрыть") { onClose() }
+                                .font(.system(size: 15))
+                                .foregroundStyle(p.textSecondary)
+                                .disabled(working)
+                        }
                     }
 
                     if step == 1 {
@@ -86,15 +90,36 @@ struct NXOnboardingScreen: View {
 
     // MARK: - Шаг 1
 
+    private var usernameValid: Bool {
+        let handle = username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return handle.range(of: "^[a-z][a-z0-9_]{4,31}$", options: .regularExpression) != nil
+    }
+
+    private var emailValid: Bool {
+        let address = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = address.components(separatedBy: "@")
+        guard parts.count == 2, !parts[0].isEmpty, address.count <= 254,
+              !address.contains(where: { $0.isWhitespace }) else { return false }
+        return parts[1].contains(".") && !parts[1].hasPrefix(".") && !parts[1].hasSuffix(".")
+    }
+
+    private var canRequestCode: Bool {
+        emailValid && usernameValid && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !working
+    }
+
     private var stepOne: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Аккаунт создаётся на этом устройстве: ключ шифрования рождается здесь и уходит на сервер только запечатанным. Почта нужна для кода подтверждения и восстановления доступа.")
+            Text("На почту придёт код подтверждения. Для входа с другого устройства понадобится ключ восстановления. Вы получите его после регистрации.")
                 .font(.system(size: 12.5))
                 .foregroundStyle(p.textSecondary)
                 .lineSpacing(2)
 
             field("Почта", text: $email, hint: "you@example.com", plain: true)
             field("Имя пользователя", text: $username, hint: "латиница, от 5 символов", plain: true)
+            if !username.isEmpty && !usernameValid {
+                Text("Начните с латинской буквы. Можно использовать цифры и подчёркивание. Длина от 5 до 32 символов.")
+                    .font(.caption).foregroundStyle(p.textSecondary)
+            }
             field("Имя", text: $name, hint: "Как вас показывать")
 
             Button {
@@ -108,11 +133,11 @@ struct NXOnboardingScreen: View {
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
                 .frame(height: 50)
-                .background(working ? p.textTertiary.opacity(0.4) : p.accentSolid,
+                .background(canRequestCode ? p.accentSolid : p.textTertiary.opacity(0.4),
                             in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(.plain)
-            .disabled(working)
+            .disabled(!canRequestCode)
         }
     }
 
@@ -126,6 +151,10 @@ struct NXOnboardingScreen: View {
                 .lineSpacing(2)
 
             field("Код", text: $code, hint: "6 цифр", plain: true)
+                .onChange(of: code) { _, value in
+                    let digits = OTPCode.normalize(value)
+                    if digits != value { code = digits }
+                }
 
             Button {
                 confirm()
@@ -138,11 +167,11 @@ struct NXOnboardingScreen: View {
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
                 .frame(height: 50)
-                .background(working ? p.textTertiary.opacity(0.4) : p.accentSolid,
+                .background(working || code.count != 6 ? p.textTertiary.opacity(0.4) : p.accentSolid,
                             in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(.plain)
-            .disabled(working)
+            .disabled(working || code.count != 6)
 
             Button {
                 resend()
@@ -187,9 +216,15 @@ struct NXOnboardingScreen: View {
             .buttonStyle(.plain)
 
             Button {
-                onClose()
+                guard !working else { return }
+                working = true
+                note = nil
+                Task {
+                    note = await session.finishRegistration()
+                    working = false
+                }
             } label: {
-                Text("Я сохранил ключ")
+                Text(working ? "Входим…" : "Я сохранил ключ")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
@@ -197,6 +232,10 @@ struct NXOnboardingScreen: View {
                     .background(p.accentSolid, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(.plain)
+            .disabled(working)
+            if note != nil && !working {
+                Button("Перейти ко входу") { onClose() }
+            }
         }
     }
 
@@ -208,6 +247,7 @@ struct NXOnboardingScreen: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(p.textSecondary)
             TextField(hint, text: text)
+                .textFieldStyle(.plain)
                 .font(.system(size: 15))
                 .foregroundStyle(p.text)
                 .textInputAutocapitalization(.never)
@@ -223,7 +263,7 @@ struct NXOnboardingScreen: View {
     }
 
     private func submit() {
-        guard !working else { return }
+        guard canRequestCode else { return }
         working = true
         note = nil
         Task {
@@ -232,15 +272,13 @@ struct NXOnboardingScreen: View {
             if let failure {
                 note = failure
             } else {
-                step = 2
+                awaitingCode = true
             }
         }
     }
 
     private func confirm() {
         guard !working else { return }
-        // Ключ нужен на третьем шаге, а Session очищает его при успехе.
-        recoveryKey = session.pendingRegistration?.keyText ?? ""
         working = true
         note = nil
         Task {
@@ -248,8 +286,7 @@ struct NXOnboardingScreen: View {
             working = false
             if let failure {
                 note = failure
-            } else {
-                step = 3
+                if session.pendingRegistration == nil { awaitingCode = false }
             }
         }
     }

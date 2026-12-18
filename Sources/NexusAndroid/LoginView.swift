@@ -8,6 +8,8 @@
 //
 
 import SwiftUI
+import Foundation
+import NexusCore
 
 struct LoginView: View {
     let session: Session
@@ -16,24 +18,55 @@ struct LoginView: View {
     @State var username = ""
     @State var key = ""
     @State var showSignUp = false
+    @State private var entering = false
     @FocusState var focus: Field?
 
     enum Field { case username, key }
 
     private var canSubmit: Bool {
         !username.trimmingCharacters(in: .whitespaces).isEmpty
-            && key.trimmingCharacters(in: .whitespaces).count >= 32
+            && RecoveryKey.parse(key) != nil
             && !session.isWorking
     }
 
     var body: some View {
+        Group {
+            if showSignUp || session.verifiedRegistration != nil {
+                NXOnboardingScreen(session: session) {
+                    if session.verifiedRegistration != nil { entering = true }
+                    session.clearRegistration()
+                    showSignUp = false
+                }
+            } else if entering || session.storedSessionAvailable {
+                login
+            } else {
+                NXWelcomeScreen(register: { showSignUp = true }, login: { entering = true })
+            }
+        }
+    }
+
+    private var login: some View {
         ZStack {
             p.bg.ignoresSafeArea()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
+                    if !session.storedSessionAvailable {
+                        Button {
+                            focus = nil
+                            key = ""
+                            session.error = nil
+                            entering = false
+                        } label: {
+                            Label("Назад", systemImage: "chevron.left").foregroundStyle(p.accent)
+                        }.disabled(session.isWorking)
+                    }
                     header
                     fields
+                    if !key.isEmpty && RecoveryKey.parse(key) == nil {
+                        Text("Проверьте ключ. Нужно 32 символа, пробелы между группами можно оставить.")
+                            .font(.footnote).foregroundStyle(p.textSecondary)
+                    }
                     if let error = session.error {
                         errorBox(error)
                     }
@@ -102,6 +135,7 @@ struct LoginView: View {
 
     func fieldBox<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         content()
+            .textFieldStyle(.plain)
             .font(.system(size: 16))
             .foregroundStyle(p.text)
             .padding(.horizontal, 14)
@@ -146,6 +180,8 @@ struct LoginView: View {
 
     var signUpButton: some View {
         Button {
+            focus = nil
+            key = ""
             showSignUp = true
         } label: {
             Text("Создать аккаунт")
@@ -156,9 +192,6 @@ struct LoginView: View {
                 .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
-        .sheet(isPresented: $showSignUp) {
-            NXOnboardingScreen(session: session) { showSignUp = false }
-        }
     }
 
     var footer: some View {
@@ -187,5 +220,65 @@ struct LoginView: View {
         guard canSubmit else { return }
         focus = nil
         Task { await session.signIn(username: username, recoveryKey: key) }
+    }
+}
+
+struct NXWelcomeScreen: View {
+    let register: () -> Void
+    let login: () -> Void
+    @Environment(\.nx) private var p
+
+    var body: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 18)
+                    NXBrandMark(size: 84).padding(.bottom, 22)
+                    Text("NEXUS").font(.system(size: 36, weight: .bold)).tracking(2).foregroundStyle(p.text)
+                    Text("Приватный мессенджер.\nЛичные сообщения зашифрованы.")
+                        .font(.system(size: 15.5)).multilineTextAlignment(.center)
+                        .foregroundStyle(p.textSecondary).lineSpacing(4).padding(.top, 10)
+                    VStack(spacing: 0) {
+                        feature("lock", "Сквозное шифрование", "Ключи создаются на устройстве")
+                        Divider().overlay(p.hairline).padding(.leading, 60)
+                        feature("envelope", "Email вместо пароля", "Код из письма подтверждает адрес")
+                        Divider().overlay(p.hairline).padding(.leading, 60)
+                        feature("bolt", "Быстро и офлайн", "Сохранённая история доступна без сети")
+                    }
+                    .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .padding(.top, 26)
+                    Spacer(minLength: 26)
+                    welcomeButton("Создать аккаунт", primary: true, action: register)
+                    welcomeButton("У меня есть recovery key", primary: false, action: login).padding(.top, 10)
+                    Text("Продолжая, вы соглашаетесь с правилами сервиса и политикой конфиденциальности.")
+                        .font(.system(size: 11.5)).foregroundStyle(p.textSecondary)
+                        .multilineTextAlignment(.center).lineSpacing(2).padding(.top, 16)
+                }
+                .frame(minHeight: max(0, geometry.size.height - 44))
+                .padding(22)
+            }
+        }.background(p.bg.ignoresSafeArea())
+    }
+
+    private func feature(_ symbol: String, _ title: String, _ detail: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol).font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(p.accent).frame(width: 34, height: 34)
+                .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 10))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(p.text)
+                Text(detail).font(.system(size: 12.5)).foregroundStyle(p.textSecondary)
+            }
+            Spacer(minLength: 0)
+        }.padding(.horizontal, 14).padding(.vertical, 12)
+    }
+
+    private func welcomeButton(_ title: String, primary: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(primary ? p.accentText : p.accent)
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .background(primary ? p.accentSolid : p.accentSoft, in: RoundedRectangle(cornerRadius: 15))
+        }.buttonStyle(.plain)
     }
 }
