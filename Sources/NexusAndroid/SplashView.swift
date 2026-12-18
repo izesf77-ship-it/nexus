@@ -35,6 +35,7 @@ struct NXBrandMark: View {
 }
 
 struct SplashView: View {
+    @AppStorage("nexus.animations") private var animations = true
     @State private var delayed = false
     @State private var slow = false
 
@@ -72,7 +73,7 @@ struct SplashView: View {
         .task {
             do {
                 try await Task.sleep(nanoseconds: 650_000_000)
-                withAnimation(.easeOut(duration: 0.18)) { delayed = true }
+                withAnimation(animations ? .easeOut(duration: 0.18) : nil) { delayed = true }
                 try await Task.sleep(nanoseconds: 3_350_000_000)
                 slow = true
             } catch { return }

@@ -12,17 +12,11 @@
 //    * нет Menu — меню публикации открывается панелью снизу, как действия с
 //      сообщением в ChatView: долгое нажатие на Android ведёт себя иначе, а
 //      панель одинаково работает пальцем и мышью;
-//    * нет ShareLink — в этой сборке нет системного «поделиться», поэтому в
-//      панели действий нет и «Скопировать ссылку»: кнопка, которая ничего не
-//      делает, хуже её отсутствия;
-//    * видео показывается постером: AVKit на Android нет, а тянуть плеер
-//      ради ленты — отдельная работа.
-//
-
 import SwiftUI
 import NexusCore
 
 struct FeedView: View {
+    @AppStorage("nexus.animations") private var animations = true
     let session: Session
     let store: FeedStore
 
@@ -154,7 +148,8 @@ struct FeedView: View {
             ForEach(FeedMode.allCases) { item in
                 Button {
                     guard store.mode != item else { return }
-                    withAnimation(.easeOut(duration: 0.18)) {
+                    AndroidBridge.tapFeedback()
+                    withAnimation(animations ? .easeOut(duration: 0.18) : nil) {
                         store.mode = item
                     }
                     Task { await store.reload() }
@@ -431,6 +426,14 @@ struct FeedPostCard: View {
             action(post.bookmarked ? "bookmark.fill" : "bookmark", count: post.bookmarkCount,
                    tint: post.bookmarked ? p.accent : p.textSecondary, action: onBookmark)
             Spacer(minLength: 0)
+            Button {
+                AndroidBridge.shareFeedText("\(displayName) в NEXUS FEED:\n\(post.body)")
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(p.textSecondary)
+                    .frame(width: 32, height: 28)
+            }.buttonStyle(.plain)
         }
         .padding(.top, 2)
     }
@@ -592,7 +595,7 @@ struct FeedMediaGrid: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .onTapGesture {
-                if !first.isVideo { onOpenMedia?(0) }
+                open(first, index: 0)
             }
         } else {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 3),
@@ -605,11 +608,19 @@ struct FeedMediaGrid: View {
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .onTapGesture {
-                        if !pair.element.isVideo { onOpenMedia?(pair.offset) }
+                        open(pair.element, index: pair.offset)
                     }
                 }
             }
         }
+    }
+
+    private func open(_ item: FeedMedia, index: Int) {
+        guard item.isVideo else { onOpenMedia?(index); return }
+        guard let url = FeedMediaURL.url(item.url), url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == NexusConfig.apiURL.host?.lowercased(),
+              url.user == nil, url.password == nil, url.port == NexusConfig.apiURL.port else { return }
+        AndroidBridge.openVideoPlayer(url.absoluteString, round: false)
     }
 
     private var videoBadge: some View {
@@ -674,8 +685,7 @@ struct FeedSkeleton: View {
 
 // MARK: - Панель действий
 
-/// Замена Menu: те же пункты, что в меню карточки на iOS, кроме
-/// «Скопировать ссылку» — в этой сборке нет доступа к буферу обмена.
+/// Пункты меню карточки из iOS Feed.swift.
 struct FeedActionPanel: View {
     let post: FeedPost
     let isMine: Bool
@@ -695,6 +705,12 @@ struct FeedActionPanel: View {
                 .onTapGesture { onClose() }
 
             VStack(spacing: 0) {
+                row("link", "Скопировать ссылку", tint: p.text) {
+                    AndroidBridge.tapFeedback()
+                    UIPasteboard.general.string = "nexus://post/\(post.id)"
+                    onClose()
+                }
+                divider
                 row("eye.slash", "Не интересно", tint: p.text) {
                     onClose()
                     onNotInterested()

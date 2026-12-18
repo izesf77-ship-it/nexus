@@ -42,13 +42,26 @@ object MediaBridge {
 
     private var recorder: MediaRecorder? = null
     private var player: MediaPlayer? = null
-    private var events: MutableList<String> = mutableListOf()
+    private val events = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private var host = java.lang.ref.WeakReference<android.app.Activity>(null)
+
+    @JvmStatic
+    fun tapFeedback(): Boolean {
+        val activity = host.get() ?: return false
+        activity.runOnUiThread {
+            if (activity.hasWindowFocus()) {
+                activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+            }
+        }
+        return true
+    }
 
     /** Вызывается из MainActivity.onCreate: без контекста не запустить ни
      *  галерею, ни камеру. */
     @JvmStatic
     fun attach(ctx: Context) {
         context = ctx.applicationContext
+        if (ctx is android.app.Activity) host = java.lang.ref.WeakReference(ctx)
     }
 
     // ---------------------------------------------------------------- images
@@ -404,6 +417,18 @@ object MediaBridge {
     }
 
     @JvmStatic
+    fun shareFeedText(text: String): Boolean {
+        val share = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        val chooser = Intent.createChooser(share, "Поделиться").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return start(chooser, null)
+    }
+
+    @JvmStatic
     fun shareTheme(json: String): Boolean {
         val ctx = context ?: return false
         return try {
@@ -449,11 +474,11 @@ object MediaBridge {
     /** Забирает накопившиеся события одним JSON-массивом. Пустая строка —
      *  событий нет. */
     @JvmStatic
-    fun takeEvents(): String {
-        if (events.isEmpty()) return ""
+    fun takeEvents(): String = synchronized(events) {
+        if (events.isEmpty()) return@synchronized ""
         val copy = events.joinToString(prefix = "[", postfix = "]", separator = ",")
         events.clear()
-        return copy
+        copy
     }
 
     @JvmStatic

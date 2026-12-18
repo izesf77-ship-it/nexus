@@ -45,6 +45,7 @@ class VideoNotePlayerActivity : AppCompatActivity() {
     private var path: String? = null
     private var round = true
     private var prepared = false
+    private var foreground = false
     private var wasPlaying = false
 
     private val handler = Handler(Looper.getMainLooper())
@@ -73,7 +74,9 @@ class VideoNotePlayerActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        foreground = false
         super.onPause()
+        if (!prepared) return
         if (!::playIcon.isInitialized) return
         val current = player ?: return
         wasPlaying = current.isPlaying
@@ -83,6 +86,7 @@ class VideoNotePlayerActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        foreground = true
         if (!::playIcon.isInitialized) return
         if (wasPlaying && prepared) {
             player?.start()
@@ -218,8 +222,12 @@ class VideoNotePlayerActivity : AppCompatActivity() {
             media.setOnPreparedListener {
                 prepared = true
                 if (!round) layoutForVideo(it.videoWidth, it.videoHeight)
-                it.start()
-                playIcon.visibility = View.GONE
+                if (foreground) {
+                    it.start()
+                    playIcon.visibility = View.GONE
+                } else {
+                    wasPlaying = true
+                }
                 handler.post(ticker)
             }
             media.setOnCompletionListener {

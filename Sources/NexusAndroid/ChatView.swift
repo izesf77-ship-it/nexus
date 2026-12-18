@@ -19,6 +19,7 @@ import NexusCore
 import NexusCallCore
 
 struct ChatView: View {
+    @AppStorage("nexus.animations") private var animations = true
     let session: Session
     let chat: APIChat
     @Environment(\.nx) private var palette
@@ -251,7 +252,7 @@ struct ChatView: View {
                 NXPanel("Другая реакция", close: { extraReaction = nil }) {
                     NXEmojiPanel(pick: { emoji in
                         extraReaction = nil
-                        Task { await session.react(message, emoji: emoji) }
+                        Task { AndroidBridge.tapFeedback(); await session.react(message, emoji: emoji) }
                     }, stickers: nil, close: { extraReaction = nil })
                 }
             }
@@ -334,17 +335,17 @@ struct ChatView: View {
             .onEnded { value in
                 guard let offset = NXEdgeSwipeBack.offset(startX: value.startLocation.x,
                                                           translation: value.translation) else {
-                    withAnimation(.easeOut(duration: 0.18)) { backDrag = 0 }
+                    withAnimation(animations ? .easeOut(duration: 0.18) : nil) { backDrag = 0 }
                     return
                 }
                 if NXEdgeSwipeBack.shouldDismiss(offset: offset, containerWidth: listWidth) {
-                    withAnimation(.easeOut(duration: 0.18)) { backDrag = max(listWidth, 320) }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    withAnimation(animations ? .easeOut(duration: 0.18) : nil) { backDrag = max(listWidth, 320) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (animations ? 0.18 : 0)) {
                         backDrag = 0
                         session.closeChat()
                     }
                 } else {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+                    withAnimation(animations ? .spring(response: 0.3, dampingFraction: 0.86) : nil) {
                         backDrag = 0
                     }
                 }
@@ -468,7 +469,7 @@ struct ChatView: View {
                 .onChange(of: session.messages.last?.id) { _, _ in
                     if searching { return }
                     if let last = session.messages.last {
-                        withAnimation(.easeOut(duration: 0.18)) {
+                        withAnimation(animations ? .easeOut(duration: 0.18) : nil) {
                             proxy.scrollTo(last.id, anchor: .bottom)
                         }
                     }
@@ -537,7 +538,8 @@ struct ChatView: View {
                         }
                     }
                     if !message.text.isEmpty {
-                        Text(message.text)
+                        NXAndroidMessageText(text: message.text, formatted: message.system == nil)
+                            .tint(mine ? p.bubbleOutText : p.accent)
                             .font(message.system == nil ? p.messageFont : .system(size: 15, weight: .semibold))
                             .foregroundStyle(mine ? p.bubbleOutText : p.bubbleInText)
                             .fixedSize(horizontal: false, vertical: true)
@@ -720,7 +722,7 @@ struct ChatView: View {
         HStack(spacing: 4) {
             ForEach(message.chips, id: \.emoji) { chip in
                 Button {
-                    Task { await session.react(message, emoji: chip.emoji) }
+                    Task { AndroidBridge.tapFeedback(); await session.react(message, emoji: chip.emoji) }
                 } label: {
                     HStack(spacing: 3) {
                         Text(chip.emoji)
@@ -905,7 +907,7 @@ struct ChatView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .animation(.easeOut(duration: 0.16), value: recorder.isActive)
+        .animation(animations ? .easeOut(duration: 0.16) : nil, value: recorder.isActive)
         .onChange(of: session.isSending) { _, sending in
             if sending { signal(nil) }
         }
@@ -1093,7 +1095,7 @@ struct ChatView: View {
             HStack(spacing: 6) {
                 ForEach(Self.reactions, id: \.self) { emoji in
                     Button {
-                        Task { await session.react(message, emoji: emoji) }
+                        Task { AndroidBridge.tapFeedback(); await session.react(message, emoji: emoji) }
                     } label: {
                         Text(emoji)
                             .font(.system(size: 21))
@@ -1545,5 +1547,33 @@ struct NXChatPeer: View {
             try await session.api.reportUser(userID: peer.id, category: reason, note: nil)
             reported = true
         } catch { notice = "Не удалось отправить жалобу." }
+    }
+}
+
+
+private struct NXAndroidMessageText: View {
+    let text: String
+    let formatted: Bool
+
+    var body: some View {
+        if formatted, let parsed = try? AttributedString(markdown: NXMessageMarkdown.linkify(text),
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+            Text(parsed)
+        } else {
+            Text(verbatim: text)
+        }
+    }
+}
+
+private enum NXMessageMarkdown {
+    /// Markdown понимает `<https://…>` как autolink, но не голый URL.
+    /// Оборачиваем только те ссылки, которые ещё не стоят в разметке.
+    static func linkify(_ text: String) -> String {
+        guard let regex = try? NSRegularExpression(
+            pattern: #"(?<![<\(\[])(https?://[^\s<>]+)"#,
+            options: []) else { return text }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.stringByReplacingMatches(
+            in: text, options: [], range: range, withTemplate: "<$1>")
     }
 }

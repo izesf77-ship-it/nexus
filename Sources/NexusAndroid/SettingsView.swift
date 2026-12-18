@@ -26,6 +26,13 @@ struct NXSettingsScreen: View {
     @State var showEdit = false
     @State var showDevices = false
     @State var showKey = false
+    @AppStorage("nexus.animations") private var animations = true
+    @AppStorage("nexus.haptics") private var haptics = true
+    @State private var showSecurity = false
+    @State private var showEncryption = false
+    @State private var showLicenses = false
+    @State private var showAbout = false
+    @State private var restrictionLevel: String?
     @Environment(\.scenePhase) private var scenePhase
     @State private var keyStatus = "Копия не подтверждена"
     @State private var confirmRotation = false
@@ -85,10 +92,19 @@ struct NXSettingsScreen: View {
                             }
                         }.padding(.vertical, 14)
                     }
-                    section("Уведомления и безопасность")
+                    card { preference("Анимации", "Плавные переходы", $animations) }
+                    section("Уведомления")
                     card {
-                        navRow("Уведомления", detail: session.pushStatus, icon: "bell") {
+                        preference("Звук и вибрация", "Отклик на действия", $haptics)
+                        divider
+                        navRow("Push-уведомления", detail: session.pushStatus, icon: "bell") {
                             AndroidBridge.pushSettings()
+                        }
+                    }
+                    section("Безопасность")
+                    card {
+                        navRow("Центр безопасности", detail: "Ключи, устройства, доступ", icon: "lock") {
+                            showSecurity = true
                         }
                         divider
                         navRow("Ключ восстановления", detail: keyStatus, icon: "lock") {
@@ -100,6 +116,10 @@ struct NXSettingsScreen: View {
                         }.disabled(session.recoveryOperation != nil)
                         if let recoveryWarning, revealed == nil {
                             Text(recoveryWarning).font(.caption).foregroundStyle(p.danger).padding(.bottom, 10)
+                        }
+                        divider
+                        navRow("Сквозное шифрование", detail: "MLS, ключи на устройстве", icon: "lock") {
+                            showEncryption = true
                         }
                         divider
                         navRow("Приватность", detail: nil, icon: "lock") { showPrivacy = true }
@@ -115,11 +135,9 @@ struct NXSettingsScreen: View {
                     }
                     section("О приложении")
                     card {
-                        infoRow("Платформа", "Android")
+                        navRow("О NEXUS", detail: "Версия " + NXBuildInfo.version, icon: "info.circle") { showAbout = true }
                         divider
-                        infoRow("Версия", NXBuildInfo.version)
-                        divider
-                        infoRow("Шифрование", "MLS · RFC 9420")
+                        navRow("Лицензии", detail: nil, icon: "doc.text") { showLicenses = true }
                     }
 
                     NXConfirmLogout(session: session, onClose: onClose)
@@ -137,6 +155,7 @@ struct NXSettingsScreen: View {
         .task {
             email = try? await session.api.emailStatus()
             await session.loadDevices()
+            restrictionLevel = try? await session.api.restrictions().level
             if let username = me?.username, AndroidSecureStore.load()?.username == username {
                 if let status = try? await session.api.recoveryStatus() {
                     keyStatus = status.hasEscrow ? "Сохранён · показать" : "Восстановление не настроено"
@@ -156,6 +175,28 @@ struct NXSettingsScreen: View {
         }
         .sheet(isPresented: $showingRecovery) {
             recoveryScreen.onDisappear { hideRecovery() }
+        }
+        .sheet(isPresented: $showSecurity) { securityCenter }
+        .sheet(isPresented: $showEncryption) {
+            NXPanel("Сквозное шифрование", close: { showEncryption = false }) {
+                fact("Ключи", "Ключи создаются на устройстве. Данные для входа защищены Android Keystore.")
+                fact("Группы", "У каждого зашифрованного диалога отдельная MLS-группа. Устройства получают ключи при вступлении.")
+                fact("Сервер", "Сервер хранит и пересылает зашифрованные личные сообщения.")
+                fact("Метаданные", "Сервер знает, кто и когда отправил сообщение.")
+                fact("Ограничение", "Если устройство потеряно, а ключ восстановления не сохранён, вернуть доступ к аккаунту невозможно.")
+            }
+        }
+        .sheet(isPresented: $showAbout) { NXAboutAndroid { showAbout = false } }
+        .sheet(isPresented: $showLicenses) {
+            NXPanel("Лицензии", close: { showLicenses = false }) {
+                fact("Swift", "Apache License 2.0 с исключением для библиотек Swift")
+                fact("Jetpack Compose", "Apache License 2.0")
+                fact("OpenMLS", "MIT License · Реализация MLS (RFC 9420)")
+                fact("NexusCrypto", "Обёртка над OpenMLS для NEXUS")
+                fact("PostgreSQL", "PostgreSQL License · База данных")
+                fact("Caddy", "Apache License 2.0 · TLS и обратный прокси")
+                fact("Go", "BSD 3-Clause · Сервер")
+            }
         }
         .sheet(isPresented: $showEdit) {
             NXProfileEditScreen(session: session) { showEdit = false }
@@ -183,6 +224,60 @@ struct NXSettingsScreen: View {
         }
         .sheet(isPresented: $showStyle) {
             NXAppearance(session: session, mode: $theme) { showStyle = false }
+        }
+    }
+
+    private func preference(_ title: String, _ detail: String, _ value: Binding<Bool>) -> some View {
+        Toggle(isOn: value) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 15)).foregroundStyle(p.text)
+                Text(detail).font(.caption).foregroundStyle(p.textSecondary)
+            }
+        }.tint(p.accent).padding(.vertical, 12)
+    }
+
+    private func fact(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline)
+            Text(detail).font(.subheadline).foregroundStyle(p.textSecondary)
+        }.frame(maxWidth: .infinity, alignment: .leading).accountCard(p)
+    }
+
+    private func securityDestination(_ open: @escaping () -> Void) {
+        showSecurity = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { open() }
+    }
+
+    private var securityCenter: some View {
+        let restricted = restrictionLevel == "blocked" || restrictionLevel == "restricted"
+        let ready = email?.verified == true && keyStatus.hasPrefix("Сохранён") && !restricted && restrictionLevel != nil
+        return NXPanel("Центр безопасности", close: { showSecurity = false }) {
+            fact(ready ? "Аккаунт защищён" : "Есть что проверить",
+                 ready ? "Восстановление настроено, почта подтверждена, ограничений нет." : "Проверьте пункты ниже.")
+            card {
+                navRow("Ключ восстановления", detail: keyStatus, icon: "lock") {
+                    securityDestination { requestKey(rotate: false) }
+                }
+                divider
+                navRow("Email", detail: emailText, icon: "envelope") {
+                    securityDestination { showKey = true }
+                }
+                divider
+                navRow("Устройства", detail: session.deviceListFailed ? "Не удалось загрузить" :
+                    "\(session.devices.filter { !$0.isRevoked }.count) активных", icon: "laptopcomputer") {
+                    securityDestination { showDevices = true }
+                }
+                divider
+                navRow("Ограничения", detail: restricted ? "Есть ограничения" : "Лимиты аккаунта", icon: "shield") {
+                    securityDestination { showLimits = true }
+                }
+                divider
+                navRow("Сквозное шифрование", detail: "MLS, ключи на устройстве", icon: "lock") {
+                    securityDestination { showEncryption = true }
+                }
+            }
+            Text("Отзыв устройства прекращает его доступ к новым сообщениям. История, уже расшифрованная на устройстве, остаётся на нём.")
+                .font(.footnote).foregroundStyle(p.textSecondary)
         }
     }
 
@@ -734,5 +829,40 @@ struct NXMediaStorage: View {
         bytes = result.0
         failed = result.1
         busy = false
+    }
+}
+
+private struct NXAboutAndroid: View {
+    let close: () -> Void
+    @Environment(\.nx) private var p
+    @State private var taps = 0
+    @State private var copied = false
+    @State private var diagnostics = false
+
+    var body: some View {
+        NXPanel("О NEXUS", close: close) {
+            VStack(spacing: 10) {
+                NXBrandMark(size: 76)
+                Text("NEXUS").font(.title).bold()
+                Text("Версия " + NXBuildInfo.version).font(.subheadline).foregroundStyle(p.textSecondary)
+                    .onTapGesture {
+                        taps += 1
+                        if taps == 7 {
+                            diagnostics.toggle()
+                            taps = 0
+                            AndroidBridge.tapFeedback()
+                        }
+                    }
+            }.frame(maxWidth: .infinity)
+            Text("Шифрование · MLS (OpenMLS)").accountCard(p)
+            if diagnostics {
+                Button(copied ? "Скопировано" : "Скопировать сведения о сборке") {
+                    UIPasteboard.general.string = "NEXUS Android " + NXBuildInfo.version
+                    copied = true
+                    AndroidBridge.tapFeedback()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { copied = false }
+                }.foregroundStyle(p.accent)
+            }
+        }
     }
 }

@@ -80,6 +80,39 @@ public final class Session {
         pushStatus = "Проверка…"
 
     }
+    private var publishingPackages: UUID?
+
+    static func packageCount(fresh: Bool, available: Int) -> Int {
+        fresh ? 10 : max(0, 5 - max(0, available))
+    }
+
+    // The marker survives an interrupted replacement. Without it a reinstall
+    // could leave public packages whose private halves no longer exist.
+    @MainActor func replenishKeyPackages() async {
+        guard phase == .signedIn, let bridge = crypto, let owner = me?.id,
+              publishingPackages == nil else { return }
+        let id = UUID()
+        publishingPackages = id
+        defer { if publishingPackages == id { publishingPackages = nil } }
+        let marker = "nexus.mls.replace." + owner + "." + deviceId
+        let fresh = UserDefaults.standard.bool(forKey: marker)
+        do {
+            var available = 0
+            if !fresh { available = try await api.keyPackageStatus() }
+            for _ in 0..<Self.packageCount(fresh: fresh, available: available) {
+                guard !Task.isCancelled, phase == .signedIn, crypto === bridge,
+                      publishingPackages == id, let package = bridge.keyPackage() else { return }
+                try await api.uploadKeyPackage(package)
+            }
+            if fresh && crypto === bridge && publishingPackages == id {
+                UserDefaults.standard.removeObject(forKey: marker)
+            }
+        } catch {
+            // Foreground activation retries a partial upload.
+            return
+        }
+    }
+
     let presenceEvents = AndroidPresence()
     private(set) var recoveryOperation: UUID?
     private var cachedKeyRejected = false
@@ -480,6 +513,9 @@ public final class Session {
         let store = DerivedSecretStore(seed: seed, deviceId: deviceId)
         guard store.isUsable else { throw ChatCryptoError.cryptoUnavailable }
         let bridge = try CryptoBridge(deviceId: deviceId, keys: store)
+        if bridge.didCreateFreshState {
+            UserDefaults.standard.set(true, forKey: "nexus.mls.replace." + result.user.id + "." + deviceId)
+        }
 
         // Чаты читаем ДО коммита: сетевой сбой не должен оставлять сессию с
         // открытым MLS-ядром, но без signedIn (иначе следующий вход открывает
@@ -576,6 +612,7 @@ public final class Session {
     /// прийти и примениться к уже signedOut-сессии.
     @MainActor
     public func signOut() {
+        publishingPackages = nil
         presenceEvents.stop()
         recoveryOperation = nil
         clearRegistration()
@@ -2152,6 +2189,9 @@ public final class Session {
         guard !name.isEmpty else { return "Введите имя" }
 
         do {
+            if let config = try? await api.clientConfig(), !config.email.configured {
+                return "Отправка писем на сервере не настроена. Регистрация временно недоступна."
+            }
             let key = try RecoveryKey.generate(using: RegistrationSecretStore())
             let seed = RegistrationSecretStore.randomData(32)
             guard let publicKey = primitives.ed25519PublicKey(seed: seed) else {
