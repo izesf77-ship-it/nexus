@@ -160,7 +160,7 @@ echo "session bootstrap marker: $PHASE_MARKER"
 if [[ -s "$OUT/emulator-ui.xml" ]]; then
     if grep -Eq 'С возвращением|Войти|Имя пользователя|Ключ восстановления' "$OUT/emulator-ui.xml"; then
         echo "UI dump exposes the login screen"
-    elif grep -q 'сквозное шифрование' "$OUT/emulator-ui.xml"; then
+    elif grep -Eq 'Восстанавливаем сессию|Подключение занимает больше времени|сквозное шифрование' "$OUT/emulator-ui.xml"; then
         fail "UI is still on the in-app SplashView after ${WAIT}s (session bootstrap phase marker exists, but the view did not leave splash)"
     else
         echo "::warning::UI dump did not expose login text; phase marker is the proof (SkipUI semantics may be absent)"

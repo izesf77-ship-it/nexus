@@ -162,7 +162,12 @@ struct ChatsView: View {
 
     func row(_ chat: APIChat) -> some View {
         HStack(spacing: 12) {
-            NXAvatar(name: chat.displayTitle, size: 52, url: chat.peer?.avatarURL)
+            if chat.isSaved {
+                Image(systemName: "bookmark.fill").font(.title2).foregroundStyle(.white)
+                    .frame(width: 52, height: 52).background(p.accent, in: Circle())
+            } else {
+                NXAvatar(name: chat.displayTitle, size: 52, url: chat.peer?.avatarURL)
+            }
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     HStack(spacing: 4) {

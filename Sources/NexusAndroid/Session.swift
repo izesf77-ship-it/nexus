@@ -25,7 +25,13 @@ public final class Session {
         case signedIn
     }
 
-    public var phase: Phase = .launching
+    public private(set) var phase: Phase = .launching
+    var phaseChanged: ((Phase) -> Void)?
+
+    private func setPhase(_ next: Phase) {
+        phase = next
+        phaseChanged?(next)
+    }
     public var error: String?
     public var isWorking = false
     public var serverNote: String?
@@ -221,7 +227,7 @@ public final class Session {
         }
         // No automatic session: show the login screen now, check the server
         // in the background, and let the user retry from there.
-        phase = .signedOut
+        self.setPhase(.signedOut)
         logger.info("session.phase=signedOut cached=\(cached != nil)")
         Task { await self.probeServer() }
     }
@@ -253,7 +259,7 @@ public final class Session {
     public func retrySavedSession() async {
         guard !isWorking, let cached = AndroidSecureStore.load(),
               !cached.username.isEmpty, !cached.recoveryKey.isEmpty else { return }
-        phase = .launching
+        self.setPhase(.launching)
         storedSessionAvailable = true
         await restoreSavedSession(cached)
     }
@@ -276,7 +282,7 @@ public final class Session {
             self.isWorking = false
             self.error = "Сервер не ответил. Проверьте подключение и повторите попытку."
             self.serverNote = "Сервер недоступен"
-            self.phase = .signedOut
+            self.setPhase(.signedOut)
             logger.info("session.bootstrap.timeout")
             logger.info("session.phase=signedOut reason=timeout")
         }
@@ -285,7 +291,7 @@ public final class Session {
         guard restoration == request else { return }
         restoration = nil
         if phase == .launching {
-            phase = .signedOut
+            self.setPhase(.signedOut)
             logger.info("session.phase=signedOut restored=false saved=\(storedSessionAvailable)")
             if error == nil {
                 error = "Не удалось восстановить сессию. Войдите по ключу или повторите попытку."
@@ -461,7 +467,7 @@ public final class Session {
         try requireCurrentAttempt(attempt)
         let finished = await MainActor.run { () -> Bool in
             guard self.authEpoch.isCurrent(attempt) else { return false }
-            self.phase = .signedIn
+            self.setPhase(.signedIn)
             NexusDiagnostics.record(.sessionSignedIn, fields: [
                 .userID: self.me?.id ?? "",
                 .transport: "rest",
@@ -541,7 +547,7 @@ public final class Session {
         // key reset.
         AndroidSecureStore.setAutoLogin(false)
         storedSessionAvailable = false
-        phase = .signedOut
+        self.setPhase(.signedOut)
         // WS гасится синхронно (stopRealtime + unbind) ещё до регистрации
         // teardown; detach общего сервиса (end/reject активного звонка,
         // медиа/аудио/хуки MLS/ключ, sender/provider) выполняется асинхронно
@@ -2125,7 +2131,7 @@ public final class Session {
         unresolvedMinBarrier = [:]
         readMarkers = [:]
         historyCache = nil
-        phase = .signedOut
+        self.setPhase(.signedOut)
     }
 }
 

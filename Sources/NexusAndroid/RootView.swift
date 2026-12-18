@@ -18,6 +18,7 @@ struct RootView: View {
     @State var session = Session(baseURL: NexusConfig.apiURL)
     @Environment(\.scenePhase) private var scenePhase
     @State var tab = 0
+    @State private var displayedPhase: Session.Phase = .launching
     /// Скрытый экран «Диагностика»: только тройной тап по вкладке «Чаты».
     @State var showDiagnostics = false
 
@@ -28,7 +29,7 @@ struct RootView: View {
     var body: some View {
         ZStack {
             Group {
-                switch session.phase {
+                switch displayedPhase {
                 case .launching:
                     SplashView()
                 case .signedOut:
@@ -50,7 +51,7 @@ struct RootView: View {
         .task(id: scenePhase == .active && session.phase == .signedIn ? session.me?.id : nil) {
             if scenePhase == .active && session.phase == .signedIn { await session.maintainPush() }
         }
-        .onChange(of: session.phase) { _, phase in
+        .onChange(of: displayedPhase) { _, phase in
             if phase == .signedIn {
                 let preferences = session.appearance
                 Task { await preferences.synchronize(session.api) }
@@ -68,7 +69,12 @@ struct RootView: View {
             Task { await session.handleInvite(url) }
         }
         .task {
+            // Bind the current Activity before starting asynchronous keystore work.
+            let phaseBinding = $displayedPhase
+            session.phaseChanged = { value in phaseBinding.wrappedValue = value }
+            displayedPhase = session.phase
             await session.start()
+            displayedPhase = session.phase
         }
     }
 

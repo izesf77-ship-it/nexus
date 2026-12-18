@@ -24,9 +24,13 @@ struct NXLaunchMark: View {
             if let logo {
                 logo.resizable().scaledToFit()
             } else if loaded {
-                Image(systemName: "bubble.left.and.bubble.right")
-                    .font(.system(size: size * 0.45))
-                    .foregroundStyle(Color(hex: 0x918AFF))
+                Text("N")
+                    .font(.system(size: size * 0.62, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: size, height: size)
+                    .background(LinearGradient(colors: [Color(hex: 0x918AFF), Color(hex: 0x4738DC)],
+                                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                                in: RoundedRectangle(cornerRadius: size * 0.29))
             } else {
                 ProgressView().tint(Color(hex: 0x918AFF))
             }

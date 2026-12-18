@@ -218,6 +218,33 @@ object InlineVideoOverlay {
         }
         overlay.addView(icon, FrameLayout.LayoutParams(dp(52f), dp(52f), Gravity.CENTER))
 
+        val speedButton = TextView(activity).apply {
+            text = "1×"
+            contentDescription = "Скорость воспроизведения 1×"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setShadowLayer(6f, 0f, 2f, Color.BLACK)
+            setOnClickListener {
+                val mp = player ?: return@setOnClickListener
+                if (!prepared || !playing || android.os.Build.VERSION.SDK_INT < 23) return@setOnClickListener
+                try {
+                    val speed = when (mp.playbackParams.speed) {
+                        1f -> 1.5f
+                        1.5f -> 2f
+                        else -> 1f
+                    }
+                    mp.playbackParams = mp.playbackParams.setSpeed(speed)
+                    text = when (speed) { 1f -> "1×"; 1.5f -> "1,5×"; else -> "2×" }
+                    contentDescription = "Скорость воспроизведения $text"
+                } catch (_: IllegalArgumentException) {
+                    // Older hardware decoders may reject a particular rate.
+                } catch (_: IllegalStateException) {
+                    // The surface closed between the tap and the rate change.
+                }
+            }
+        }
+        overlay.addView(speedButton, FrameLayout.LayoutParams(dp(64f), dp(48f), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         container = overlay
         texture = surfaceView
         playIcon = icon
