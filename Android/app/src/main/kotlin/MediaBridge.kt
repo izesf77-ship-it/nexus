@@ -72,6 +72,38 @@ object MediaBridge {
     @JvmStatic
     fun imageHeight(path: String): Int = decode(path, null)?.height ?: 0
 
+    // Decode at bounded resolution, apply EXIF orientation, discard metadata.
+    fun profileJpeg(src: String, dst: String): Boolean {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(src, options)
+        if (options.outWidth <= 0 || options.outHeight <= 0) return false
+        var sample = 1
+        val longer = maxOf(options.outWidth, options.outHeight)
+        while (longer / sample > 3000) sample *= 2
+        options.inSampleSize = sample
+        options.inJustDecodeBounds = false
+        val original = BitmapFactory.decodeFile(src, options) ?: return false
+        val rotation = runCatching {
+            android.media.ExifInterface(src).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)
+        }.getOrDefault(1)
+        val matrix = Matrix().apply {
+            when (rotation) {
+                2 -> setScale(-1f, 1f)
+                3 -> setRotate(180f)
+                4 -> setScale(1f, -1f)
+                5 -> { setRotate(90f); postScale(-1f, 1f) }
+                6 -> setRotate(90f)
+                7 -> { setRotate(-90f); postScale(-1f, 1f) }
+                8 -> setRotate(-90f)
+            }
+        }
+        val scaled = scale(original,1600)
+        if (scaled !== original) original.recycle()
+        val upright = Bitmap.createBitmap(scaled,0,0,scaled.width,scaled.height,matrix,true)
+        if (upright !== scaled) scaled.recycle()
+        return try { writeJpeg(upright,dst,86) } finally { upright.recycle() }
+    }
+
     /** Уменьшает по длинной стороне и перекодирует в JPEG. */
     @JvmStatic
     fun resizeJpeg(src: String, dst: String, maxDim: Int, quality: Int): Boolean {
@@ -349,10 +381,13 @@ object MediaBridge {
     }
 
     @JvmStatic
-    fun pickFeedImages(request: String): Boolean {
+    fun pickFeedImages(request: String, maximum: Int, profile: Boolean, crop: Boolean): Boolean {
         val intent = Intent().apply {
             setClassName(packageName(), "nexus.android.MediaPickActivity")
             putExtra("feedRequest", request)
+            putExtra("maximum", maximum.coerceIn(1, if (profile) 20 else 4))
+            putExtra("profile", profile)
+            putExtra("crop", crop)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return start(intent, null)

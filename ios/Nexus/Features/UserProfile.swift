@@ -38,7 +38,6 @@ struct UserProfileView: View {
     @State private var showReport = false
     @State private var showMedia = false
     @State private var notice: String?
-    @State private var photoViewer: PhotoViewerSource?
 
     private var name: String {
         if let user, !user.displayName.isEmpty { return user.displayName }
@@ -126,9 +125,6 @@ struct UserProfileView: View {
             } message: {
                 Text(notice ?? "")
             }
-            .fullScreenCover(item: $photoViewer) { source in
-                PhotoViewer(source: source)
-            }
             .sheet(isPresented: $showMedia) {
                 if let mediaChat {
                     MediaGalleryView(chat: mediaChat)
@@ -145,12 +141,11 @@ struct UserProfileView: View {
                 NXOfficialAvatar(size: 96)
                     .padding(.top, 6)
             } else {
-                AvatarView(name: name, size: 96, url: user?.avatarURL)
-                    .padding(.top, 6)
-                    .contentShape(Circle())
-                    .onTapGesture {
-                        photoViewer = PhotoViewerSource.single(user?.avatarURL, id: user?.id ?? name)
-                    }
+                if let user {
+                    ProfileGallery(api: session.api, user: user, accent: NXColor.accent, size: 96).id(user.id)
+                } else {
+                    AvatarView(name: name, size: 96)
+                }
             }
 
             VStack(spacing: 6) {

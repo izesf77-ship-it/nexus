@@ -30,6 +30,10 @@ struct SettingsTab: View {
             ScrollView {
                 VStack(spacing: NXMetric.sectionGap) {
                     header
+                    if let user = session.me {
+                        ProfileGallery(api: session.api, user: user, accent: NXColor.accent, size: 76, update: session.applyProfilePhoto)
+                            .id(user.id)
+                    }
                     profileCard
                     accountSection
                     appearanceSection
@@ -110,7 +114,6 @@ struct SettingsTab: View {
             ProfileView()
         } label: {
             HStack(spacing: 13) {
-                AvatarView(name: session.myName, size: 56)
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {

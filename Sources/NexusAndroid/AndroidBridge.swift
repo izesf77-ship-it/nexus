@@ -301,10 +301,10 @@ enum AndroidBridge {
         #endif
     }
 
-    static func pickFeedImages(_ request: String) -> Bool {
+    static func pickFeedImages(_ request: String, maximum: Int, profile: Bool, crop: Bool) -> Bool {
         #if os(Android)
         guard let media else { return false }
-        let started: Bool? = try? media.pickFeedImages(request)
+        let started: Bool? = try? media.pickFeedImages(request, maximum, profile, crop)
         return started == true
         #else
         return false

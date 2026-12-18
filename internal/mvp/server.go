@@ -47,6 +47,10 @@ func (s *Server) Routes() http.Handler {
 	// profile / discovery
 	mux.HandleFunc("GET /v1/users/me", s.auth(s.GetMe))
 	mux.HandleFunc("PATCH /v1/users/me", s.auth(s.UpdateMe))
+	mux.HandleFunc("GET /v1/users/{id}/photos", s.auth(s.ProfilePhotos))
+	mux.HandleFunc("POST /v1/users/me/photos", s.auth(s.AddProfilePhoto))
+	mux.HandleFunc("PUT /v1/users/me/photos/{photo}/primary", s.auth(s.MakePrimaryPhoto))
+	mux.HandleFunc("DELETE /v1/users/me/photos/{photo}", s.auth(s.RemoveProfilePhoto))
 	mux.HandleFunc("POST /v1/users/me/avatar", s.auth(s.UploadAvatar))
 	mux.HandleFunc("DELETE /v1/users/me/avatar", s.auth(s.DeleteAvatar))
 	mux.HandleFunc("GET /v1/me/email", s.auth(s.GetEmail))

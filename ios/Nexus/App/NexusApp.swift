@@ -1129,10 +1129,16 @@ final class AppSession: ObservableObject {
 
     /// Фото уже обрезано и сжато на клиенте: сервер хранит ровно те байты,
     /// которые увидит собеседник, и ничего не перерисовывает.
+    func applyProfilePhoto(_ user: APIUser) {
+        guard me?.id == user.id else { return }
+        me = user
+        CachedProfile.save(user)
+    }
+
     func uploadAvatar(_ data: Data) async -> Bool {
         error = nil
         do {
-            let updated = try await api.uploadAvatar(data: data)
+            let updated = try await api.uploadAvatar(data: data, galleryOwner: me?.id)
             me = updated
             CachedProfile.save(updated)
             if let path = updated.avatarURL,
