@@ -236,7 +236,7 @@ func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Cla
 			ORDER BY m.chat_seq DESC LIMIT 1
 		) lm ON true
 		WHERE c.deleted_at IS NULL
-		ORDER BY (cm.pinned_at IS NOT NULL) DESC,
+		ORDER BY c.saved DESC, (cm.pinned_at IS NOT NULL) DESC,
 		         coalesce(lm.created_at, c.created_at) DESC
 		LIMIT 100`, c.UserID)
 	if err != nil {
@@ -281,6 +281,23 @@ func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Cla
 		}
 		chat.Official = chat.Type == "system"
 		out = append(out, chat)
+	}
+	if rows.Err() != nil {
+		writeError(w, 500, "internal", "chat list")
+		return
+	}
+	// Accounts registered before migration 0023 get a notebook on first list.
+	// The normal read path does not acquire any write locks.
+	if len(out) == 0 || !out[0].Saved {
+		saved, err := s.savedChat(r.Context(), c.UserID)
+		if err != nil {
+			writeError(w, 500, "internal", "saved chat")
+			return
+		}
+		if len(out) == 100 {
+			out = out[:99]
+		}
+		out = append([]Chat{saved}, out...)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

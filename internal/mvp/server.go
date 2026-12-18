@@ -166,6 +166,9 @@ func (s *Server) Routes() http.Handler {
 	// Public bytes: the id is unguessable, the content is a public post.
 	mux.HandleFunc("GET /v1/feed/media/{id}", s.FeedMedia)
 	mux.HandleFunc("POST /v1/feed/channels", s.auth(s.FeedCreateChannel))
+	mux.HandleFunc("POST /v1/feed/channels/{id}/invite", s.auth(s.ChannelInvite))
+	mux.HandleFunc("DELETE /v1/feed/channels/{id}/invite", s.auth(s.ChannelInvite))
+	mux.HandleFunc("POST /v1/feed/channel-invites/join", s.auth(s.JoinPrivateChannel))
 	mux.HandleFunc("GET /v1/feed/channels/{id}", s.auth(s.FeedChannel))
 	mux.HandleFunc("PATCH /v1/feed/channels/{id}", s.auth(s.FeedUpdateChannel))
 	mux.HandleFunc("GET /v1/feed/channels/{id}/posts", s.auth(s.FeedChannelPosts))

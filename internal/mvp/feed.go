@@ -282,7 +282,12 @@ func (s *Server) feedPostsDepth(ctx context.Context, viewer, where string, args 
 		FROM posts p
 		JOIN users u ON u.id = p.author_id
 		LEFT JOIN feed_channels c ON c.id = p.channel_id
-		WHERE p.deleted_at IS NULL AND (%s)
+		WHERE p.deleted_at IS NULL AND (`+feedChannelVisible+`)
+          AND (p.root_id IS NULL OR NOT EXISTS (
+            SELECT 1 FROM posts root JOIN feed_channels private_channel ON private_channel.id=root.channel_id
+            WHERE root.id=p.root_id AND private_channel.is_private
+          ))
+          AND (%s)
 		ORDER BY %s
 		LIMIT $%d`, where, order, limitPos)
 
@@ -323,7 +328,7 @@ func (s *Server) feedPostsDepth(ctx context.Context, viewer, where string, args 
 		}
 		p.Kind = kind
 		p.Body = body
-		p.CreatedAt = createdAt.UTC().Format(time.RFC3339)
+		p.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
 		if editedAt != nil {
 			p.EditedAt = editedAt.UTC().Format(time.RFC3339)
 		}
@@ -759,7 +764,7 @@ func (s *Server) FeedComments(w http.ResponseWriter, r *http.Request, c session.
 		where += ` AND p.created_at < $3`
 		args = append(args, ts)
 	}
-	posts, err := s.feedPosts(ctx, c.UserID, where, args, "p.created_at ASC", limit)
+	posts, err := s.feedPosts(ctx, c.UserID, where, args, "p.created_at DESC, p.id DESC", limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "comments")
 		return

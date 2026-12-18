@@ -569,6 +569,10 @@ func (s *Server) VerifyRegistration(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "could not create account")
 		return
 	}
+	if _, err := ensureSavedTx(ctx, tx, userID); err != nil {
+		writeError(w, 500, "internal", "could not create saved messages")
+		return
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO account_keys (account_id, public_key) VALUES ($1, $2)`,
 		userID, in.AccountPub); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not store account key")

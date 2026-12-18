@@ -1,40 +1,49 @@
 package mvp
 
 import (
+	"context"
 	"net/http"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/nexusgram/nexus/internal/session"
 )
 
-// SavedMessages is a singleton MLS chat. Only the authenticated account is
-// inserted, even when two devices open the shortcut for the first time.
-func (s *Server) SavedMessages(w http.ResponseWriter, r *http.Request, c session.Claims) {
-	ctx := r.Context()
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		writeError(w, 500, "internal", "storage")
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = tx.Exec(ctx, `INSERT INTO chats(id,type,title,created_by,encryption,saved)
+// Registration and legacy account upgrades use the same unique owner index.
+func ensureSavedTx(ctx context.Context, tx pgx.Tx, userID string) (string, error) {
+	_, err := tx.Exec(ctx, `INSERT INTO chats(id,type,title,created_by,encryption,saved)
  VALUES($1,'group','Избранное',$2,'mls',true)
- ON CONFLICT (created_by) WHERE saved DO NOTHING`, newULID(), c.UserID)
+ ON CONFLICT (created_by) WHERE saved DO NOTHING`, newULID(), userID)
 	if err != nil {
-		writeError(w, 500, "internal", "saved chat")
-		return
+		return "", err
 	}
 	var id string
-	if err = tx.QueryRow(ctx, `SELECT id FROM chats WHERE created_by=$1 AND saved`, c.UserID).Scan(&id); err != nil {
-		writeError(w, 500, "internal", "saved id")
-		return
+	if err = tx.QueryRow(ctx, `SELECT id FROM chats WHERE created_by=$1 AND saved`, userID).Scan(&id); err != nil {
+		return "", err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO chat_members(chat_id,user_id,role,pinned_at) VALUES($1,$2,'owner',now())
- ON CONFLICT(chat_id,user_id) DO NOTHING`, id, c.UserID)
-	if err != nil || tx.Commit(ctx) != nil {
-		writeError(w, 500, "internal", "saved membership")
-		return
+ ON CONFLICT(chat_id,user_id) DO NOTHING`, id, userID)
+	return id, err
+}
+
+func (s *Server) savedChat(ctx context.Context, userID string) (Chat, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Chat{}, err
 	}
-	chat, err := s.loadChat(ctx, id, c.UserID)
+	defer func() { _ = tx.Rollback(ctx) }()
+	id, err := ensureSavedTx(ctx, tx, userID)
+	if err != nil {
+		return Chat{}, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return Chat{}, err
+	}
+	return s.loadChat(ctx, id, userID)
+}
+
+func (s *Server) SavedMessages(w http.ResponseWriter, r *http.Request, c session.Claims) {
+	chat, err := s.savedChat(r.Context(), c.UserID)
 	if err != nil {
 		writeError(w, 500, "internal", "saved chat")
 		return

@@ -150,8 +150,11 @@ func (s *Server) createFeedPost(w http.ResponseWriter, r *http.Request, c sessio
 		var parentRoot *string
 		var parentDepth int
 		err := tx.QueryRow(ctx, `
-			SELECT root_id, depth, author_id FROM posts
-			WHERE id = $1 AND deleted_at IS NULL`, req.ReplyTo).
+			SELECT p.root_id, p.depth, p.author_id FROM posts p
+            WHERE p.id=$1 AND p.deleted_at IS NULL AND NOT EXISTS (
+                SELECT 1 FROM posts root JOIN feed_channels c ON c.id=root.channel_id
+                WHERE root.id=coalesce(p.root_id,p.id) AND c.is_private
+            )`, req.ReplyTo).
 			Scan(&parentRoot, &parentDepth, &parentAuthor)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "not_found", "the post being replied to does not exist")
@@ -176,7 +179,8 @@ func (s *Server) createFeedPost(w http.ResponseWriter, r *http.Request, c sessio
 	if req.QuoteOf != "" {
 		var targetKind string
 		err := tx.QueryRow(ctx, `
-			SELECT kind FROM posts WHERE id = $1 AND deleted_at IS NULL`, req.QuoteOf).Scan(&targetKind)
+			SELECT kind FROM posts p WHERE id = $1 AND deleted_at IS NULL
+            AND NOT EXISTS(SELECT 1 FROM feed_channels c WHERE c.id=p.channel_id AND c.is_private)`, req.QuoteOf).Scan(&targetKind)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "not_found", "the quoted post does not exist")
 			return
@@ -1093,6 +1097,10 @@ func (s *Server) writeChannelProfile(w http.ResponseWriter, r *http.Request, c s
 		SELECT EXISTS (SELECT 1 FROM feed_verifications
 		WHERE subject_type = 'channel' AND subject_id = $1 AND revoked_at IS NULL)`, id).Scan(&verified)
 
+	if private && !following && !isAdmin && ownerID != c.UserID {
+		writeError(w, 404, "not_found", "channel not found")
+		return
+	}
 	profile := map[string]any{
 		"id": id, "handle": handle, "title": title, "description": description,
 		"private": private, "verified": verified, "followers": followers, "posts": posts,
@@ -1148,20 +1156,13 @@ func (s *Server) FeedUpdateChannel(w http.ResponseWriter, r *http.Request, c ses
 	}
 	ctx := r.Context()
 	channelID := r.PathValue("id")
-	var role string
-	if err := s.pool.QueryRow(ctx, `
-		SELECT role FROM feed_channel_admins WHERE channel_id = $1 AND user_id = $2`,
-		channelID, c.UserID).Scan(&role); err != nil || (role != "owner" && role != "admin") {
-		writeError(w, http.StatusForbidden, "channel_forbidden", "only channel administrators can edit it")
-		return
-	}
 	if req.Title != nil {
 		title := strings.TrimSpace(*req.Title)
 		if title == "" || utf8.RuneCountInString(title) > 64 {
 			writeError(w, http.StatusBadRequest, "invalid_title", "title must be 1..64 characters")
 			return
 		}
-		_, _ = s.pool.Exec(ctx, `UPDATE feed_channels SET title = $2, updated_at = now() WHERE id = $1`, channelID, title)
+		req.Title = &title
 	}
 	if req.Description != nil {
 		description := strings.TrimSpace(*req.Description)
@@ -1169,10 +1170,31 @@ func (s *Server) FeedUpdateChannel(w http.ResponseWriter, r *http.Request, c ses
 			writeError(w, http.StatusBadRequest, "invalid_description", "description is longer than 512 characters")
 			return
 		}
-		_, _ = s.pool.Exec(ctx, `UPDATE feed_channels SET description = $2, updated_at = now() WHERE id = $1`, channelID, description)
+		req.Description = &description
 	}
-	if req.Private != nil {
-		_, _ = s.pool.Exec(ctx, `UPDATE feed_channels SET is_private = $2, updated_at = now() WHERE id = $1`, channelID, *req.Private)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		writeError(w, 500, "internal", "storage")
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `UPDATE feed_channels f SET title=coalesce($3,title),description=coalesce($4,description),
+ is_private=coalesce($5,is_private),updated_at=now()
+ WHERE f.id=$1 AND EXISTS(SELECT 1 FROM feed_channel_admins a WHERE a.channel_id=f.id AND a.user_id=$2 AND a.role IN ('owner','admin'))`, channelID, c.UserID, req.Title, req.Description, req.Private)
+	if err != nil {
+		writeError(w, 500, "internal", "storage")
+		return
+	}
+	if tag.RowsAffected() != 1 {
+		writeError(w, 403, "channel_forbidden", "only channel administrators can edit it")
+		return
+	}
+	if req.Private != nil && !*req.Private {
+		_, err = tx.Exec(ctx, `DELETE FROM feed_channel_invites WHERE channel_id=$1`, channelID)
+	}
+	if err != nil || tx.Commit(ctx) != nil {
+		writeError(w, 500, "internal", "storage")
+		return
 	}
 	s.writeChannelProfile(w, r, c, channelID, http.StatusOK)
 }

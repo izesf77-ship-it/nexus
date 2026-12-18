@@ -470,6 +470,21 @@ extension APIClient {
                           body: Optional<FeedEmpty>.none)
     }
 
+    func createChannelInvite(id: String) async throws -> String {
+        struct Response: Decodable { let code: String }
+        let result: Response = try await request("POST", "/v1/feed/channels/" + id + "/invite", body: Optional<FeedEmpty>.none)
+        return result.code
+    }
+
+    func revokeChannelInvite(id: String) async throws {
+        try await requestNoContent("DELETE", "/v1/feed/channels/" + id + "/invite", body: Optional<FeedEmpty>.none)
+    }
+
+    func joinChannel(code: String) async throws -> FeedChannelProfile {
+        struct Body: Encodable { let code: String }
+        return try await request("POST", "/v1/feed/channel-invites/join", body: Body(code: code))
+    }
+
     func myChannels() async throws -> [FeedChannel] {
         try await request("GET", "/v1/feed/my-channels", body: Optional<FeedEmpty>.none)
     }

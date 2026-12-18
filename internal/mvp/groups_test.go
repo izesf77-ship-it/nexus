@@ -1,6 +1,7 @@
 package mvp
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -221,6 +222,11 @@ func TestSavedMessagesAndMyChannels(t *testing.T) {
 	e := newEnv(t)
 	a := e.feedDevice(e.register("personal"), "Alice")
 	b := e.feedDevice(e.register("otheruser"), "Bob")
+	var initial []Chat
+	e.do("GET", "/v1/chats", a.Token, a.ID, nil, 200, &initial)
+	if len(initial) == 0 || !initial[0].Saved || initial[0].CreatedBy != a.Acc.UserID {
+		t.Fatal("missing initial saved chat")
+	}
 	var chat, again, other Chat
 	for _, v := range []struct {
 		u      device
@@ -228,7 +234,7 @@ func TestSavedMessagesAndMyChannels(t *testing.T) {
 	}{{a, &chat}, {a, &again}, {b, &other}} {
 		e.do("POST", "/v1/chats/saved", v.u.Token, v.u.ID, map[string]any{}, 200, v.result)
 	}
-	if !chat.Saved || chat.ID != again.ID || chat.ID == other.ID || chat.MemberCount != 1 || chat.MyRole != "owner" {
+	if !chat.Saved || initial[0].ID != chat.ID || chat.ID != again.ID || chat.ID == other.ID || chat.MemberCount != 1 || chat.MyRole != "owner" {
 		t.Fatalf("saved chat: %+v", chat)
 	}
 	path := "/v1/chats/" + chat.ID
@@ -311,4 +317,85 @@ func TestSavedHistorySecondDevice(t *testing.T) {
 	if len(page.Messages) != 1 || page.Messages[0].Payload["ciphertext_hex"] != envelope {
 		t.Fatal("second device did not receive the stored ciphertext")
 	}
+}
+
+func TestSavedRegistrationAndUpgrade(t *testing.T) {
+	e := newEnv(t)
+	a := e.feedDevice(e.register("legacyaccount"), "Alice")
+	ctx := context.Background()
+	var first string
+	if err := e.pool.QueryRow(ctx, `SELECT id FROM chats WHERE saved AND created_by=$1`, a.Acc.UserID).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	// Model a pre-0023 account, before it has any messages.
+	if _, err := e.pool.Exec(ctx, `DELETE FROM chat_members WHERE chat_id=$1`, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(ctx, `DELETE FROM chats WHERE id=$1`, first); err != nil {
+		t.Fatal(err)
+	}
+	var rows []Chat
+	e.do("GET", "/v1/chats", a.Token, a.ID, nil, 200, &rows)
+	if len(rows) == 0 || !rows[0].Saved || rows[0].ID == first {
+		t.Fatal("missing upgraded notebook")
+	}
+	id := rows[0].ID
+	rows = nil // Decode omitted optional flags into fresh values.
+	if _, err := e.pool.Exec(ctx, `UPDATE chat_members SET pinned_at=NULL WHERE chat_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	e.do("GET", "/v1/chats", a.Token, a.ID, nil, 200, &rows)
+	if len(rows) == 0 || rows[0].ID != id || rows[0].Pinned {
+		t.Fatal("unpin changed saved identity or order")
+	}
+}
+
+func TestChannelInvitationLifecycle(t *testing.T) {
+	e := newEnv(t)
+	a := e.feedDevice(e.register("inviteowner"), "Alice")
+	b := e.feedDevice(e.register("invited"), "Bob")
+	c := e.feedDevice(e.register("anotherreader"), "Charlie")
+	var ch struct{ ID, Title string }
+	e.do("POST", "/v1/feed/channels", a.Token, a.ID, map[string]any{"handle": "privateclub", "title": "Club", "private": true}, 201, &ch)
+	path := "/v1/feed/channels/" + ch.ID
+	e.do("GET", path, b.Token, b.ID, nil, 404, nil)
+	e.do("POST", path+"/invite", b.Token, b.ID, nil, 403, nil)
+	e.do("PATCH", path, b.Token, b.ID, map[string]any{"title": "Another"}, 403, nil)
+	e.do("PATCH", path, a.Token, a.ID, map[string]any{"title": "Another", "description": strings.Repeat("X", 513)}, 400, nil)
+	e.do("GET", path, a.Token, a.ID, nil, 200, &ch)
+	if ch.Title != "Club" {
+		t.Fatal("partial channel update")
+	}
+	makeInvite := func() string {
+		var code struct{ Code string }
+		e.do("POST", path+"/invite", a.Token, a.ID, nil, 201, &code)
+		if len(code.Code) != 32 {
+			t.Fatal("missing code")
+		}
+		return code.Code
+	}
+	join := func(user device, code string, status int) {
+		e.do("POST", "/v1/feed/channel-invites/join", user.Token, user.ID, map[string]any{"code": code}, status, nil)
+	}
+	old := makeInvite()
+	e.do("DELETE", path+"/invite", a.Token, a.ID, nil, 204, nil)
+	join(b, old, 404)
+	expired := makeInvite()
+	if _, err := e.pool.Exec(context.Background(), `UPDATE feed_channel_invites SET expires_at=now()-interval '1 second' WHERE channel_id=$1`, ch.ID); err != nil {
+		t.Fatal(err)
+	}
+	join(b, expired, 404)
+	stale := makeInvite()
+	current := makeInvite()
+	join(b, stale, 404)
+	join(b, current, 200)
+	join(c, current, 404)
+	e.do("GET", path, b.Token, b.ID, nil, 200, nil)
+	e.do("DELETE", path+"/follow", b.Token, b.ID, nil, 200, nil)
+	e.do("GET", path, b.Token, b.ID, nil, 404, nil)
+	current = makeInvite()
+	for _, private := range []bool{false, true} {
+		e.do("PATCH", path, a.Token, a.ID, map[string]any{"private": private}, 200, nil)
+	}
+	join(c, current, 404)
 }

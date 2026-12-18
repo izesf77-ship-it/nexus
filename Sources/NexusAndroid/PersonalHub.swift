@@ -18,19 +18,19 @@ struct PersonalShortcuts: View {
         VStack(spacing: 4) {
             HStack(spacing: 10) {
                 if saved == nil {
-                Button {
-                    working = true
-                    failed = false
-                    Task { @MainActor in
-                        defer { working = false }
-                        do {
-                            let chat = try await api.savedMessages()
-                            if chat.isSaved { open(chat) } else { failed = true }
-                        } catch { failed = true }
-                    }
-                } label: {
-                    chip(working ? "Открываем…" : "Избранное", "bookmark.fill")
-                }.disabled(working)
+                    Button {
+                        working = true
+                        failed = false
+                        Task { @MainActor in
+                            defer { working = false }
+                            do {
+                                let chat = try await api.savedMessages()
+                                if chat.isSaved { open(chat) } else { failed = true }
+                            } catch { failed = true }
+                        }
+                    } label: {
+                        chip(working ? "Открываем…" : "Избранное", "bookmark.fill")
+                    }.disabled(working)
                 }
                 Button { channels = true } label: { chip("Мои каналы", "megaphone.fill") }
             }
@@ -78,6 +78,8 @@ struct ChannelHub: View {
     @State private var following = false
     @State private var followers = 0
 
+    @State private var enteredCode = ""
+    @State private var invitation = ""
     @State private var discussion: String?
     @State private var replies: [FeedPost] = []
     @State private var moreReplies: String?
@@ -97,6 +99,7 @@ struct ChannelHub: View {
                 if selected != nil || creating {
                     Button("Назад") {
                         resetDiscussion()
+                        invitation = ""
                         selected = nil
                         profile = nil
                         creating = false
@@ -134,6 +137,12 @@ struct ChannelHub: View {
                 TextField("Название или @адрес", text: $query).textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled().onChange(of: query) { _, _ in results = nil }
                 Button("Найти") { Task { await search() } }.disabled(busy || !(2...64).contains(term.count))
+            }
+            HStack {
+                TextField("Код приглашения", text: $enteredCode)
+                    .autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                Button("Вступить") { Task { await join() } }
+                    .disabled(busy || enteredCode.trimmingCharacters(in: .whitespacesAndNewlines).count != 32)
             }
             if let results {
                 Button("Мои каналы и подписки") { query = ""; self.results = nil }
@@ -190,6 +199,19 @@ struct ChannelHub: View {
                         Button(following ? "Отписаться" : "Подписаться") { Task { await toggle(channel) } }
                     }
                 }
+            }
+            if profile?.isOwner == true && channel.isPrivate {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Одноразовый код на 24 часа. Новый код отменяет предыдущий.").font(.caption)
+                    if !invitation.isEmpty {
+                        TextField("Код", text: .constant(invitation)).textFieldStyle(.roundedBorder)
+                    }
+                    HStack {
+                        Button("Новый код") { Task { await invite(channel, revoke: false) } }
+                        Spacer()
+                        Button("Отозвать код") { Task { await invite(channel, revoke: true) } }
+                    }
+                }.padding(12).background(accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
             }
             if profile?.isAdmin == true || profile?.isOwner == true {
                 TextField("Новая публикация", text: $draft).textFieldStyle(.roundedBorder)
@@ -306,6 +328,44 @@ struct ChannelHub: View {
             comment = ""
             commentID = UUID().uuidString
         } catch { failure = "Комментарий не отправлен. Попробуйте ещё раз." }
+    }
+
+    @MainActor private func invite(_ channel: FeedChannel, revoke: Bool) async {
+        guard !busy else { return }
+        busy = true; failure = nil
+        defer { busy = false }
+        do {
+            if revoke {
+                try await api.revokeChannelInvite(id: channel.id)
+                invitation = ""
+            } else {
+                invitation = try await api.createChannelInvite(id: channel.id)
+            }
+        } catch { failure = "Не удалось изменить приглашение." }
+    }
+
+    @MainActor private func join() async {
+        guard !busy else { return }
+        busy = true; failure = nil
+        defer { busy = false }
+        do {
+            let code = enteredCode.trimmingCharacters(in: .whitespacesAndNewlines)
+            let info = try await api.joinChannel(code: code)
+            let channel = FeedChannel(id: info.id, handle: info.handle, title: info.title,
+                                      description: info.description, avatarURL: nil,
+                                      verified: info.verified, isPrivate: info.isPrivate)
+            items.removeAll { $0.id == channel.id }
+            items.insert(channel, at: 0)
+            results = nil
+            query = ""
+            enteredCode = ""
+            selected = channel
+            profile = info
+            followers = info.followers
+            following = info.isFollowing
+            busy = false
+            await load(channel)
+        } catch { failure = "Вступить не удалось. Проверьте код и список подписок." }
     }
 
     @MainActor private func search() async {
