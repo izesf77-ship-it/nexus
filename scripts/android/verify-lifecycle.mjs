@@ -459,8 +459,11 @@ function inspectEstablish() {
   const signInCalls = findCalls(bc, /AndroidCallAppWiring\.sessionDidSignIn\s*\(/);
   const signInAwait = /await\s+AndroidCallAppWiring\.sessionDidSignIn\s*\(/.test(bc);
   f.signInCallAwaited = signInCalls.length > 0 && signInAwait;
-  // 2) phase = .signedIn (self.phase allowed)
-  const phaseMatch = /(?:self\.)?phase\s*=\s*\.signedIn\b/.exec(bc);
+  // The UI and session must transition synchronously before realtime starts.
+  const setter = extractFunc(SRC.session, 'setPhase');
+  const commitsAndNotifies = setter &&
+    /^\s*phase\s*=\s*next\s+phaseChanged\?\(next\)\s*$/.test(setter.body);
+  const phaseMatch = commitsAndNotifies && /(?:self\.)?setPhase\(\.signedIn\)/.exec(bc);
   f.phaseAssigned = !!phaseMatch;
   // 3) wiring calls / direct startRealtime in establish
   const wiringCalls = findCalls(bc, /AndroidCallAppWiring\.(\w+)\s*\(/);
