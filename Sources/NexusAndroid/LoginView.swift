@@ -262,8 +262,20 @@ struct NXWelcomeScreen: View {
 
     private func feature(_ symbol: String, _ title: String, _ detail: String) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol).font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(p.accent).frame(width: 34, height: 34)
+            ZStack {
+                if symbol == "bolt" {
+                    // Skip's Android icon set falls back to a warning for "bolt".
+                    Capsule().fill(p.accent).frame(width: 12, height: 2)
+                        .rotationEffect(.degrees(-52)).offset(x: -1.7, y: -4)
+                    Capsule().fill(p.accent).frame(width: 12, height: 2)
+                        .rotationEffect(.degrees(-12))
+                    Capsule().fill(p.accent).frame(width: 12, height: 2)
+                        .rotationEffect(.degrees(-52)).offset(x: 1.7, y: 4)
+                } else {
+                    Image(systemName: symbol).font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(p.accent)
+                }
+            }.frame(width: 34, height: 34)
                 .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 10))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(p.text)
