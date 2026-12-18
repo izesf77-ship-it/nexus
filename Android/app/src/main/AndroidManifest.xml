@@ -87,6 +87,10 @@
         <!-- Галерея: системный выбор одного изображения. Результат уходит
              событием в MediaBridge, поэтому setResult не нужен. -->
         <activity
+            android:name=".RecoveryAuthActivity"
+            android:exported="false"
+            android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
+        <activity
             android:name=".MediaPickActivity"
             android:exported="false"
             android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />

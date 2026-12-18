@@ -78,9 +78,13 @@ public final class Session {
         AndroidBridge.pushRegistered(false)
         registeredPush = ""
         pushStatus = "Проверка…"
-        let device = deviceId
-        Task { [api] in try? await api.deletePushToken(for: device) }
+
     }
+    let presenceEvents = AndroidPresence()
+    private(set) var recoveryOperation: UUID?
+    private var cachedKeyRejected = false
+    private var remoteLogout: Task<Void, Never>?
+
     public var me: APIUser?
     public var chats: [APIChat] = []
     private(set) var chatListFailed = false
@@ -335,7 +339,14 @@ public final class Session {
             logger.info("session.bootstrap.timeout")
             logger.info("session.phase=signedOut reason=timeout")
         }
+        cachedKeyRejected = false
         await signIn(username: cached.username, recoveryKey: cached.recoveryKey)
+        // The server may have committed rotation before the client received the response.
+        if restoration == request, phase == .launching, cachedKeyRejected,
+           let staged = AndroidSecureStore.pending(username: cached.username),
+           staged != cached.recoveryKey {
+            await signIn(username: cached.username, recoveryKey: staged)
+        }
         timeoutTask.cancel()
         guard restoration == request else { return }
         restoration = nil
@@ -392,12 +403,14 @@ public final class Session {
                 let saved = AndroidSecureStore.save(username: username,
                                                     recoveryKey: key.text,
                                                     autoLogin: true)
+                if saved { AndroidSecureStore.discardPending() }
                 storedSessionAvailable = saved
                 savedUsername = username
                 logger.info("session.phase=signedIn saved=\(saved)")
             }
         } catch let apiError as APIError {
             if authEpoch.isCurrent(attempt) {
+                cachedKeyRejected = apiError.code == "invalid_credentials"
                 self.error = Session.describe(apiError)
                 logger.info("session.signin.failed api")
             }
@@ -426,7 +439,9 @@ public final class Session {
         // detach дожимает end/reject старого звонка транспортом старой сессии,
         // и не должен увидеть credentials уже нового аккаунта. Повторный
         // drain в wiring — страховка на случай выхода во время этого входа.
+        await remoteLogout?.value
         await AndroidCallTeardown.shared.drain()
+        try requireCurrentAttempt(attempt)
         guard let publicKey = primitives.ed25519PublicKey(seed: seed) else {
             throw ChatCryptoError.cryptoUnavailable
         }
@@ -453,6 +468,13 @@ public final class Session {
         try requireCurrentAttempt(attempt)
         await api.setCredentials(accessToken: result.tokens.accessToken, deviceId: deviceId)
         await api.setRefreshToken(result.tokens.refreshToken)
+        await api.setSessionExpiredHandler { [weak self] in
+            Task { @MainActor in
+                guard let self, self.authEpoch.isCurrent(attempt), self.phase == .signedIn else { return }
+                self.signOut()
+                self.error = "Сессия истекла, войдите заново"
+            }
+        }
         try requireCurrentAttempt(attempt)
 
         let store = DerivedSecretStore(seed: seed, deviceId: deviceId)
@@ -554,6 +576,8 @@ public final class Session {
     /// прийти и примениться к уже signedOut-сессии.
     @MainActor
     public func signOut() {
+        presenceEvents.stop()
+        recoveryOperation = nil
         clearRegistration()
         stopPush()
         restoration = nil
@@ -606,6 +630,17 @@ public final class Session {
         // медиа/аудио/хуки MLS/ключ, sender/provider) выполняется асинхронно
         // и сериализуется со следующим входом через AndroidCallTeardown.drain.
         AndroidCallAppWiring.sessionDidSignOut()
+        // Finish call teardown with the old credentials. Login waits for this
+        // task before replacing them, including after offline logout.
+        let previous = remoteLogout
+        remoteLogout = Task { [api, deviceId] in
+            await previous?.value
+            await AndroidCallTeardown.shared.drain()
+            await api.setSessionExpiredHandler(nil)
+            try? await api.deletePushToken(for: deviceId)
+            try? await api.logout()
+            await api.clearCredentials()
+        }
     }
 
     @MainActor
@@ -2002,6 +2037,73 @@ public final class Session {
         if userId == me?.id { return false }
         if let peer = openChat?.peer, peer.id == userId { return peer.verified ?? false }
         return verifiedMembers.contains(userId)
+    }
+
+    // MARK: - Восстановление
+
+    @MainActor
+    func authorizeRecovery(rotate: Bool, completion: @escaping (RecoveryKey?, String?) -> Void) {
+        guard recoveryOperation == nil, phase == .signedIn, let owner = me else { return }
+        let operation = UUID()
+        recoveryOperation = operation
+        AndroidBridge.confirmRecovery(rotate: rotate) { [weak self] result in
+            Task { @MainActor in
+                guard let self, self.recoveryOperation == operation,
+                      self.phase == .signedIn, self.me?.id == owner.id else { return }
+                defer {
+                    if self.recoveryOperation == operation { self.recoveryOperation = nil }
+                }
+                guard result == "verified" else {
+                    completion(nil, result == "cancelled" ? nil : "Настройте блокировку экрана для подтверждения личности.")
+                    return
+                }
+                guard let stored = AndroidSecureStore.load(), stored.username == owner.username,
+                      let current = RecoveryKey.parse(stored.recoveryKey) else {
+                    completion(nil, "На этом устройстве ключ не сохранён.")
+                    return
+                }
+                if AndroidSecureStore.pending(username: owner.username) != nil {
+                    completion(nil, "Статус смены ключа неизвестен. Перезапустите приложение с доступом к сети для проверки.")
+                    return
+                }
+                guard rotate else { completion(current, nil); return }
+                do {
+                    let fresh = try RecoveryKey.generate(using: RegistrationSecretStore())
+                    let username = owner.username
+                    guard let seed = self.accountSeed,
+                          let previous = Escrow.authSecret(key: current.raw, username: username, crypto: self.primitives),
+                          let next = Escrow.authSecret(key: fresh.raw, username: username, crypto: self.primitives)
+                    else { throw ChatCryptoError.cryptoUnavailable }
+                    let escrow = try Escrow.seal(seed: seed, username: username, key: fresh.raw,
+                        salt: RegistrationSecretStore.randomData(32),
+                        nonce: RegistrationSecretStore.randomData(12), crypto: self.primitives)
+                    guard AndroidSecureStore.stage(fresh.text, username: username) else {
+                        completion(nil, "Не удалось сохранить новый ключ на устройстве.")
+                        return
+                    }
+                    try await self.api.rotateRecovery(currentSecret: previous, newSecret: next, escrow: escrow)
+                    guard self.recoveryOperation == operation, self.me?.id == owner.id else { return }
+                    let saved = AndroidSecureStore.save(username: username, recoveryKey: fresh.text,
+                                                        autoLogin: stored.autoLogin)
+                    if saved { AndroidSecureStore.discardPending() }
+                    completion(fresh, saved ? nil : "Сохраните новый ключ вручную. Автовход может не работать.")
+                } catch {
+                    if self.recoveryOperation == operation {
+                        if let failure = error as? APIError, failure.code == "invalid_credentials" {
+                            AndroidSecureStore.discardPending()
+                        }
+                        completion(nil, Session.describe(error))
+                    }
+                }
+            }
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 120_000_000_000)
+            if self.recoveryOperation == operation && self.me?.id == owner.id {
+                self.recoveryOperation = nil
+                completion(nil, "Время подтверждения истекло.")
+            }
+        }
     }
 
     // MARK: - Регистрация

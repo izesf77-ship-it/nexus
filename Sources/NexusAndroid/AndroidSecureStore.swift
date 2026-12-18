@@ -57,6 +57,34 @@ enum AndroidSecureStore {
         #endif
     }
 
+    private static let pendingName = "session.pendingRecovery"
+
+    static func stage(_ key: String, username: String) -> Bool {
+        #if os(Android)
+        guard let store else { return false }
+        let ok: Bool? = try? store.save(pendingName, username + ":" + key)
+        return ok == true && pending(username: username) == key
+        #else
+        return false
+        #endif
+    }
+
+    static func pending(username: String) -> String? {
+        #if os(Android)
+        guard let store, let value: String = try? store.load(pendingName),
+              value.hasPrefix(username + ":") else { return nil }
+        return String(value.dropFirst(username.count + 1))
+        #else
+        return nil
+        #endif
+    }
+
+    static func discardPending() {
+        #if os(Android)
+        if let store { let _: Bool? = try? store.delete(pendingName) }
+        #endif
+    }
+
     static func setAutoLogin(_ enabled: Bool) {
         #if os(Android)
         if let store { let _: Bool? = try? store.save(autoLoginKey, enabled ? "1" : "0") }
@@ -64,6 +92,7 @@ enum AndroidSecureStore {
     }
 
     static func clear() {
+        discardPending()
         #if os(Android)
         if let store {
             let _: Bool? = try? store.delete(usernameKey)

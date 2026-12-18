@@ -26,6 +26,14 @@ struct NXSettingsScreen: View {
     @State var showEdit = false
     @State var showDevices = false
     @State var showKey = false
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var keyStatus = "Копия не подтверждена"
+    @State private var confirmRotation = false
+    @State private var revealed: RecoveryKey?
+    @State private var recoveryWarning: String?
+    @State private var showingRecovery = false
+    @State private var renewed = false
+    @State private var copied = false
     @State private var showPrivacy = false
     @State private var showSupport = false
     @State private var showStorage = false
@@ -83,6 +91,17 @@ struct NXSettingsScreen: View {
                             AndroidBridge.pushSettings()
                         }
                         divider
+                        navRow("Ключ восстановления", detail: keyStatus, icon: "lock") {
+                            requestKey(rotate: false)
+                        }.disabled(session.recoveryOperation != nil)
+                        divider
+                        navRow("Перевыпустить ключ", detail: "Старый ключ перестанет работать", icon: "arrow.clockwise") {
+                            confirmRotation = true
+                        }.disabled(session.recoveryOperation != nil)
+                        if let recoveryWarning, revealed == nil {
+                            Text(recoveryWarning).font(.caption).foregroundStyle(p.danger).padding(.bottom, 10)
+                        }
+                        divider
                         navRow("Приватность", detail: nil, icon: "lock") { showPrivacy = true }
                         divider
                         navRow("Ограничения", detail: nil, icon: "shield") { showLimits = true }
@@ -118,6 +137,25 @@ struct NXSettingsScreen: View {
         .task {
             email = try? await session.api.emailStatus()
             await session.loadDevices()
+            if let username = me?.username, AndroidSecureStore.load()?.username == username {
+                if let status = try? await session.api.recoveryStatus() {
+                    keyStatus = status.hasEscrow ? "Сохранён · показать" : "Восстановление не настроено"
+                }
+            } else {
+                keyStatus = "На этом устройстве не сохранён"
+            }
+        }
+        .alert("Перевыпустить ключ восстановления?", isPresented: $confirmRotation) {
+            Button("Перевыпустить", role: .destructive) { requestKey(rotate: true) }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Будет создан новый ключ, старый сразу перестанет открывать аккаунт. Новый ключ нужно будет сохранить заново.")
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { hideRecovery() }
+        }
+        .sheet(isPresented: $showingRecovery) {
+            recoveryScreen.onDisappear { hideRecovery() }
         }
         .sheet(isPresented: $showEdit) {
             NXProfileEditScreen(session: session) { showEdit = false }
@@ -145,6 +183,60 @@ struct NXSettingsScreen: View {
         }
         .sheet(isPresented: $showStyle) {
             NXAppearance(session: session, mode: $theme) { showStyle = false }
+        }
+    }
+
+    private func hideRecovery() {
+        revealed = nil
+        showingRecovery = false
+        copied = false
+    }
+
+    private func requestKey(rotate: Bool) {
+        recoveryWarning = nil
+        Task { @MainActor in
+            session.authorizeRecovery(rotate: rotate) { key, warning in
+                recoveryWarning = warning
+                if let key, scenePhase != .background {
+                    renewed = rotate
+                    revealed = key
+                    showingRecovery = true
+                }
+            }
+        }
+    }
+
+    private var recoveryScreen: some View {
+        ZStack {
+            p.bg.ignoresSafeArea()
+            ScrollView {
+                VStack(spacing: 18) {
+                    Text(renewed ? "Сохраните ключ" : "Ваш ключ восстановления")
+                        .font(.system(size: 24, weight: .bold)).foregroundStyle(p.text)
+                    Text("Это единственный способ вернуть аккаунт, если телефон потеряется. Никому не сообщайте ключ.")
+                        .font(.subheadline).foregroundStyle(p.textSecondary)
+                    if let key = revealed {
+                        Text(key.grouped)
+                            .font(.system(size: 19, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(p.text).padding(18)
+                            .frame(maxWidth: .infinity)
+                            .background(p.card, in: RoundedRectangle(cornerRadius: 16))
+                        Button(copied ? "Скопировано" : "Скопировать ключ") {
+                            UIPasteboard.general.string = key.text
+                            copied = true
+                        }.foregroundStyle(p.accent)
+                    }
+                    if let recoveryWarning {
+                        Text(recoveryWarning).font(.caption).foregroundStyle(p.danger)
+                    }
+                    Button { hideRecovery() } label: {
+                        Text(renewed ? "Я сохранил ключ" : "Готово")
+                            .font(.headline).foregroundStyle(p.accentText)
+                            .frame(maxWidth: .infinity, minHeight: 50)
+                            .background(p.accentSolid, in: RoundedRectangle(cornerRadius: 14))
+                    }.buttonStyle(.plain)
+                }.padding(20)
+            }
         }
     }
 

@@ -323,6 +323,33 @@ object MediaBridge {
         return start(intent, "galleryError")
     }
 
+
+    @JvmStatic
+    fun confirmRecovery(request: String, rotate: Boolean): Boolean {
+        val intent = Intent().apply {
+            setClassName(packageName(), "nexus.android.RecoveryAuthActivity")
+            putExtra("request", request)
+            putExtra("rotate", rotate)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return start(intent, null)
+    }
+
+    @JvmStatic
+    fun pickFeedImages(request: String): Boolean {
+        val intent = Intent().apply {
+            setClassName(packageName(), "nexus.android.MediaPickActivity")
+            putExtra("feedRequest", request)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return start(intent, null)
+    }
+
+    fun postFeedImages(request: String, paths: List<String>) {
+        val payload = paths.joinToString("\n")
+        events.add("{\"kind\":${quote(request)},\"path\":${quote(payload)}}")
+    }
+
     /** Системный выбор файла любого типа. Событие kind=document несёт имя и
      *  MIME: без них пузырь показывал бы «файл.bin». */
     @JvmStatic

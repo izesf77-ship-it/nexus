@@ -285,6 +285,32 @@ enum AndroidBridge {
 
     // MARK: - Галерея
 
+    static func confirmRecovery(rotate: Bool, completion: @escaping (String) -> Void) {
+        #if os(Android)
+        let request = "recovery-" + UUID().uuidString
+        guard let media, let started: Bool = try? media.confirmRecovery(request, rotate), started else {
+            completion("unavailable")
+            return
+        }
+        pollEvents(channel: "recovery", kinds: [request], seconds: 120) { events in
+            completion(events.first?.message ?? "unavailable")
+            return true
+        }
+        #else
+        completion("unavailable")
+        #endif
+    }
+
+    static func pickFeedImages(_ request: String) -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let started: Bool? = try? media.pickFeedImages(request)
+        return started == true
+        #else
+        return false
+        #endif
+    }
+
     static func pickImage() {
         #if os(Android)
         guard let media else { return }

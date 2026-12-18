@@ -949,10 +949,6 @@ struct FeedInterestsSheet: View {
 
 // MARK: - Композер
 
-/// Публикация текста. Фото на Android пока нет: PhotosPicker — это iOS-фреймворк,
-/// а выбор из галереи на Android требует отдельного моста к системному
-/// интенту. Кнопка «Фото», которая не открывает галерею, хуже, чем её
-/// отсутствие, поэтому её здесь нет — и об этом сказано под полем.
 struct FeedComposer: View {
     let store: FeedStore
     let session: Session
@@ -961,6 +957,8 @@ struct FeedComposer: View {
     @Environment(\.nx) var p
 
     @State var text = UserDefaults.standard.string(forKey: "feed.draft") ?? ""
+    @State private var images: [Data] = []
+    @State private var picking = false
     @State var posting = false
     @State var error: String?
 
@@ -997,7 +995,55 @@ struct FeedComposer: View {
                             }
                     }
 
-                    HStack {
+                if !images.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(images.indices, id: \.self) { index in
+                                let data = images[index]
+                                ZStack(alignment: .topTrailing) {
+                                    if let image = UIImage(data: data) {
+                                        Image(uiImage: image)
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(width: 92, height: 92)
+                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    }
+                                    Button {
+                                        if images.indices.contains(index) { images.remove(at: index) }
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .padding(5)
+                                            .background(.black.opacity(0.55), in: Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .offset(x: 5, y: -5)
+                                }
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
+                }
+
+                HStack(spacing: 12) {
+                    Button {
+                        picking = true
+                        error = nil
+                        AndroidPhotoPicker.pickFeedImages { photos, failure in
+                            picking = false
+                            error = failure
+                            if !photos.isEmpty { images = photos }
+                        }
+                    } label: {
+                        Text("Фото")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(p.accent)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(p.accentSoft, in: Capsule())
+                    }
+                    .disabled(picking || posting)
                         Spacer()
                         Text("\(text.count)/\(limit)")
                             .font(.system(size: 12, weight: .medium))
@@ -1010,12 +1056,9 @@ struct FeedComposer: View {
                             .foregroundStyle(p.danger)
                     }
 
-                    Text("Фото в этой сборке ещё нет — публикуется только текст.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.textTertiary)
-
                     Spacer(minLength: 0)
                 }
+                .disabled(posting)
                 .padding(.horizontal, 18)
                 .padding(.top, 8)
             }
@@ -1036,18 +1079,20 @@ struct FeedComposer: View {
                             Text("Опубликовать").font(.system(size: 15, weight: .semibold))
                         }
                     }
-                    .disabled(posting || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(posting || picking || (images.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 }
             }
         }
     }
 
     private func publish() async {
+        guard !posting, !picking else { return }
         posting = true
         error = nil
-        let ok = await store.create(text: text)
+        let ok = await store.create(text: text, images: images)
         posting = false
         if ok {
+            images = []
             text = ""
             onClose()
         } else {
