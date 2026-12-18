@@ -277,7 +277,7 @@ struct DialogueView: View {
             if chat.type != "group", let peer = chat.peer {
                 await session.loadPresence(for: peer.id)
             }
-            if chat.type == "group" {
+            if chat.type == "group" && !chat.isSaved {
                 await session.prepareGroup(chat)
                 await reloadMembers()
             }
@@ -491,7 +491,12 @@ struct DialogueView: View {
 
     private var headerIdentity: some View {
         HStack(spacing: 10) {
-            AvatarView(name: chat.displayTitle, size: 36, url: chat.peer?.avatarURL)
+            if chat.isSaved {
+                Image(systemName: "bookmark.fill").foregroundStyle(.white)
+                    .frame(width: 36, height: 36).background(Color.indigo.gradient, in: Circle())
+            } else {
+                AvatarView(name: chat.displayTitle, size: 36, url: chat.peer?.avatarURL)
+            }
 
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {

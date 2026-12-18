@@ -1247,6 +1247,9 @@ final class AppSession: ObservableObject {
             )
         }
         .sorted { lhs, rhs in
+            let leftSaved = models[lhs.id]?.isSaved == true
+            let rightSaved = models[rhs.id]?.isSaved == true
+            if leftSaved != rightSaved { return leftSaved }
             if lhs.pinned != rhs.pinned { return lhs.pinned }
             return (lhs.date ?? .distantPast) > (rhs.date ?? .distantPast)
         }
@@ -2426,6 +2429,7 @@ final class AppSession: ObservableObject {
     }
 
     func addMember(userId: String, to chat: APIChat) async -> Bool {
+        guard !chat.isSaved else { return false }
         guard let crypto else { return false }
         do {
             try await ensureGroup(for: chat)
@@ -2474,6 +2478,7 @@ final class AppSession: ObservableObject {
     /// Удаление участника: сначала коммиты на каждый его лист, потом ростер.
     /// Пока ростер открыт, отправитель ещё имеет право писать в чат.
     func removeMember(_ member: APIChatMember, from chat: APIChat) async -> Bool {
+        guard !chat.isSaved else { return false }
         guard let crypto else { return false }
         do {
             let ids = Set(member.deviceIds ?? [])
@@ -2504,6 +2509,7 @@ final class AppSession: ObservableObject {
     /// Выход из группы и удаление диалога — одна операция для пользователя:
     /// чат исчезает из списка, история на этом устройстве стирается.
     func leave(_ chat: APIChat) async -> Bool {
+        guard !chat.isSaved else { return false }
         do {
             if chat.type == "group", let crypto, let myId = userId {
                 let roster = (try? await api.chatMembers(chatId: chat.id)) ?? []
@@ -3051,6 +3057,8 @@ final class AppSession: ObservableObject {
     private var groupSetupTasks: [String: Task<Void, Error>] = [:]
 
     private func ensureGroup(for chat: APIChat) async throws {
+        // Notes use the account key, even when the first device is offline.
+        if chat.isSaved { return }
         // Групповые чаты собирает ensureGroupRoster: у них другая логика
         // готовности (менеджер догоняет состав), и ранний «готово» пропустил
         // бы её.

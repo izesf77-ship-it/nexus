@@ -352,7 +352,7 @@ struct ChatsTab: View {
                         } label: {
                             Label("Открыть", systemImage: "bubble.left")
                         }
-                        if !item.official {
+                        if item.peerId != nil && !item.official {
                             Button {
                                 profileItem = item
                             } label: {
