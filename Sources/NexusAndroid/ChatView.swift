@@ -13,6 +13,7 @@
 //  только новый MLS-конверт.
 //
 
+import Foundation
 import SwiftUI
 import NexusCore
 import NexusCallCore
@@ -219,6 +220,7 @@ struct ChatView: View {
                 }
             }
             .onDisappear {
+                signal(nil)
                 recorder.cancel()
                 AndroidVoicePlayer.shared.stop()
                 AndroidInlineVideo.hideAll()
@@ -304,12 +306,12 @@ struct ChatView: View {
         .background(p.bg.ignoresSafeArea())
         .simultaneousGesture(backSwipeGesture)
         .onChange(of: composerFocused) { _, focused in
-            if focused { showEmoji = false }
+            if focused { showEmoji = false } else if !recorder.isActive { signal(nil) }
             AndroidInlineVideo.hideAll()
         }
         .onChange(of: session.actionTarget?.id) { _, _ in AndroidInlineVideo.hideAll() }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { session.flushDrafts() }
+            if phase != .active { signal(nil); session.flushDrafts() }
             guard phase != .active else { return }
             AndroidInlineVideo.hideAll()
             // Сворачивание/входящий звонок во время записи не должны
@@ -349,13 +351,38 @@ struct ChatView: View {
             }
     }
 
+    private func signal(_ kind: String?) {
+        guard !chat.isSaved, !chat.isOfficial, !isSystem else { return }
+        let target = session.canonicalChatID(for: chat.id)
+        Task { @MainActor in
+            session.presenceEvents.update(chat: target, kind: kind)
+        }
+    }
+
+    private func sendPickedPhoto(_ data: Data) {
+        Task { @MainActor in
+            guard let open = session.openChat, open.id == chat.id else { return }
+            let target = session.canonicalChatID(for: chat.id)
+            if !chat.isSaved && !chat.isOfficial && !isSystem {
+                session.presenceEvents.update(chat: target, kind: "photo")
+            }
+            await session.sendPhoto(data: data)
+            session.presenceEvents.endPhoto(chat: target)
+        }
+    }
+
     var subtitle: String {
         if chat.isSaved { return "личные заметки" }
         if isSystem { return "официальный канал" }
-        if let count = chat.memberCount, count > 1 {
+        if let action = session.presenceEvents.typing[session.effectiveChatID(for: chat)], action.expiresAt > Date() {
+            return action.label
+        }
+        if chat.type != "direct", let count = chat.memberCount, count > 1 {
             return "\(count) " + RussianPlural.of(count, "участник", "участника", "участников")
         }
-        if !presenceID.isEmpty, let presence {
+        let event = session.presenceEvents.peers[presenceID]
+        let newest = (event?.receivedAt ?? Date.distantPast) > (presence?.receivedAt ?? Date.distantPast) ? event : presence
+        if !presenceID.isEmpty, let presence = newest {
             if presence.isOnlineNow() { return "в сети" }
             if !presence.online, let label = presence.lastSeenLabel { return label }
         }
@@ -836,7 +863,10 @@ struct ChatView: View {
 
                 TextField("Сообщение", text: Binding(
                     get: { session.composer },
-                    set: { session.updateComposer($0) }
+                    set: { value in
+                        session.updateComposer(value)
+                        if !recorder.isActive { signal(value.isEmpty ? nil : "text") }
+                    }
                 ), axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(p.messageFont)
@@ -876,7 +906,11 @@ struct ChatView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .animation(.easeOut(duration: 0.16), value: recorder.isActive)
+        .onChange(of: session.isSending) { _, sending in
+            if sending { signal(nil) }
+        }
         .onChange(of: recorder.isActive) { _, active in
+            signal(active ? "voice" : nil)
             if active {
                 composerFocused = false
                 AndroidInlineVideo.hideAll()
@@ -971,13 +1005,13 @@ struct ChatView: View {
             attachRow(title: "Фото", icon: "photo") {
                 showAttach = false
                 AndroidPhotoPicker.pickImage(onError: { session.error = $0 }) { data in
-                    Task { await session.sendPhoto(data: data) }
+                    sendPickedPhoto(data)
                 }
             }
             attachRow(title: "Камера", icon: "camera") {
                 showAttach = false
                 AndroidFilePicker.capturePhoto(onCaptured: { data in
-                    Task { await session.sendPhoto(data: data) }
+                    sendPickedPhoto(data)
                 }, onError: { message in
                     session.error = message
                 })

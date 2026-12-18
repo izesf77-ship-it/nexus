@@ -51,6 +51,10 @@ struct RootView: View {
         .task(id: scenePhase == .active && session.phase == .signedIn ? session.me?.id : nil) {
             if scenePhase == .active && session.phase == .signedIn { await session.maintainPush() }
         }
+        .task(id: scenePhase == .active && session.phase == .signedIn ? session.me?.id : nil) {
+            guard scenePhase == .active, session.phase == .signedIn, let owner = session.me?.id else { return }
+            await session.presenceEvents.run(api: session.api, owner: owner)
+        }
         .onChange(of: displayedPhase) { _, phase in
             if phase == .signedIn {
                 let preferences = session.appearance

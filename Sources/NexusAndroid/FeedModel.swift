@@ -233,13 +233,18 @@ final class FeedStore {
 
     // MARK: - Публикация
 
-    func create(text: String) async -> Bool {
+    func create(text: String, images: [Data]) async -> Bool {
         guard let api else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
+        guard !trimmed.isEmpty || !images.isEmpty else { return false }
         do {
+            var mediaIDs: [String] = []
+            for (index, data) in images.prefix(4).enumerated() {
+                let upload = try await api.uploadFeedMedia(data: data, filename: "photo-\(index).jpg")
+                mediaIDs.append(upload.id)
+            }
             let post = try await api.feedCreatePost(
-                text: trimmed, mediaIDs: [], replyTo: nil, quoteOf: nil,
+                text: trimmed, mediaIDs: mediaIDs, replyTo: nil, quoteOf: nil,
                 channelID: nil, topics: [], clientID: UUID().uuidString.lowercased())
             posts.insert(post, at: 0)
             seen.insert(post.id)

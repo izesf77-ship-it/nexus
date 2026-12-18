@@ -69,8 +69,9 @@ object SecureStore {
             val encoded = Base64.encodeToString(packed, Base64.NO_WRAP)
             val editor = prefs()?.edit() ?: return false
             editor.putString(name, encoded)
-            editor.apply()
-            true
+            // The replacement must survive process death before the server switches keys.
+            if (name == "session.pendingRecovery") editor.commit()
+            else { editor.apply(); true }
         } catch (_: Exception) {
             false
         }

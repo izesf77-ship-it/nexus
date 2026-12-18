@@ -16,6 +16,33 @@
 import Foundation
 
 enum AndroidPhotoPicker {
+    static func pickFeedImages(_ completion: @escaping ([Data], String?) -> Void) {
+        let request = "feed-" + UUID().uuidString
+        guard AndroidBridge.pickFeedImages(request) else {
+            completion([], "Не удалось открыть галерею")
+            return
+        }
+        AndroidBridge.pollEvents(channel: request, kinds: [request], seconds: 600) { events in
+            guard let event = events.first else { return false }
+            let paths = (event.path ?? "").split(separator: "\n").map { String($0) }
+            let failure = event.message
+            Task {
+                let photos = await Task.detached(priority: .userInitiated) {
+                    paths.compactMap { path -> Data? in
+                        let url = URL(fileURLWithPath: path)
+                        defer { try? FileManager.default.removeItem(at: url) }
+                        return try? Data(contentsOf: url)
+                    }
+                }.value
+                await MainActor.run {
+                    if photos.count == paths.count { completion(photos, failure) }
+                    else { completion([], "Не удалось прочитать фото") }
+                }
+            }
+            return true
+        }
+    }
+
     /// Открывает галерею и отдаёт байты выбранного изображения. Колбэк
     /// вызывается один раз; отмена не вызывает ничего.
     static func pickImage(onError: ((String) -> Void)? = nil, onPicked: @escaping (Data) -> Void) {
