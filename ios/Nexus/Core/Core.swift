@@ -237,7 +237,7 @@ struct DeviceIdentity {
 
     /// Server-side revocation message, mirrored from internal/mvp/auth.go.
     static func revocationMessage(userId: String, deviceId: String, issuedAt: String) -> String {
-        ["nexus-revoke-v1", userId, deviceId, issuedAt].joined(separator: "|")
+        APIDevice.revocationMessage(userId: userId, deviceId: deviceId, issuedAt: issuedAt)
     }
 }
 

@@ -8,6 +8,43 @@
 
 import Foundation
 
+/// Одинаковые правила локального поиска на iOS и Android.
+struct NXChatFilter: Equatable {
+    let query: String
+    let unreadOnly: Bool
+
+    init(_ input: String, unreadOnly: Bool) {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        query = trimmed.hasPrefix("@") ? String(trimmed.dropFirst()) : trimmed
+        self.unreadOnly = unreadOnly
+    }
+
+    var searchesPeople: Bool { !unreadOnly && query.count >= 3 }
+
+    func matches(title: String, username: String?, unread: Int) -> Bool {
+        guard !unreadOnly || unread > 0 else { return false }
+        return query.isEmpty || title.localizedCaseInsensitiveContains(query)
+            || (username?.localizedCaseInsensitiveContains(query) ?? false)
+    }
+}
+
+/// Одинаковый цвет инициалов на обоих клиентах, независимо от запуска.
+enum NXAvatarPalette {
+    private static let pairs: [(UInt32, UInt32)] = [
+        (0xB45432, 0x983B32), (0x536AC0, 0x4149AA), (0x147D62, 0x056151),
+        (0x8550C7, 0x6139AD), (0x1675A9, 0x3050AE), (0x996016, 0x894122),
+        (0x556B86, 0x3D506C), (0xB94368, 0x9E315D)
+    ]
+
+    static func colors(for name: String) -> (UInt32, UInt32) {
+        var hash = 0
+        for scalar in name.unicodeScalars {
+            hash = (hash &* 31 &+ Int(scalar.value)) & 0x7FFF_FFFF
+        }
+        return pairs[hash % pairs.count]
+    }
+}
+
 enum MessageStatus: String, Codable {
     case sending
     case sent

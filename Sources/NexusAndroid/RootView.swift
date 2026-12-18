@@ -16,6 +16,7 @@ import NexusCallCore
 
 struct RootView: View {
     @State var session = Session(baseURL: NexusConfig.apiURL)
+    @Environment(\.scenePhase) private var scenePhase
     @State var tab = 0
     /// Скрытый экран «Диагностика»: только тройной тап по вкладке «Чаты».
     @State var showDiagnostics = false
@@ -45,7 +46,21 @@ struct RootView: View {
             // через AndroidCallCenter, второго call flow в оболочке нет.
             NXCallScreen()
         }
-        .nxThemed()
+        .nxThemed(theme: session.appearance.active)
+        .task(id: scenePhase == .active && session.phase == .signedIn ? session.me?.id : nil) {
+            if scenePhase == .active && session.phase == .signedIn { await session.maintainPush() }
+        }
+        .onChange(of: session.phase) { _, phase in
+            if phase == .signedIn {
+                let preferences = session.appearance
+                Task { await preferences.synchronize(session.api) }
+            }
+            if phase == .signedOut {
+                feed = FeedStore()
+                tab = 0
+                showDiagnostics = false
+            }
+        }
         .sheet(isPresented: $showDiagnostics) {
             DiagnosticsScreen(onClose: { showDiagnostics = false })
         }
@@ -79,13 +94,14 @@ struct RootView: View {
     }
 
     var tabBar: some View {
-        NXTabBar(selection: $tab, onOpenDiagnostics: { showDiagnostics = true })
-            .nxThemed()
+        NXTabBar(selection: $tab, unread: session.chats.filter { !$0.isOfficial }.reduce(0) { $0 + $1.unreadCount },
+                 onOpenDiagnostics: { showDiagnostics = true })
     }
 }
 
 struct NXTabBar: View {
     @Binding var selection: Int
+    let unread: Int
     /// Тройной тап по «Чатам» (index 1) открывает скрытую «Диагностику».
     var onOpenDiagnostics: () -> Void = {}
     @Environment(\.nx) var p
@@ -103,14 +119,13 @@ struct NXTabBar: View {
                 item(index)
             }
         }
-        .padding(.top, 8)
-        .padding(.bottom, 6)
-        .background(p.card)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(p.hairline)
-                .frame(height: 1)
-        }
+        .padding(5)
+        .background(p.card, in: Capsule())
+        .overlay { Capsule().stroke(p.hairline, lineWidth: 1) }
+        .shadow(color: Color.black.opacity(p.isDark ? 0.20 : 0.08), radius: 10, y: 3)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(p.bg)
     }
 
     func item(_ index: Int) -> some View {
@@ -123,17 +138,29 @@ struct NXTabBar: View {
                 onOpenDiagnostics()
                 return
             }
-            selection = index
+            withAnimation(.easeOut(duration: 0.18)) { selection = index }
         } label: {
             VStack(spacing: 3) {
                 Image(systemName: items[index].icon)
                     .font(.system(size: 19, weight: active ? .semibold : .regular))
+                    .overlay(alignment: .topTrailing) {
+                        if index == 1 && unread > 0 {
+                            Text(unread > 99 ? "99+" : String(unread))
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(p.accentText)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(p.accentSolid, in: Capsule())
+                                .offset(x: 15, y: -5)
+                        }
+                    }
                 Text(items[index].title)
-                    .font(.system(size: 10.5, weight: active ? .semibold : .regular))
+                    .font(.system(size: 12, weight: active ? .semibold : .regular))
             }
             .foregroundStyle(active ? p.accent : p.textSecondary)
             .frame(maxWidth: .infinity)
-            .frame(height: 44)
+            .frame(height: 48)
+            .background(active ? p.accentSoft : Color.clear, in: Capsule())
         }
         .buttonStyle(.plain)
     }

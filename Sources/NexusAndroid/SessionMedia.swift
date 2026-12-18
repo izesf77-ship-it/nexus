@@ -239,6 +239,37 @@ extension Session {
         try await AndroidMediaStore.shared.file(for: media)
     }
 
+    /// Read the original cache file without moving it. Each destination gets its
+    /// own upload, message ID, media key and nonce prefix.
+    func forwardMedia(_ source: NXMedia, message: ChatMessage, to target: APIChat,
+                      author: String, verified: Bool) async throws {
+        guard let core = chat, let owner = me?.id else { throw CancellationError() }
+        let file = try await mediaFile(for: source)
+        try Task.checkCancellation()
+        guard me?.id == owner, phase == .signedIn else { throw CancellationError() }
+        var media = source.newForward(localFile: file)
+        let clientID = UUID().uuidString.lowercased()
+        let store = AndroidMediaStore.shared
+        let encrypted = store.cipherURL(mediaId: media.mediaId)
+        defer { store.removeOutbox(encrypted.path) }
+        media = try await upload(media, chat: target, clientMsgId: clientID)
+        try Task.checkCancellation()
+        guard me?.id == owner, phase == .signedIn else { throw CancellationError() }
+        let result = try await core.send(media: media, text: message.text, to: target,
+                                         clientMsgId: clientID, forwardedFrom: author,
+                                         forwardedVerified: verified, stickerPack: message.stickerPack)
+        guard me?.id == owner else { return }
+        media.localPath = nil
+        media.cipherPath = nil
+        media.uploadId = nil
+        let confirmed = ChatMessage(id: result.messageId, chatId: target.id, seq: result.chatSeq,
+                                    senderId: owner, text: message.text, createdAt: Date(),
+                                    status: .sent, media: media, forwardedFrom: author,
+                                    forwardedVerified: verified, stickerPack: message.stickerPack)
+        upsertCached(confirmed, chatId: target.id)
+        if openChat?.id == target.id { messages.append(confirmed) }
+    }
+
     // MARK: - Загрузка
 
     private func upload(_ initial: NXMedia, chat: APIChat, clientMsgId: String) async throws -> NXMedia {

@@ -17,6 +17,7 @@ import (
 )
 
 type Chat struct {
+	Saved bool   `json:"saved,omitempty"`
 	ID    string `json:"id"`
 	Type  string `json:"type"`
 	Title string `json:"title,omitempty"`
@@ -202,7 +203,7 @@ func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Cla
 		       cm.pinned_at, cm.muted_until,
 		       (SELECT count(*) FROM chat_members cmc
 		        WHERE cmc.chat_id = c.id AND cmc.left_at IS NULL),
-		       cm.role
+		       cm.role,c.saved
 		FROM chats c
 		JOIN chat_members cm ON cm.chat_id = c.id AND cm.user_id = $1 AND cm.left_at IS NULL
 		LEFT JOIN read_state rs ON rs.chat_id = c.id AND rs.user_id = $1
@@ -257,7 +258,7 @@ func (s *Server) ListChats(w http.ResponseWriter, r *http.Request, c session.Cla
 		if err := rows.Scan(&chat.ID, &chat.Type, &chat.Title, &chat.LastSeq, &created, &chat.CreatedBy, &lastRead,
 			&lmID, &lmSeq, &lmSender, &lmDevice, &lmClient, &lmType, &lmPayload, &lmReply, &lmCreated,
 			&chat.UnreadCount, &chat.PeerReadSeq, &chat.PeerDeliveredSeq,
-			&pinnedAt, &mutedUntil, &chat.MemberCount, &chat.MyRole); err != nil {
+			&pinnedAt, &mutedUntil, &chat.MemberCount, &chat.MyRole, &chat.Saved); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "scan")
 			return
 		}
@@ -293,11 +294,11 @@ func (s *Server) loadChat(ctx context.Context, chatID, userID string) (Chat, err
 		       cm.pinned_at, cm.muted_until,
 		       (SELECT count(*) FROM chat_members cmc
 		        WHERE cmc.chat_id = c.id AND cmc.left_at IS NULL),
-		       cm.role
+		       cm.role,c.saved
 		FROM chats c JOIN chat_members cm ON cm.chat_id = c.id
 		WHERE c.id = $1 AND cm.user_id = $2 AND cm.left_at IS NULL`, chatID, userID).
 		Scan(&chat.ID, &chat.Type, &chat.Title, &chat.LastSeq, &created, &chat.CreatedBy, &pinnedAt, &mutedUntil,
-			&chat.MemberCount, &chat.MyRole)
+			&chat.MemberCount, &chat.MyRole, &chat.Saved)
 	if err != nil {
 		return chat, err
 	}

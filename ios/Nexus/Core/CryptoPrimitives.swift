@@ -35,3 +35,45 @@ protocol CryptoPrimitives {
     /// AAD» — вызывающая сторона обязана считать это отказом, а не пустотой.
     func chachaOpen(key: Data, nonce: Data, aad: Data, sealed: Data) -> Data?
 }
+
+/// Only for the account's singleton Saved Messages chat. A new device can
+/// reopen notes after account recovery, without copying another MLS state.
+/// No forward secrecy for these notes against compromise of the account key.
+struct SavedHistory {
+    private static let magic = Data("NXSV01".utf8)
+    private let owner: String
+    private let root: Data
+    private let primitives: CryptoPrimitives
+
+    init?(seed: Data, owner: String, primitives: CryptoPrimitives) {
+        guard seed.count == 32, !owner.isEmpty,
+              let root = primitives.hkdfSHA256(ikm: seed, salt: Data(owner.utf8),
+                  info: Data("nexus.saved.history.v1".utf8), count: 32) else { return nil }
+        self.owner = owner
+        self.root = root
+        self.primitives = primitives
+    }
+
+    private func context(_ id: String) -> Data {
+        Self.magic + Data((owner + "|" + id).utf8)
+    }
+
+    func seal(_ data: Data, chatID: String) -> Data? {
+        guard !chatID.isEmpty else { return nil }
+        var rng = SystemRandomNumberGenerator()
+        let nonce = Data((0..<12).map { _ in UInt8.random(in: 0...255, using: &rng) })
+        guard let body = primitives.chachaSeal(key: root, nonce: nonce, aad: context(chatID),
+                                                plaintext: data) else { return nil }
+        return Self.magic + nonce + body
+    }
+
+    static func recognizes(_ data: Data) -> Bool { data.starts(with: magic) }
+
+    func open(_ data: Data, chatID: String, sender: String) -> Data? {
+        guard !chatID.isEmpty, sender == owner, Self.recognizes(data),
+              data.count >= Self.magic.count + 28 else { return nil }
+        let bytes = data.dropFirst(Self.magic.count)
+        return primitives.chachaOpen(key: root, nonce: Data(bytes.prefix(12)),
+            aad: context(chatID), sealed: Data(bytes.dropFirst(12)))
+    }
+}

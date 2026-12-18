@@ -32,6 +32,14 @@ import java.io.FileOutputStream
  */
 object MediaBridge {
     private var context: Context? = null
+    @JvmStatic fun pushToken(): String = context?.let { NexusPush.token(it) }.orEmpty()
+    @JvmStatic fun pushSettings(): Boolean = NexusPush.settings()
+    @JvmStatic fun pushRegistered(active: Boolean): Boolean {
+        val c = context ?: return false
+        NexusPush.setRegistered(c, active)
+        return true
+    }
+
     private var recorder: MediaRecorder? = null
     private var player: MediaPlayer? = null
     private var events: MutableList<String> = mutableListOf()
@@ -165,7 +173,7 @@ object MediaBridge {
             putExtra("path", path)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return start(intent)
+        return start(intent, "videoError")
     }
 
     /**
@@ -199,7 +207,7 @@ object MediaBridge {
             putExtra("round", round)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return start(intent)
+        return start(intent, null)
     }
 
     // ----------------------------------------------------------------- voice
@@ -312,7 +320,7 @@ object MediaBridge {
             setClassName(packageName(), "nexus.android.MediaPickActivity")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return start(intent)
+        return start(intent, "galleryError")
     }
 
     /** Системный выбор файла любого типа. Событие kind=document несёт имя и
@@ -323,7 +331,7 @@ object MediaBridge {
             setClassName(packageName(), "nexus.android.DocumentPickActivity")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return start(intent)
+        return start(intent, "documentError")
     }
 
     /** Системная камера. Снимок ложится в cache/camera, событие kind=photo. */
@@ -333,7 +341,7 @@ object MediaBridge {
             setClassName(packageName(), "nexus.android.CameraCaptureActivity")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return start(intent)
+        return start(intent, "photoError")
     }
 
     /** Версия сборки для экрана настроек: versionName (build) из манифеста. */
@@ -355,6 +363,26 @@ object MediaBridge {
         }
     }
 
+    @JvmStatic
+    fun shareTheme(json: String): Boolean {
+        val ctx = context ?: return false
+        return try {
+            val folder = File(ctx.cacheDir, "themes").apply { mkdirs() }
+            val file = File.createTempFile("NEXUS-", ".nexustheme", folder)
+            file.writeText(json)
+            val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", file)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "application/octet-stream"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            ctx.startActivity(Intent.createChooser(send, "Поделиться темой").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+            true
+        } catch (_: Exception) { false }
+    }
+
     /** Открывает полученный файл во внешнем приложении. Свой просмотрщик
      *  здесь не нужен: PDF, архивы и таблицы читает то приложение, которое
      *  человек уже поставил. */
@@ -372,7 +400,6 @@ object MediaBridge {
             ctx.startActivity(intent)
             true
         } catch (e: Exception) {
-            postVideoError("Нет приложения для этого файла")
             false
         }
     }
@@ -412,20 +439,23 @@ object MediaBridge {
     }
 
     @JvmStatic
-    fun postVideoError(message: String) {
-        events.add("{\"kind\":\"videoError\",\"message\":${quote(message)}}")
+    fun postVideoError(message: String) = postPickerError("videoError", message)
+
+    fun postPickerError(kind: String, message: String) {
+        events.add("{\"kind\":${quote(kind)},\"message\":${quote(message)}}")
     }
 
     // --------------------------------------------------------------- private
 
     private fun packageName(): String = context?.packageName ?: "com.nexus.messenger.android"
 
-    private fun start(intent: Intent): Boolean {
+    private fun start(intent: Intent, errorKind: String?): Boolean {
         return try {
-            context?.startActivity(intent)
+            val ctx = checkNotNull(context)
+            ctx.startActivity(intent)
             true
         } catch (e: Exception) {
-            postVideoError("Не удалось открыть экран: ${e.message}")
+            if (errorKind != null) postPickerError(errorKind, "Не удалось открыть экран")
             false
         }
     }

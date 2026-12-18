@@ -25,8 +25,8 @@ enum AndroidFilePicker {
                              onError: @escaping (String) -> Void) {
         #if os(Android)
         AndroidBridge.pickDocument()
-        AndroidBridge.pollEvents(channel: "document", kinds: ["document", "videoError"], seconds: 300) { events in
-            if let failure = events.first(where: { $0.kind == "videoError" }) {
+        AndroidBridge.pollEvents(channel: "document", kinds: ["document", "documentError"], seconds: 300) { events in
+            if let failure = events.first(where: { $0.kind == "documentError" }) {
                 let message = failure.message ?? "Не удалось открыть файл"
                 Task { @MainActor in onError(message) }
                 return true
@@ -66,8 +66,8 @@ enum AndroidFilePicker {
                              onError: @escaping (String) -> Void) {
         #if os(Android)
         AndroidBridge.takePhoto()
-        AndroidBridge.pollEvents(channel: "camera-photo", kinds: ["photo", "videoError"], seconds: 300) { events in
-            if let failure = events.first(where: { $0.kind == "videoError" }) {
+        AndroidBridge.pollEvents(channel: "camera-photo", kinds: ["photo", "photoError"], seconds: 300) { events in
+            if let failure = events.first(where: { $0.kind == "photoError" }) {
                 let message = failure.message ?? "Камера недоступна"
                 Task { @MainActor in onError(message) }
                 return true

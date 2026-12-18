@@ -74,6 +74,24 @@ android {
     }
 
     defaultConfig {
+        // Keep local builds possible without a Firebase project. Never embed
+        // service-account credentials, only Android client configuration.
+        val config = project.file("google-services.json")
+        if (config.isFile) {
+            val root = groovy.json.JsonSlurper().parse(config) as Map<*, *>
+            val info = root["project_info"] as Map<*, *>
+            val clients = root["client"] as List<*>
+            val client = clients.map { it as Map<*, *> }.single {
+                val meta = it["client_info"] as Map<*, *>
+                (meta["android_client_info"] as Map<*, *>)["package_name"] == "com.nexus.messenger.android"
+            }
+            val key = (client["api_key"] as List<*>).first() as Map<*, *>
+            val app = client["client_info"] as Map<*, *>
+            resValue("string", "google_app_id", app["mobilesdk_app_id"] as String)
+            resValue("string", "google_api_key", key["current_key"] as String)
+            resValue("string", "project_id", info["project_id"] as String)
+            resValue("string", "gcm_defaultSenderId", info["project_number"] as String)
+        }
         minSdk = libs.versions.android.sdk.min.get().toInt()
         targetSdk = 37
         // skip.tools.skip-build-plugin will automatically use Skip.env properties for:
@@ -93,6 +111,7 @@ android {
 
     buildFeatures {
         buildConfig = true
+        resValues = true
     }
 
     lint {
@@ -147,6 +166,7 @@ android {
 // Кружки: CameraX даёт живой предпросмотр, выбор размера и кодирование
 // H.264/AAC без ручной возни с Camera2 и ориентацией.
 dependencies {
+    implementation("com.google.firebase:firebase-messaging:24.1.2")
     val cameraX = "1.4.2"
     implementation("androidx.camera:camera-core:$cameraX")
     implementation("androidx.camera:camera-camera2:$cameraX")

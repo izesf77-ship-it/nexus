@@ -170,6 +170,13 @@ struct NXMedia: Codable, Equatable, Identifiable, Sendable {
         self.uploadId = uploadId
     }
 
+    /// A forward is a fresh upload. Only presentation metadata follows the file.
+    func newForward(localFile: URL) -> NXMedia {
+        NXMedia(mediaId: UUID().uuidString.lowercased(), kind: kind, name: name,
+                mime: mime, size: size, width: width, height: height, duration: duration,
+                waveform: waveform, thumbnail: thumbnail, localPath: localFile.path)
+    }
+
     init(wire: NXMediaWire) {
         self.init(mediaId: wire.id, attachmentId: wire.attachment, kind: wire.kind,
                   name: wire.name, mime: wire.mime, size: wire.size,

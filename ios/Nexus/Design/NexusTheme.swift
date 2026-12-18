@@ -651,19 +651,9 @@ struct AvatarView: View {
         return letters.isEmpty ? "?" : letters.uppercased()
     }
 
-    private static let palettes: [[UInt32]] = [
-        [0xE8A87C, 0xD97757], [0x8FA6E8, 0x5B6BD6], [0x6FCF97, 0x2E9E6B],
-        [0xB79BEA, 0x8B5CF6], [0x76D6E8, 0x3B82F6], [0xE8C56F, 0xD99E2B],
-        [0x9AA7B8, 0x64748B], [0xE88FA5, 0xC94B6B]
-    ]
-
     private var colors: [Color] {
-        var hash = 0
-        for scalar in name.unicodeScalars {
-            hash = (hash &* 31 &+ Int(scalar.value)) & 0x7FFF_FFFF
-        }
-        let pair = AvatarView.palettes[hash % AvatarView.palettes.count]
-        return [Color(hex: pair[0]), Color(hex: pair[1])]
+        let pair = NXAvatarPalette.colors(for: name)
+        return [Color(hex: pair.0), Color(hex: pair.1)]
     }
 
     var body: some View {
@@ -697,7 +687,10 @@ struct AvatarView: View {
                     photo = cached
                     return
                 }
-                photo = await AvatarImageCache.shared.image(for: remoteURL)
+                photo = nil
+                let loaded = await AvatarImageCache.shared.image(for: remoteURL)
+                guard !Task.isCancelled else { return }
+                photo = loaded
             }
 
             if online {

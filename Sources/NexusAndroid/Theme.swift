@@ -12,6 +12,7 @@
 //
 
 import SwiftUI
+import NexusCore
 
 extension Color {
     init(hex: UInt32) {
@@ -44,24 +45,48 @@ struct NXPalette {
     /// градиентом: фон чата выбирает свою половину пресета по этому флагу.
     let isDark: Bool
 
-    init(dark: Bool) {
+    let accentText: Color
+    let bubbleInText: Color
+    let bubbleOutEnd: Color
+    let bubbleRadius: CGFloat
+    let bubbleOpacity: Double
+    let messageFont: Font
+
+    init(dark: Bool, theme: NXTheme = .nexus) {
         isDark = dark
-        bg = Color(hex: dark ? 0x0B0C10 : 0xF7F7FA)
-        card = Color(hex: dark ? 0x14161C : 0xFFFFFF)
-        field = Color(hex: dark ? 0x1B1E26 : 0xEFF0F4)
-        text = Color(hex: dark ? 0xF2F3F7 : 0x12141A)
-        textSecondary = Color(hex: dark ? 0x9AA1AF : 0x6B7280)
-        textTertiary = Color(hex: dark ? 0x6B7280 : 0x9CA3AF)
-        accent = Color(hex: dark ? 0x8B87FF : 0x4F46E5)
-        accentSolid = Color(hex: dark ? 0x6D67F5 : 0x4F46E5)
-        danger = Color(hex: dark ? 0xFF6369 : 0xDC3A40)
-        online = Color(hex: dark ? 0x35D07F : 0x14A06A)
+        let tone = dark ? theme.dark : theme.light
+        bg = Color(hex: tone.background)
+        card = Color(hex: tone.surface)
+        field = Color(hex: NXColorMath.mix(tone.surface, dark ? 0xFFFFFF : tone.text, dark ? 0.07 : 0.06))
+        text = Color(hex: tone.text)
+        textSecondary = Color(hex: NXColorMath.mix(tone.text, tone.background, 0.38))
+        textTertiary = Color(hex: NXColorMath.mix(tone.text, tone.background, 0.48))
+        accent = Color(hex: tone.accent)
+        accentSolid = Color(hex: tone.accent)
+        accentText = Color(hex: NXColorMath.readableTextStrict(on: tone.accent))
+        danger = Color(hex: dark ? 0xFF7075 : 0xBE2335)
+        online = Color(hex: dark ? 0x35D07F : 0x087C56)
         verified = Color(hex: 0x3390EC)
-        hairline = Color(hex: dark ? 0xF2F3F7 : 0x12141A).opacity(0.07)
-        accentSoft = Color(hex: dark ? 0x8B87FF : 0x4F46E5).opacity(0.12)
-        bubbleIn = Color(hex: dark ? 0x1B1E26 : 0xFFFFFF)
-        bubbleOut = Color(hex: dark ? 0x3B34A8 : 0x4F46E5)
-        bubbleOutText = .white
+        hairline = Color(hex: tone.text).opacity(0.08)
+        accentSoft = Color(hex: tone.accent).opacity(0.13)
+        bubbleIn = Color(hex: tone.bubbleIn)
+        bubbleOut = Color(hex: tone.bubbleOut)
+        let end = theme.bubble.gradient ? tone.bubbleOutEnd : tone.bubbleOut
+        bubbleOutEnd = Color(hex: end)
+        bubbleInText = Color(hex: NXColorMath.readableTextStrict(on: tone.bubbleIn))
+        bubbleOutText = Color(hex: NXColorMath.readableTextStrict(on: NXColorMath.mix(tone.bubbleOut, end, 0.5)))
+        bubbleRadius = CGFloat(theme.bubble.radius)
+        bubbleOpacity = theme.bubble.glass ? min(0.88, theme.bubble.opacity) : theme.bubble.opacity
+        switch theme.typeface {
+        case .system: messageFont = .system(size: 16)
+        case .rounded: messageFont = .system(size: 16, design: .rounded)
+        case .serif: messageFont = .system(size: 16, design: .serif)
+        }
+    }
+
+    func bubbleFill(mine: Bool) -> LinearGradient {
+        LinearGradient(colors: mine ? [bubbleOut, bubbleOutEnd] : [bubbleIn, bubbleIn],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 }
 
@@ -70,10 +95,6 @@ extension NXPalette {
         LinearGradient(colors: [Color(hex: 0x4F46E5), Color(hex: 0x7C3AED), Color(hex: 0x22D3EE)],
                        startPoint: .topLeading, endPoint: .bottomTrailing)
     }
-
-    /// Текст на акцентной плашке. Белый в обеих схемах: акцент достаточно
-    /// тёмный, чтобы контраст держался без отдельного оттенка.
-    var accentText: Color { Color.white }
 
     /// Линия-разделитель внутри карточки: на волосок светлее фона, но не
     /// рамка. На iOS это `NXColor.separator`.
@@ -97,16 +118,24 @@ extension EnvironmentValues {
 
 extension View {
     /// Ставит палитру по текущей схеме. Вызывается один раз на корне экрана.
-    func nxThemed() -> some View {
-        modifier(NXThemed())
+    func nxThemed(theme: NXTheme = .nexus) -> some View {
+        modifier(NXThemed(theme: theme))
     }
 }
 
 struct NXThemed: ViewModifier {
+    let theme: NXTheme
     @Environment(\.colorScheme) var scheme
+    @AppStorage("nexus.appearance.mode") private var mode = "system"
+    private var overrideScheme: ColorScheme? {
+        if mode == "dark" { return .dark }
+        if mode == "light" { return .light }
+        return nil
+    }
 
     func body(content: Content) -> some View {
-        content.environment(\.nx, NXPalette(dark: scheme == .dark))
+        content.environment(\.nx, NXPalette(dark: (overrideScheme ?? scheme) == .dark, theme: theme))
+            .preferredColorScheme(overrideScheme)
     }
 }
 

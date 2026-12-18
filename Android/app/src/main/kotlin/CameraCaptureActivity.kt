@@ -30,7 +30,7 @@ class CameraCaptureActivity : AppCompatActivity() {
         if (ok && file != null && file.length() > 0) {
             MediaBridge.postPhoto(file.absolutePath)
         } else if (!ok) {
-            MediaBridge.postVideoError("Съёмка отменена")
+            MediaBridge.postPickerError("photoError", "Съёмка отменена")
         }
         finish()
     }
@@ -39,7 +39,7 @@ class CameraCaptureActivity : AppCompatActivity() {
         if (granted) {
             launchCamera()
         } else {
-            MediaBridge.postVideoError("Нет разрешения на камеру")
+            MediaBridge.postPickerError("photoError", "Нет разрешения на камеру")
             finish()
         }
     }
@@ -65,7 +65,7 @@ class CameraCaptureActivity : AppCompatActivity() {
         try {
             capture.launch(uri)
         } catch (e: Exception) {
-            MediaBridge.postVideoError("Камера недоступна: ${e.message}")
+            MediaBridge.postPickerError("photoError", "Камера недоступна: ${e.message}")
             finish()
         }
     }

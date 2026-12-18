@@ -216,3 +216,46 @@ func TestDirectChatCannotBecomeAGroup(t *testing.T) {
 	e.do(http.MethodPatch, "/v1/chats/"+chat.ID, alice.Token, alice.ID,
 		map[string]any{"title": "Не группа"}, http.StatusBadRequest, nil)
 }
+
+func TestSavedMessagesAndMyChannels(t *testing.T) {
+	e := newEnv(t)
+	a := e.feedDevice(e.register("personal"), "Alice")
+	b := e.feedDevice(e.register("otheruser"), "Bob")
+	var chat, again, other Chat
+	for _, v := range []struct {
+		u      device
+		result *Chat
+	}{{a, &chat}, {a, &again}, {b, &other}} {
+		e.do("POST", "/v1/chats/saved", v.u.Token, v.u.ID, map[string]any{}, 200, v.result)
+	}
+	if !chat.Saved || chat.ID != again.ID || chat.ID == other.ID || chat.MemberCount != 1 || chat.MyRole != "owner" {
+		t.Fatalf("saved chat: %+v", chat)
+	}
+	path := "/v1/chats/" + chat.ID
+	e.do("POST", path+"/members", a.Token, a.ID, map[string]any{"user_id": b.Acc.UserID}, 403, nil)
+	e.do("DELETE", path, a.Token, a.ID, nil, 403, nil)
+	e.do("POST", path+"/members/"+a.Acc.UserID+"/remove", a.Token, a.ID, nil, 403, nil)
+	e.do("GET", path+"/members", b.Token, b.ID, nil, 403, nil)
+	var list []Chat
+	e.do("GET", "/v1/chats", a.Token, a.ID, nil, 200, &list)
+	found := false
+	for _, row := range list {
+		if row.ID == chat.ID && row.Saved {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("missing saved chat")
+	}
+	var created struct{ ID string }
+	e.do("POST", "/v1/feed/channels", a.Token, a.ID, map[string]any{"handle": "personalnews", "title": "Новости", "private": true}, 201, &created)
+	var mine, theirs []struct {
+		ID      string
+		Private bool
+	}
+	e.do("GET", "/v1/feed/my-channels", a.Token, a.ID, nil, 200, &mine)
+	e.do("GET", "/v1/feed/my-channels", b.Token, b.ID, nil, 200, &theirs)
+	if len(mine) != 1 || mine[0].ID != created.ID || !mine[0].Private || len(theirs) != 0 {
+		t.Fatal("channel ownership mismatch")
+	}
+}

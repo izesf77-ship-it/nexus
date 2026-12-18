@@ -18,10 +18,14 @@ import Foundation
 enum AndroidPhotoPicker {
     /// Открывает галерею и отдаёт байты выбранного изображения. Колбэк
     /// вызывается один раз; отмена не вызывает ничего.
-    static func pickImage(onPicked: @escaping (Data) -> Void) {
+    static func pickImage(onError: ((String) -> Void)? = nil, onPicked: @escaping (Data) -> Void) {
         #if os(Android)
         AndroidBridge.pickImage()
-        AndroidBridge.pollEvents(channel: "gallery", kinds: ["picked", "videoError"], seconds: 300) { events in
+        AndroidBridge.pollEvents(channel: "gallery", kinds: ["picked", "galleryError"], seconds: 300) { events in
+            if let failure = events.first(where: { $0.kind == "galleryError" }) {
+                Task { @MainActor in onError?(failure.message ?? "Не удалось открыть галерею") }
+                return true
+            }
             guard let picked = events.first(where: { $0.kind == "picked" }), let path = picked.path else {
                 return false
             }

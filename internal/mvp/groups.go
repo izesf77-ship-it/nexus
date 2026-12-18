@@ -211,6 +211,10 @@ func (s *Server) ChatMembers(w http.ResponseWriter, r *http.Request, c session.C
 // welcome is a member who sees a chat they cannot read.
 func (s *Server) AddChatMember(w http.ResponseWriter, r *http.Request, c session.Claims) {
 	chatID := r.PathValue("id")
+	if !s.canChangeRoster(w, r, chatID, c.UserID) {
+		return
+	}
+
 	role, err := s.membership(r, chatID, c.UserID)
 	if err != nil {
 		writeError(w, http.StatusForbidden, "forbidden", "not a member of this chat")
@@ -345,6 +349,10 @@ func (s *Server) AddChatMember(w http.ResponseWriter, r *http.Request, c session
 // it is absent the server still cuts access by closing the roster row.
 func (s *Server) RemoveChatMember(w http.ResponseWriter, r *http.Request, c session.Claims) {
 	chatID := r.PathValue("id")
+	if !s.canChangeRoster(w, r, chatID, c.UserID) {
+		return
+	}
+
 	target := r.PathValue("user_id")
 	role, err := s.membership(r, chatID, c.UserID)
 	if err != nil {
@@ -476,6 +484,10 @@ func (s *Server) removeMember(ctx context.Context, chatID, target string, c sess
 // same as leaving.
 func (s *Server) DeleteChat(w http.ResponseWriter, r *http.Request, c session.Claims) {
 	chatID := r.PathValue("id")
+	if !s.canChangeRoster(w, r, chatID, c.UserID) {
+		return
+	}
+
 	if _, err := s.membership(r, chatID, c.UserID); err != nil {
 		writeError(w, http.StatusForbidden, "forbidden", "not a member of this chat")
 		return

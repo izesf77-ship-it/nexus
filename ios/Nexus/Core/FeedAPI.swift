@@ -458,6 +458,22 @@ extension APIClient {
             handle: handle, title: title, description: description, isPrivate: isPrivate))
     }
 
+    func findChannels(_ query: String) async throws -> [FeedChannel] {
+        let term = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        let results: FeedSearchResult = try await request("GET", "/v1/feed/search?kind=channels&q=" + term,
+                                                         body: Optional<FeedEmpty>.none)
+        return results.channels ?? []
+    }
+
+    func followChannel(id: String, add: Bool) async throws -> FeedFollowResult {
+        try await request(add ? "POST" : "DELETE", "/v1/feed/channels/" + id + "/follow",
+                          body: Optional<FeedEmpty>.none)
+    }
+
+    func myChannels() async throws -> [FeedChannel] {
+        try await request("GET", "/v1/feed/my-channels", body: Optional<FeedEmpty>.none)
+    }
+
     func feedChannel(idOrHandle: String) async throws -> FeedChannelProfile {
         try await request("GET", "/v1/feed/channels/" + idOrHandle, body: Optional<FeedEmpty>.none)
     }

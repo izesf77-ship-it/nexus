@@ -29,7 +29,6 @@ struct AndroidStickerPackSheet: View {
     @State var loading = false
     @State var working = false
     @State var errorMessage: String?
-    @State var unavailable = false
     @State var confirmRemove = false
 
     private var store: AndroidStickerStore { .shared }
@@ -71,9 +70,7 @@ struct AndroidStickerPackSheet: View {
                     VStack(alignment: .leading, spacing: 14) {
                         titleBlock
                         previews
-                        if unavailable {
-                            message("Набор удалён или недоступен на сервере.", systemImage: "exclamationmark.triangle")
-                        } else if let errorMessage {
+                        if let errorMessage {
                             message(errorMessage, systemImage: "exclamationmark.circle")
                         }
                         actions
@@ -288,7 +285,7 @@ struct AndroidStickerPackSheet: View {
                     if working || loading {
                         ProgressView().tint(p.accentText)
                     }
-                    Text(working || loading ? "Сохраняем…" : "Добавить набор")
+                    Text(loading ? "Загружаем…" : (working ? "Сохраняем…" : "Добавить набор"))
                         .font(.system(size: 14, weight: .semibold))
                 }
                 .foregroundStyle(p.accentText)
@@ -330,18 +327,23 @@ struct AndroidStickerPackSheet: View {
             guard let opened = NXStickerPackCrypto.openManifest(bundle.data,
                                                                 packKey: key,
                                                                 expectedPackID: clean.id) else {
-                unavailable = true
+                errorMessage = "Не удалось расшифровать набор"
                 return
             }
             manifest = opened
+            errorMessage = nil
+        } catch let error as APIError where error.code == "not_found" {
+            errorMessage = "Набор недоступен на сервере"
         } catch {
-            unavailable = true
+            guard !Task.isCancelled else { return }
+            errorMessage = "Не удалось загрузить набор. Нажмите «Добавить набор», чтобы повторить попытку."
         }
     }
 
     @MainActor
     private func addPack() async {
-        guard !working, localPack == nil else { return }
+        guard !working, !loading, localPack == nil else { return }
+        errorMessage = nil
         guard let clean = cleanRef, let key = clean.key, let token = clean.token else {
             errorMessage = "Набор недоступен для сохранения"
             return
@@ -355,8 +357,7 @@ struct AndroidStickerPackSheet: View {
                 guard let opened = NXStickerPackCrypto.openManifest(bundle.data,
                                                                     packKey: key,
                                                                     expectedPackID: clean.id) else {
-                    unavailable = true
-                    errorMessage = "Не удалось расшифровать набор: данные повреждены"
+                    errorMessage = "Не удалось расшифровать набор"
                     return
                 }
                 loaded = opened
@@ -387,7 +388,6 @@ struct AndroidStickerPackSheet: View {
             errorMessage = nil
         } catch let error as APIError {
             if error.code == "not_found" {
-                unavailable = true
                 errorMessage = "Набор больше недоступен на сервере"
             } else {
                 errorMessage = error.errorDescription ?? "Не удалось сохранить набор"

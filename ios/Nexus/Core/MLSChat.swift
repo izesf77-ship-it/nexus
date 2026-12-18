@@ -240,7 +240,18 @@ final class MLSChat {
     /// подставляют синтетические страницы, чтобы не ходить в сеть.
     var historyPageLoader: ((_ chatId: String, _ before: Int64?) async throws -> MessagesPage)?
 
-    init(api: APIClient, crypto: CryptoBridge, userId: String) {
+    private let savedHistory: SavedHistory?
+
+    private func sealApplication(_ plaintext: Data, for chat: APIChat) -> Data? {
+        if chat.isSaved {
+            guard chat.createdBy == userId, chat.memberCount == 1, chat.myRole == "owner" else { return nil }
+            return savedHistory?.seal(plaintext, chatID: chat.id)
+        }
+        return crypto.encrypt(groupId: chat.id, plaintext: plaintext)
+    }
+
+    init(api: APIClient, crypto: CryptoBridge, userId: String, savedHistory: SavedHistory? = nil) {
+        self.savedHistory = savedHistory
         self.api = api
         self.crypto = crypto
         self.userId = userId
@@ -764,7 +775,7 @@ final class MLSChat {
         let plaintext = try JSONEncoder().encode(payload)
         NexusDiagnostics.record(.mlsEncryptStarted, fields: [.chatID: chat.id,
                                                              .kind: "text"])
-        guard let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: plaintext) else {
+        guard let ciphertext = sealApplication(plaintext, for: chat) else {
             NexusDiagnostics.record(.mlsEncryptFailed, result: "failed",
                                     fields: [.chatID: chat.id, .kind: "text",
                                              .errorClass: "encrypt_failed"])
@@ -790,14 +801,16 @@ final class MLSChat {
     /// были одной строкой, а не двумя.
     func send(media: NXMedia, text: String, to chat: APIChat,
               replyTo: String? = nil, clientMsgId: String,
+              forwardedFrom: String? = nil, forwardedVerified: Bool? = nil,
               stickerPack: NXStickerPackRef? = nil) async throws -> SendResult {
         try await ensureGroup(for: chat)
         let payload = NXMessagePayload(text: text.isEmpty ? nil : text, media: media.wire,
+                                       forwardedFrom: forwardedFrom, forwardedVerified: forwardedVerified,
                                        stickerPack: stickerPack)
         let plaintext = try JSONEncoder().encode(payload)
         NexusDiagnostics.record(.mlsEncryptStarted, fields: [.chatID: chat.id,
                                                              .kind: "media"])
-        guard let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: plaintext) else {
+        guard let ciphertext = sealApplication(plaintext, for: chat) else {
             NexusDiagnostics.record(.mlsEncryptFailed, result: "failed",
                                     fields: [.chatID: chat.id, .kind: "media",
                                              .errorClass: "encrypt_failed"])
@@ -872,7 +885,7 @@ final class MLSChat {
         let plaintext = try JSONEncoder().encode(payload)
         NexusDiagnostics.record(.mlsEncryptStarted, fields: [.chatID: chat.id,
                                                              .kind: "edit"])
-        guard let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: plaintext) else {
+        guard let ciphertext = sealApplication(plaintext, for: chat) else {
             NexusDiagnostics.record(.mlsEncryptFailed, result: "failed",
                                     fields: [.chatID: chat.id, .kind: "edit",
                                              .errorClass: "encrypt_failed"])
@@ -1004,7 +1017,7 @@ final class MLSChat {
                     continue
                 }
                 lastApplicationOutcome = nil
-                if let message = decodeText(item, chatId: chat.id, transport: transport) {
+                if let message = decodeText(item, chatId: chat.id, saved: chat.isSaved && chat.createdBy == userId, transport: transport) {
                     report.messages.append(message)
                     report.handledItemIDs.insert(item.id)
                     NexusDiagnostics.record(.messageReceived, fields: [
@@ -1258,7 +1271,7 @@ final class MLSChat {
     /// сообщение чата»; причина (NXEK / битые байты / MLS-провал) остаётся в
     /// `lastApplicationOutcome`, чтобы `decodeWithReport` отличил пропуск от
     /// ошибки, требующей догрузки истории.
-    private func decodeText(_ item: APIMessage, chatId: String,
+    private func decodeText(_ item: APIMessage, chatId: String, saved: Bool,
                             transport: String = "rest") -> ChatMessage? {
         guard let hex = item.payload["ciphertext_hex"]?.stringValue,
               let data = Data(hexString: hex)
@@ -1279,7 +1292,14 @@ final class MLSChat {
             .transport: transport,
             .byteCount: String(data.count),
         ])
-        guard let processed = crypto.process(groupId: chatId, message: data),
+        let result: (Int32, Data)?
+        if SavedHistory.recognizes(data) {
+            guard saved, item.chatId == chatId else { lastApplicationOutcome = .malformed; return nil }
+            result = savedHistory?.open(data, chatID: chatId, sender: item.senderId).map { (0, $0) }
+        } else {
+            result = crypto.process(groupId: chatId, message: data)
+        }
+        guard let processed = result,
               processed.0 == 0
         else {
             lastApplicationOutcome = .cryptoFailure

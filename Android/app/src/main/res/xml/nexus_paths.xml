@@ -6,4 +6,5 @@
     <cache-path name="camera" path="camera/" />
     <cache-path name="media" path="media-cache/" />
     <files-path name="documents" path="documents/" />
+    <cache-path name="themes" path="themes/" />
 </paths>

@@ -18,6 +18,7 @@ struct ForwardPicker: View {
 
     @State private var query = ""
     @State private var sending = false
+    @State private var failed = false
 
     private var chats: [ChatItem] {
         session.chats.filter { !$0.official }
@@ -32,7 +33,23 @@ struct ForwardPicker: View {
     var body: some View {
         NavigationStack {
             List {
-                if filtered.isEmpty {
+                if failed { Text("Не удалось открыть Избранное").foregroundStyle(.red) }
+                if !session.chatModels.values.contains(where: { $0.isSaved }) && query.isEmpty {
+                    Button {
+                        sending = true
+                        Task {
+                            defer { sending = false }
+                            do {
+                                let target = try await session.api.savedMessages()
+                                guard target.isSaved, target.createdBy == session.userId else { failed = true; return }
+                                await session.forward(message, from: sourceTitle, fromVerified: sourceVerified, to: target)
+                                await session.refreshChats()
+                                dismiss()
+                            } catch { failed = true }
+                        }
+                    } label: { Label("Избранное", systemImage: "bookmark.fill") }.disabled(sending)
+                }
+                if filtered.isEmpty && !query.isEmpty {
                     Text("Нет диалогов. Начните разговор, чтобы переслать сообщение.")
                         .font(NXFont.caption)
                         .foregroundStyle(NXColor.textSecondary)

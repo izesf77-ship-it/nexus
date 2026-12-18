@@ -39,6 +39,30 @@ enum AndroidBridge {
         try? AnyDynamicObject(forStaticsOfClassName: "nexus.android.MediaBridge")
     #endif
 
+    static func pushToken() -> String {
+        #if os(Android)
+        guard let media else { return "" }
+        let value: String? = try? media.pushToken()
+        return value ?? ""
+        #else
+        return "unconfigured"
+        #endif
+    }
+
+    static func pushSettings() {
+        #if os(Android)
+        guard let media else { return }
+        let _: Bool? = try? media.pushSettings()
+        #endif
+    }
+
+    static func pushRegistered(_ active: Bool) {
+        #if os(Android)
+        guard let media else { return }
+        let _: Bool? = try? media.pushRegistered(active)
+        #endif
+    }
+
     // MARK: - Картинки
 
     static func imageSize(_ path: String) -> (width: Int, height: Int)? {
@@ -285,6 +309,16 @@ enum AndroidBridge {
     }
 
     /// Открывает файл во внешнем приложении. false — подходящего нет.
+    static func shareTheme(_ json: String) -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let ok: Bool? = try? media.shareTheme(json)
+        return ok ?? false
+        #else
+        return false
+        #endif
+    }
+
     static func openFile(_ path: String, mime: String) -> Bool {
         #if os(Android)
         guard let media else { return false }

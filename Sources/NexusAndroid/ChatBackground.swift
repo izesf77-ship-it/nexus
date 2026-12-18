@@ -31,15 +31,15 @@ final class NXBackgroundStore {
         }
     }
 
-    func presetID(for chatID: String) -> String {
-        ids[chatID] ?? "nexus"
+    func presetID(for chatID: String, fallback: String) -> String {
+        ids[chatID] ?? fallback
     }
 
-    func preset(for chatID: String) -> NXChatBackgroundPreset {
-        NXChatBackgroundPreset.preset(id: presetID(for: chatID)) ?? NXChatBackgroundPreset.all[0]
+    func preset(for chatID: String, fallback: String) -> NXChatBackgroundPreset {
+        NXChatBackgroundPreset.preset(id: presetID(for: chatID, fallback: fallback)) ?? NXChatBackgroundPreset.all[0]
     }
 
-    func set(_ presetID: String, for chatID: String) {
+    func set(_ presetID: String?, for chatID: String) {
         ids[chatID] = presetID
         guard let fileURL, let data = try? JSONEncoder().encode(ids) else { return }
         try? data.write(to: fileURL, options: .atomic)
@@ -113,10 +113,13 @@ struct NXBackgroundPicker: View {
     @Environment(\.nx) var p
     @State var selected: String
 
-    init(chatID: String, onClose: @escaping () -> Void) {
+    let fallback: String
+
+    init(chatID: String, fallback: String, onClose: @escaping () -> Void) {
+        self.fallback = fallback
         self.chatID = chatID
         self.onClose = onClose
-        _selected = State(initialValue: NXBackgroundStore.shared.presetID(for: chatID))
+        _selected = State(initialValue: NXBackgroundStore.shared.presetID(for: chatID, fallback: fallback))
     }
 
     /// Ряды по три: LazyVGrid в SkipUI есть не везде, а сетка из HStack
@@ -142,6 +145,11 @@ struct NXBackgroundPicker: View {
                         .foregroundStyle(p.accent)
                 }
 
+                Button("Использовать фон темы") {
+                    NXBackgroundStore.shared.set(nil, for: chatID)
+                    selected = fallback
+                    onClose()
+                }.foregroundStyle(p.accent)
                 ScrollView {
                     VStack(spacing: 12) {
                         ForEach(Array(rows.enumerated()), id: \.offset) { _, row in

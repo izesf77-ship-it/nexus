@@ -1,63 +1,88 @@
-//
-//  SplashView.swift
-//  NexusAndroid
-//
-//  Первый экран: тот же знак, что в iOS-сборке, и та же палитра. Пока он
-//  висит, Session проверяет, отвечает ли сервер — иначе экран входа выглядел
-//  бы рабочим, а любая попытка входа упиралась бы в таймаут.
-//
-
 import SwiftUI
 import Foundation
 
-struct SplashView: View {
-    @State var appeared = false
-    @State var logo: Image?
+/// Shared with login. Cache only the public mark and keep file I/O off the UI thread.
+private actor LaunchArtwork {
+    static let shared = LaunchArtwork()
+    private var bytes: Data?
+
+    func load() -> Data? {
+        if let bytes { return bytes }
+        guard let path = AndroidBridge.launchLogoPath() else { return nil }
+        bytes = try? Data(contentsOf: URL(fileURLWithPath: path))
+        return bytes
+    }
+}
+
+struct NXLaunchMark: View {
+    let size: CGFloat
+    @State private var logo: Image?
+    @State private var loaded = false
 
     var body: some View {
         ZStack {
-            NXPalette.brandGradient.ignoresSafeArea()
-
-            VStack(spacing: 18) {
-                ZStack {
-                    if let logo {
-                        logo
-                            .resizable()
-                            .scaledToFit()
-                            .scaleEffect(appeared ? 1 : 0.88)
-                    } else {
-                        // The real LaunchMark asset is loaded below; never
-                        // replace it permanently with a text glyph.
-                        ProgressView()
-                            .tint(.white)
-                    }
-                }
-                    .frame(width: 112, height: 112)
-
-                VStack(spacing: 6) {
-                    Text("NEXUS")
-                        .font(.system(size: 26, weight: .heavy))
-                        .tracking(7)
-                        .foregroundStyle(.white)
-                    Text("сквозное шифрование")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.78))
-                }
-                .opacity(appeared ? 1 : 0)
+            if let logo {
+                logo.resizable().scaledToFit()
+            } else if loaded {
+                Image(systemName: "bubble.left.and.bubble.right")
+                    .font(.system(size: size * 0.45))
+                    .foregroundStyle(Color(hex: 0x918AFF))
+            } else {
+                ProgressView().tint(Color(hex: 0x918AFF))
             }
         }
-        .onAppear {
-            loadBrandMark()
-            withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) {
-                appeared = true
+        .frame(width: size, height: size)
+        .task {
+            if let data = await LaunchArtwork.shared.load(), !Task.isCancelled {
+                logo = NXImageTools.image(from: data)
             }
+            loaded = true
         }
     }
+}
 
-    private func loadBrandMark() {
-        guard logo == nil, let path = AndroidBridge.launchLogoPath() else { return }
-        if let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
-            logo = NXImageTools.image(from: data)
+struct SplashView: View {
+    @State private var delayed = false
+    @State private var slow = false
+
+    var body: some View {
+        ZStack {
+            Color(hex: 0x070A25).ignoresSafeArea()
+            LinearGradient(colors: [Color(hex: 0x070A25), Color(hex: 0x171744), Color(hex: 0x070A25)],
+                           startPoint: .top, endPoint: .bottom).ignoresSafeArea()
+            GeometryReader { proxy in
+                let compact = proxy.size.height < 430
+                VStack(spacing: compact ? 10 : 22) {
+                    NXLaunchMark(size: compact ? 66 : 104)
+                        .shadow(color: Color(hex: 0x5C50FF).opacity(0.35), radius: 25)
+                    Text("NEXUS")
+                        .font(.system(size: compact ? 19 : 23, weight: .bold))
+                        .tracking(5)
+                        .foregroundStyle(.white)
+                    // Reserve the space so a delayed status does not shift the logo.
+                    VStack(spacing: 10) {
+                        if delayed {
+                            ProgressView().tint(Color(hex: 0xABA9FF))
+                            Text(slow ? "Подключение занимает больше времени…" : "Восстанавливаем сессию…")
+                                .font(.system(size: 14))
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(Color(hex: 0xD4D5FA))
+                        }
+                    }
+                    .frame(height: 76)
+                    .padding(.horizontal, 22)
+                }
+                .frame(width: proxy.size.width, height: proxy.size.height)
+                .offset(y: compact ? 0 : min(73, (proxy.size.height - 310) / 2))
+            }
+        }
+        .task {
+            do {
+                try await Task.sleep(nanoseconds: 650_000_000)
+                withAnimation(.easeOut(duration: 0.18)) { delayed = true }
+                try await Task.sleep(nanoseconds: 3_350_000_000)
+                slow = true
+            } catch { return }
         }
     }
 }

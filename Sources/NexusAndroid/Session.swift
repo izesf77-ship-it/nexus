@@ -35,9 +35,49 @@ public final class Session {
     /// True while automatic sign-in with the cached account is available;
     /// used by LoginView to offer a retry after a network failure.
     public var storedSessionAvailable = false
+    private var restoration: UUID?
 
+    private(set) var appearance = AndroidAppearance()
+    private(set) var pushStatus = "Проверка…"
+    private var registeredPush = ""
+
+    @MainActor func maintainPush() async {
+        guard let owner = me?.id else { return }
+        while phase == .signedIn && me?.id == owner && !Task.isCancelled {
+            let value = AndroidBridge.pushToken()
+            if value == "unconfigured" { pushStatus = "Нет конфигурации"; return }
+            if value == "disabled" {
+                pushStatus = "Выключены"
+                if !registeredPush.isEmpty {
+                    AndroidBridge.pushRegistered(false)
+                    do { try await api.deletePushToken(for: deviceId); registeredPush = "" }
+                    catch { pushStatus = "Отключены локально" }
+                }
+            } else if value.isEmpty {
+                pushStatus = "Подключение…"
+            } else if registeredPush != value {
+                do {
+                    try await api.putPushToken(provider: "fcm", token: value, environment: "production", voip: false)
+                    guard !Task.isCancelled, phase == .signedIn, me?.id == owner else { return }
+                    registeredPush = value
+                    AndroidBridge.pushRegistered(true)
+                    pushStatus = "Включены"
+                } catch { pushStatus = "Повтор подключения" }
+            }
+            try? await Task.sleep(nanoseconds: value.isEmpty ? 3_000_000_000 : 30_000_000_000)
+        }
+    }
+
+    @MainActor private func stopPush() {
+        AndroidBridge.pushRegistered(false)
+        registeredPush = ""
+        pushStatus = "Проверка…"
+        let device = deviceId
+        Task { [api] in try? await api.deletePushToken(for: device) }
+    }
     public var me: APIUser?
     public var chats: [APIChat] = []
+    private(set) var chatListFailed = false
     /// Устройства аккаунта для экрана настроек.
     public var devices: [APIDevice] = []
 
@@ -45,7 +85,8 @@ public final class Session {
     public var openChat: APIChat?
     public var messages: [ChatMessage] = []
     public var isLoadingMessages = false
-    public var isSending = false
+    private var pendingComposerAction: UUID?
+    public var isSending: Bool { pendingComposerAction != nil }
     public var composer = ""
 
     /// Сообщение, на которое отвечают. Полоса над композером и `reply_to`
@@ -84,6 +125,7 @@ public final class Session {
     /// Только чтение; на диск не попадает — как и сам accountSeed.
     public var stickerAccountSeed: Data? { accountSeed }
     private var deviceId: String
+    private var groupUpdates = AndroidGroupUpdates()
     private var crypto: CryptoBridge?
     var chat: MLSChat?
 
@@ -164,12 +206,16 @@ public final class Session {
     /// SwiftUI immediately after the network await.
     @MainActor
     public func start() async {
-        guard phase == .launching else { return }
-        let cached = AndroidSecureStore.load()
+        guard phase == .launching, restoration == nil else { return }
+        let request = UUID()
+        restoration = request
+        let cached = await Task.detached(priority: .userInitiated) { AndroidSecureStore.load() }.value
+        guard phase == .launching, restoration == request else { return }
+        restoration = nil
         savedUsername = cached?.username
         if let cached, cached.autoLogin {
             storedSessionAvailable = true
-            logger.info("session.bootstrap.cached user=\(cached.username)")
+            logger.info("session.bootstrap.cached")
             await restoreSavedSession(cached)
             return
         }
@@ -220,11 +266,12 @@ public final class Session {
         serverNote = "Восстанавливаем сессию…"
         error = nil
         isWorking = true
-        let restoreTask = Task { await self.signIn(username: cached.username,
-                                                   recoveryKey: cached.recoveryKey) }
+        let request = UUID()
+        restoration = request
         let timeoutTask = Task {
-            try? await Task.sleep(nanoseconds: 9_000_000_000)
-            guard self.phase == .launching else { return }
+            do { try await Task.sleep(nanoseconds: 9_000_000_000) } catch { return }
+            guard self.restoration == request, self.phase == .launching else { return }
+            self.restoration = nil
             self.authEpoch.invalidate()
             self.isWorking = false
             self.error = "Сервер не ответил. Проверьте подключение и повторите попытку."
@@ -233,9 +280,10 @@ public final class Session {
             logger.info("session.bootstrap.timeout")
             logger.info("session.phase=signedOut reason=timeout")
         }
-        await restoreTask.value
+        await signIn(username: cached.username, recoveryKey: cached.recoveryKey)
         timeoutTask.cancel()
-        isWorking = false
+        guard restoration == request else { return }
+        restoration = nil
         if phase == .launching {
             phase = .signedOut
             logger.info("session.phase=signedOut restored=false saved=\(storedSessionAvailable)")
@@ -372,8 +420,12 @@ public final class Session {
         let committed = await MainActor.run { () -> Bool in
             guard self.authEpoch.isCurrent(attempt) else { return false }
             self.accountSeed = seed
+            self.groupUpdates = AndroidGroupUpdates()
             self.crypto = bridge
-            self.chat = MLSChat(api: self.api, crypto: bridge, userId: result.user.id)
+            self.chat = MLSChat(api: self.api, crypto: bridge, userId: result.user.id,
+                savedHistory: SavedHistory(seed: seed, owner: result.user.id, primitives: RustPrimitives()))
+            self.appearance.stop()
+            self.appearance = AndroidAppearance(owner: result.user.id)
             self.me = result.user
             self.chats = fetchedChats
             // Кэш истории создаётся в момент коммита сессии: ключ выведен из
@@ -446,6 +498,8 @@ public final class Session {
     /// прийти и примениться к уже signedOut-сессии.
     @MainActor
     public func signOut() {
+        stopPush()
+        restoration = nil
         // Незавершённая попытка входа больше не имеет права коммитить сессию
         // и подключать call flow.
         authEpoch.invalidate()
@@ -453,9 +507,16 @@ public final class Session {
         isWorking = false
         accountSeed = nil
         crypto = nil
+        groupUpdates = AndroidGroupUpdates()
         chat = nil
+        pendingComposerAction = nil
+        appearance.stop()
+        appearance = AndroidAppearance()
+        devices = []
+        deviceListFailed = false
         me = nil
         chats = []
+        chatListFailed = false
         messages = []
         decodedHistory = [:]
         handledEnvelopeIDs = [:]
@@ -488,18 +549,30 @@ public final class Session {
         AndroidCallAppWiring.sessionDidSignOut()
     }
 
+    func cachedPreview(for message: APIMessage) -> String? {
+        guard let cached = decodedHistory[message.chatId]?.last(where: { $0.id == message.id }),
+              !cached.previewText.isEmpty else { return nil }
+        return cached.previewText
+    }
+
+    @MainActor
     public func reloadChats() async {
-        guard phase == .signedIn else { return }
+        guard phase == .signedIn, let account = me?.id else { return }
         do {
-            chats = try await api.chats()
+            let fresh = try await api.chats()
+            guard phase == .signedIn, me?.id == account else { return }
+            chats = fresh
+            chatListFailed = false
         } catch {
-            self.error = Session.describe(error)
+            guard !Task.isCancelled, phase == .signedIn, me?.id == account else { return }
+            chatListFailed = true
         }
     }
 
     // MARK: - Переписка
 
     public func open(_ chat: APIChat) async {
+        pendingComposerAction = nil
         openChat = chat
         // Сразу показываем уже расшифрованное: повторный decrypt тех же
         // MLS-байтов невозможен, и пустой экран до ответа REST выглядел бы как
@@ -522,6 +595,7 @@ public final class Session {
         if let chat = openChat, isDraftChat(chat.id) {
             clearDraft(chatID: chat.id)
         }
+        pendingComposerAction = nil
         openChat = nil
         messages = []
         composer = ""
@@ -544,6 +618,7 @@ public final class Session {
             names[member.userId] = name.isEmpty ? "@\(member.username)" : name
             if member.isVerified { verified.insert(member.userId) }
         }
+        guard openChat?.id == chat.id else { return }
         memberNames = names
         verifiedMembers = verified
     }
@@ -650,6 +725,9 @@ public final class Session {
                 // Уже открытое/обработанное не гоняем через MLS повторно:
                 // ключ одноразовый, а повторный вызов вернул бы ошибку и
                 // ложный «нерасшифрованный» барьер для read receipt.
+                if chat.isSaved && item.type == "mls_application" {
+                    return item.deletedAt == nil && (item.editedAt != nil || !knownDecoded.contains(item.id))
+                }
                 return !handled.contains(item.id) && !knownDecoded.contains(item.id)
             }
             if candidates.isEmpty { break }
@@ -690,6 +768,11 @@ public final class Session {
         // Кэш сохраняется вместе с обработанными конвертами: после перезапуска
         // NXEK/commit из страницы не должны снова идти в MLS (ключи уже
         // израсходованы) и превращаться в ложный барьер read receipt.
+        if chat.isSaved {
+            let replaced = Set(decoded.map(\.id))
+            decodedHistory[chat.id]?.removeAll { replaced.contains($0.id) || tombstones.contains($0.id) }
+            decoded.removeAll { tombstones.contains($0.id) }
+        }
         cacheDecoded(decoded, chatId: chat.id)
         historyCache?.save(decodedHistory, handled: handledEnvelopeIDs)
 
@@ -761,9 +844,26 @@ public final class Session {
         }
     }
 
-    /// Рубеж прочтения для открытого чата по текущему состоянию: показанные
-    /// сообщения + обработанные служебные элементы, но не дальше барьера
-    /// неразобранного MLS.
+    /// Явная отметка из списка следует той же политике, что и на iOS.
+    @MainActor
+    func markFromList(_ item: APIChat) async throws {
+        guard phase == .signedIn, let owner = me?.id, !isDraftChat(item.id) else { return }
+        let highest = decodedHistory[item.id]?.filter { $0.seq < Int64.max }.map(\.seq).max()
+        let processed = MLSChat.readCursorCandidate(displayedMaxSeq: highest,
+                                                     handledMaxSeq: handledMaxSeqByChat[item.id]) ?? 0
+        let confirmed = readMarkers[item.id] ?? 0
+        guard let seq = NXReadReceiptPolicy.target(processedMaxSeq: processed,
+                                                   chatLastSeq: item.lastSeq,
+                                                   unresolvedMinSeq: unresolvedMinBarrier[item.id],
+                                                   serverConfirmed: confirmed) else { return }
+        if NXReadReceiptPolicy.shouldSend(target: seq, serverConfirmed: confirmed) {
+            let receipt = try await api.sendReadReceipt(chatId: item.id, seq: seq)
+            guard me?.id == owner else { return }
+            readMarkers[item.id] = max(readMarkers[item.id] ?? 0, receipt)
+        }
+        await reloadChats()
+    }
+
     private func markOpenChatRead(_ chatID: String) async {
         guard let chat = openChat, chat.id == chatID else { return }
         let displayedMax = messages
@@ -779,9 +879,12 @@ public final class Session {
     /// Перечитывает список чатов (непрочитанные/превью) без модальной ошибки:
     /// это фоновая сверка после read receipt/чужого chat.read.
     private func refreshChatsSilently() async {
-        guard phase == .signedIn else { return }
+        guard phase == .signedIn, let account = me?.id else { return }
         let fresh = try? await api.chats()
-        if let fresh { chats = fresh }
+        if let fresh, phase == .signedIn, me?.id == account {
+            chats = fresh
+            chatListFailed = false
+        }
     }
 
     /// Событие `chat.read`/`chat.delivered` из realtime, в том числе с другого
@@ -1316,10 +1419,30 @@ public final class Session {
         unresolvedMinBarrier.removeValue(forKey: draftID)
     }
 
+    @MainActor
+    func changeGroup(_ target: APIChat, userID: String, adding: Bool) async throws {
+        guard let owner = me?.id, let core = chat, let crypto else { throw GroupUpdateError.unavailable }
+        let updates = groupUpdates
+        try await updates.change(target, user: userID, adding: adding, owner: owner,
+                                 api: api, core: core, crypto: crypto) {
+            self.phase == .signedIn && self.groupUpdates === updates
+        }
+        guard groupUpdates === updates else { return }
+        await reloadChats()
+        if openChat?.id == target.id, let fresh = chats.first(where: { $0.id == target.id }) {
+            openChat = fresh
+            await loadMemberNames(for: fresh)
+        }
+    }
+
     public func createGroup(title: String, members: [APIUser]) async -> APIChat? {
         do {
+            let owner = me?.id
             let chat = try await api.createGroup(title: title, memberIds: members.map(\.id))
-            chats = try await api.chats()
+            guard owner == me?.id else { return nil }
+            // Creation already succeeded. An unavailable list must not invite a second POST.
+            chats.removeAll { $0.id == chat.id }
+            chats.insert(chat, at: 0)
             NexusDiagnostics.record(.chatCreated, fields: [
                 .chatID: chat.id,
                 .kind: "group",
@@ -1378,10 +1501,15 @@ public final class Session {
         await openInvite(username: username)
     }
 
+    @MainActor
     public func send() async {
+        guard !isSending else { return }
         // Правка и отправка — одна кнопка: пока открыта правка, она сохраняет.
+        let action = UUID()
         if let editing {
-            await commitEdit(editing)
+            pendingComposerAction = action
+            defer { if pendingComposerAction == action { pendingComposerAction = nil } }
+            await commitEdit(editing, action: action)
             return
         }
         guard let open = openChat, let chatCore = self.chat else { return }
@@ -1390,10 +1518,15 @@ public final class Session {
 
         // Первое реальное действие с черновиком — здесь появляется серверный
         // чат и MLS-группа. Не удалось — не рисуем «отправляется».
-        guard let chat = await canonicalChatForAction(open) else { return }
+        let original = composer
         let replyId = replyTarget?.id
-        composer = ""
-        replyTarget = nil
+        pendingComposerAction = action
+        let resolved = await canonicalChatForAction(open)
+        guard pendingComposerAction == action else { return }
+        pendingComposerAction = nil
+        guard let chat = resolved, openChat?.id == chat.id, phase == .signedIn else { return }
+        if composer == original && editing == nil { composer = "" }
+        if replyTarget?.id == replyId { replyTarget = nil }
         let pendingId = "local-\(UUID().uuidString)"
         messages.append(ChatMessage(id: pendingId,
                                     chatId: chat.id,
@@ -1489,7 +1622,8 @@ public final class Session {
         composer = ""
     }
 
-    private func commitEdit(_ message: ChatMessage) async {
+    @MainActor
+    private func commitEdit(_ message: ChatMessage, action: UUID) async {
         guard let chat = openChat, let chatCore = self.chat else { return }
         let text = composer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
@@ -1505,8 +1639,11 @@ public final class Session {
                 messages[index].editedAt = updated.editedAt.flatMap { DateParsing.date(from: $0) } ?? Date()
                 upsertCached(messages[index], chatId: chat.id)
             }
-            editing = nil
-            composer = ""
+            if pendingComposerAction == action, openChat?.id == chat.id, editing?.id == message.id,
+               composer.trimmingCharacters(in: .whitespacesAndNewlines) == text {
+                editing = nil
+                composer = ""
+            }
         } catch {
             if let index = messages.firstIndex(where: { $0.id == message.id }) {
                 messages[index].text = before
@@ -1554,40 +1691,29 @@ public final class Session {
         }
     }
 
-    /// Пересылка текста: копия уходит новым конвертом, подпись «Переслано от»
-    /// лежит внутри шифротекста. Медиа пока не пересылается — его пришлось бы
-    /// скачать и зашифровать заново.
-    public func forward(_ message: ChatMessage, to chat: APIChat) async {
-        guard let chatCore = self.chat, !message.isDeleted else { return }
-        let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        let forwardedFrom = senderName(for: message)
-        let forwardedVerified = isVerifiedSender(message.senderId)
-        do {
-            let result = try await chatCore.send(text: text, to: chat,
-                                                 forwardedFrom: forwardedFrom,
-                                                 forwardedVerified: forwardedVerified)
-            // Своё пересланное сообщение тоже не расшифруется повторно (ключ
-            // израсходован при отправке) — кэшируем, чтобы после перезапуска
-            // и при открытом целевом чате оно не потерялось.
-            let confirmed = ChatMessage(id: result.messageId,
-                                        chatId: chat.id,
-                                        seq: result.chatSeq,
-                                        senderId: me?.id ?? "",
-                                        text: text,
-                                        createdAt: Date(),
-                                        status: .sent,
-                                        forwardedFrom: forwardedFrom,
-                                        forwardedVerified: forwardedVerified)
-            if openChat?.id == chat.id {
-                messages.append(confirmed)
-                messages.sort { $0.seq < $1.seq }
-            }
-            upsertCached(confirmed, chatId: chat.id)
-            chats = try await api.chats()
-        } catch {
-            self.error = Session.describe(error)
+    /// Пересылка создаёт новый конверт, а для медиа — отдельное вложение.
+    public func forward(_ message: ChatMessage, to target: APIChat) async throws {
+        guard let core = chat, let owner = me?.id, phase == .signedIn,
+              !message.isDeleted, message.status != .failed, !message.isPending,
+              !target.isOfficial, target.id != message.chatId else { throw CancellationError() }
+        let author = senderName(for: message)
+        let verified = isVerifiedSender(message.senderId)
+        if let media = message.media {
+            try await forwardMedia(media, message: message, to: target, author: author, verified: verified)
+        } else {
+            let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { throw CancellationError() }
+            let result = try await core.send(text: text, to: target,
+                                             forwardedFrom: author, forwardedVerified: verified)
+            guard me?.id == owner else { return }
+            let confirmed = ChatMessage(id: result.messageId, chatId: target.id, seq: result.chatSeq,
+                                        senderId: owner, text: text, createdAt: Date(), status: .sent,
+                                        forwardedFrom: author, forwardedVerified: verified)
+            upsertCached(confirmed, chatId: target.id)
+            if openChat?.id == target.id { messages.append(confirmed) }
         }
+        // A failed refresh must not make an accepted send appear to have failed.
+        await refreshChatsSilently()
     }
 
     /// Перечитать профиль: галочку могли выдать или отозвать, пока экран был
@@ -1641,14 +1767,60 @@ public final class Session {
         }
     }
 
-    /// Устройства аккаунта: список, а не управление. Отзыв требует подписи
-    /// ключом аккаунта и отдельного экрана подтверждения — это следующий шаг.
+    var currentDeviceID: String { deviceId }
+    private(set) var deviceListFailed = false
+
+    @MainActor
     public func loadDevices() async {
+        guard let owner = me?.id else { return }
         do {
-            devices = try await api.devices()
+            let list = try await api.devices()
+            guard me?.id == owner else { return }
+            devices = list
+            deviceListFailed = false
         } catch {
-            self.error = Session.describe(error)
+            if me?.id == owner && !Task.isCancelled { deviceListFailed = true }
         }
+    }
+
+    @MainActor
+    func revokeOtherDevice(_ device: APIDevice) async throws {
+        guard phase == .signedIn, let owner = me?.id,
+              device.id != deviceId, devices.contains(where: { $0.id == device.id && !$0.isRevoked })
+        else { throw CancellationError() }
+        guard let seed = accountSeed else { throw ChatCryptoError.cryptoUnavailable }
+        let issued = ISO8601DateFormatter().string(from: Date())
+        let message = APIDevice.revocationMessage(userId: owner, deviceId: device.id, issuedAt: issued)
+        guard let signature = primitives.ed25519Sign(seed: seed, message: Data(message.utf8)) else {
+            throw ChatCryptoError.cryptoUnavailable
+        }
+        try await api.revokeDevice(id: device.id, issuedAt: issued, signature: signature.base64EncodedString())
+        guard me?.id == owner else { return }
+        devices.removeAll { $0.id == device.id }
+        await loadDevices()
+    }
+
+    @MainActor
+    func updatePreference(_ target: APIChat, pin: Bool) async throws {
+        guard let owner = me?.id, phase == .signedIn, !isDraftChat(target.id) else { return }
+        let current = chats.first(where: { $0.id == target.id }) ?? target
+        let updated: APIChat
+        if pin {
+            updated = try await api.updateChat(chatId: current.id, pinned: current.pinned != true)
+        } else {
+            let until = ISO8601DateFormatter().string(from: Date().addingTimeInterval(8 * 3600))
+            updated = try await api.updateChat(chatId: current.id, mutedUntil: current.isMuted ? .some(nil) : .some(until))
+        }
+        guard me?.id == owner else { return }
+        if let index = chats.firstIndex(where: { $0.id == target.id }) {
+            chats[index].pinned = updated.pinned
+            chats[index].mutedUntil = updated.mutedUntil
+        }
+        if openChat?.id == target.id {
+            openChat?.pinned = updated.pinned
+            openChat?.mutedUntil = updated.mutedUntil
+        }
+        await refreshChatsSilently()
     }
 
     /// Имя автора для цитаты и подписи пересылки.
@@ -1873,7 +2045,13 @@ public final class Session {
         guard authEpoch.isCurrent(attempt) else { return }
         accountSeed = nil
         crypto = nil
+        groupUpdates = AndroidGroupUpdates()
         chat = nil
+        pendingComposerAction = nil
+        appearance.stop()
+        appearance = AndroidAppearance()
+        devices = []
+        deviceListFailed = false
         me = nil
         chats = []
         decodedHistory = [:]

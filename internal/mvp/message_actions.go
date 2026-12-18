@@ -306,7 +306,7 @@ func (s *Server) UpdateChat(w http.ResponseWriter, r *http.Request, c session.Cl
 		}
 		var chatType, role string
 		err := s.pool.QueryRow(ctx, `
-			SELECT c.type, cm.role FROM chats c
+			SELECT CASE WHEN c.saved THEN 'saved' ELSE c.type END, cm.role FROM chats c
 			JOIN chat_members cm ON cm.chat_id = c.id AND cm.user_id = $2
 			WHERE c.id = $1 AND cm.left_at IS NULL`, chatID, c.UserID).Scan(&chatType, &role)
 		if err != nil {

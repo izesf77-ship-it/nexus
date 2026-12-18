@@ -41,7 +41,7 @@ struct LoginView: View {
                         Button {
                             Task { await session.retrySavedSession() }
                         } label: {
-                            Text("Повторить вход сохранённой сессией")
+                            Text("Повторить вход")
                                 .font(.system(size: 14.5, weight: .semibold))
                                 .foregroundStyle(p.accent)
                                 .frame(maxWidth: .infinity)
@@ -64,18 +64,14 @@ struct LoginView: View {
 
     var header: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("N")
-                .font(.system(size: 26, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 54, height: 54)
-                .background(NXPalette.brandGradient, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            NXLaunchMark(size: 60)
 
             Text("С возвращением")
                 .font(.system(size: 26, weight: .bold))
                 .foregroundStyle(p.text)
                 .padding(.top, 6)
 
-            Text("Введите имя и ключ восстановления из 32 символов. Ключ не покидает устройство: на сервер уходит только производная от него.")
+            Text("Введите имя и ключ восстановления из 32 символов. Ключ остаётся на устройстве.")
                 .font(.system(size: 13.5))
                 .foregroundStyle(p.textSecondary)
                 .lineSpacing(2)
@@ -180,7 +176,7 @@ struct LoginView: View {
                     .foregroundStyle(p.accent)
             }
             .buttonStyle(.plain)
-            Text("Нет аккаунта? Его можно создать здесь же: почта, код из письма и ключ восстановления.")
+            Text("Для регистрации понадобятся почта и код из письма.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(p.textTertiary)
                 .lineSpacing(2)

@@ -14,7 +14,14 @@ struct ChatsTab: View {
     @EnvironmentObject private var session: AppSession
 
     @State private var query = ""
-    @State private var people: [APIUser] = []
+    @State private var unreadOnly = false
+    @State private var resultsFor: NXChatFilter?
+    @State private var foundPeople: [APIUser] = []
+    @State private var searchFailed = false
+    @State private var retrySearch = 0
+
+    private var filter: NXChatFilter { NXChatFilter(query, unreadOnly: unreadOnly) }
+    private var people: [APIUser] { resultsFor == filter ? foundPeople : [] }
     @State private var showNewChat = false
     @State private var showNewGroup = false
     @State private var showCreateMenu = false
@@ -31,12 +38,15 @@ struct ChatsTab: View {
         session.chats.filter { !$0.official }
     }
 
+    private struct SearchRequest: Equatable {
+        let filter: NXChatFilter
+        let retry: Int
+    }
+
     private var filtered: [ChatItem] {
-        let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return visibleChats }
+        let current = filter
         return visibleChats.filter {
-            $0.title.localizedCaseInsensitiveContains(value)
-                || ($0.peerUsername?.localizedCaseInsensitiveContains(value) ?? false)
+            current.matches(title: $0.title, username: $0.peerUsername, unread: $0.unread)
         }
     }
 
@@ -47,6 +57,15 @@ struct ChatsTab: View {
 
                 VStack(spacing: 0) {
                     header
+                    if query.isEmpty && !unreadOnly {
+                        PersonalShortcuts(api: session.api, saved: session.chatModels.values.first { $0.isSaved },
+                                          accent: NXColor.accent) { chat in
+                            guard chat.createdBy == session.userId else { return }
+                            pendingChat = chat
+                            openChat = true
+                            Task { await session.refreshChats() }
+                        }
+                    }
 
                     content
                 }
@@ -132,20 +151,23 @@ struct ChatsTab: View {
                 }
                 consumePendingChat()
             }
-            .task(id: query) {
-                let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard value.count >= 3 else {
-                    people = []
-                    return
+            .task(id: SearchRequest(filter: filter, retry: retrySearch)) {
+                let current = filter
+                resultsFor = nil
+                foundPeople = []
+                searchFailed = false
+                guard current.searchesPeople else { return }
+                do {
+                    try await Task.sleep(nanoseconds: 280_000_000)
+                    try Task.checkCancellation()
+                    let users = try await session.api.searchUsers(current.query)
+                    guard !Task.isCancelled, current == filter else { return }
+                    foundPeople = users.filter { $0.id != session.userId && $0.official != true }
+                } catch {
+                    guard !Task.isCancelled, current == filter else { return }
+                    searchFailed = true
                 }
-                // Debounce: иначе поиск уходит на сервер на каждую букву.
-                try? await Task.sleep(nanoseconds: 280_000_000)
-                guard !Task.isCancelled else { return }
-                let found = await session.searchUsers(value)
-                guard !Task.isCancelled else { return }
-                // Search must not surface the official channel account while
-                // channels are hidden.
-                people = found.filter { $0.id != session.userId && $0.official != true }
+                resultsFor = current
             }
             .onChange(of: session.pendingChat?.id) { _, _ in
                 consumePendingChat()
@@ -187,7 +209,21 @@ struct ChatsTab: View {
                 }
             }
 
-            NXSearchField(text: $query, placeholder: "Поиск по имени или @username")
+            HStack(spacing: 8) {
+                NXSearchField(text: $query, placeholder: unreadOnly ? "В непрочитанных" : "Имя или @username")
+                Button {
+                    Haptics.tap()
+                    unreadOnly.toggle()
+                } label: {
+                    Image(systemName: unreadOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 23, weight: .medium))
+                        .foregroundStyle(unreadOnly ? NXColor.accentText : NXColor.accent)
+                        .frame(width: 44, height: 44)
+                        .background(unreadOnly ? NXColor.accentSolid : NXColor.field, in: RoundedRectangle(cornerRadius: 13))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(unreadOnly ? "Показать все чаты" : "Только непрочитанные")
+            }
         }
         .padding(.horizontal, NXMetric.screenPadding)
         .padding(.top, 8)
@@ -211,13 +247,27 @@ struct ChatsTab: View {
 
     @ViewBuilder
     private var content: some View {
-        if visibleChats.isEmpty && session.isLoadingChats {
+        if unreadOnly && filtered.isEmpty {
+            NXEmptyState(icon: "checkmark.circle",
+                         title: filter.query.isEmpty ? "Всё прочитано" : "Совпадений нет",
+                         message: "Включён фильтр непрочитанных чатов.",
+                         actionTitle: "Показать все чаты") {
+                unreadOnly = false
+                query = ""
+            }
+        } else if filtered.isEmpty && filter.searchesPeople && resultsFor != filter {
+            ProgressView("Ищем людей…").frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if filtered.isEmpty && filter.searchesPeople && searchFailed {
+            NXEmptyState(icon: "wifi.exclamationmark", title: "Поиск недоступен",
+                         message: "Проверьте подключение и попробуйте ещё раз.",
+                         actionTitle: "Повторить") { retrySearch += 1 }
+        } else if visibleChats.isEmpty && filter.query.isEmpty && session.isLoadingChats {
             ScrollView {
                 NXChatSkeleton()
                     .padding(.top, 4)
             }
             .scrollIndicators(.hidden)
-        } else if visibleChats.isEmpty {
+        } else if visibleChats.isEmpty && filter.query.isEmpty {
             if let error = session.error, !error.isEmpty {
                 NXEmptyState(icon: "wifi.exclamationmark",
                              title: "Нет связи",
@@ -239,7 +289,7 @@ struct ChatsTab: View {
         } else if filtered.isEmpty && people.isEmpty {
             NXEmptyState(icon: "magnifyingglass",
                          title: "Ничего не найдено",
-                         message: "Попробуйте другое имя или username.")
+                         message: filter.query.count < 3 ? "Введите хотя бы три символа имени пользователя." : "Проверьте название чата или начало @username.")
                 .padding(.bottom, 60)
         } else {
             list
@@ -369,7 +419,7 @@ struct ChatsTab: View {
                                 Label("Скопировать @\(username)", systemImage: "at")
                             }
                         }
-                        if !item.official {
+                        if !item.official && session.chatModels[item.id]?.isSaved != true {
                             Button(role: .destructive) {
                                 deleteTarget = item
                             } label: {

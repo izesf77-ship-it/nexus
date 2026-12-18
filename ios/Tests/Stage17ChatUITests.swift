@@ -287,3 +287,112 @@ final class Stage17ChatUITests: XCTestCase {
         XCTAssertTrue(NXEdgeSwipeBack.shouldDismiss(offset: 200, containerWidth: 320))
     }
 }
+
+final class NXChatFilterTests: XCTestCase {
+    func testUsername() {
+        let filter = NXChatFilter("  @LiSa\n", unreadOnly: false)
+        XCTAssertTrue(filter.matches(title: "Лиза", username: "lisa25", unread: 0))
+        XCTAssertTrue(filter.searchesPeople)
+    }
+
+    func testUnicodeTitle() {
+        XCTAssertTrue(NXChatFilter("друз", unreadOnly: false)
+            .matches(title: "Друзья", username: nil, unread: 0))
+    }
+
+    func testThreshold() {
+        XCTAssertFalse(NXChatFilter(" @ab ", unreadOnly: false).searchesPeople)
+        XCTAssertTrue(NXChatFilter(" @abc ", unreadOnly: false).searchesPeople)
+    }
+
+    func testUnreadOnly() {
+        let filter = NXChatFilter("чай", unreadOnly: true)
+        XCTAssertFalse(filter.searchesPeople)
+        XCTAssertFalse(filter.matches(title: "Чай", username: nil, unread: 0))
+        XCTAssertTrue(filter.matches(title: "Чай", username: nil, unread: 1))
+        XCTAssertFalse(filter.matches(title: "Кофе", username: nil, unread: 5))
+    }
+
+    func testBlank() {
+        XCTAssertTrue(NXChatFilter("  \n", unreadOnly: false)
+            .matches(title: "", username: nil, unread: 0))
+        XCTAssertFalse(NXChatFilter("", unreadOnly: true)
+            .matches(title: "Чат", username: nil, unread: 0))
+    }
+
+    func testAvatarPalette() {
+        let pair = NXAvatarPalette.colors(for: "А")
+        XCTAssertEqual(pair.0, 0xB45432)
+        XCTAssertEqual(pair.1, 0x983B32)
+    }
+}
+
+final class NXParityTests: XCTestCase {
+    func testVisibilityExceptions() {
+        var value = APIPresencePrivacy(privacy: "contacts", allow: ["a", "b"], never: ["c"])
+        value.setException("b", allowed: false)
+        XCTAssertEqual(value.allow, ["a"])
+        XCTAssertEqual(value.never, ["c", "b"])
+        value.setException("c", allowed: true)
+        value.setException("c", allowed: true)
+        XCTAssertEqual(value.allow, ["a", "c"])
+        value.setException("b", allowed: nil)
+        XCTAssertTrue(value.never.isEmpty)
+        XCTAssertEqual(value.privacy, "contacts")
+    }
+
+    func testRevocationFormat() {
+        XCTAssertEqual(APIDevice.revocationMessage(userId: "alice", deviceId: "phone", issuedAt: "now"),
+                       "nexus-revoke-v1|alice|phone|now")
+    }
+
+    func testEmailCode() {
+        XCTAssertEqual(OTPCode.normalize("12 3-45 67"), "123456")
+        XCTAssertEqual(OTPCode.normalize("x９a"), "")
+    }
+
+    func testFreshForward() {
+        for kind in NXMediaKind.allCases {
+            let item = NXMedia(mediaId: "old", attachmentId: "original", kind: kind, name: "test.bin",
+                               mime: "application/octet-stream", size: 41, key: Data([1]), noncePrefix: Data([2]),
+                               cipherSHA256: Data([3]), duration: 7, waveform: [1, 2],
+                               localPath: "/outbox/old", cipherPath: "/encrypted", uploadId: "old-upload")
+            let file = URL(fileURLWithPath: "/cache/test")
+            let fresh = item.newForward(localFile: file)
+            XCTAssertNotEqual(fresh.mediaId, item.mediaId)
+            XCTAssertNotEqual(fresh.mediaId, item.newForward(localFile: file).mediaId)
+            XCTAssertEqual(fresh.localPath, file.path)
+            XCTAssertEqual(fresh.kind, kind)
+            XCTAssertEqual(fresh.name, item.name)
+            XCTAssertEqual(fresh.waveform, item.waveform)
+            XCTAssertNil(fresh.attachmentId)
+            XCTAssertNil(fresh.cipherPath)
+            XCTAssertNil(fresh.uploadId)
+            XCTAssertTrue(fresh.key.isEmpty && fresh.noncePrefix.isEmpty && fresh.cipherSHA256.isEmpty)
+        }
+    }
+}
+
+final class NXPackageTests: XCTestCase {
+    func testThemeCatalogRoundTrip() throws {
+        let themes = NXThemeCatalog.builtIn
+        XCTAssertEqual(themes.count, 14)
+        XCTAssertEqual(Set(themes.map(\.id)).count, themes.count)
+        for theme in themes {
+            let bytes = try NXThemePackage.encodePackage(theme)
+            XCTAssertEqual(try NXThemePackage.decodePackage(bytes), theme)
+            XCTAssertTrue(theme.matches(theme.name))
+        }
+    }
+
+    func testThemeRejectsBadInput() throws {
+        XCTAssertThrowsError(try NXThemePackage.decodePackage(Data(count: 65537)))
+        XCTAssertThrowsError(try NXThemePackage.decodePackage(Data("{}".utf8)))
+        var invalid = NXTheme.nexus
+        invalid.wallpaper = "missing"
+        XCTAssertThrowsError(try NXThemePackage.decodePackage(JSONEncoder().encode(invalid)))
+        invalid = .nexus
+        invalid.bubble.radius = 31
+        XCTAssertThrowsError(try NXThemePackage.encodePackage(invalid))
+    }
+}

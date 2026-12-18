@@ -27,6 +27,11 @@ struct ChatView: View {
     @State var showForward = false
     @State var showAttach = false
     @State var showMenu = false
+    @State private var changing = false
+    @State private var preferenceError: String?
+    @State private var showMembers = false
+    @State private var reportID = ""
+    @State private var showReport = false
     @State var showBackground = false
     @State var photoTarget: NXMedia?
     @State var showPhoto = false
@@ -41,6 +46,37 @@ struct ChatView: View {
     @State var listWidth: CGFloat = 393
     @State var backDrag: CGFloat = 0
     @Environment(\.scenePhase) var scenePhase
+    @State private var presence: NXPresence?
+    private var presenceID: String {
+        guard scenePhase == .active, chat.type == "direct", !chat.isOfficial else { return "" }
+        return chat.peer?.id ?? ""
+    }
+
+    @MainActor private func observePresence(_ id: String) async {
+        presence = nil
+        guard !id.isEmpty else { return }
+        while !Task.isCancelled && presenceID == id {
+            do {
+                let info = try await session.api.userPresence(userID: id)
+                guard !Task.isCancelled, presenceID == id else { return }
+                let now = Date()
+                let expiry = DateParsing.date(from: info.expiresAt) ?? now.addingTimeInterval(60)
+                presence = NXPresence(online: info.online ?? (info.status == "online"),
+                    lastSeenAt: DateParsing.date(from: info.lastSeenAt), coarse: info.coarse,
+                    expiresAt: expiry, receivedAt: now)
+                let seconds = min(45, max(0, expiry.timeIntervalSinceNow))
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                if seconds < 45 {
+                    presence = nil
+                    try await Task.sleep(nanoseconds: UInt64((45 - seconds) * 1_000_000_000))
+                }
+            } catch {
+                if Task.isCancelled { return }
+                presence = nil
+                try? await Task.sleep(nanoseconds: 45_000_000_000)
+            }
+        }
+    }
 
     /// Набор реакций тот же, что на iOS: шесть самых употребимых эмодзи.
     /// Полный пикер здесь не нужен — он превратил бы панель в клавиатуру.
@@ -49,7 +85,7 @@ struct ChatView: View {
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
-                NXChatBackgroundView(preset: NXBackgroundStore.shared.preset(for: chat.id),
+                NXChatBackgroundView(preset: NXBackgroundStore.shared.preset(for: chat.id, fallback: session.appearance.wallpaper),
                                      dark: p.isDark)
 
                 VStack(spacing: 0) {
@@ -121,6 +157,7 @@ struct ChatView: View {
                 if !isSystem {
                     ToolbarItem(placement: .primaryAction) {
                         Button {
+                            preferenceError = nil
                             showMenu = true
                         } label: {
                             Image(systemName: "ellipsis")
@@ -148,11 +185,17 @@ struct ChatView: View {
             .sheet(isPresented: $showAttach) {
                 attachSheet
             }
+            .sheet(isPresented: $showMembers) {
+                NXGroupRoster(session: session, chat: chat) { showMembers = false }
+            }
+            .sheet(isPresented: $showReport) {
+                NXReportSheet(session: session, messageID: reportID) { showReport = false }
+            }
             .sheet(isPresented: $showMenu) {
                 chatMenu
             }
             .sheet(isPresented: $showBackground) {
-                NXBackgroundPicker(chatID: chat.id) { showBackground = false }
+                NXBackgroundPicker(chatID: chat.id, fallback: session.appearance.wallpaper) { showBackground = false }
             }
             .sheet(isPresented: $showPhoto) {
                 if let media = photoTarget {
@@ -177,6 +220,7 @@ struct ChatView: View {
                 }
             }
         }
+        .task(id: presenceID) { await observePresence(presenceID) }
         .offset(x: backDrag)
         .background(p.bg.ignoresSafeArea())
         .simultaneousGesture(backSwipeGesture)
@@ -223,9 +267,14 @@ struct ChatView: View {
     }
 
     var subtitle: String {
+        if chat.isSaved { return "личные заметки" }
         if isSystem { return "официальный канал" }
         if let count = chat.memberCount, count > 1 {
-            return "\(count) участников"
+            return "\(count) " + RussianPlural.of(count, "участник", "участника", "участников")
+        }
+        if !presenceID.isEmpty, let presence {
+            if presence.isOnlineNow() { return "в сети" }
+            if !presence.online, let label = presence.lastSeenLabel { return label }
         }
         return chat.peer.map { "@\($0.username)" } ?? "личный чат"
     }
@@ -347,7 +396,7 @@ struct ChatView: View {
                     } else if message.replyTo != nil {
                         Text("Ответ на сообщение")
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(mine ? p.bubbleOutText.opacity(0.7) : p.textTertiary)
+                            .foregroundStyle(mine ? p.bubbleOutText.opacity(0.76) : p.bubbleInText.opacity(0.76))
                     }
                     if let media = message.media {
                         mediaBody(media, mine: mine,
@@ -360,8 +409,8 @@ struct ChatView: View {
                     }
                     if !message.text.isEmpty {
                         Text(message.text)
-                            .font(.system(size: 15, weight: message.system != nil ? .semibold : .regular))
-                            .foregroundStyle(mine ? p.bubbleOutText : p.text)
+                            .font(message.system == nil ? p.messageFont : .system(size: 15, weight: .semibold))
+                            .foregroundStyle(mine ? p.bubbleOutText : p.bubbleInText)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if let body = message.system?.body, !body.isEmpty {
@@ -376,11 +425,11 @@ struct ChatView: View {
                     if message.editedAt != nil {
                         Text("изм.")
                             .font(.system(size: 10))
-                            .foregroundStyle(mine ? p.bubbleOutText.opacity(0.7) : p.textTertiary)
+                            .foregroundStyle(mine ? p.bubbleOutText.opacity(0.76) : p.bubbleInText.opacity(0.76))
                     }
                     Text(Self.time(message.createdAt))
                         .font(.system(size: 10))
-                        .foregroundStyle(mine ? p.bubbleOutText.opacity(0.7) : p.textTertiary)
+                        .foregroundStyle(mine ? p.bubbleOutText.opacity(0.76) : p.bubbleInText.opacity(0.76))
                     if message.status == .sending {
                         Image(systemName: "clock")
                             .font(.system(size: 9))
@@ -401,7 +450,7 @@ struct ChatView: View {
                                                     peerDeliveredSeq: liveChat.peerDeliveredSeq,
                                                     peerReadSeq: liveChat.peerReadSeq) {
                         case .read:
-                            doubleCheck(color: p.accent)
+                            doubleCheck(color: p.bubbleOutText)
                         case .delivered:
                             doubleCheck(color: p.bubbleOutText.opacity(0.7))
                         case .sent, .none:
@@ -421,10 +470,10 @@ struct ChatView: View {
             .frame(width: mediaOnlyWidth, alignment: .leading)
             .background {
                 if !isSticker && !isVideoNote {
-                    (mine ? p.bubbleOut : p.bubbleIn)
+                    p.bubbleFill(mine: mine).opacity(p.bubbleOpacity)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: p.bubbleRadius, style: .continuous))
             .onTapGesture {
                 guard !isSystem else { return }
                 // A failed upload is retried from the bubble; a pending one
@@ -628,7 +677,7 @@ struct ChatView: View {
     }
 
     var composerBar: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        HStack(alignment: .bottom, spacing: 2) {
             if recorder.isActive {
                 AndroidVoiceRecordingBar(recorder: recorder,
                                          onTake: { take in sendVoiceTake(take) },
@@ -641,9 +690,10 @@ struct ChatView: View {
                     Image(systemName: "plus")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(p.accent)
-                        .frame(width: 34, height: 38)
+                        .frame(width: 44, height: 46)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Прикрепить")
 
                 Button {
                     composerFocused = false
@@ -653,39 +703,41 @@ struct ChatView: View {
                     Image(systemName: "face.smiling")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(p.accent)
-                        .frame(width: 32, height: 38)
+                        .frame(width: 44, height: 46)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Стикеры")
 
-                Button {
-                    composerFocused = false
-                    AndroidInlineVideo.hideAll()
-                    AndroidVideoNotes.record(onFinish: { url, duration in
-                        Task { await session.sendVideoNote(file: url, duration: duration) }
-                    }, onError: { message in
-                        session.error = message
-                    })
-                } label: {
-                    Image(systemName: "video")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(p.accent)
-                        .frame(width: 32, height: 38)
+                if session.composer.isEmpty && session.editing == nil {
+                    Button {
+                        composerFocused = false
+                        AndroidInlineVideo.hideAll()
+                        AndroidVideoNotes.record(onFinish: { url, duration in
+                            Task { await session.sendVideoNote(file: url, duration: duration) }
+                        }, onError: { message in
+                            session.error = message
+                        })
+                    } label: {
+                        Image(systemName: "video")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(p.accent)
+                            .frame(width: 44, height: 46)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Видеосообщение")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Видеосообщение")
 
                 TextField("Сообщение", text: Binding(
                     get: { session.composer },
                     set: { session.composer = $0 }
                 ), axis: .vertical)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 15))
+                    .font(.system(size: 16))
                     .foregroundStyle(p.text)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
+                    .padding(.vertical, 11)
                     .background(p.field)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                     // SkipUI принимает только целое число строк.
                     .lineLimit(5)
                     .focused($composerFocused)
@@ -693,7 +745,9 @@ struct ChatView: View {
 
             // Кнопка микрофона/отправки записи остаётся смонтированной и во
             // время записи: иначе смена composer-ветки отменит жест удержания.
-            if recorder.isActive || !canSend {
+            if session.isSending && !recorder.isActive {
+                ProgressView().tint(p.accent).frame(width: 46, height: 46)
+            } else if recorder.isActive || !canSend {
                 AndroidVoiceMicButton(recorder: recorder,
                                       onTake: { take in sendVoiceTake(take) })
             } else {
@@ -702,12 +756,15 @@ struct ChatView: View {
                 } label: {
                     Image(systemName: session.editing == nil ? "arrow.up" : "checkmark")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(p.accentText)
                         .frame(width: 38, height: 38)
                         .background(p.accentSolid)
                         .clipShape(Circle())
+                        .frame(width: 48, height: 48)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(session.editing == nil ? "Отправить" : "Сохранить правку")
             }
         }
         .padding(.horizontal, 10)
@@ -732,12 +789,41 @@ struct ChatView: View {
         }
     }
 
+    @MainActor private func togglePreference(pin: Bool) async {
+        guard !changing else { return }
+        changing = true
+        preferenceError = nil
+        defer { changing = false }
+        do {
+            try await session.updatePreference(liveChat, pin: pin)
+            showMenu = false
+        } catch { preferenceError = "Не удалось изменить настройку. Попробуйте ещё раз." }
+    }
+
     var chatMenu: some View {
         VStack(spacing: 12) {
             Text("Чат")
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(p.text)
                 .padding(.bottom, 4)
+
+            if let preferenceError { Text(preferenceError).foregroundStyle(p.danger) }
+            if changing { ProgressView() }
+            if !session.isDraftChat(chat.id) {
+                attachRow(title: liveChat.pinned == true ? "Открепить чат" : "Закрепить чат", icon: "pin") {
+                    Task { await togglePreference(pin: true) }
+                }.disabled(changing)
+                attachRow(title: liveChat.isMuted ? "Включить уведомления" : "Без звука на 8 часов",
+                          icon: liveChat.isMuted ? "bell" : "bell.slash") {
+                    Task { await togglePreference(pin: false) }
+                }.disabled(changing)
+            }
+            if chat.type == "group" && !chat.isSaved {
+                attachRow(title: "Участники", icon: "person.2") {
+                    showMenu = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showMembers = true }
+                }
+            }
 
             attachRow(title: "Фон чата", icon: "photo.on.rectangle") {
                 showMenu = false
@@ -768,7 +854,7 @@ struct ChatView: View {
 
             attachRow(title: "Фото", icon: "photo") {
                 showAttach = false
-                AndroidPhotoPicker.pickImage { data in
+                AndroidPhotoPicker.pickImage(onError: { session.error = $0 }) { data in
                     Task { await session.sendPhoto(data: data) }
                 }
             }
@@ -794,7 +880,7 @@ struct ChatView: View {
             }
             attachRow(title: "Стикер", icon: "face.smiling") {
                 showAttach = false
-                AndroidPhotoPicker.pickImage { data in
+                AndroidPhotoPicker.pickImage(onError: { session.error = $0 }) { data in
                     Task { await session.sendSticker(data: data) }
                 }
             }
@@ -896,10 +982,20 @@ struct ChatView: View {
                     UIPasteboard.general.string = message.text
                     session.actionTarget = nil
                 }
+            }
+            if (!message.text.isEmpty || message.media != nil) && !message.isDeleted &&
+                !message.isPending && message.status != .failed {
                 actionRow("Переслать", false) {
                     session.actionTarget = nil
                     forwardMessage = message
                     showForward = true
+                }
+            }
+            if !mine && !message.isDeleted && !isSystem {
+                actionRow("Пожаловаться", true) {
+                    session.actionTarget = nil
+                    reportID = message.id
+                    showReport = true
                 }
             }
             if mine, message.media == nil, !message.isDeleted {
@@ -972,33 +1068,47 @@ struct ForwardPicker: View {
     let onClose: () -> Void
     @Environment(\.nx) var p
     @State var busy = false
+    @State private var problem: String?
 
     var body: some View {
         NavigationStack {
             ZStack {
                 p.bg.ignoresSafeArea()
                 List {
+                    if let problem { Text(problem).foregroundStyle(p.danger) }
+                    if busy { ProgressView().tint(p.accent) }
+                    if !session.chats.contains(where: { $0.isSaved }) {
+                        Button {
+                            busy = true
+                            Task {
+                                defer { busy = false }
+                                do {
+                                    let target = try await session.api.savedMessages()
+                                    guard target.isSaved, target.createdBy == session.me?.id else { return }
+                                    try await session.forward(message, to: target)
+                                    await session.reloadChats()
+                                    onClose()
+                                } catch { problem = "Не удалось переслать в Избранное." }
+                            }
+                        } label: { Label("Избранное", systemImage: "bookmark.fill") }.disabled(busy)
+                    }
                     ForEach(targets) { chat in
                         Button {
                             guard !busy else { return }
                             busy = true
                             Task {
-                                await session.forward(message, to: chat)
-                                onClose()
+                                problem = nil
+                                defer { busy = false }
+                                do {
+                                    try await session.forward(message, to: chat)
+                                    onClose()
+                                } catch {
+                                    problem = "Не удалось подтвердить пересылку. Проверьте чат перед повтором."
+                                }
                             }
                         } label: {
                             HStack(spacing: 12) {
-                                ZStack {
-                                    Circle().fill(chat.isOfficial ? Color.clear : p.accentSoft)
-                                    if chat.isOfficial {
-                                        Circle().fill(NXPalette.brandGradient)
-                                    }
-                                    Text(initials(chat.displayTitle))
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(chat.isOfficial ? Color.white : p.accent)
-                                }
-                                .frame(width: 40, height: 40)
-
+                                NXAvatar(name: chat.displayTitle, size: 44, url: chat.peer?.avatarURL)
                                 HStack(spacing: 4) {
                                     Text(chat.displayTitle)
                                         .font(.system(size: 15, weight: .medium))
@@ -1023,7 +1133,7 @@ struct ForwardPicker: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigation) {
-                    Button("Отмена", action: onClose)
+                    Button("Отмена", action: onClose).disabled(busy)
                         .foregroundStyle(p.accent)
                 }
             }
@@ -1032,12 +1142,7 @@ struct ForwardPicker: View {
 
     /// Текущий чат исключён: пересылка в него самого — это копия, а не пересылка.
     var targets: [APIChat] {
-        session.chats.filter { $0.id != session.openChat?.id && $0.type != "system" }
+        session.chats.filter { $0.id != message.chatId && !$0.isOfficial }
     }
 
-    func initials(_ title: String) -> String {
-        let letters = title.split(separator: " ").prefix(2).compactMap { $0.first }
-        let value = String(letters).uppercased()
-        return value.isEmpty ? "?" : value
-    }
 }

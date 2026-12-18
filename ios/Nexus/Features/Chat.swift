@@ -377,7 +377,7 @@ struct DialogueView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Назад")
 
-            if chat.type == "group" {
+            if chat.type == "group" && !chat.isSaved {
                 Button {
                     showGroupInfo = true
                 } label: {
@@ -517,7 +517,7 @@ struct DialogueView: View {
                     } else {
                         Image(systemName: "lock.fill")
                             .font(.system(size: 8, weight: .bold))
-                        Text(chat.type == "group"
+                        Text(chat.isSaved ? "личные заметки" : chat.type == "group"
                              ? "\(chat.memberCount ?? 1) участников"
                              : "сквозное шифрование")
                             .font(.system(size: 10.5))
@@ -794,7 +794,7 @@ struct DialogueView: View {
     }
 
     private var normalComposer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        HStack(alignment: .bottom, spacing: 1) {
             Button {
                 inputFocused = false
                 withAnimation(NXMotion.enabled(NXMotion.quick)) {
@@ -810,7 +810,8 @@ struct DialogueView: View {
                     .overlay { Circle().stroke(NXColor.hairline, lineWidth: 1) }
             }
             .buttonStyle(.plain)
-            .padding(.bottom, 4)
+            .padding(4)
+            .contentShape(Rectangle())
             .accessibilityLabel("Прикрепить")
 
             // Стикеры и видеокружок — отдельные кнопки рядом с полем ввода,
@@ -826,34 +827,34 @@ struct DialogueView: View {
                 Image(systemName: "square.grid.2x2")
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(NXColor.accent)
-                    .frame(width: 30, height: 36)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.bottom, 4)
             .accessibilityLabel("Стикеры")
 
-            Button {
-                inputFocused = false
-                withAnimation(NXMotion.enabled(NXMotion.quick)) {
-                    showEmoji = false
-                    showAttachments = false
-                    showStickers = false
+            if draft.isEmpty && editingMessage == nil {
+                Button {
+                    inputFocused = false
+                    withAnimation(NXMotion.enabled(NXMotion.quick)) {
+                        showEmoji = false
+                        showAttachments = false
+                        showStickers = false
+                    }
+                    NXInlineVideoNoteController.pauseActive()
+                    showVideoNote = true
+                } label: {
+                    Image(systemName: "video")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(NXColor.accent)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                NXInlineVideoNoteController.pauseActive()
-                showVideoNote = true
-            } label: {
-                Image(systemName: "video")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(NXColor.accent)
-                    .frame(width: 30, height: 36)
-                    .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel("Видеосообщение")
             }
-            .buttonStyle(.plain)
-            .padding(.bottom, 4)
-            .accessibilityLabel("Видеосообщение")
 
-            HStack(alignment: .bottom, spacing: 6) {
+            HStack(alignment: .bottom, spacing: 1) {
                 TextField("Сообщение", text: $draft, axis: .vertical)
                     .font(NXFont.message)
                     .lineLimit(1...5)
@@ -862,7 +863,7 @@ struct DialogueView: View {
                     .padding(.vertical, 9)
 
                 Button {
-                    inputFocused = false
+                    inputFocused = showEmoji
                     withAnimation(NXMotion.enabled(NXMotion.quick)) {
                         showEmoji.toggle()
                     }
@@ -870,26 +871,24 @@ struct DialogueView: View {
                     Image(systemName: showEmoji ? "keyboard" : "face.smiling")
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(showEmoji ? NXColor.accent : NXColor.textSecondary)
-                        .frame(width: 30, height: 34)
+                        .frame(width: 40, height: 44)
                 }
                 .buttonStyle(.plain)
-                .padding(.bottom, 3)
                 .accessibilityLabel(showEmoji ? "Клавиатура" : "Эмодзи")
 
                 if canSend {
                     Button(action: send) {
-                        Image(systemName: "arrow.up")
+                        Image(systemName: editingMessage == nil ? "arrow.up" : "checkmark")
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(NXColor.accentText)
                             .frame(width: 34, height: 34)
                             .background { Circle().fill(NXColor.accentSolid) }
-                            .shadow(color: NXColor.accent.opacity(0.25), radius: 6, y: 2)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .padding(.trailing, 4)
-                    .padding(.bottom, 4)
                     .transition(.scale.combined(with: .opacity))
-                    .accessibilityLabel("Отправить")
+                    .accessibilityLabel(editingMessage == nil ? "Отправить" : "Сохранить правку")
                 } else {
                     micButton
                 }

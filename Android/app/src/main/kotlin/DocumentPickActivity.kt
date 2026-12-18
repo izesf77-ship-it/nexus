@@ -32,7 +32,7 @@ class DocumentPickActivity : AppCompatActivity() {
         if (path != null) {
             MediaBridge.postDocument(path, meta.name, meta.mime)
         } else {
-            MediaBridge.postVideoError("Не удалось прочитать файл")
+            MediaBridge.postPickerError("documentError", "Не удалось прочитать файл")
         }
         finish()
     }

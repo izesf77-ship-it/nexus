@@ -92,6 +92,8 @@ func (s *Server) Routes() http.Handler {
 
 	// chats / messages
 	mux.HandleFunc("POST /v1/chats/direct", s.auth(s.CreateDirectChat))
+	mux.HandleFunc("POST /v1/chats/saved", s.auth(s.SavedMessages))
+	mux.HandleFunc("GET /v1/feed/my-channels", s.auth(s.MyChannels))
 	mux.HandleFunc("POST /v1/chats/group", s.auth(s.CreateGroup))
 	mux.HandleFunc("GET /v1/chats", s.auth(s.ListChats))
 	mux.HandleFunc("PATCH /v1/chats/{id}", s.auth(s.UpdateChat))

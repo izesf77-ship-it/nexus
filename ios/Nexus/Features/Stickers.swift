@@ -1460,7 +1460,6 @@ struct StickerPackSheet: View {
     @State private var loading = false
     @State private var working = false
     @State private var errorMessage: String?
-    @State private var unavailable = false
     @State private var confirmRemove = false
 
     private let columns = [GridItem(.adaptive(minimum: 76), spacing: 10)]
@@ -1493,9 +1492,7 @@ struct StickerPackSheet: View {
                 VStack(alignment: .leading, spacing: 16) {
                     header
                     previews
-                    if unavailable {
-                        message("Набор удалён или недоступен на сервере.", systemImage: "exclamationmark.triangle")
-                    } else if let errorMessage {
+                    if let errorMessage {
                         message(errorMessage, systemImage: "exclamationmark.circle")
                     }
                     actions
@@ -1651,7 +1648,7 @@ struct StickerPackSheet: View {
                         if working || loading {
                             ProgressView().tint(NXColor.accentText)
                         }
-                        Text(working || loading ? "Сохраняем…" : "Добавить набор")
+                        Text(loading ? "Загружаем…" : (working ? "Сохраняем…" : "Добавить набор"))
                             .font(.system(size: 15, weight: .semibold))
                     }
                     .foregroundStyle(NXColor.accentText)
@@ -1699,18 +1696,23 @@ struct StickerPackSheet: View {
             guard let opened = NXStickerPackCrypto.openManifest(bundle.data,
                                                                 packKey: key,
                                                                 expectedPackID: clean.id) else {
-                unavailable = true
+                errorMessage = "Не удалось расшифровать набор"
                 return
             }
             manifest = opened
+            errorMessage = nil
+        } catch let error as APIError where error.code == "not_found" {
+            errorMessage = "Набор недоступен на сервере"
         } catch {
-            unavailable = true
+            guard !Task.isCancelled else { return }
+            errorMessage = "Не удалось загрузить набор. Нажмите «Добавить набор», чтобы повторить попытку."
         }
     }
 
     @MainActor
     private func addPack() async {
-        guard !working, localPack == nil else { return }
+        guard !working, !loading, localPack == nil else { return }
+        errorMessage = nil
         guard let clean = cleanRef, let key = clean.key, let token = clean.token else {
             errorMessage = "Набор недоступен для сохранения"
             return
@@ -1724,8 +1726,7 @@ struct StickerPackSheet: View {
                 guard let opened = NXStickerPackCrypto.openManifest(bundle.data,
                                                                     packKey: key,
                                                                     expectedPackID: clean.id) else {
-                    unavailable = true
-                    errorMessage = "Не удалось расшифровать набор: данные повреждены"
+                    errorMessage = "Не удалось расшифровать набор"
                     return
                 }
                 loaded = opened
@@ -1758,7 +1759,6 @@ struct StickerPackSheet: View {
             Haptics.success()
         } catch let error as APIError {
             if error.code == "not_found" {
-                unavailable = true
                 errorMessage = "Набор больше недоступен на сервере"
             } else {
                 errorMessage = error.errorDescription ?? "Не удалось сохранить набор"

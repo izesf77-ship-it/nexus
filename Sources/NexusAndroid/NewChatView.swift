@@ -18,6 +18,9 @@ struct NewChatView: View {
     @State var query = ""
     @State var results: [APIUser] = []
     @State var isSearching = false
+    @State private var failed = false
+    @State private var retry = 0
+    private var term: String { NXChatFilter(query, unreadOnly: false).query }
     @State var showGroup = false
     @State var opened = false
 
@@ -46,7 +49,7 @@ struct NewChatView: View {
                                     Text("Новая группа")
                                         .font(.system(size: 15, weight: .semibold))
                                         .foregroundStyle(p.text)
-                                    Text("Название и участники — ключ MLS создастся сам")
+                                    Text("Выберите участников и название")
                                         .font(.system(size: 12))
                                         .foregroundStyle(p.textSecondary)
                                 }
@@ -78,17 +81,23 @@ struct NewChatView: View {
                         }
 
                         if !query.isEmpty && results.isEmpty && !isSearching {
-                            Text("Никого не нашли. Проверьте @username — он чувствителен к опечаткам.")
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(p.textTertiary)
-                                .multilineTextAlignment(.center)
-                                .padding(.top, 18)
-                                .padding(.horizontal, 20)
+                            if failed {
+                                Button("Не удалось найти людей. Повторить") { retry += 1 }
+                                    .foregroundStyle(p.accent)
+                            } else {
+                                Text(term.count < 3 ? "Введите хотя бы три символа" : "Никого не нашли. Проверьте начало @username.")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(p.textSecondary)
+                                    .multilineTextAlignment(.center)
+                                    .padding(.top, 18)
+                                    .padding(.horizontal, 20)
+                            }
                         }
                     }
                     .padding(16)
                 }
             }
+            .task(id: "\(retry):\(term)") { await search() }
             .navigationTitle("Новый чат")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -114,7 +123,7 @@ struct NewChatView: View {
                 .foregroundStyle(p.text)
                 .autocorrectionDisabled(true)
                 .textInputAutocapitalization(.never)
-                .onSubmit { Task { await search() } }
+                .onSubmit { retry += 1 }
 
             if !query.isEmpty {
                 Button {
@@ -135,13 +144,7 @@ struct NewChatView: View {
 
     func userRow(_ user: APIUser) -> some View {
         HStack(spacing: 12) {
-            ZStack {
-                Circle().fill(p.accentSoft)
-                Text(String(user.displayName.prefix(1)).uppercased())
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(p.accent)
-            }
-            .frame(width: 44, height: 44)
+            NXAvatar(name: user.displayName, size: 44, url: user.avatarURL)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
@@ -166,10 +169,23 @@ struct NewChatView: View {
         .background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
+    @MainActor
     func search() async {
-        isSearching = true
-        // Channels are temporarily hidden, including the official account.
-        results = (await session.searchUsers(query)).filter { $0.official != true }
+        let value = term
+        results = []
+        failed = false
+        isSearching = value.count >= 3
+        guard isSearching else { return }
+        do {
+            try await Task.sleep(nanoseconds: 280_000_000)
+            try Task.checkCancellation()
+            let found = try await session.api.searchUsers(value)
+            guard !Task.isCancelled, term == value else { return }
+            results = found.filter { $0.official != true && $0.id != session.me?.id && $0.id != NXSystemIdentity.userID }
+        } catch {
+            guard !Task.isCancelled, term == value else { return }
+            failed = true
+        }
         isSearching = false
     }
 }

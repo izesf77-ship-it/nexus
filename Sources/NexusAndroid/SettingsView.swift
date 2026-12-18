@@ -24,6 +24,10 @@ struct NXSettingsScreen: View {
     @State var showEdit = false
     @State var showDevices = false
     @State var showKey = false
+    @State private var showPrivacy = false
+    @State private var showLimits = false
+    @State private var showStyle = false
+    @AppStorage("nexus.appearance.mode") private var theme = "system"
     @State var email: APIEmailStatus?
 
     private var me: APIUser? { session.me }
@@ -41,13 +45,27 @@ struct NXSettingsScreen: View {
                             showEdit = true
                         }
                         divider
-                        navRow("Устройства", detail: "\(session.devices.count)", icon: "laptopcomputer") {
+                        navRow("Устройства", detail: "\(session.devices.filter { !$0.isRevoked }.count)", icon: "laptopcomputer") {
                             showDevices = true
                         }
                         divider
                         navRow("Почта", detail: emailText, icon: "envelope") {
                             showKey = true
                         }
+                    }
+
+                    card {
+                        navRow("Оформление", detail: session.appearance.active.name, icon: "paintbrush") {
+                            showStyle = true
+                        }
+                        divider
+                        navRow("Уведомления", detail: session.pushStatus, icon: "bell") {
+                            AndroidBridge.pushSettings()
+                        }
+                        divider
+                        navRow("Приватность", detail: nil, icon: "lock") { showPrivacy = true }
+                        divider
+                        navRow("Ограничения", detail: nil, icon: "shield") { showLimits = true }
                     }
 
                     card {
@@ -92,7 +110,16 @@ struct NXSettingsScreen: View {
             NXDevicesScreen(session: session) { showDevices = false }
         }
         .sheet(isPresented: $showKey) {
-            NXEmailScreen(session: session, status: email) { showKey = false }
+            NXEmailScreen(session: session, status: $email) { showKey = false }
+        }
+        .sheet(isPresented: $showPrivacy) {
+            NXPresenceEditor(session: session) { showPrivacy = false }
+        }
+        .sheet(isPresented: $showLimits) {
+            NXLimitsScreen(session: session) { showLimits = false }
+        }
+        .sheet(isPresented: $showStyle) {
+            NXAppearance(session: session, mode: $theme) { showStyle = false }
         }
     }
 
@@ -104,13 +131,7 @@ struct NXSettingsScreen: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            ZStack {
-                Circle().fill(NXPalette.brandGradient)
-                Text(initials(me?.displayName ?? "N"))
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 56, height: 56)
+            NXAvatar(name: me?.displayName ?? "Вы", size: 56, url: me?.avatarURL)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {
@@ -189,11 +210,7 @@ struct NXSettingsScreen: View {
         .padding(.vertical, 13)
     }
 
-    private func initials(_ value: String) -> String {
-        let letters = value.split(separator: " ").prefix(2).compactMap { $0.first }
-        let text = String(letters).uppercased()
-        return text.isEmpty ? "N" : text
-    }
+
 }
 
 // MARK: - Правка профиля
@@ -352,115 +369,6 @@ struct NXProfileEditScreen: View {
 }
 
 // MARK: - Устройства
-
-struct NXDevicesScreen: View {
-    let session: Session
-    var onClose: () -> Void
-
-    @Environment(\.nx) var p
-
-    var body: some View {
-        ZStack {
-            p.bg.ignoresSafeArea()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("Устройства")
-                            .font(.system(size: 20, weight: .bold))
-                            .foregroundStyle(p.text)
-                        Spacer()
-                        Button("Готово") { onClose() }
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(p.accent)
-                    }
-
-                    Text("Каждое устройство входит по своему ключу. Отозвать чужое можно с того устройства, где ключ аккаунта, — этот экран показывает, где вы вошли.")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(p.textSecondary)
-                        .lineSpacing(2)
-
-                    ForEach(session.devices) { device in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Text(device.name)
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(p.text)
-                                if device.isRevoked {
-                                    Text("отозвано")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(p.danger)
-                                }
-                            }
-                            Text("\(device.platform) · \((device.trusted ?? false) ? "доверенное" : "не подтверждено")")
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.textSecondary)
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
-                }
-                .padding(18)
-            }
-        }
-        .task { await session.loadDevices() }
-    }
-
-}
-
-// MARK: - Почта
-
-struct NXEmailScreen: View {
-    let session: Session
-    var status: APIEmailStatus?
-    var onClose: () -> Void
-
-    @Environment(\.nx) var p
-
-    var body: some View {
-        ZStack {
-            p.bg.ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Text("Почта")
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(p.text)
-                    Spacer()
-                    Button("Готово") { onClose() }
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(p.accent)
-                }
-
-                if let status, !status.email.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(status.email)
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(p.text)
-                        Text(status.verified ? "Подтверждена" : "Не подтверждена")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(status.verified ? p.online : p.danger)
-                    }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                } else {
-                    Text("Почта не привязана. Она нужна для восстановления доступа и для входа на новом устройстве.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(p.textSecondary)
-                        .lineSpacing(2)
-                }
-
-                Text("Смена адреса требует кода из письма и пока выполняется на iOS-клиенте. Здесь видно текущий адрес и его статус.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(p.textTertiary)
-                    .lineSpacing(2)
-
-                Spacer()
-            }
-            .padding(18)
-        }
-    }
-}
 
 // MARK: - Контакты
 

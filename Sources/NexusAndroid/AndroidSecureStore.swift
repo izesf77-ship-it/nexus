@@ -13,7 +13,7 @@ import SkipFuse
 #endif
 
 enum AndroidSecureStore {
-    struct Credentials {
+    struct Credentials: Sendable {
         let username: String
         let recoveryKey: String
         let autoLogin: Bool

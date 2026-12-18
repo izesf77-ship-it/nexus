@@ -97,6 +97,10 @@ struct APIDevice: Codable, Identifiable {
     }
 
     var isRevoked: Bool { revokedAt != nil }
+
+    static func revocationMessage(userId: String, deviceId: String, issuedAt: String) -> String {
+        ["nexus-revoke-v1", userId, deviceId, issuedAt].joined(separator: "|")
+    }
 }
 
 /// Ответ `GET /v1/users/{id}/presence`. Все поля необязательны: приватность
@@ -159,6 +163,13 @@ struct APIPresencePrivacy: Codable, Equatable, Sendable {
     var privacy: String
     var allow: [String]
     var never: [String]
+
+    mutating func setException(_ id: String, allowed: Bool?) {
+        allow.removeAll { $0 == id }
+        never.removeAll { $0 == id }
+        guard let allowed else { return }
+        if allowed { allow.append(id) } else { never.append(id) }
+    }
 
     init(privacy: String = "all", allow: [String] = [], never: [String] = []) {
         self.privacy = privacy
@@ -418,9 +429,11 @@ struct APIChat: Codable, Identifiable {
     /// `var` с nil по умолчанию: декодер заполняет поле, когда ключ пришёл, а
     /// memberwise init (черновик личного чата) продолжает работать без него.
     var createdBy: String? = nil
+    var saved: Bool? = nil
+    var isSaved: Bool { saved == true }
 
     enum CodingKeys: String, CodingKey {
-        case id, type, title, peer, official, pinned
+        case id, type, title, peer, official, pinned, saved
         case unreadCount = "unread_count"
         case lastSeq = "last_seq"
         case lastMessage = "last_message"
@@ -1189,6 +1202,10 @@ actor APIClient {
 
     // MARK: группы
 
+    func savedMessages() async throws -> APIChat {
+        try await request("POST", "/v1/chats/saved", body: Empty())
+    }
+
     func createGroup(title: String, memberIds: [String]) async throws -> APIChat {
         struct Body: Encodable {
             let title: String
@@ -1702,6 +1719,12 @@ actor APIClient {
                                                     token: token,
                                                     environment: environment,
                                                     voip: voip))
+    }
+
+    func deletePushToken(for expectedDevice: String) async throws {
+        guard deviceId == expectedDevice else { return }
+        let _: Empty = try await request("DELETE", "/v1/devices/\(expectedDevice)/push-token",
+                                         body: Optional<Empty>.none)
     }
 
     // MARK: - сырые запросы

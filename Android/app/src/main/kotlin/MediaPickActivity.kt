@@ -29,7 +29,7 @@ class MediaPickActivity : AppCompatActivity() {
         if (path != null) {
             MediaBridge.postPicked(path)
         } else {
-            MediaBridge.postVideoError("Не удалось прочитать выбранный файл")
+            MediaBridge.postPickerError("galleryError", "Не удалось прочитать выбранный файл")
         }
         finish()
     }

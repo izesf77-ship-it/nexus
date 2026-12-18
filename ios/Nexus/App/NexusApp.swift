@@ -1736,6 +1736,9 @@ final class AppSession: ObservableObject {
                 if let index = confirmed.firstIndex(where: { $0.id == item.id }) {
                     confirmed[index].reactions = item.reactions
                     if let edited = item.editedAt.flatMap({ DateParsing.date(from: $0) }) {
+                        if chat.isSaved, let payload = decrypt(item, chatId: chatID), let text = payload.text {
+                            confirmed[index].text = text
+                        }
                         confirmed[index].editedAt = edited
                     }
                     noteResolved(item.id, chatId: chatID)
@@ -1756,7 +1759,7 @@ final class AppSession: ObservableObject {
             // кэша, надгробие) в историю не попадает и повторно через MLS не
             // идёт: ключ этого устройства израсходован. Иначе история записала
             // бы его в «неразобранные» и навсегда остановила read receipt.
-            if handledEnvelopeIDs.contains(item.id) {
+            if !chat.isSaved && handledEnvelopeIDs.contains(item.id) {
                 noteResolved(item.id, chatId: chatID)
                 noteProcessed(item, chatId: chatID)
                 NexusDiagnostics.record(.messageDuplicateIgnored, fields: [
@@ -1858,6 +1861,20 @@ final class AppSession: ObservableObject {
 
     /// Разбирает конверт ровно один раз: MLS-ключи одноразовые, повторный
     /// `crypto.process` того же шифротекста уже не сработает.
+    private var savedHistory: SavedHistory? {
+        guard let identity, let userId else { return nil }
+        return SavedHistory(seed: identity.accountKey.rawRepresentation, owner: userId,
+                            primitives: CryptoKitPrimitives())
+    }
+
+    private func sealApplication(_ data: Data, for chat: APIChat, crypto: CryptoBridge) -> Data? {
+        if chat.isSaved {
+            guard chat.createdBy == userId, chat.memberCount == 1, chat.myRole == "owner" else { return nil }
+            return savedHistory?.seal(data, chatID: chat.id)
+        }
+        return crypto.encrypt(groupId: chat.id, plaintext: data)
+    }
+
     private func decrypt(_ item: APIMessage, chatId: String,
                          transport: String = "rest") -> NXMessagePayload? {
         lastDecryptOutcome = .failed
@@ -1877,7 +1894,15 @@ final class AppSession: ObservableObject {
             .transport: transport,
             .byteCount: String(data.count),
         ])
-        guard let processed = crypto?.process(groupId: chatId, message: data),
+        let result: (Int32, Data)?
+        if SavedHistory.recognizes(data) {
+            guard item.chatId == chatId, chatModels[chatId]?.isSaved == true,
+                  chatModels[chatId]?.createdBy == userId else { return nil }
+            result = savedHistory?.open(data, chatID: chatId, sender: item.senderId).map { (0, $0) }
+        } else {
+            result = crypto?.process(groupId: chatId, message: data)
+        }
+        guard let processed = result,
               processed.0 == 0
         else {
             NexusDiagnostics.record(.mlsDecryptFailed, result: "crypto_failed",
@@ -2135,7 +2160,7 @@ final class AppSession: ObservableObject {
             NexusDiagnostics.record(.mlsEncryptStarted, fields: [.chatID: chatID,
                                                                  .kind: "text"])
             guard let crypto,
-                  let ciphertext = crypto.encrypt(groupId: chatID, plaintext: plaintext) else {
+                  let ciphertext = sealApplication(plaintext, for: target, crypto: crypto) else {
                 NexusDiagnostics.record(.mlsEncryptFailed, result: "failed",
                                         fields: [.chatID: chatID, .kind: "text",
                                                  .errorClass: "encrypt_failed"])
@@ -2199,7 +2224,7 @@ final class AppSession: ObservableObject {
             NexusDiagnostics.record(.mlsEncryptStarted, fields: [.chatID: chatID,
                                                                  .kind: "edit"])
             guard let crypto,
-                  let ciphertext = crypto.encrypt(groupId: chatID, plaintext: plaintext) else {
+                  let ciphertext = sealApplication(plaintext, for: target, crypto: crypto) else {
                 NexusDiagnostics.record(.mlsEncryptFailed, result: "failed",
                                         fields: [.chatID: chatID, .kind: "edit",
                                                  .errorClass: "encrypt_failed"])
@@ -2713,7 +2738,7 @@ final class AppSession: ObservableObject {
             NexusDiagnostics.record(.mlsEncryptStarted, fields: [.chatID: chat.id,
                                                                  .kind: "media"])
             guard let crypto,
-                  let ciphertext = crypto.encrypt(groupId: chat.id, plaintext: data) else {
+                  let ciphertext = sealApplication(data, for: chat, crypto: crypto) else {
                 NexusDiagnostics.record(.mlsEncryptFailed, result: "failed",
                                         fields: [.chatID: chat.id, .kind: "media",
                                                  .errorClass: "encrypt_failed"])

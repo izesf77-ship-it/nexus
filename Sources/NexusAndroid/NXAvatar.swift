@@ -2,11 +2,7 @@
 //  NXAvatar.swift
 //  NexusAndroid
 //
-//  Аватар для ленты: фото, если сервер его отдал, инициалы — если нет.
-//  В списке чатов аватар рисуется только инициалами (там нет ни одного
-//  URL под рукой), но карточке публикации фото нужно: автор без лица
-//  читается как заглушка.
-//
+//  Общий аватар чатов, профилей и ленты.
 
 import SwiftUI
 import NexusCore
@@ -16,11 +12,14 @@ struct NXAvatar: View {
     var size: CGFloat = 42
     var url: String?
 
-    @Environment(\.nx) var p
+    private var colors: [Color] {
+        let pair = NXAvatarPalette.colors(for: name)
+        return [Color(hex: pair.0), Color(hex: pair.1)]
+    }
 
     var body: some View {
         ZStack {
-            Circle().fill(p.accentSoft)
+            Circle().fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
 
             if let link = url.flatMap(FeedMediaURL.url) {
                 AsyncImage(url: link) { phase in
@@ -41,7 +40,7 @@ struct NXAvatar: View {
     private var initials: some View {
         Text(letters)
             .font(.system(size: size * 0.36, weight: .semibold))
-            .foregroundStyle(p.accent)
+            .foregroundStyle(.white)
     }
 
     private var letters: String {
