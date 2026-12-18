@@ -53,7 +53,7 @@ struct PersonalShortcuts: View {
     }
 }
 
-private struct ChannelHub: View {
+struct ChannelHub: View {
     let api: APIClient
     let accent: Color
     let close: () -> Void

@@ -264,7 +264,7 @@ struct ChatsView: View {
     }
 }
 
-private struct NXListActions: View {
+struct NXListActions: View {
     let session: Session
     let chat: APIChat
     let onClose: () -> Void
