@@ -1551,7 +1551,7 @@ struct NXChatPeer: View {
 }
 
 
-private struct NXAndroidMessageText: View {
+struct NXAndroidMessageText: View {
     let text: String
     let formatted: Bool
 
