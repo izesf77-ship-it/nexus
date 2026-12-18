@@ -128,6 +128,32 @@ adb shell dumpsys window > "$OUT/emulator-window.txt" 2>/dev/null || true
 adb shell uiautomator dump /sdcard/nexus-ui.xml >/dev/null 2>&1 || true
 adb pull /sdcard/nexus-ui.xml "$OUT/emulator-ui.xml" >/dev/null 2>&1 || true
 
+# Wait only on the stock launcher's dialog on an isolated CI emulator.
+# Never dismiss a NEXUS crash, a permission dialog or an unknown window.
+if [[ "${GITHUB_ACTIONS:-}" == "true" && -s "$OUT/emulator-ui.xml" ]]; then
+    for attempt in 1 2; do
+        wait_coords="$(python3 - "$OUT/emulator-ui.xml" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1])
+if any(n.get("resource-id") == "android:id/alertTitle" and n.get("package") == "android"
+       and n.get("text") == "Pixel Launcher isn't responding" for n in root.iter("node")):
+    for n in root.iter("node"):
+        if n.get("resource-id") == "android:id/aerr_wait" and n.get("package") == "android":
+            left, top, right, bottom = map(int, re.findall(r'\d+', n.get("bounds","")))
+            print((left+right)//2, (top+bottom)//2)
+            break
+PY
+)"
+        [[ -n "$wait_coords" ]] || break
+        cp "$OUT/emulator-ui.xml" "$OUT/launcher-$attempt.xml"
+        read -r tap_x tap_y <<< "$wait_coords"
+        adb shell input tap "$tap_x" "$tap_y"
+        sleep 2
+        adb shell uiautomator dump /sdcard/nexus-ui.xml >/dev/null
+        adb pull /sdcard/nexus-ui.xml "$OUT/emulator-ui.xml" >/dev/null
+    done
+fi
+
 PID="$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' || true)"
 echo "process pid: '${PID}'"
 if [[ -z "$PID" ]]; then
@@ -182,7 +208,8 @@ fi
 
 # On a fresh CI emulator, verify that the create-account button opens the
 # registration form. Never fill in a field or request a confirmation code.
-if [[ "${GITHUB_ACTIONS:-}" == "true" && "$PHASE_MARKER" == "session.phase=signedOut" && -s "$OUT/emulator-ui.xml" ]]; then
+if [[ "${GITHUB_ACTIONS:-}" == "true" && "$PHASE_MARKER" == "session.phase=signedOut" ]]; then
+    [[ -s "$OUT/emulator-ui.xml" ]] || fail "No UI evidence from the signed-out emulator"
     coords="$(python3 - "$OUT/emulator-ui.xml" "$PKG" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
 for node in ET.parse(sys.argv[1]).iter("node"):
@@ -207,7 +234,7 @@ PY
         grep -Eq 'Почта|you@example.com|Аккаунт создаётся' "$OUT/registration.xml" || fail "registration form did not open"
         echo "emulator smoke: registration form opened"
     else
-        echo "::warning::Registration button not exposed by the UI tree"
+        fail "Registration button not exposed by the UI tree"
     fi
 fi
 
