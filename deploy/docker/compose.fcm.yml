@@ -1,0 +1,13 @@
+# Optional override for compose.prod.yml. Keep the service account outside the checkout.
+services:
+  api:
+    environment:
+      NEXUS_PUSH_ENABLED: "true"
+      NEXUS_FCM_SERVICE_ACCOUNT: /run/secrets/nexus-fcm.json
+    volumes:
+      - type: bind
+        source: ${NEXUS_FCM_HOST_PATH:?Set the absolute path to the Firebase service-account file}
+        target: /run/secrets/nexus-fcm.json
+        read_only: true
+        bind:
+          create_host_path: false

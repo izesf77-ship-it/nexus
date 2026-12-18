@@ -19,8 +19,8 @@ import (
 	"github.com/nexusgram/nexus/internal/email"
 	"github.com/nexusgram/nexus/internal/geoip"
 	"github.com/nexusgram/nexus/internal/mvp"
-	"github.com/nexusgram/nexus/internal/push"
 	"github.com/nexusgram/nexus/internal/poc/delivery"
+	"github.com/nexusgram/nexus/internal/push"
 	"github.com/nexusgram/nexus/internal/session"
 	"github.com/nexusgram/nexus/internal/trust"
 )

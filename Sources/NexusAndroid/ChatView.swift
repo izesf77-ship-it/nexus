@@ -167,9 +167,6 @@ struct ChatView: View {
                     }
                 }
             }
-            .task {
-                await session.loadMessages(for: chat)
-            }
             .onDisappear {
                 recorder.cancel()
                 AndroidVoicePlayer.shared.stop()
@@ -319,6 +316,11 @@ struct ChatView: View {
                                 .tint(p.accent)
                                 .padding(.top, 24)
                         }
+                        if chat.isSaved && session.savedCursor != nil {
+                            Button(session.loadingEarlier ? "Загрузка…" : "Показать предыдущие") {
+                                Task { await session.earlierNotes(chat) }
+                            }.disabled(session.loadingEarlier)
+                        }
                         ForEach(session.messages) { message in
                             bubble(message)
                                 .id(message.id)
@@ -337,7 +339,7 @@ struct ChatView: View {
                     DragGesture(minimumDistance: 10)
                         .onChanged { _ in AndroidInlineVideo.hideAll() }
                 )
-                .onChange(of: session.messages.count) { _, _ in
+                .onChange(of: session.messages.last?.id) { _, _ in
                     if let last = session.messages.last {
                         withAnimation(.easeOut(duration: 0.18)) {
                             proxy.scrollTo(last.id, anchor: .bottom)

@@ -289,6 +289,11 @@ final class AndroidCallCenter: NXCallStateObserving {
             return .retry
         }
 
+        if event.type == "message.deleted", let deleted = event.deleted {
+            await appSession.applyDeletion(chatId: deleted.chatId, messageId: deleted.messageId)
+            return .applied
+        }
+
         // Подтверждения прочтения/доставки: своё событие с другого устройства
         // гасит счётчик здесь, чужое двигает галочки. Форма payload отличается
         // от APIMessage, поэтому обрабатывается до остальных веток.

@@ -571,7 +571,27 @@ public final class Session {
 
     // MARK: - Переписка
 
+    private(set) var savedCursor: Int64?
+    private(set) var loadingEarlier = false
+
+    @MainActor func earlierNotes(_ target: APIChat) async {
+        guard target.isSaved, let cursor = savedCursor, let core = chat,
+              openChat?.id == target.id, !loadingEarlier else { return }
+        loadingEarlier = true
+        defer { loadingEarlier = false }
+        do {
+            let page = try await api.messages(chatId: target.id, before: cursor, limit: 50)
+            guard openChat?.id == target.id, core === chat, savedCursor == cursor else { return }
+            let rows = page.messages.filter { $0.chatId == target.id && $0.chatSeq < cursor }
+            let decoded = core.decodeWithReport(rows.filter { $0.deletedAt == nil }, chat: target).messages
+            let known = Set(messages.map(\.id))
+            messages.insert(contentsOf: decoded.filter { !known.contains($0.id) }, at: 0)
+            savedCursor = page.hasMore ? Self.oldestSeq(rows) : nil
+        } catch { if openChat?.id == target.id { self.error = Session.describe(error) } }
+    }
+
     public func open(_ chat: APIChat) async {
+        savedCursor = nil
         pendingComposerAction = nil
         openChat = chat
         // Сразу показываем уже расшифрованное: повторный decrypt тех же
@@ -638,7 +658,15 @@ public final class Session {
                 messages = page.messages.compactMap(Self.systemMessage(chatId: chat.id))
             } else {
                 let loaded = try await loadHistory(for: chat, core: chatCore)
-                messages = loaded.messages
+                guard openChat?.id == chat.id, self.chat === chatCore else { return }
+                if chat.isSaved {
+                    savedCursor = loaded.earlier
+                    let known = Set(loaded.messages.map(\.id))
+                    let pending = messages.filter { $0.isPending && !known.contains($0.id) }
+                    messages = loaded.messages + pending
+                } else {
+                    messages = loaded.messages
+                }
                 if let barrier = loaded.unresolvedMinSeq {
                     unresolvedMinBarrier[chat.id] = barrier
                 } else {
@@ -674,6 +702,7 @@ public final class Session {
         /// Наибольший seq полностью обработанного элемента (включая NXEK,
         /// commit, надгробие): по нему двигается read receipt поверх NXEK.
         let handledMaxSeq: Int64
+        let earlier: Int64?
     }
 
     /// Собирает историю чата по страницам, расшифровывая MLS строго
@@ -696,7 +725,7 @@ public final class Session {
 
         // Без welcome в странице device без группы не откроет ни одного
         // application. Догружаем до welcome ДО первого decrypt-прохода.
-        if core.localEpoch(chatId: chat.id) == nil, Self.containsMLSTraffic(raw) {
+        if !chat.isSaved, core.localEpoch(chatId: chat.id) == nil, Self.containsMLSTraffic(raw) {
             var guardCount = 0
             while hasMore, guardCount < 20, !Self.containsWelcome(raw) {
                 guard let before = Self.oldestSeq(raw) else { break }
@@ -712,6 +741,7 @@ public final class Session {
             }
         }
 
+        guard self.chat === core else { throw CancellationError() }
         var decoded: [ChatMessage] = []
         var handled = handledEnvelopeIDs[chat.id] ?? []
         var unresolved: [String: APIMessage] = [:]
@@ -798,7 +828,8 @@ public final class Session {
         return LoadedHistory(messages: visible.sorted { $0.seq < $1.seq },
                              unresolvedMinSeq: unresolvedMin,
                              unresolvedCount: unresolved.count,
-                             handledMaxSeq: handledMax)
+                             handledMaxSeq: handledMax,
+                             earlier: chat.isSaved && hasMore ? Self.oldestSeq(raw) : nil)
     }
 
     /// Отправляет read receipt за фактически показанный рубеж.
@@ -1017,6 +1048,17 @@ public final class Session {
 
     /// Убирает сообщение из кэша после подтверждённого удаления: REST-страница
     /// может ещё не содержать надгробия, а показывать удалённое из кэша нельзя.
+    @MainActor func applyDeletion(chatId: String, messageId: String) async {
+        removeCached(messageId: messageId, chatId: chatId)
+        if openChat?.id == chatId {
+            messages.removeAll { $0.id == messageId }
+            if replyTarget?.id == messageId { replyTarget = nil }
+            if actionTarget?.id == messageId { actionTarget = nil }
+            if editing?.id == messageId { editing = nil; composer = "" }
+        }
+        await refreshChatsSilently()
+    }
+
     private func removeCached(messageId: String, chatId: String) {
         guard var cached = decodedHistory[chatId] else { return }
         cached.removeAll { $0.id == messageId }
@@ -1109,6 +1151,18 @@ public final class Session {
         guard !NXDirectChatDraft.isDraft(chatId) else { return .notApplicable }
         guard let target = await callKeyChat(groupId: chatId), target.type != "system" else {
             return .notApplicable
+        }
+        guard chatCore === chat, item.chatId == chatId else { return .retry }
+        if target.isSaved, item.editedAt != nil, item.deletedAt == nil {
+            let report = chatCore.decodeWithReport([item], chat: target, transport: "ws")
+            if let updated = report.messages.first {
+                upsertCached(updated, chatId: chatId)
+                if openChat?.id == chatId, let index = messages.firstIndex(where: { $0.id == updated.id }) {
+                    messages[index] = updated
+                }
+                await refreshChatsSilently()
+                return .applied
+            }
         }
         // Повтор outbox-события уже обработанного конверта — успех, а не
         // ошибка: ключ MLS одноразовый, второй decrypt вернул бы только провал.

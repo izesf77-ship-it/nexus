@@ -259,3 +259,56 @@ func TestSavedMessagesAndMyChannels(t *testing.T) {
 		t.Fatal("channel ownership mismatch")
 	}
 }
+
+func TestChannelDirectoryFollowsAndUnfollows(t *testing.T) {
+	e := newEnv(t)
+	a := e.feedDevice(e.register("ownernotes"), "Alice")
+	b := e.feedDevice(e.register("readernotes"), "Bob")
+	var channel struct{ ID string }
+	e.do("POST", "/v1/feed/channels", a.Token, a.ID, map[string]any{"handle": "interesting", "title": "Новости"}, 201, &channel)
+	var found struct{ Channels []struct{ ID string } }
+	e.do("GET", "/v1/feed/search?q=interesting&kind=channels", b.Token, b.ID, nil, 200, &found)
+	if len(found.Channels) != 1 || found.Channels[0].ID != channel.ID {
+		t.Fatal("public channel not found")
+	}
+	path := "/v1/feed/channels/" + channel.ID + "/follow"
+	for _, step := range []struct {
+		method string
+		count  int
+	}{{"POST", 1}, {"POST", 1}, {"DELETE", 0}} {
+		e.do(step.method, path, b.Token, b.ID, nil, 200, nil)
+		var list []struct{ ID string }
+		e.do("GET", "/v1/feed/my-channels", b.Token, b.ID, nil, 200, &list)
+		if len(list) != step.count || (len(list) > 0 && list[0].ID != channel.ID) {
+			t.Fatalf("subscriptions after %s: %+v", step.method, list)
+		}
+	}
+}
+
+func TestSavedHistorySecondDevice(t *testing.T) {
+	e := newEnv(t)
+	account := e.register("notebook")
+	first := e.login(account, delivery.NewULID(), "Phone")
+	second := e.login(account, delivery.NewULID(), "Tablet")
+	var chat, other Chat
+	e.do("POST", "/v1/chats/saved", first.Token, first.ID, map[string]any{}, 200, &chat)
+	e.do("POST", "/v1/chats/saved", second.Token, second.ID, map[string]any{}, 200, &other)
+	if chat.ID != other.ID || !other.Saved {
+		t.Fatal("different notebooks for account devices")
+	}
+	path := "/v1/chats/" + chat.ID + "/messages"
+	const envelope = "4e585356303100112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	e.do("POST", path, first.Token, first.ID, map[string]any{
+		"client_msg_id": "425d7170-4b9b-44c1-8c37-73239d3eb31e", "type": "mls_application",
+		"payload": map[string]string{"ciphertext_hex": envelope},
+	}, 201, nil)
+	var page struct {
+		Messages []struct {
+			Payload map[string]string `json:"payload"`
+		} `json:"messages"`
+	}
+	e.do("GET", path, second.Token, second.ID, nil, 200, &page)
+	if len(page.Messages) != 1 || page.Messages[0].Payload["ciphertext_hex"] != envelope {
+		t.Fatal("second device did not receive the stored ciphertext")
+	}
+}

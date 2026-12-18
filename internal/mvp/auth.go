@@ -74,10 +74,10 @@ type Server struct {
 	mlsCommitSlots chan struct{}
 	// push is optional: without APNs/FCM credentials the dispatcher is
 	// disabled and messages/calls still work. nil keeps old tests unchanged.
-	push *push.Service
-	blobs          BlobStore
-	limits         *attemptLimiter
-	argon          *argonGate
+	push   *push.Service
+	blobs  BlobStore
+	limits *attemptLimiter
+	argon  *argonGate
 
 	mail        email.Provider
 	mailStatus  email.Status
