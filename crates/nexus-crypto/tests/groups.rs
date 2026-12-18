@@ -206,7 +206,10 @@ fn duplicate_add_is_rejected_without_advancing_epoch_or_roster() {
     let kp = n.b1.key_package().unwrap();
     let err = n.a1.add_member(GID, &kp).unwrap_err();
     let text = format!("{err:?}");
-    assert!(text.contains("DuplicateSignatureKey"), "unexpected error: {text}");
+    assert!(
+        text.contains("DuplicateSignatureKey"),
+        "unexpected error: {text}"
+    );
 
     // A failed Add must not advance the epoch or mutate the roster.
     assert_eq!(epoch(&mut n.a1), epoch_before);
@@ -309,7 +312,11 @@ fn fork_repair_join_replaces_existing_group() {
         b.join_group(GID, &add_d.welcome).is_err(),
         "a Welcome for another device must not join"
     );
-    assert_eq!(epoch(&mut b), add_b.epoch, "failed join keeps the old group");
+    assert_eq!(
+        epoch(&mut b),
+        add_b.epoch,
+        "failed join keeps the old group"
+    );
 
     // Fork repair: the creator's Welcome replaces B's local group.
     let repaired_epoch = b.join_group(GID, &add_b.welcome).unwrap();

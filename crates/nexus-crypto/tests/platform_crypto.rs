@@ -100,8 +100,7 @@ fn unhex(s: &str) -> Vec<u8> {
 #[test]
 fn ed25519_matches_rfc8032() {
     let seed = unhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
-    let expected_public =
-        unhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+    let expected_public = unhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
 
     let mut out = NexusBuf {
         ptr: std::ptr::null_mut(),
@@ -115,15 +114,8 @@ fn ed25519_matches_rfc8032() {
         ptr: std::ptr::null_mut(),
         len: 0,
     };
-    let rc = unsafe {
-        nexus_ed25519_sign(
-            seed.as_ptr(),
-            seed.len(),
-            std::ptr::null(),
-            0,
-            &mut sig,
-        )
-    };
+    let rc =
+        unsafe { nexus_ed25519_sign(seed.as_ptr(), seed.len(), std::ptr::null(), 0, &mut sig) };
     assert_eq!(rc, 0, "sign failed: {}", last_error());
     assert_eq!(
         buf_bytes(sig),
@@ -166,31 +158,16 @@ fn hkdf_matches_rfc5869() {
 #[test]
 fn auth_secret_is_stable() {
     let key = [7u8; 20];
-    let first = hkdf(
-        &key,
-        b"nexus-recovery-auth-v1|alice",
-        b"nexus.auth.v1",
-        32,
-    );
+    let first = hkdf(&key, b"nexus-recovery-auth-v1|alice", b"nexus.auth.v1", 32);
     assert_eq!(first.len(), 32);
 
     // HKDF itself is case-sensitive. The client lowercases the username before
     // building the salt, so "ALICE" reaches this function as "alice" — the
     // equivalence belongs to the caller, and this test pins the primitive.
-    let upper = hkdf(
-        &key,
-        b"nexus-recovery-auth-v1|ALICE",
-        b"nexus.auth.v1",
-        32,
-    );
+    let upper = hkdf(&key, b"nexus-recovery-auth-v1|ALICE", b"nexus.auth.v1", 32);
     assert_ne!(first, upper);
 
-    let other = hkdf(
-        &key,
-        b"nexus-recovery-auth-v1|bob",
-        b"nexus.auth.v1",
-        32,
-    );
+    let other = hkdf(&key, b"nexus-recovery-auth-v1|bob", b"nexus.auth.v1", 32);
     assert_ne!(first, other);
 }
 
@@ -258,7 +235,12 @@ fn chacha20poly1305_rejects_tampering() {
 /// SHA-256 fingerprint of the account public key.
 #[test]
 fn escrow_plaintext_round_trips() {
-    let key = hkdf(&[9u8; 20], b"escrow-salt-of-32-bytes-long-abcdef", b"nexus.escrow.v1", 32);
+    let key = hkdf(
+        &[9u8; 20],
+        b"escrow-salt-of-32-bytes-long-abcdef",
+        b"nexus.escrow.v1",
+        32,
+    );
     let nonce = [1u8; 12];
     let seed = [0x42u8; 32];
     let public = {
@@ -295,31 +277,48 @@ fn escrow_plaintext_round_trips() {
 // ---------------------------------------------------------------------------
 
 fn aes_seal(key: &[u8], nonce: &[u8], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out = NexusBuf { ptr: std::ptr::null_mut(), len: 0 };
+    let mut out = NexusBuf {
+        ptr: std::ptr::null_mut(),
+        len: 0,
+    };
     let rc = unsafe {
         nexus_aes256gcm_seal(
-            key.as_ptr(), key.len(),
-            nonce.as_ptr(), nonce.len(),
-            aad.as_ptr(), aad.len(),
-            plaintext.as_ptr(), plaintext.len(),
+            key.as_ptr(),
+            key.len(),
+            nonce.as_ptr(),
+            nonce.len(),
+            aad.as_ptr(),
+            aad.len(),
+            plaintext.as_ptr(),
+            plaintext.len(),
             &mut out,
         )
     };
-    if rc != 0 { return Err(last_error()); }
+    if rc != 0 {
+        return Err(last_error());
+    }
     Ok(buf_bytes(out))
 }
 
 fn aes_open(key: &[u8], aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out = NexusBuf { ptr: std::ptr::null_mut(), len: 0 };
+    let mut out = NexusBuf {
+        ptr: std::ptr::null_mut(),
+        len: 0,
+    };
     let rc = unsafe {
         nexus_aes256gcm_open(
-            key.as_ptr(), key.len(),
-            aad.as_ptr(), aad.len(),
-            sealed.as_ptr(), sealed.len(),
+            key.as_ptr(),
+            key.len(),
+            aad.as_ptr(),
+            aad.len(),
+            sealed.as_ptr(),
+            sealed.len(),
             &mut out,
         )
     };
-    if rc != 0 { return Err(last_error()); }
+    if rc != 0 {
+        return Err(last_error());
+    }
     Ok(buf_bytes(out))
 }
 
