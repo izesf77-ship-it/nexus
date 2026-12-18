@@ -107,15 +107,23 @@ struct NXChatBackgroundView: View {
 
 /// Выбор фона: сетка пресетов с миниатюрой и галочкой на выбранном.
 struct NXBackgroundPicker: View {
+    let session: Session
     let chatID: String
-    var onClose: () -> Void
+    var onClose: (AndroidChatStyle) -> Void
+    @State private var draft: AndroidChatStyle
+    @State private var loading = false
+    @State private var problem: String?
+    @State private var reset = false
 
     @Environment(\.nx) var p
     @State var selected: String
 
     let fallback: String
 
-    init(chatID: String, fallback: String, onClose: @escaping () -> Void) {
+    init(session: Session, chatID: String, fallback: String, style: AndroidChatStyle,
+         onClose: @escaping (AndroidChatStyle) -> Void) {
+        self.session = session
+        _draft = State(initialValue: style)
         self.fallback = fallback
         self.chatID = chatID
         self.onClose = onClose
@@ -140,24 +148,26 @@ struct NXBackgroundPicker: View {
                         .font(.system(size: 20, weight: .bold))
                         .foregroundStyle(p.text)
                     Spacer()
-                    Button("Готово") { onClose() }
+                    Button("Готово") { save() }.disabled(loading)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(p.accent)
                 }
 
                 Button("Использовать фон темы") {
-                    NXBackgroundStore.shared.set(nil, for: chatID)
+                    draft.photo = nil
+                    reset = true
                     selected = fallback
-                    onClose()
                 }.foregroundStyle(p.accent)
                 ScrollView {
                     VStack(spacing: 12) {
+                        photoControls
                         ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                             HStack(spacing: 12) {
                                 ForEach(row) { preset in
                                     Button {
                                         selected = preset.id
-                                        NXBackgroundStore.shared.set(preset.id, for: chatID)
+                                        reset = false
+                                        draft.photo = nil
                                     } label: {
                                         tile(preset)
                                     }
@@ -177,12 +187,85 @@ struct NXBackgroundPicker: View {
         }
     }
 
+    private func save() {
+        do {
+            try session.saveStyle(draft, for: chatID)
+            NXBackgroundStore.shared.set(reset ? nil : selected, for: chatID)
+            onClose(draft)
+        } catch { problem = "Не удалось сохранить оформление на устройстве." }
+    }
+
+    private func pick() {
+        problem = nil
+        AndroidPhotoPicker.pickImage(onError: { problem = $0 }) { data in
+            loading = true
+            Task { @MainActor in
+                let jpeg = await Task.detached(priority: .userInitiated) {
+                    NXImageTools.fullJPEG(from: data, maxDimension: 1600)
+                }.value
+                loading = false
+                guard let jpeg else { problem = "Не удалось подготовить фотографию."; return }
+                draft.photo = jpeg
+                draft.zoom = 1
+                draft.dim = 0.25
+            }
+        }
+    }
+
+    private var photoControls: some View {
+        let palette = p.chatColors(draft.colors)
+        return VStack(alignment: .leading, spacing: 10) {
+            ZStack {
+                NXChatWallpaper(style: draft, preset: NXChatBackgroundPreset.preset(id: selected) ?? NXChatBackgroundPreset.all[0])
+                VStack(spacing: 12) {
+                    HStack {
+                        Text("Как тебе новый фон?").foregroundStyle(palette.bubbleInText).padding(10)
+                            .background(palette.bubbleIn, in: RoundedRectangle(cornerRadius: 16))
+                        Spacer()
+                    }
+                    HStack {
+                        Spacer()
+                        Text("Оставляем!").foregroundStyle(palette.bubbleOutText).padding(10)
+                            .background(palette.bubbleFill(mine: true), in: RoundedRectangle(cornerRadius: 16))
+                    }
+                }.padding(16)
+            }.frame(height: 170).clipShape(RoundedRectangle(cornerRadius: 18))
+            if let problem { Text(problem).font(.footnote).foregroundStyle(p.danger) }
+            HStack {
+                Button("Своя фотография") { pick() }.disabled(loading)
+                Spacer()
+                if loading { ProgressView() }
+                if draft.photo != nil { Button("Убрать фото") { draft.photo = nil } }
+            }.foregroundStyle(p.accent).frame(minHeight: 44)
+            if draft.photo != nil {
+                Text("Масштаб").font(.caption)
+                Slider(value: $draft.zoom, in: 1...2.5)
+                Text("Затемнение").font(.caption)
+                Slider(value: $draft.dim, in: 0...0.85)
+            }
+            Text("Цвета сообщений").font(.headline)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    ForEach(NXThemeCatalog.builtIn) { theme in
+                        Button { draft.colors = theme.id } label: {
+                            Circle().fill(NXPalette(dark: p.isDark, theme: theme).bubbleFill(mine: true))
+                                .frame(width: 36, height: 36).padding(4)
+                                .overlay { Circle().stroke(draft.colors == theme.id ? p.accent : p.hairline, lineWidth: 2) }
+                        }.accessibilityLabel(Text(theme.name))
+                    }
+                }
+            }
+            Button("Вернуть цвета темы") { draft.colors = nil }.foregroundStyle(p.accent)
+            Text("Фоны").font(.headline).padding(.top, 8)
+        }
+    }
+
     private func tile(_ preset: NXChatBackgroundPreset) -> some View {
         VStack(spacing: 6) {
             ZStack {
                 LinearGradient(colors: preset.light.map { Color(hex: $0) },
                                startPoint: .top, endPoint: .bottom)
-                if selected == preset.id {
+                if selected == preset.id && draft.photo == nil {
                     Circle().fill(p.accentSolid)
                         .frame(width: 22, height: 22)
                     Image(systemName: "checkmark")
@@ -202,5 +285,30 @@ struct NXBackgroundPicker: View {
                 .foregroundStyle(p.textSecondary)
                 .lineLimit(1)
         }
+    }
+}
+
+struct NXChatWallpaper: View {
+    let style: AndroidChatStyle
+    let preset: NXChatBackgroundPreset
+    @Environment(\.nx) private var p
+    @State private var image: Image?
+
+    var body: some View {
+        ZStack {
+            NXChatBackgroundView(preset: preset, dark: p.isDark)
+            if let image, style.photo != nil {
+                GeometryReader { geo in
+                    image.resizable().scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .scaleEffect(CGFloat(style.zoom))
+                        .overlay { Color.black.opacity(style.dim) }
+                        .clipped()
+                }
+            }
+        }
+        .task(id: style.photo) {
+            image = style.photo.flatMap(NXImageTools.image)
+        }.allowsHitTesting(false)
     }
 }

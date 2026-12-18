@@ -73,6 +73,38 @@ struct AndroidHistoryCache {
         self.primitives = primitives
     }
 
+    private func styleFile(_ chatID: String) -> URL {
+        let name = Data((userId + "|" + chatID).utf8).base64EncodedString()
+            .replacingOccurrences(of: "/", with: "_")
+        return url.deletingLastPathComponent().appendingPathComponent("wall-" + name + ".bin")
+    }
+
+    func readStyle(_ chatID: String) -> AndroidChatStyle {
+        let aad = Data(("nexus.chat-style.v1|" + userId + "|" + chatID).utf8)
+        guard let file = try? Data(contentsOf: styleFile(chatID)), file.count > Self.nonceBytes,
+              let data = primitives.chachaOpen(key: key, nonce: Data(file.prefix(Self.nonceBytes)),
+                                               aad: aad, sealed: Data(file.dropFirst(Self.nonceBytes))),
+              let result = try? JSONDecoder().decode(AndroidChatStyle.self, from: data) else { return AndroidChatStyle() }
+        return result
+    }
+
+    func saveStyle(_ style: AndroidChatStyle, chatID: String) throws {
+        let destination = styleFile(chatID)
+        if style.photo == nil && style.colors == nil {
+            if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
+            return
+        }
+        let aad = Data(("nexus.chat-style.v1|" + userId + "|" + chatID).utf8)
+        let data = try JSONEncoder().encode(style)
+        guard let nonce = Self.randomNonce(),
+              let bytes = primitives.chachaSeal(key: key, nonce: nonce, aad: aad, plaintext: data) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        var file = nonce
+        file.append(bytes)
+        try file.write(to: destination, options: [.atomic])
+    }
+
     // A small, separate file avoids rewriting hundreds of messages on each edit.
     private var draftsURL: URL {
         url.deletingLastPathComponent().appendingPathComponent("composer-" + userId + ".bin")
@@ -173,4 +205,11 @@ struct AndroidHistoryCache {
         }
         return bytes
     }
+}
+
+struct AndroidChatStyle: Codable {
+    var photo: Data?
+    var zoom: Double = 1
+    var dim: Double = 0.25
+    var colors: String?
 }

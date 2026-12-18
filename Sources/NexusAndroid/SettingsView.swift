@@ -27,6 +27,8 @@ struct NXSettingsScreen: View {
     @State var showDevices = false
     @State var showKey = false
     @State private var showPrivacy = false
+    @State private var showSupport = false
+    @State private var showStorage = false
     @State private var showLimits = false
     @State private var showStyle = false
     @AppStorage("nexus.appearance.mode") private var theme = "system"
@@ -86,6 +88,12 @@ struct NXSettingsScreen: View {
                         navRow("Ограничения", detail: nil, icon: "shield") { showLimits = true }
                     }
 
+                    section("Данные и поддержка")
+                    card {
+                        navRow("Память устройства", detail: nil, icon: "folder") { showStorage = true }
+                        divider
+                        navRow("Центр поддержки", detail: nil, icon: "questionmark.circle") { showSupport = true }
+                    }
                     section("О приложении")
                     card {
                         infoRow("Платформа", "Android")
@@ -119,6 +127,15 @@ struct NXSettingsScreen: View {
         }
         .sheet(isPresented: $showKey) {
             NXEmailScreen(session: session, status: $email) { showKey = false }
+        }
+        .sheet(isPresented: $showSupport) {
+            NXHelpCenter(close: { showSupport = false }, appeal: {
+                showSupport = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showLimits = true }
+            })
+        }
+        .sheet(isPresented: $showStorage) {
+            NXMediaStorage(session: session) { showStorage = false }
         }
         .sheet(isPresented: $showPrivacy) {
             NXPresenceEditor(session: session) { showPrivacy = false }
@@ -402,35 +419,39 @@ struct NXContactsScreen: View {
     @State var results: [APIUser] = []
     @State var searching = false
 
-    private struct Person: Identifiable {
-        let id: String
-        let name: String
-        let username: String
-        let verified: Bool
-    }
+    @State private var retry = 0
+    @State private var failed = false
+    private var term: String { NXChatFilter(query, unreadOnly: false).query }
 
-    private var people: [Person] {
+    private var people: [APIUser] {
         var seen = Set<String>()
-        var list: [Person] = []
-        for chat in session.chats {
-            // Официальный канал — не человек; группы в контакты не входят.
-            guard chat.official != true, chat.type == "direct", let peer = chat.peer else { continue }
-            guard !seen.contains(peer.id) else { continue }
-            seen.insert(peer.id)
-            list.append(Person(id: peer.id,
-                               name: chat.displayTitle,
-                               username: peer.username,
-                               verified: peer.verified ?? false))
-        }
-        return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        let filter = NXChatFilter(query, unreadOnly: false)
+        return session.chats.compactMap { chat -> APIUser? in
+            guard !chat.isOfficial, chat.type == "direct", let peer = chat.peer,
+                  filter.matches(title: chat.displayTitle, username: peer.username, unread: 0),
+                  seen.insert(peer.id).inserted else { return nil }
+            return peer
+        }.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
     }
 
-    private var filtered: [Person] {
-        let value = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !value.isEmpty else { return people }
-        return people.filter {
-            $0.name.lowercased().contains(value) || $0.username.lowercased().contains(value)
+    @MainActor private func search() async {
+        let value = term
+        results = []
+        failed = false
+        searching = value.count >= 3
+        guard searching else { return }
+        do {
+            try await Task.sleep(nanoseconds: 300_000_000)
+            try Task.checkCancellation()
+            let users = try await session.api.searchUsers(value)
+            guard !Task.isCancelled, value == term else { return }
+            let known = Set(people.map { $0.id })
+            results = users.filter { $0.official != true && $0.id != NXSystemIdentity.userID && $0.id != session.me?.id && !known.contains($0.id) }
+        } catch {
+            guard !Task.isCancelled, value == term else { return }
+            failed = true
         }
+        searching = false
     }
 
     var body: some View {
@@ -456,98 +477,50 @@ struct NXContactsScreen: View {
                         .padding(.horizontal, 14)
                         .frame(height: 44)
                         .background(p.field, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .onSubmit { search() }
+                        .onSubmit { retry += 1 }
 
-                    if query.trimmingCharacters(in: .whitespaces).count >= 3 {
-                        Button {
-                            search()
-                        } label: {
-                            Text(searching ? "Ищем…" : "Найти в NEXUS")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(p.accent)
-                        }
-                        .buttonStyle(.plain)
+                    if !people.isEmpty {
+                        Text("Люди в диалогах").font(.caption).foregroundStyle(p.textSecondary)
+                        ForEach(people) { user in personRow(user) }
                     }
-
-                    ForEach(results) { user in
-                        personRow(name: user.displayName.isEmpty ? user.username : user.displayName,
-                                  username: user.username,
-                                  verified: user.verified ?? false,
-                                  user: user)
-                    }
-
-                    if results.isEmpty {
-                        ForEach(filtered) { person in
-                            personRow(name: person.name, username: person.username,
-                                      verified: person.verified, user: nil)
-                        }
-                        if filtered.isEmpty {
-                            Text("Здесь появятся люди, с которыми вы переписываетесь. Начните с поиска по @username.")
-                                .font(.system(size: 13))
-                                .foregroundStyle(p.textSecondary)
-                                .lineSpacing(2)
-                                .padding(.top, 8)
-                        }
+                    if searching { ProgressView() }
+                    if failed {
+                        Button("Повторить поиск в NEXUS") { retry += 1 }.foregroundStyle(p.accent)
+                    } else if !results.isEmpty {
+                        Text("Найдено в NEXUS").font(.caption).foregroundStyle(p.textSecondary)
+                        ForEach(results) { user in personRow(user) }
+                    } else if !searching && people.isEmpty {
+                        Text(term.count < 3 ? "Для поиска в NEXUS введите не менее трёх символов." : "Ничего не найдено")
+                            .font(.subheadline).foregroundStyle(p.textSecondary)
                     }
                 }
                 .padding(18)
             }
         }
+        .task(id: String(retry) + ":" + term) { await search() }
     }
 
-    private func personRow(name: String, username: String, verified: Bool, user: APIUser?) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle().fill(p.field)
-                Text(String(name.prefix(1)).uppercased())
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(p.accent)
+    private func personRow(_ user: APIUser) -> some View {
+        let name = user.displayName.isEmpty ? user.username : user.displayName
+        return Button {
+            Task {
+                await session.startChat(with: user)
+                onClose()
             }
-            .frame(width: 44, height: 44)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text(name)
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
-                    if verified {
-                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 15))
+        } label: {
+            HStack(spacing: 12) {
+                NXAvatar(name: name, size: 46, url: user.avatarURL)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Text(name).font(.headline).foregroundStyle(p.text).lineLimit(1)
+                        if user.verified == true { NXVerifiedBadge(size: 14) }
                     }
+                    Text("@" + user.username).font(.subheadline).foregroundStyle(p.textSecondary)
                 }
-                Text("@" + username)
-                    .font(.system(size: 12))
-                    .foregroundStyle(p.textSecondary)
-            }
-            Spacer(minLength: 0)
-            if let user {
-                Button {
-                    Task {
-                        await session.startChat(with: user)
-                        onClose()
-                    }
-                } label: {
-                    Image(systemName: "bubble.left")
-                        .font(.system(size: 13))
-                        .foregroundStyle(p.accent)
-                        .frame(width: 32, height: 32)
-                        .background(p.accentSoft, in: Circle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.vertical, 8)
-    }
-
-    private func search() {
-        let value = query.trimmingCharacters(in: .whitespaces)
-        guard value.count >= 3 else { return }
-        searching = true
-        Task {
-            let found = await session.searchUsers(value)
-            searching = false
-            results = found
-        }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(p.textSecondary)
+            }.padding(.vertical, 6)
+        }.buttonStyle(.plain)
     }
 }
 
@@ -582,5 +555,92 @@ struct NXConfirmLogout: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
         }.accountCard(p)
+    }
+}
+
+struct NXHelpCenter: View {
+    let close: () -> Void
+    let appeal: () -> Void
+    @State private var noEmailApp = false
+    @Environment(\.nx) private var p
+
+    var body: some View {
+        NXPanel("Центр поддержки", close: close) {
+            Button("Написать в поддержку") { noEmailApp = !AndroidBridge.composeSupportEmail() }
+                .foregroundStyle(p.accent).accountCard(p)
+            if noEmailApp {
+                Text("Почтовое приложение не найдено. Адрес для связи — support@zoomix-one.ru.")
+            }
+            Text("Никому не сообщайте ключ восстановления или коды из писем. Поддержка их не спрашивает.")
+                .font(.subheadline).foregroundStyle(p.textSecondary)
+            Button("Ограничения и апелляции", action: appeal).foregroundStyle(p.accent).accountCard(p)
+            Text("Частые вопросы").font(.headline)
+            fact("Как восстановить доступ?", "На экране входа введите имя пользователя и сохранённый ключ из 32 символов. Почта для регистрации не заменяет ключ.")
+            fact("Как прочитать чат без отметки?", "Удерживайте строку чата и выберите «Предпросмотр». Доступны последние сообщения, сохранённые на устройстве.")
+            fact("Где включить приватность?", "В настройках откройте «Приватность», чтобы выбрать, кому видна ваша активность.")
+            fact("Что зашифровано?", "Переписка и заметки в Избранном зашифрованы. Публикации и комментарии каналов хранятся на сервере без сквозного шифрования.")
+        }
+    }
+
+    private func fact(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline)
+            Text(detail).font(.subheadline).foregroundStyle(p.textSecondary)
+        }.accountCard(p)
+    }
+}
+
+struct NXMediaStorage: View {
+    let session: Session
+    let close: () -> Void
+    @Environment(\.nx) private var p
+    @State private var bytes: Int64 = 0
+    @State private var confirm = false
+    @State private var busy = true
+    @State private var failed = false
+
+    var body: some View {
+        NXPanel("Память устройства", close: close) {
+            Text("Полученные вложения").font(.headline)
+            if busy { ProgressView() }
+            else { Text(NXDocumentFormat.bytes(bytes)).font(.title2.bold()) }
+            Text("Учитываются загруженные вложения из доступной истории. Сообщения, черновики и исходящие файлы сохранятся. Если срок хранения на сервере истёк, скачать файл снова не получится.")
+                .foregroundStyle(p.textSecondary)
+            if failed { Text("Не все файлы удалось удалить.").foregroundStyle(p.danger) }
+            if confirm {
+                Text("Удалить локальные копии вложений?")
+                HStack {
+                    Button("Отмена") { confirm = false }
+                    Spacer()
+                    Button("Удалить копии") { Task { await scan(clear: true) } }.foregroundStyle(p.danger)
+                }.disabled(busy)
+            } else {
+                Button("Очистить кэш") { confirm = true }.disabled(busy || bytes == 0)
+                    .foregroundStyle(p.danger).accountCard(p)
+            }
+        }.task { await scan(clear: false) }
+    }
+
+    @MainActor private func scan(clear: Bool) async {
+        busy = true
+        confirm = false
+        let paths = session.downloadableFiles()
+        let result = await Task.detached(priority: .utility) { () -> (Int64, Bool) in
+            var total: Int64 = 0
+            var errors = false
+            for url in paths {
+                guard let info = try? FileManager.default.attributesOfItem(atPath: url.path),
+                      info[.type] as? FileAttributeType == .typeRegular else { continue }
+                if clear {
+                    do { try FileManager.default.removeItem(at: url); continue }
+                    catch { errors = true }
+                }
+                total += (info[.size] as? NSNumber)?.int64Value ?? 0
+            }
+            return (total, errors)
+        }.value
+        bytes = result.0
+        failed = result.1
+        busy = false
     }
 }

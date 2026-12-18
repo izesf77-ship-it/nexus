@@ -180,6 +180,37 @@ if grep -Eq "am_crash.*$PKG|am_anr.*$PKG" "$OUT/emulator-events.txt" 2>/dev/null
     fail "ActivityManager recorded am_crash/am_anr for $PKG"
 fi
 
+# On a fresh CI emulator, verify that the create-account button opens the
+# registration form. Never fill in a field or request a confirmation code.
+if [[ "${GITHUB_ACTIONS:-}" == "true" && "$PHASE_MARKER" == "session.phase=signedOut" && -s "$OUT/emulator-ui.xml" ]]; then
+    coords="$(python3 - "$OUT/emulator-ui.xml" "$PKG" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+for node in ET.parse(sys.argv[1]).iter("node"):
+    if node.get("package") != sys.argv[2] or node.get("text") != "Создать аккаунт":
+        continue
+    limits = list(map(int, re.findall(r'\d+', node.get("bounds",""))))
+    if len(limits) == 4:
+        x, y, right, bottom = limits
+        if right > x and bottom > y:
+            print((x+right)//2, (y+bottom)//2)
+            break
+PY
+)"
+    if [[ -n "$coords" ]]; then
+        adb exec-out screencap -p > "$OUT/login.png"
+        read -r tap_x tap_y <<< "$coords"
+        adb shell input tap "$tap_x" "$tap_y"
+        sleep 3
+        adb shell uiautomator dump /sdcard/nexus-register.xml >/dev/null
+        adb pull /sdcard/nexus-register.xml "$OUT/registration.xml" >/dev/null
+        adb exec-out screencap -p > "$OUT/registration.png"
+        grep -Eq 'Почта|you@example.com|Аккаунт создаётся' "$OUT/registration.xml" || fail "registration form did not open"
+        echo "emulator smoke: registration form opened"
+    else
+        echo "::warning::Registration button not exposed by the UI tree"
+    fi
+fi
+
 # Show positive evidence in the job log for reviewers.
 grep -E "starting app|starting activity|onInit|onLaunch" "$OUT/emulator-logcat.txt" | head -10 || true
 echo "emulator smoke: PASS - $COMPONENT resumed, pid $PID alive, both startup markers present, no crash"

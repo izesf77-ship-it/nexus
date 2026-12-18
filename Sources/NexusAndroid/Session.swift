@@ -97,6 +97,27 @@ public final class Session {
     private(set) var draftTexts: [String: String] = [:]
     private var draftWrite: Task<Void, Never>?
 
+    func style(for id: String) -> AndroidChatStyle {
+        historyCache?.readStyle(id) ?? AndroidChatStyle()
+    }
+
+    func saveStyle(_ style: AndroidChatStyle, for id: String) throws {
+        guard let cache = historyCache else { throw CocoaError(.fileWriteUnknown) }
+        try cache.saveStyle(style, chatID: id)
+    }
+
+    // Restrict cleanup to downloaded media referenced by the signed-in account.
+    func downloadableFiles() -> [URL] {
+        var unique = Set<URL>()
+        for history in decodedHistory.values {
+            for message in history {
+                guard let media = message.media, media.isUploaded, message.senderId != me?.id else { continue }
+                if let url = AndroidMediaStore.shared.downloadedURL(media) { unique.insert(url) }
+            }
+        }
+        return Array(unique)
+    }
+
     func previewMessages(_ id: String) -> [ChatMessage] {
         Array((decodedHistory[id] ?? []).suffix(20))
     }
@@ -610,6 +631,8 @@ public final class Session {
         handledMaxSeqByChat[item.id] = nil
         unresolvedMinBarrier[item.id] = nil
         readMarkers[item.id] = nil
+        try? historyCache?.saveStyle(AndroidChatStyle(), chatID: item.id)
+        NXBackgroundStore.shared.set(nil, for: item.id)
         draftTexts[item.id] = nil
         flushDrafts()
         historyCache?.save(decodedHistory, handled: handledEnvelopeIDs)

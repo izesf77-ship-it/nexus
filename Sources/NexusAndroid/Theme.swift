@@ -38,16 +38,16 @@ struct NXPalette {
     let verified: Color
     let hairline: Color
     let accentSoft: Color
-    let bubbleIn: Color
-    let bubbleOut: Color
-    let bubbleOutText: Color
+    var bubbleIn: Color
+    var bubbleOut: Color
+    var bubbleOutText: Color
     /// Тёмная тема сейчас. Нужен слоям, которые рисуют не палитрой, а
     /// градиентом: фон чата выбирает свою половину пресета по этому флагу.
     let isDark: Bool
 
     let accentText: Color
-    let bubbleInText: Color
-    let bubbleOutEnd: Color
+    var bubbleInText: Color
+    var bubbleOutEnd: Color
     let bubbleRadius: CGFloat
     let bubbleOpacity: Double
     let messageFont: Font
@@ -82,6 +82,18 @@ struct NXPalette {
         case .rounded: messageFont = .system(size: 16 * CGFloat(scale), design: .rounded)
         case .serif: messageFont = .system(size: 16 * CGFloat(scale), design: .serif)
         }
+    }
+
+    func chatColors(_ id: String?) -> NXPalette {
+        guard let id, let theme = NXThemeCatalog.builtIn.first(where: { $0.id == id }) else { return self }
+        var result = self
+        let colors = NXPalette(dark: isDark, theme: theme)
+        result.bubbleIn = colors.bubbleIn
+        result.bubbleInText = colors.bubbleInText
+        result.bubbleOut = colors.bubbleOut
+        result.bubbleOutEnd = colors.bubbleOutEnd
+        result.bubbleOutText = colors.bubbleOutText
+        return result
     }
 
     func bubbleFill(mine: Bool) -> LinearGradient {

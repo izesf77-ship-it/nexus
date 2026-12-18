@@ -331,6 +331,16 @@ enum AndroidBridge {
 
     /// Строка «0.3.2 (7)» из манифеста Android. На iOS Bundle.main не знает
     /// versionName, поэтому значение берётся у платформы.
+    static func composeSupportEmail() -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let opened: Bool? = try? media.composeSupportEmail()
+        return opened ?? false
+        #else
+        return false
+        #endif
+    }
+
     static func appVersion() -> String {
         #if os(Android)
         guard let media else { return "" }

@@ -20,7 +20,13 @@ import NexusCallCore
 struct ChatView: View {
     let session: Session
     let chat: APIChat
-    @Environment(\.nx) var p
+    @Environment(\.nx) private var palette
+    @State private var style = AndroidChatStyle()
+    @State private var showLibrary = false
+    @State private var showPeer = false
+    @State private var extraReaction: ChatMessage?
+    @State private var jumpID: String?
+    private var p: NXPalette { palette.chatColors(style.colors) }
     @FocusState var composerFocused: Bool
 
     @State var forwardMessage: ChatMessage?
@@ -117,8 +123,8 @@ struct ChatView: View {
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
-                NXChatBackgroundView(preset: NXBackgroundStore.shared.preset(for: chat.id, fallback: session.appearance.wallpaper),
-                                     dark: p.isDark)
+                NXChatWallpaper(style: style,
+                    preset: NXBackgroundStore.shared.preset(for: chat.id, fallback: session.appearance.wallpaper))
 
                 VStack(spacing: 0) {
                     if searching { searchBar }
@@ -146,18 +152,30 @@ struct ChatView: View {
                     }
                 }
                 ToolbarItem(placement: .principal) {
-                    VStack(spacing: 1) {
+                    HStack(spacing: 7) {
+                        if chat.isSaved {
+                            Image(systemName: "bookmark.fill").foregroundStyle(p.accentText)
+                                .frame(width: 34, height: 34).background(p.accentSolid, in: Circle())
+                        } else {
+                            NXAvatar(name: chat.displayTitle, size: 34, url: chat.peer?.avatarURL)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 4) {
-                            Text(chat.displayTitle)
+                            Text(chat.displayTitle).lineLimit(1)
                                 .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(p.text)
                             if chat.isOfficial || (chat.peer?.verified ?? false) {
                                 NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 16))
                             }
                         }
-                        Text(subtitle)
+                        Text(subtitle).lineLimit(1)
                             .font(.system(size: 12))
                             .foregroundStyle(p.textSecondary)
+                        }
+                    }.onTapGesture {
+                        if chat.isSaved { showLibrary = true }
+                        else if chat.type == "group" { showMembers = true }
+                        else if chat.peer != nil && !chat.isOfficial { showPeer = true }
                     }
                 }
                 if canCall {
@@ -215,6 +233,26 @@ struct ChatView: View {
             .sheet(isPresented: $showAttach) {
                 attachSheet
             }
+            .sheet(isPresented: $showPeer) {
+                if let peer = chat.peer {
+                    NXChatPeer(session: session, peer: peer, status: subtitle, close: { showPeer = false },
+                               library: {
+                        showPeer = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showLibrary = true }
+                    }, call: { kind in
+                        showPeer = false
+                        startCall(kind)
+                    })
+                }
+            }
+            .sheet(item: $extraReaction) { message in
+                NXPanel("Другая реакция", close: { extraReaction = nil }) {
+                    NXEmojiPanel(pick: { emoji in
+                        extraReaction = nil
+                        Task { await session.react(message, emoji: emoji) }
+                    }, stickers: nil, close: { extraReaction = nil })
+                }
+            }
             .sheet(isPresented: $showMembers) {
                 NXGroupRoster(session: session, chat: chat) { showMembers = false }
             }
@@ -225,7 +263,17 @@ struct ChatView: View {
                 chatMenu
             }
             .sheet(isPresented: $showBackground) {
-                NXBackgroundPicker(chatID: chat.id, fallback: session.appearance.wallpaper) { showBackground = false }
+                NXBackgroundPicker(session: session, chatID: chat.id, fallback: session.appearance.wallpaper, style: style) { next in
+                    style = next
+                    showBackground = false
+                }
+            }
+            .sheet(isPresented: $showLibrary) {
+                NXChatLibrary(session: session, close: { showLibrary = false }) { id in
+                    showLibrary = false
+                    searching = false
+                    jumpID = id
+                }
             }
             .sheet(isPresented: $showPhoto) {
                 if let media = photoTarget {
@@ -250,6 +298,7 @@ struct ChatView: View {
                 }
             }
         }
+        .task(id: chat.id) { style = session.style(for: chat.id) }
         .task(id: presenceID) { await observePresence(presenceID) }
         .offset(x: backDrag)
         .background(p.bg.ignoresSafeArea())
@@ -380,6 +429,12 @@ struct ChatView: View {
                     DragGesture(minimumDistance: 10)
                         .onChanged { _ in AndroidInlineVideo.hideAll() }
                 )
+                .onChange(of: jumpID) { _, id in
+                    if let id {
+                        proxy.scrollTo(id, anchor: .center)
+                        jumpID = nil
+                    }
+                }
                 .onChange(of: currentID) { _, id in
                     if let id { proxy.scrollTo(id, anchor: .center) }
                 }
@@ -881,6 +936,11 @@ struct ChatView: View {
                 }
             }
 
+            attachRow(title: "Медиа и файлы", icon: "folder") {
+                showMenu = false
+                AndroidInlineVideo.hideAll()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showLibrary = true }
+            }
             attachRow(title: "Фон чата", icon: "photo.on.rectangle") {
                 showMenu = false
                 // Два шита подряд SkipUI не показывает: второй ставим
@@ -1028,6 +1088,10 @@ struct ChatView: View {
                     session.actionTarget = nil
                     Task { await session.retryMediaMessage(message) }
                 }
+            }
+            actionRow("Другая реакция", false) {
+                session.actionTarget = nil
+                extraReaction = message
             }
             actionRow("Ответить", false) {
                 session.beginReply(message)
@@ -1217,7 +1281,7 @@ struct ForwardPicker: View {
 
 struct NXEmojiPanel: View {
     let pick: (String) -> Void
-    let stickers: () -> Void
+    let stickers: (() -> Void)?
     let close: () -> Void
     @Environment(\.nx) private var p
     @State private var category = 0
@@ -1233,8 +1297,10 @@ struct NXEmojiPanel: View {
             HStack {
                 Text("Эмодзи").font(.headline).foregroundStyle(p.text)
                 Spacer()
-                Button("Стикеры", action: stickers).foregroundStyle(p.accent).frame(height: 44)
-                Button("Клавиатура", action: close).foregroundStyle(p.accent).frame(height: 44)
+                if let stickers {
+                    Button("Стикеры", action: stickers).foregroundStyle(p.accent).frame(height: 44)
+                    Button("Клавиатура", action: close).foregroundStyle(p.accent).frame(height: 44)
+                }
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -1267,5 +1333,183 @@ struct NXEmojiPanel: View {
                 }
             }.frame(maxHeight: 176)
         }.padding(.horizontal, 12).buttonStyle(.plain)
+    }
+}
+
+struct NXChatLibrary: View {
+    let session: Session
+    let close: () -> Void
+    let jump: (String) -> Void
+    @Environment(\.nx) private var p
+    @State private var category = 0
+    @State private var query = ""
+    private let names = ["Медиа", "Файлы", "Аудио", "Ссылки"]
+
+    private var entries: [ChatMessage] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return session.messages.reversed().filter { message in
+            guard !message.isDeleted else { return false }
+            let searchable = message.text + " " + (message.media?.name ?? "")
+            guard term.isEmpty || searchable.localizedCaseInsensitiveContains(term) else { return false }
+            if category == 3 {
+                return message.text.localizedCaseInsensitiveContains("https://") || message.text.localizedCaseInsensitiveContains("http://")
+            }
+            guard let media = message.media else { return false }
+            switch category {
+            case 0: return media.kind == .photo || media.kind == .video || media.kind == .videoNote
+            case 1: return media.kind == .document
+            default: return media.kind == .audio || media.kind == .voice
+            }
+        }
+    }
+
+    var body: some View {
+        NXPanel("Медиа и файлы", close: close) {
+            TextField("Поиск по тексту и имени файла", text: $query).textFieldStyle(.roundedBorder)
+            HStack(spacing: 4) {
+                ForEach(0..<names.count, id: \.self) { i in
+                    Button { category = i } label: {
+                        Text(names[i]).font(.system(size: 13, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundStyle(category == i ? p.accentText : p.text)
+                            .background(category == i ? p.accentSolid : p.field, in: Capsule())
+                    }.buttonStyle(.plain)
+                }
+            }
+            if entries.isEmpty {
+                Text("В загруженной истории ничего не найдено").font(.subheadline).foregroundStyle(p.textSecondary)
+            }
+            LazyVStack(spacing: 8) {
+                ForEach(entries) { message in
+                    Button { jump(message.id) } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: category == 3 ? "link" : (message.media?.kind.symbol ?? "doc"))
+                                .foregroundStyle(p.accent).frame(width: 40, height: 40)
+                                .background(p.accentSoft, in: Circle())
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(category == 3 ? message.text : (message.media?.name ?? message.previewText))
+                                    .lineLimit(2).foregroundStyle(p.text)
+                                Text(message.createdAt.formatted()).font(.caption).foregroundStyle(p.textSecondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(p.textSecondary)
+                        }.accountCard(p)
+                    }.buttonStyle(.plain)
+                }
+            }
+        }
+    }
+}
+
+struct NXChatPeer: View {
+    let session: Session
+    let peer: APIUser
+    let status: String
+    let close: () -> Void
+    let library: () -> Void
+    let call: (APICallKind) -> Void
+    @Environment(\.nx) private var p
+    @State private var latest: APIUser?
+    @State private var busy = false
+    @State private var blocked = false
+    @State private var confirmBlock = false
+    @State private var reporting = false
+    @State private var reported = false
+    @State private var reason = ""
+    @State private var notice: String?
+    private var user: APIUser { latest ?? peer }
+    private var name: String { user.displayName.isEmpty ? user.username : user.displayName }
+
+    var body: some View {
+        NXPanel("Профиль", close: close) {
+            VStack(spacing: 8) {
+                NXAvatar(name: name, size: 86, url: user.avatarURL)
+                HStack(spacing: 5) {
+                    Text(name).font(.title2.bold())
+                    if user.verified == true { NXVerifiedBadge(size: 19) }
+                }
+                Text("@" + user.username).foregroundStyle(p.accent)
+                Text(blocked ? "Заблокирован" : status).font(.caption).foregroundStyle(p.textSecondary)
+                if let bio = user.bio, !bio.isEmpty { Text(bio).multilineTextAlignment(.center) }
+            }.frame(maxWidth: .infinity).accountCard(p)
+            HStack(spacing: 12) {
+                Button("Написать", action: close)
+                Spacer()
+                Button("Звонок") { call(.audio) }.disabled(!AndroidCallCenter.shared.canStartCalls)
+                Button("Видео") { call(.video) }.disabled(!AndroidCallCenter.shared.canStartCalls)
+            }.foregroundStyle(p.accent).frame(minHeight: 44).disabled(blocked || busy)
+            Button("Медиа и файлы", action: library).foregroundStyle(p.accent).accountCard(p)
+            if let notice { Text(notice).font(.subheadline) }
+            if busy { ProgressView() }
+            if latest == nil && !busy {
+                Button("Обновить профиль") { Task { await load() } }
+            }
+            if latest != nil {
+                if confirmBlock {
+                    Text(blocked ? "Снова разрешить сообщения?" : "Пользователь не сможет отправлять вам сообщения.")
+                    HStack {
+                        Button("Отмена") { confirmBlock = false }
+                        Spacer()
+                        Button(blocked ? "Разблокировать" : "Заблокировать") { Task { await toggleBlock() } }
+                            .foregroundStyle(p.danger)
+                    }.disabled(busy)
+                } else {
+                    Button(blocked ? "Разблокировать…" : "Заблокировать…") { confirmBlock = true }
+                        .foregroundStyle(p.danger).frame(minHeight: 44)
+                }
+            }
+            if !reported {
+                Button(reporting ? "Отменить жалобу" : "Пожаловаться") { reporting.toggle() }
+                    .foregroundStyle(p.danger).disabled(busy)
+                if reporting {
+                    option("Спам", "spam")
+                    option("Оскорбления", "abuse")
+                    option("Выдаёт себя за другого", "impersonation")
+                    option("Мошенничество", "scam")
+                    option("Другое", "other")
+                    Button("Отправить жалобу") { Task { await report() } }
+                        .disabled(busy || reason.isEmpty).foregroundStyle(p.danger)
+                }
+            } else {
+                Text("Жалоба отправлена").foregroundStyle(p.accent)
+            }
+        }.task { await load() }
+    }
+
+    private func option(_ title: String, _ id: String) -> some View {
+        NXChoice(title: title, selected: reason == id) { reason = id }.disabled(busy)
+    }
+
+    @MainActor private func load() async {
+        guard !busy else { return }
+        busy = true; notice = nil
+        defer { busy = false }
+        do {
+            latest = try await session.api.user(id: peer.id)
+            blocked = latest?.blocked == true
+        } catch { notice = "Не удалось обновить профиль." }
+    }
+
+    @MainActor private func toggleBlock() async {
+        guard !busy else { return }
+        busy = true; notice = nil
+        defer { busy = false }
+        do {
+            if blocked { try await session.api.unblock(userID: peer.id) }
+            else { try await session.api.block(userID: peer.id) }
+            blocked.toggle()
+            confirmBlock = false
+            await session.reloadChats()
+        } catch { notice = "Не удалось изменить блокировку." }
+    }
+
+    @MainActor private func report() async {
+        guard !busy, !reported, !reason.isEmpty else { return }
+        busy = true; notice = nil
+        defer { busy = false }
+        do {
+            try await session.api.reportUser(userID: peer.id, category: reason, note: nil)
+            reported = true
+        } catch { notice = "Не удалось отправить жалобу." }
     }
 }

@@ -364,6 +364,19 @@ object MediaBridge {
     }
 
     @JvmStatic
+    fun composeSupportEmail(): Boolean {
+        val ctx = context ?: return false
+        return try {
+            ctx.startActivity(Intent(Intent.ACTION_SENDTO,
+                android.net.Uri.parse("mailto:support@zoomix-one.ru?subject=NEXUS%20support"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JvmStatic
     fun shareTheme(json: String): Boolean {
         val ctx = context ?: return false
         return try {

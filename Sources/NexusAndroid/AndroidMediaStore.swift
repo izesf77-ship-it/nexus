@@ -48,6 +48,14 @@ final class AndroidMediaStore {
         cacheDirectory.appendingPathComponent("\(media.mediaId).\(media.fileExtension)")
     }
 
+    func downloadedURL(_ media: NXMedia) -> URL? {
+        let url = cacheURL(for: media).standardizedFileURL
+        guard tasks[media.mediaId] == nil,
+              url.deletingLastPathComponent().path == cacheDirectory.standardizedFileURL.path,
+              !media.mediaId.contains("/"), !media.fileExtension.contains("/") else { return nil }
+        return url
+    }
+
     func cachedFile(for media: NXMedia) -> URL? {
         // Своё же отправленное сообщение показываем из outbox, не скачивая
         // файл обратно: он уже расшифрован на этом устройстве.
