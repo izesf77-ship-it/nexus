@@ -338,7 +338,7 @@ struct ChatsTab: View {
             }
             Section {
                 ForEach(filtered) { item in
-                    ChatRow(item: item,
+                    ChatRow(item: item, saved: session.chatModels[item.id]?.isSaved == true,
                             onOpen: { open(item) },
                             onProfile: { profileItem = item })
                     .contextMenu {
@@ -481,6 +481,7 @@ struct ChatsTab: View {
 
 struct ChatRow: View {
     let item: ChatItem
+    let saved: Bool
     let onOpen: () -> Void
     let onProfile: () -> Void
 
@@ -498,9 +499,12 @@ struct ChatRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Button(action: onProfile) {
+            Button(action: saved ? onOpen : onProfile) {
                 Group {
-                    if item.official {
+                    if saved {
+                        Image(systemName: "bookmark.fill").font(.title2).foregroundStyle(.white)
+                            .frame(width: 50, height: 50).background(Color.indigo.gradient, in: Circle())
+                    } else if item.official {
                         NXOfficialAvatar(size: 50)
                     } else {
                         AvatarView(name: item.title, size: 50, url: item.peerAvatar)
@@ -509,7 +513,7 @@ struct ChatRow: View {
                 .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(item.official ? "Профиль NEXUS" : "Профиль \(item.title)")
+            .accessibilityLabel(saved ? "Открыть Избранное" : item.official ? "Профиль NEXUS" : "Профиль \(item.title)")
 
             Button(action: onOpen) {
                 VStack(alignment: .leading, spacing: 3) {

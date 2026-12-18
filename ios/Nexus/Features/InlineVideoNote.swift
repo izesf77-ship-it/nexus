@@ -24,6 +24,13 @@ final class NXInlineVideoNoteController: ObservableObject {
 
     /// Текущий плеер. nil до первого успешного `load()` и после `stop()`.
     private(set) var player: AVQueuePlayer?
+    @Published private(set) var speed: Float = 1
+
+    func cycleSpeed() {
+        speed = speed == 1 ? 1.5 : (speed == 1.5 ? 2 : 1)
+        player?.defaultRate = speed
+        if state == .playing { player?.rate = speed }
+    }
 
     private let media: NXMedia
     private var looper: AVPlayerLooper?
@@ -127,6 +134,7 @@ final class NXInlineVideoNoteController: ObservableObject {
 
         state = .playing
         Self.active = self
+        queue.defaultRate = speed
         queue.play()
     }
 
@@ -255,6 +263,17 @@ struct InlineVideoNoteBubble: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(isPlaying ? "Пауза" : "Воспроизвести видеосообщение")
         .accessibilityAddTraits(.isButton)
+        .overlay(alignment: .bottom) {
+            if isPlaying {
+                Button { controller.cycleSpeed() } label: {
+                    Text(controller.speed == 1 ? "1×" : controller.speed == 1.5 ? "1,5×" : "2×")
+                        .font(.subheadline.bold()).foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.black.opacity(0.65), in: Capsule())
+                        .frame(minWidth: 48, minHeight: 44)
+                }.buttonStyle(.plain).accessibilityLabel("Скорость воспроизведения")
+            }
+        }
     }
 
     private func badge<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {

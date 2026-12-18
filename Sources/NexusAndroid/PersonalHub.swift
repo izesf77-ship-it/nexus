@@ -17,8 +17,8 @@ struct PersonalShortcuts: View {
     var body: some View {
         VStack(spacing: 4) {
             HStack(spacing: 10) {
+                if saved == nil {
                 Button {
-                    if let saved { open(saved); return }
                     working = true
                     failed = false
                     Task { @MainActor in
@@ -31,6 +31,7 @@ struct PersonalShortcuts: View {
                 } label: {
                     chip(working ? "Открываем…" : "Избранное", "bookmark.fill")
                 }.disabled(working)
+                }
                 Button { channels = true } label: { chip("Мои каналы", "megaphone.fill") }
             }
             if failed { Text("Не удалось открыть Избранное. Попробуйте ещё раз.").font(.caption).foregroundStyle(.secondary) }
@@ -77,6 +78,12 @@ struct ChannelHub: View {
     @State private var following = false
     @State private var followers = 0
 
+    @State private var discussion: String?
+    @State private var replies: [FeedPost] = []
+    @State private var moreReplies: String?
+    @State private var comment = ""
+    @State private var commentID = UUID().uuidString
+
     private var term: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "@"))
     }
@@ -89,6 +96,7 @@ struct ChannelHub: View {
             HStack {
                 if selected != nil || creating {
                     Button("Назад") {
+                        resetDiscussion()
                         selected = nil
                         profile = nil
                         creating = false
@@ -136,6 +144,7 @@ struct ChannelHub: View {
             ForEach(results ?? items) { item in
                 Button {
                     profile = nil
+                    resetDiscussion()
                     selected = item
                     clientID = UUID().uuidString
                     Task { await load(item) }
@@ -198,12 +207,105 @@ struct ChannelHub: View {
                     Text(date.formatted()).font(.caption).foregroundStyle(.secondary)
                 }
                 Text(post.body)
+                actions(post, channel)
                 if !post.media.isEmpty { Text("Вложений · " + String(post.media.count)).font(.caption) }
             }
             if let cursor, !cursor.isEmpty {
                 Button("Показать ещё") { Task { await load(channel, before: cursor) } }
             }
         }.disabled(busy)
+    }
+
+    private func actions(_ post: FeedPost, _ channel: FeedChannel) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 16) {
+                Button { Task { await react(post, bookmark: false) } } label: {
+                    Label(String(post.likeCount), systemImage: post.liked ? "heart.fill" : "heart")
+                }
+                if !channel.isPrivate {
+                    Button { Task { await comments(post, before: nil) } } label: {
+                        Label(String(post.replyCount), systemImage: "bubble.left")
+                    }
+                }
+                Spacer()
+                Button(post.bookmarked ? "Убрать из закладок" : "В закладки") {
+                    Task { await react(post, bookmark: true) }
+                }
+            }.font(.subheadline).frame(minHeight: 44)
+            if discussion == post.id && !channel.isPrivate {
+                ForEach(replies) { reply in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(reply.author.displayName).font(.caption).foregroundStyle(accent)
+                        Text(reply.body)
+                    }
+                }
+                if let moreReplies {
+                    Button("Ещё комментарии") { Task { await comments(post, before: moreReplies) } }
+                }
+                HStack {
+                    TextField("Комментарий", text: $comment).textFieldStyle(.roundedBorder)
+                        .onChange(of: comment) { _, _ in commentID = UUID().uuidString }
+                    Button("Отправить") { Task { await sendComment(post) } }
+                        .disabled(comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                Button("Свернуть обсуждение") { resetDiscussion() }.font(.caption)
+            }
+        }
+    }
+
+    private func resetDiscussion() {
+        discussion = nil
+        comment = ""
+        replies = []
+        moreReplies = nil
+        commentID = UUID().uuidString
+    }
+
+    @MainActor private func react(_ post: FeedPost, bookmark: Bool) async {
+        guard !busy, let index = posts.firstIndex(where: { $0.id == post.id }) else { return }
+        busy = true; failure = nil
+        defer { busy = false }
+        do {
+            if bookmark {
+                let result = try await api.feedBookmark(id: post.id, add: !post.bookmarked)
+                posts[index].bookmarked = result.bookmarked ?? !post.bookmarked
+            } else {
+                let result = try await api.feedLike(id: post.id, add: !post.liked)
+                posts[index].liked = result.liked ?? !post.liked
+                posts[index].likeCount = result.likeCount ?? post.likeCount
+            }
+        } catch { failure = "Не удалось обновить реакцию." }
+    }
+
+    @MainActor private func comments(_ post: FeedPost, before: String?) async {
+        guard !busy else { return }
+        if discussion == post.id && before == nil { resetDiscussion(); return }
+        busy = true; failure = nil
+        defer { busy = false }
+        do {
+            let page = try await api.feedComments(id: post.id, before: before)
+            if before == nil { resetDiscussion() }
+            discussion = post.id
+            for reply in page.comments where !replies.contains(where: { $0.id == reply.id }) {
+                replies.append(reply)
+            }
+            moreReplies = page.nextBefore
+        } catch { failure = "Не удалось загрузить обсуждение." }
+    }
+
+    @MainActor private func sendComment(_ post: FeedPost) async {
+        guard !busy, discussion == post.id else { return }
+        busy = true; failure = nil
+        defer { busy = false }
+        do {
+            let reply = try await api.feedCreateComment(postID: post.id, text: comment, clientID: commentID)
+            if !replies.contains(where: { $0.id == reply.id }) {
+                replies.insert(reply, at: 0)
+                if let index = posts.firstIndex(where: { $0.id == post.id }) { posts[index].replyCount += 1 }
+            }
+            comment = ""
+            commentID = UUID().uuidString
+        } catch { failure = "Комментарий не отправлен. Попробуйте ещё раз." }
     }
 
     @MainActor private func search() async {
