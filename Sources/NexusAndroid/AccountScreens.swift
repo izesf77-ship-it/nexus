@@ -61,7 +61,7 @@ struct NXChoice: View {
             .accountCard(p)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(selected ? "\(title), выбрано" : title)
+        .accessibilityLabel(Text(selected ? "\(title), выбрано" : title))
     }
 }
 

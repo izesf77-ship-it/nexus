@@ -22,8 +22,6 @@ enum AndroidSecureStore {
     #if os(Android)
     private static let store: AnyDynamicObject? =
         try? AnyDynamicObject(forStaticsOfClassName: "nexus.android.SecureStore")
-    #else
-    private static let store: AnyDynamicObject? = nil
     #endif
 
     private static let usernameKey = "session.username"

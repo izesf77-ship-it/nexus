@@ -106,7 +106,7 @@ struct ChatsView: View {
         Button(action: action) {
             Image(systemName: icon).foregroundStyle(p.accent)
                 .frame(width: 44, height: 44).background(p.card, in: Circle())
-        }.buttonStyle(.plain).accessibilityLabel(label)
+        }.buttonStyle(.plain).accessibilityLabel(Text(label))
     }
 
     private var searchBar: some View {
@@ -137,7 +137,7 @@ struct ChatsView: View {
                     .background(unreadOnly ? p.accentSolid : p.field, in: RoundedRectangle(cornerRadius: 15))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(unreadOnly ? "Показать все чаты" : "Только непрочитанные")
+            .accessibilityLabel(Text(unreadOnly ? "Показать все чаты" : "Только непрочитанные"))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -147,7 +147,7 @@ struct ChatsView: View {
         List {
             ForEach(visibleChats) { chat in
                 row(chat)
-                    .contentShape(Rectangle())
+                    .background(p.bg)
                     .onTapGesture { Task { await session.open(chat) } }
                     .onLongPressGesture(minimumDuration: 0.45) {
                         actionChat = chat

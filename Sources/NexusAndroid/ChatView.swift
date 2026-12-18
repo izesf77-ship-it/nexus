@@ -763,10 +763,9 @@ struct ChatView: View {
                         .background(p.accentSolid)
                         .clipShape(Circle())
                         .frame(width: 48, height: 48)
-                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(session.editing == nil ? "Отправить" : "Сохранить правку")
+                .accessibilityLabel(Text(session.editing == nil ? "Отправить" : "Сохранить правку"))
             }
         }
         .padding(.horizontal, 10)

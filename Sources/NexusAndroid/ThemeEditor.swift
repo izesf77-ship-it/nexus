@@ -158,7 +158,7 @@ struct NXAppearance: View {
                         } label: {
                             Circle().fill(Color(hex: dark ? theme.dark.accent : theme.light.accent))
                                 .frame(width: 38, height: 38).padding(3)
-                        }.accessibilityLabel(theme.name)
+                        }.accessibilityLabel(Text(theme.name))
                     }
                 }
             }
