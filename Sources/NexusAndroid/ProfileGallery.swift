@@ -45,6 +45,7 @@ struct ProfileGallery: View {
                         HStack {
                             capsule("Свернуть") { expanded = false }
                             Spacer()
+                            if canAdd { cameraButton }
                             capsule("\(selected + 1) / \(ids.count)") { fullscreen = true }
                         }
                         Spacer()
@@ -56,11 +57,23 @@ struct ProfileGallery: View {
                 .simultaneousGesture(verticalSwipe)
             } else {
                 VStack(spacing: 6) {
-                    #if canImport(NexusCore)
-                    NXAvatar(name: name, size: size, url: photoURL)
-                    #else
-                    AvatarView(name: name, size: size, url: photoURL)
-                    #endif
+                    ZStack(alignment: .bottomTrailing) {
+                        Group {
+                            #if canImport(NexusCore)
+                            NXAvatar(name: name, size: size, url: photoURL)
+                            #else
+                            AvatarView(name: name, size: size, url: photoURL)
+                            #endif
+                        }
+                        .onTapGesture {
+                            if !ids.isEmpty { expanded = true }
+                            else if canAdd { pick() }
+                            else if !loaded { Task { await reload() } }
+                        }
+                        .accessibilityLabel("Фотографии профиля")
+                        if canAdd { cameraButton.offset(x: 8, y: 8) }
+                    }
+                    .frame(width: size, height: size)
                     if ids.count > 1 {
                         Text("\(ids.count) фото  ⌄").font(.caption).foregroundStyle(accent)
                     }
@@ -69,15 +82,9 @@ struct ProfileGallery: View {
                 #if !canImport(NexusCore)
                 .contentShape(Rectangle())
                 #endif
-                .onTapGesture {
-                    if !ids.isEmpty { expanded = true }
-                    else if update != nil && loaded { pick() }
-                    else { Task { await reload() } }
-                }
                 .simultaneousGesture(verticalSwipe)
-                .accessibilityLabel("Фотографии профиля")
             }
-            if update != nil && loaded { controls }
+            if expanded && update != nil && loaded { controls }
             if busy {
                 HStack { ProgressView(); Text(progress).font(.caption) }
             }
@@ -185,15 +192,26 @@ struct ProfileGallery: View {
         }.tabViewStyle(.page(indexDisplayMode: .never))
     }
 
+    private var canAdd: Bool { update != nil && loaded && remaining > 0 }
+
+    private var cameraButton: some View {
+        Button(action: pick) {
+            Image(systemName: "camera")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .frame(width: 29, height: 29)
+                .background(accent, in: Circle())
+                .padding(2)
+                .background(Color.white, in: Circle())
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+        .accessibilityLabel("Добавить фото. Загружено \(ids.count) из 20")
+    }
+
     private var controls: some View {
         VStack(spacing: 10) {
-            if remaining > 0 {
-                Button(action: pick) {
-                    Text("Добавить фото · \(ids.count)/20").font(.subheadline)
-                        .foregroundStyle(accent).padding(.vertical, 9).padding(.horizontal, 16)
-                        .background(accent.opacity(0.12), in: Capsule())
-                }.buttonStyle(.plain)
-            } else { Text("20 из 20 фото").font(.caption) }
             if expanded, let id = current {
                 HStack {
                     if selected == 0 { Text("Главное фото").font(.subheadline) }

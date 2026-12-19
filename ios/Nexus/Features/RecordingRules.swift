@@ -180,3 +180,22 @@ enum VideoNoteRecordingRules {
         return .ready
     }
 }
+
+/// AVFoundation can acknowledge a start after the finger has already lifted.
+/// Only the second event may issue stopRecording, and only once per file.
+struct VideoNoteStopGate {
+    private var started = false
+    private var requested = false
+
+    mutating func didStart() -> Bool {
+        guard !started else { return false }
+        started = true
+        return requested
+    }
+
+    mutating func requestStop() -> Bool {
+        guard !requested else { return false }
+        requested = true
+        return started
+    }
+}

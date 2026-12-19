@@ -10,36 +10,29 @@ struct PersonalShortcuts: View {
     let saved: APIChat?
     let accent: Color
     let open: (APIChat) -> Void
-    @State private var channels = false
     @State private var working = false
     @State private var failed = false
 
     var body: some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 10) {
-                if saved == nil {
-                    Button {
-                        working = true
-                        failed = false
-                        Task { @MainActor in
-                            defer { working = false }
-                            do {
-                                let chat = try await api.savedMessages()
-                                if chat.isSaved { open(chat) } else { failed = true }
-                            } catch { failed = true }
-                        }
-                    } label: {
-                        chip(working ? "Открываем…" : "Избранное", "bookmark.fill")
-                    }.disabled(working)
-                }
-                Button { channels = true } label: { chip("Мои каналы", "megaphone.fill") }
+        if saved == nil {
+            VStack(spacing: 4) {
+                Button {
+                    working = true
+                    failed = false
+                    Task { @MainActor in
+                        defer { working = false }
+                        do {
+                            let chat = try await api.savedMessages()
+                            if chat.isSaved { open(chat) } else { failed = true }
+                        } catch { failed = true }
+                    }
+                } label: {
+                    chip(working ? "Открываем…" : "Избранное", "bookmark.fill")
+                }.disabled(working)
+                if failed { Text("Не удалось открыть Избранное. Попробуйте ещё раз.").font(.caption).foregroundStyle(.secondary) }
             }
-            if failed { Text("Не удалось открыть Избранное. Попробуйте ещё раз.").font(.caption).foregroundStyle(.secondary) }
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 16).padding(.vertical, 6)
-        .sheet(isPresented: $channels) {
-            ChannelHub(api: api, accent: accent) { channels = false }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16).padding(.vertical, 6)
         }
     }
 
