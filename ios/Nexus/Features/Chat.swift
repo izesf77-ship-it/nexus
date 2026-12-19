@@ -46,6 +46,7 @@ struct DialogueView: View {
     @State private var showPhotoPicker = false
     @State private var showCamera = false
     @State private var showFiles = false
+    @State private var pickedDocuments: [URL] = []
     @State private var preparingAttachments = false
     @State private var review: NXAttachmentBatch?
     @State private var stagedCamera: NXAttachmentBatch?
@@ -250,12 +251,18 @@ struct DialogueView: View {
             preparingAttachments = true
             Task { await importPhotos(items) }
         }
-        .sheet(isPresented: $showFiles) {
+        .sheet(isPresented: $showFiles, onDismiss: {
+            // A small local file may import before Files finishes dismissing.
+            // Wait for that transition before presenting the review or an error.
+            let urls = pickedDocuments
+            pickedDocuments = []
+            guard !urls.isEmpty else { return }
+            preparingAttachments = true
+            Task { await importDocuments(urls) }
+        }) {
             NXDocumentPicker { urls in
+                pickedDocuments = urls
                 showFiles = false
-                guard !urls.isEmpty else { return }
-                preparingAttachments = true
-                Task { await importDocuments(urls) }
             }
         }
         .overlay {
