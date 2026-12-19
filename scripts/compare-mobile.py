@@ -64,6 +64,9 @@ else:
  s=p.read_text().replace('self.api = APIClient(baseURL: config.baseURL)','self.api = APIClient(baseURL: URL(string: "https://127.0.0.1:1")!)')
  s=s.replace('        MediaStore.shared.attach(self.api)\n    }','''        MediaStore.shared.attach(self.api)
         me = QAFixture.me
+        if ProcessInfo.processInfo.environment["QA_PAGE"] == "otp" {
+            pendingRegistration = PendingRegistration(intentId: "offline", email:"test@example.org", emailMasked:"t***@example.org", username:"tester", recoveryKey:"", expiresAt:Date().addingTimeInterval(600), resendAvailableAt:Date().addingTimeInterval(60))
+        }
         for model in QAFixture.chats {
             chatModels[model.id] = model
             chats.append(ChatItem(id:model.id,title:model.displayTitle,preview:"Нет сообщений",date:nil,unread:model.unreadCount,peerId:model.peer?.id,peerUsername:model.peer?.username,peerAvatar:nil,verified:model.peer?.verified == true))
@@ -78,6 +81,8 @@ struct QAPlatformRoot: View {
     var body: some View {
         switch ProcessInfo.processInfo.environment["QA_PAGE"] {
         case "dialog": NavigationStack { ChatView(chat: QAFixture.chats[1]) }
+        case "group": NewGroupView { _ in }
+        case "otp": OnboardingView()
         case "themes": NavigationStack { ThemesView() }
         case "edit": EditProfileView()
         case "contacts": ContactsTab()
