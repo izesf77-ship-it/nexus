@@ -19,6 +19,7 @@ import NexusCore
 struct NXSettingsScreen: View {
     let session: Session
     var embedded = false
+    var profileShortcuts = false
     @AppStorage("nexus.text.scale") private var scale = 1.0
     var onClose: () -> Void
 
@@ -53,121 +54,19 @@ struct NXSettingsScreen: View {
     private var me: APIUser? { session.me }
 
     var body: some View {
-        ZStack {
-            p.bg.ignoresSafeArea()
-
-            ScrollView {
-                VStack(spacing: 14) {
-                    HStack {
-                        Text("Настройки").font(.system(size: 28, weight: .bold)).foregroundStyle(p.text)
-                        Spacer()
-                        if !embedded { Button("Готово", action: onClose).foregroundStyle(p.accent).frame(height: 44) }
-                    }
-                    if let me {
-                        ProfileGallery(api: session.api, user: me, accent: p.accent, size: 76, update: session.applyProfilePhoto)
-                            .id(me.id)
-                    }
-                    Button {
-                        if embedded { onClose() } else { showEdit = true }
-                    } label: { header }.buttonStyle(.plain)
-                    section("Аккаунт")
-                    card {
-                        navRow("Редактировать профиль", detail: nil, icon: "person.crop.circle") {
-                            showEdit = true
-                        }
-                        divider
-                        navRow("Устройства", detail: "\(session.devices.filter { !$0.isRevoked }.count)", icon: "laptopcomputer") {
-                            showDevices = true
-                        }
-                        divider
-                        navRow("Почта", detail: emailText, icon: "envelope") {
-                            showKey = true
-                        }
-                    }
-
-                    section("Внешний вид")
-                    card {
-                        navRow("Темы и оформление", detail: session.appearance.active.name, icon: "paintbrush") {
-                            showStyle = true
-                        }
-                        divider
-                        navRow("Фон по умолчанию",
-                               detail: NXChatBackgroundPreset.preset(id: session.appearance.wallpaper)?.title,
-                               icon: "photo") { showWallpaper = true }
-                        divider
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Размер текста").font(p.messageFont).foregroundStyle(p.text)
-                            HStack(spacing: 5) {
-                                sizeChoice("Меньше", 0.9)
-                                sizeChoice("Стандарт", 1.0)
-                                sizeChoice("Больше", 1.15)
-                            }
-                        }.padding(.vertical, 14)
-                    }
-                    card { preference("Анимации", "Плавные переходы", $animations) }
-                    section("Уведомления")
-                    card {
-                        preference("Звук и вибрация", "Отклик на действия", $haptics)
-                        divider
-                        navRow("Push-уведомления", detail: session.pushStatus, icon: "bell") {
-                            AndroidBridge.pushSettings()
-                        }
-                    }
-                    section("Безопасность")
-                    card {
-                        navRow("Центр безопасности", detail: "Ключи, устройства, доступ", icon: "lock") {
-                            showSecurity = true
-                        }
-                        divider
-                        navRow("Ключ восстановления", detail: keyStatus, icon: "lock") {
-                            requestKey(rotate: false)
-                        }.disabled(session.recoveryOperation != nil)
-                        divider
-                        navRow("Перевыпустить ключ", detail: "Старый ключ перестанет работать", icon: "arrow.clockwise") {
-                            confirmRotation = true
-                        }.disabled(session.recoveryOperation != nil)
-                        if let recoveryWarning, revealed == nil {
-                            Text(recoveryWarning).font(.caption).foregroundStyle(p.danger).padding(.bottom, 10)
-                        }
-                        divider
-                        navRow("Сквозное шифрование", detail: "MLS, ключи на устройстве", icon: "lock") {
-                            showEncryption = true
-                        }
-                        divider
-                        navRow("Приватность", detail: nil, icon: "lock") { showPrivacy = true }
-                        divider
-                        navRow("Ограничения", detail: nil, icon: "shield") { showLimits = true }
-                    }
-
-                    section("Данные и поддержка")
-                    card {
-                        navRow("Память устройства", detail: nil, icon: "folder") { showStorage = true }
-                        divider
-                        navRow("Центр поддержки", detail: nil, icon: "questionmark.circle") { showSupport = true }
-                    }
-                    section("О приложении")
-                    card {
-                        navRow("О NEXUS", detail: "Версия " + NXBuildInfo.version, icon: "info.circle") { showAbout = true }
-                        divider
-                        navRow("Лицензии", detail: nil, icon: "doc.text") { showLicenses = true }
-                    }
-
-                    NXConfirmLogout(session: session, onClose: onClose)
-
-                    Text("Nexus — продукт компании Zoomix")
-                        .font(.system(size: 11))
-                        .foregroundStyle(p.textTertiary)
-                        .padding(.top, 4)
-                }
-                .padding(.horizontal, 18)
-                .padding(.top, 10)
-                .padding(.bottom, 30)
+        Group {
+            if profileShortcuts {
+                profileLinks
+            } else {
+                settingsContent
             }
         }
         .task {
             email = try? await session.api.emailStatus()
-            await session.loadDevices()
-            restrictionLevel = try? await session.api.restrictions().level
+            if !profileShortcuts {
+                await session.loadDevices()
+                restrictionLevel = try? await session.api.restrictions().level
+            }
             if let username = me?.username, AndroidSecureStore.load()?.username == username {
                 if let status = try? await session.api.recoveryStatus() {
                     keyStatus = status.hasEscrow ? "Сохранён · показать" : "Восстановление не настроено"
@@ -263,6 +162,16 @@ struct NXSettingsScreen: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { open() }
     }
 
+    private var restrictionsSummary: String {
+        guard let restrictionLevel else { return "Проверить" }
+        switch restrictionLevel {
+        case "blocked": return "Аккаунт заблокирован"
+        case "restricted": return "Временные ограничения"
+        case "new": return "Стартовые лимиты"
+        default: return "Без ограничений"
+        }
+    }
+
     private var securityCenter: some View {
         let restricted = restrictionLevel == "blocked" || restrictionLevel == "restricted"
         let ready = email?.verified == true && keyStatus.hasPrefix("Сохранён") && !restricted && restrictionLevel != nil
@@ -293,6 +202,148 @@ struct NXSettingsScreen: View {
             }
             Text("Отзыв устройства прекращает его доступ к новым сообщениям. История, уже расшифрованная на устройстве, остаётся на нём.")
                 .font(.footnote).foregroundStyle(p.textSecondary)
+        }
+    }
+
+    // Share authentication and key dismissal with the full settings screen.
+    private var profileLinks: some View {
+        VStack(spacing: 18) {
+            VStack(spacing: 8) {
+                section("Безопасность")
+                card {
+                    recoveryRow
+                    divider
+                    navRow("Устройства", detail: "Управление входами и отзыв", icon: "iphone") {
+                        showDevices = true
+                    }
+                    divider
+                    navRow("Email", detail: emailText, icon: "envelope") { showKey = true }
+                }
+            }
+            VStack(spacing: 8) {
+                section("Приложение")
+                card {
+                    navRow("О NEXUS", detail: NXBuildInfo.version, icon: "info.circle") { showAbout = true }
+                }
+            }
+        }
+    }
+
+    private var recoveryRow: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            navRow("Ключ восстановления", detail: keyStatus, icon: "lock") {
+                requestKey(rotate: false)
+            }.disabled(session.recoveryOperation != nil)
+            if let recoveryWarning, revealed == nil {
+                Text(recoveryWarning).font(.caption).foregroundStyle(p.danger).padding(.bottom, 10)
+            }
+        }
+    }
+
+    private var settingsContent: some View {
+        ZStack {
+            p.bg.ignoresSafeArea()
+
+            ScrollView {
+                VStack(spacing: 14) {
+                    HStack {
+                        Text("Настройки").font(.system(size: 32, weight: .bold)).tracking(-0.4).foregroundStyle(p.text)
+                        Spacer()
+                        if !embedded { Button("Готово", action: onClose).foregroundStyle(p.accent).frame(height: 44) }
+                    }
+                    if let me {
+                        ProfileGallery(api: session.api, user: me, accent: p.accent, size: 76, update: session.applyProfilePhoto)
+                            .id(me.id)
+                    }
+                    Button {
+                        if embedded { onClose() } else { showEdit = true }
+                    } label: { header }.buttonStyle(.plain)
+                    section("Аккаунт")
+                    card {
+                        navRow("Профиль", detail: "Имя и описание", icon: "person.crop.circle") {
+                            if embedded { onClose() } else { showEdit = true }
+                        }
+                        divider
+                        navRow("Email", detail: emailText, icon: "envelope") { showKey = true }
+                        divider
+                        navRow("Ограничения", detail: restrictionsSummary, icon: "shield") { showLimits = true }
+                    }
+
+                    section("Внешний вид")
+                    card {
+                        navRow("Темы и оформление", detail: session.appearance.active.name, icon: "paintbrush") {
+                            showStyle = true
+                        }
+                        divider
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Размер текста").font(p.messageFont).foregroundStyle(p.text)
+                            HStack(spacing: 5) {
+                                sizeChoice("Меньше", 0.9)
+                                sizeChoice("Стандарт", 1.0)
+                                sizeChoice("Больше", 1.15)
+                            }
+                        }.padding(.vertical, 14)
+                        divider
+                        navRow("Фон чатов", detail: NXChatBackgroundPreset.preset(id: session.appearance.wallpaper)?.title,
+                               icon: "photo") { showWallpaper = true }
+                        divider
+                        preference("Анимации", "Плавные переходы", $animations)
+                    }
+                    section("Уведомления")
+                    card {
+                        preference("Звук и вибрация", "Отклик на действия", $haptics)
+                        divider
+                        navRow("Push-уведомления", detail: session.pushStatus, icon: "bell") {
+                            AndroidBridge.pushSettings()
+                        }
+                    }
+                    section("Безопасность")
+                    card {
+                        navRow("Центр безопасности", detail: "Ключи, устройства, доступ", icon: "lock") {
+                            showSecurity = true
+                        }
+                        divider
+                        recoveryRow
+                        divider
+                        navRow("Перевыпустить ключ", detail: "Старый ключ перестанет работать", icon: "arrow.clockwise") {
+                            confirmRotation = true
+                        }.disabled(session.recoveryOperation != nil)
+                        divider
+                        navRow("Сквозное шифрование", detail: "MLS, ключи на устройстве", icon: "lock") {
+                            showEncryption = true
+                        }
+                        divider
+                        navRow("Приватность", detail: nil, icon: "lock") { showPrivacy = true }
+                        divider
+                        navRow("Устройства", detail: "Управление входами и отзыв", icon: "iphone") {
+                            showDevices = true
+                        }
+                    }
+
+                    section("Данные и поддержка")
+                    card {
+                        navRow("Память устройства", detail: nil, icon: "folder") { showStorage = true }
+                        divider
+                        navRow("Центр поддержки", detail: nil, icon: "questionmark.circle") { showSupport = true }
+                    }
+                    section("О приложении")
+                    card {
+                        navRow("О NEXUS", detail: "Версия " + NXBuildInfo.version, icon: "info.circle") { showAbout = true }
+                        divider
+                        navRow("Лицензии", detail: nil, icon: "doc.text") { showLicenses = true }
+                    }
+
+                    NXConfirmLogout(session: session, onClose: onClose)
+
+                    Text("Nexus — продукт компании Zoomix")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.textTertiary)
+                        .padding(.top, 4)
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, 30)
+            }
         }
     }
 
@@ -403,7 +454,8 @@ struct NXSettingsScreen: View {
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         VStack(spacing: 0) { content() }
             .padding(.horizontal, 16)
-            .background(p.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20).stroke(p.hairline, lineWidth: 1))
     }
 
     private func navRow(_ title: String, detail: String?, icon: String, action: @escaping () -> Void) -> some View {
@@ -412,17 +464,15 @@ struct NXSettingsScreen: View {
                 Image(systemName: icon)
                     .font(.system(size: 15))
                     .foregroundStyle(p.accent)
-                    .frame(width: 26)
-                Text(title)
-                    .font(.system(size: 15))
-                    .foregroundStyle(p.text)
-                Spacer(minLength: 6)
-                if let detail, !detail.isEmpty {
-                    Text(detail)
-                        .font(.system(size: 13))
-                        .foregroundStyle(p.textSecondary)
-                        .lineLimit(1)
+                    .frame(width: 32, height: 32)
+                    .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 16)).foregroundStyle(p.text)
+                    if let detail, !detail.isEmpty {
+                        Text(detail).font(.system(size: 13)).foregroundStyle(p.textSecondary).lineLimit(2)
+                    }
                 }
+                Spacer(minLength: 6)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(p.textTertiary)
