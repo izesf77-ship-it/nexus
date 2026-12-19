@@ -130,9 +130,11 @@ adb pull /sdcard/nexus-ui.xml "$OUT/emulator-ui.xml" >/dev/null 2>&1 || true
 
 # Wait only on the stock launcher's dialog on an isolated CI emulator.
 # Never dismiss a NEXUS crash, a permission dialog or an unknown window.
-if [[ "${GITHUB_ACTIONS:-}" == "true" && -s "$OUT/emulator-ui.xml" ]]; then
+wait_for_launcher() {
+    local xml="$1" stage="$2" attempt wait_coords tap_x tap_y
+    [[ "${GITHUB_ACTIONS:-}" == "true" && -s "$xml" ]] || return 0
     for attempt in 1 2; do
-        wait_coords="$(python3 - "$OUT/emulator-ui.xml" <<'PY'
+        wait_coords="$(python3 - "$xml" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
 root = ET.parse(sys.argv[1])
 if any(n.get("resource-id") == "android:id/alertTitle" and n.get("package") == "android"
@@ -145,14 +147,15 @@ if any(n.get("resource-id") == "android:id/alertTitle" and n.get("package") == "
 PY
 )"
         [[ -n "$wait_coords" ]] || break
-        cp "$OUT/emulator-ui.xml" "$OUT/launcher-$attempt.xml"
+        cp "$xml" "$OUT/launcher-$stage-$attempt.xml"
         read -r tap_x tap_y <<< "$wait_coords"
         adb shell input tap "$tap_x" "$tap_y"
         sleep 2
         adb shell uiautomator dump /sdcard/nexus-ui.xml >/dev/null
-        adb pull /sdcard/nexus-ui.xml "$OUT/emulator-ui.xml" >/dev/null
+        adb pull /sdcard/nexus-ui.xml "$xml" >/dev/null
     done
-fi
+}
+wait_for_launcher "$OUT/emulator-ui.xml" welcome
 
 PID="$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' || true)"
 echo "process pid: '${PID}'"
@@ -239,6 +242,7 @@ capture_form() {
     local screen="$1"
     adb shell uiautomator dump "/sdcard/nexus-$screen.xml" >/dev/null || fail "Could not inspect $screen"
     adb pull "/sdcard/nexus-$screen.xml" "$OUT/$screen.xml" >/dev/null || fail "No UI evidence for $screen"
+    wait_for_launcher "$OUT/$screen.xml" "$screen"
     adb exec-out screencap -p > "$OUT/$screen.png"
 }
 
