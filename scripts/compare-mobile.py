@@ -94,7 +94,7 @@ struct QAPlatformRoot: View {
     var body: some View {
         switch ProcessInfo.processInfo.environment["QA_PAGE"] {
         case "media": NXAttachmentReview(batch: QAFixture.batch, recipient: "Избранное", initialCaption: "Наш новый значок", accent: Color.blue, cancel: {}, send: { _,_ in })
-        case "feed": FeedComposer(store: FeedStore())
+        case "feed", "clip": FeedComposer(store: FeedStore())
         case "file": NXAttachmentReview(batch: QAFixture.document, recipient: "Избранное", initialCaption: "", accent: Color.blue, cancel: {}, send: { _,_ in })
         case "fileflow": NavigationStack { ChatView(chat: QAFixture.chats[0]) }
         case "dialog": NavigationStack { ChatView(chat: QAFixture.chats[1]) }
@@ -129,3 +129,16 @@ struct QAPlatformRoot: View {
                 handler.documentPicker(picker, didPickDocumentsAt: [file])
             }
         }''')
+ edit('ios/Nexus/App/NexusApp.swift','messages["chat"] = QAFixture.messages','''messages["chat"] = QAFixture.messages
+        if ProcessInfo.processInfo.environment["QA_PAGE"] == "dialog" {
+            let item = QAFixture.batch.drafts[0]
+            let photo = NXMedia(mediaId:"photo", kind:.photo, name:item.name, mime:item.mime,
+                                size:item.size, width:192, height:192, thumbnail:item.thumbnail, localPath:item.localURL.path)
+            messages["chat", default: []].append(ChatMessage(id:"m3", chatId:"chat", seq:3, senderId:"local", text:"Наш новый значок", createdAt:Date(), status:.sent, media:photo))
+        }''')
+ edit('ios/Nexus/Features/Feed.swift','@State private var video: FeedVideoDraft?', '''@State private var video: FeedVideoDraft? = {
+        guard ProcessInfo.processInfo.environment["QA_PAGE"] == "clip" else { return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("qa.mp4")
+        try! Data(base64Encoded: "AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAAAhmcmVlAAAAxW1kYXQAAAGzABAHAAABthMCjBUNsDwC2Ntv422/jbb+Ntv422/jbb+Ntv422/jbb+Ntv422/QAAmCRgqG2B4BbG238bbfxtt/G238bbfgAApCRgqG2B4BbG238bbfxtt/G238bbfxtt/G238bbfxtt/G238bbfvAAC8JGCobYHgFsbbfxtt/G238bbfxtt+AAABtleBH/9/AACYJ+8AAKQn/78AALwn7wAAAbZbAR//fwAAmCfvAACkJ/+/AAC8J+8AAANgbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAot0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAA+gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAGAAAABgAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAPoAAAAAAABAAAAAAIDbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAwAAAAMABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABrm1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAW5zdGJsAAAA6nN0c2QAAAAAAAAAAQAAANptcDR2AAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAGAAYABIAAAASAAAAAAAAAABE0xhdmM2MS4xOS4xMDEgbXBlZzQAAAAAAAAAAAAAAAAAGP//AAAAYGVzZHMAAAAAA4CAgE8AAQAEgICAQSARAAAAAAMNQAAABegFgICALwAAAbABAAABtYkTAAABAAAAASAAxI2IAB0DBAwUQwAAAbJMYXZjNjEuMTkuMTAxBoCAgAECAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAADDUAAAAXoAAAAGHN0dHMAAAAAAAAAAQAAAAMAABAAAAAAFHN0c3MAAAAAAAAAAQAAAAEAAAAcc3RzYwAAAAAAAAABAAAAAQAAAAMAAAABAAAAIHN0c3oAAAAAAAAAAAAAAAMAAACLAAAAGQAAABkAAAAUc3RjbwAAAAAAAAABAAAALAAAAGF1ZHRhAAAAWW1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAAAAAAAAAAAAAALGlsc3QAAAAkqXRvbwAAABxkYXRhAAAAAQAAAABMYXZmNjEuNy4xMDM=")!.write(to: url)
+        return try! FeedVideoDraft(temporaryFile: url)
+    }()''')
