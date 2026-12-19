@@ -19,7 +19,6 @@ struct NXMediaThumbView: View {
     let media: NXMedia
     let mine: Bool
     var maxWidth: CGFloat = 230
-    var maxHeight: CGFloat = 280
     /// Сколько места реально оставила лента: ширина пузыря не может быть
     /// больше неё даже на узком устройстве.
     var availableWidth: CGFloat = 230
@@ -56,7 +55,10 @@ struct NXMediaThumbView: View {
     }
 
     private var size: (width: CGFloat, height: CGFloat) {
-        if isSticker { return (148, 148) }
+        if isSticker {
+            let side = min(NXChatBubbleLayout.stickerSide, max(1, availableWidth))
+            return (side, side)
+        }
         let limit = max(1, min(maxWidth, availableWidth))
         let fitted = NXPhotoBubbleLayout.size(pixelWidth: media.width,
                                                pixelHeight: media.height,
@@ -96,26 +98,11 @@ struct NXVoiceBubbleView: View {
 
     private var player: AndroidVoicePlayer { AndroidVoicePlayer.shared }
 
-    private var bars: [Int] {
-        let fixed = NXAudioBubbleLayout.playButton + 2 * NXAudioBubbleLayout.spacing
-            + NXAudioBubbleLayout.trailingTextWidth
-        let raw = Int((max(1, availableWidth) - fixed)
-            / (NXAudioBubbleLayout.barWidth + NXAudioBubbleLayout.barSpacing))
-        let count = min(NXAudioBubbleLayout.maxBars, max(1, raw))
-        let values = media.waveform ?? []
-        return values.isEmpty
-            ? Array(repeating: NXAudioBubbleLayout.placeholderBar, count: count)
-            : NXAudioBubbleLayout.compact(values, count: count)
-    }
-
+    private var active: Bool { player.playingId == media.mediaId }
+    private var bars: [Int] { NXAudioBubbleLayout.displayBars(for: media.waveform) }
+    private var contentWidth: CGFloat { min(max(1, availableWidth), NXAudioBubbleLayout.width(for: media)) }
     private var waveWidth: CGFloat {
-        NXAudioBubbleLayout.waveformWidth(barCount: bars.count)
-    }
-
-    private var contentWidth: CGFloat {
-        let natural = NXAudioBubbleLayout.playButton + 2 * NXAudioBubbleLayout.spacing
-            + waveWidth + NXAudioBubbleLayout.trailingTextWidth
-        return min(max(1, availableWidth), natural)
+        max(1, contentWidth - NXAudioBubbleLayout.playButton - NXAudioBubbleLayout.spacing)
     }
 
     private var tint: Color { mine ? p.bubbleOutText : p.accent }
@@ -141,63 +128,80 @@ struct NXVoiceBubbleView: View {
                             .padding(.leading, player.isPlaying(media.mediaId) ? 0 : 2)
                     }
                 }
-                .frame(width: 34, height: 34)
+                .frame(width: NXAudioBubbleLayout.playButton, height: NXAudioBubbleLayout.playButton)
             }
             .buttonStyle(.plain)
+            .disabled(loading)
+            .accessibilityLabel(player.isPlaying(media.mediaId) ? "Пауза" : "Воспроизвести")
 
-            HStack(alignment: .center, spacing: NXAudioBubbleLayout.barSpacing) {
-                ForEach(Array(bars.enumerated()), id: \.offset) { index, value in
-                    Capsule()
-                        .fill(Double(index) / Double(max(bars.count - 1, 1)) <= player.progress
-                              ? tint : dim)
-                        .frame(width: NXAudioBubbleLayout.barWidth,
-                               height: max(3, CGFloat(value) / 100
-                                           * NXAudioBubbleLayout.waveformHeight))
-                }
-            }
-            .frame(width: waveWidth, height: NXAudioBubbleLayout.waveformHeight)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onEnded { value in
-                        guard player.isPlaying(media.mediaId) else { return }
-                        guard waveWidth > 0 else { return }
-                        player.seek(fraction: Double(value.location.x / waveWidth))
+            VStack(alignment: .leading, spacing: 3) {
+                waveform
+                HStack(spacing: 5) {
+                    Text(Self.duration(media.duration ?? 0))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(mine ? p.bubbleOutText.opacity(0.75) : p.textTertiary)
+                    if active {
+                        Button {
+                            player.cycleRate()
+                        } label: {
+                            Text(player.rate == 1 ? "1×" : (player.rate == 1.5 ? "1,5×" : "2×"))
+                                .font(.system(size: 11, weight: .bold)).foregroundStyle(tint)
+                                .padding(.horizontal, 6).padding(.vertical, 3)
+                                .background(tint.opacity(0.12), in: Capsule())
+                        }.buttonStyle(.plain).accessibilityLabel("Скорость воспроизведения")
                     }
-            )
-
-            Text(Self.duration(media.duration ?? 0))
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(mine ? p.bubbleOutText.opacity(0.75) : p.textTertiary)
-                .frame(width: NXAudioBubbleLayout.trailingTextWidth, alignment: .trailing)
+                }.lineLimit(1).minimumScaleFactor(0.75)
+            }.frame(width: waveWidth, alignment: .leading)
         }
         .frame(width: contentWidth, alignment: .leading)
     }
 
+    private var waveform: some View {
+        let values = bars
+        let unit = waveWidth / CGFloat(values.count)
+        let progress = active ? player.progress : 0
+        return HStack(spacing: 0) {
+            ForEach(Array(values.enumerated()), id: \.offset) { index, value in
+                Capsule()
+                    .fill(Double(index) / Double(values.count) < progress ? tint : dim)
+                    .frame(width: min(unit * 0.65, NXAudioBubbleLayout.barWidth),
+                           height: max(3, CGFloat(min(100, max(0, value))) / 100 * NXAudioBubbleLayout.waveformHeight))
+                    .frame(width: unit)
+            }
+        }
+        .frame(width: waveWidth, height: NXAudioBubbleLayout.waveformHeight)
+        .gesture(DragGesture(minimumDistance: 0).onEnded { value in
+            guard active else { return }
+            player.seek(fraction: Double(value.location.x / waveWidth))
+        })
+    }
+
     private func play() {
-        // Видеокружок и голосовое не должны звучать одновременно.
         AndroidInlineVideo.hideAll()
         failed = false
-        if player.isPlaying(media.mediaId) {
-            player.stop()
+        if active {
+            failed = !player.togglePause()
             return
         }
+        let request = player.beginRequest()
         if let cached = AndroidMediaStore.shared.cachedFile(for: media) {
-            player.toggle(media: media, url: cached)
+            failed = !player.play(media: media, url: cached, request: request)
             return
         }
         loading = true
-        Task {
+        Task { @MainActor in
             defer { loading = false }
             guard let url = try? await session.mediaFile(for: media) else {
-                failed = true
+                failed = player.isCurrent(request)
                 return
             }
-            player.toggle(media: media, url: url)
+            guard player.isCurrent(request) else { return }
+            failed = !player.play(media: media, url: url, request: request)
         }
     }
 
     static func duration(_ value: Double) -> String {
-        let total = max(0, Int(value.rounded()))
+        let total = value.isFinite ? Int(min(86_400, max(0, value.rounded()))) : 0
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 }
@@ -474,6 +478,7 @@ struct NXDocumentBubbleView: View {
     let session: Session
     let media: NXMedia
     let mine: Bool
+    let availableWidth: CGFloat
 
     @Environment(\.nx) var p
     @State var loading = false
@@ -511,7 +516,7 @@ struct NXDocumentBubbleView: View {
                         .foregroundStyle(mine ? p.bubbleOutText.opacity(0.7) : p.textSecondary)
                 }
             }
-            .frame(width: 230, alignment: .leading)
+            .frame(width: NXDocumentBubbleLayout.width(availableWidth: availableWidth), alignment: .leading)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Файл \(media.name), \(NXDocumentFormat.bytes(media.size))")

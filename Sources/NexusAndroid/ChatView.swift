@@ -444,7 +444,7 @@ struct ChatView: View {
                                 .id(message.id)
                         }
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, NXChatBubbleLayout.listHorizontalPadding)
                     .padding(.vertical, 10)
                 }
                 .simultaneousGesture(TapGesture().onEnded {
@@ -493,8 +493,8 @@ struct ChatView: View {
                   message.system == nil, media.kind != .sticker else { return nil }
             return NXChatBubbleLayout.mediaOnlyBubbleWidth(for: media, listWidth: listWidth)
         }()
-        return HStack {
-            if mine { Spacer(minLength: 48) }
+        return HStack(alignment: .bottom, spacing: 0) {
+            if mine { Spacer(minLength: NXChatBubbleLayout.oppositeSideGap) }
             VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
                 if chat.type == "group", !mine, message.media?.kind != .sticker,
                    let sender = session.memberNames[message.senderId] {
@@ -596,8 +596,8 @@ struct ChatView: View {
                         .padding(.top, 2)
                 }
             }
-            .padding(.horizontal, isSticker ? 0 : 12)
-            .padding(.vertical, isSticker ? 0 : 8)
+            .padding(.horizontal, isSticker ? 2 : NXChatBubbleLayout.bubbleHorizontalPadding)
+            .padding(.vertical, isSticker ? 2 : 6)
             .frame(width: mediaOnlyWidth, alignment: .leading)
             .background {
                 if !isSticker && !isVideoNote {
@@ -640,7 +640,8 @@ struct ChatView: View {
                 composerFocused = false
                 session.actionTarget = message
             }
-            if !mine { Spacer(minLength: 48) }
+            .frame(maxWidth: NXChatBubbleLayout.maxWidth, alignment: mine ? .trailing : .leading)
+            if !mine { Spacer(minLength: NXChatBubbleLayout.oppositeSideGap) }
         }
     }
 
@@ -664,7 +665,7 @@ struct ChatView: View {
             NXMediaThumbView(session: session, media: media, mine: mine,
                              availableWidth: availableWidth)
         case .sticker:
-            NXMediaThumbView(session: session, media: media, mine: mine)
+            NXMediaThumbView(session: session, media: media, mine: mine, availableWidth: availableWidth)
         case .voice:
             NXVoiceBubbleView(session: session, media: media, mine: mine,
                               availableWidth: availableWidth)
@@ -675,7 +676,7 @@ struct ChatView: View {
             NXInlineVideoNoteView(session: session, media: media, mine: mine,
                                   availableWidth: availableWidth)
         case .document, .audio:
-            NXDocumentBubbleView(session: session, media: media, mine: mine)
+            NXDocumentBubbleView(session: session, media: media, mine: mine, availableWidth: availableWidth)
         default:
             HStack(spacing: 8) {
                 Image(systemName: media.kind.symbol)

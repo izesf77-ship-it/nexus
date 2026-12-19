@@ -35,7 +35,7 @@ extension EnvironmentValues {
 
 enum NXPhotoBubbleLayout {
     static let maxWidth: CGFloat = 230
-    static let maxHeight: CGFloat = 280
+    static let maxHeight: CGFloat = 300
     static let minAspect: CGFloat = 0.55
     static let maxAspect: CGFloat = 1.9
     static let fallbackAspect: CGFloat = 4.0 / 3.0
@@ -79,22 +79,21 @@ enum NXVideoNoteBubbleLayout {
 // MARK: - Голосовое
 
 enum NXAudioBubbleLayout {
-    static let playButton: CGFloat = 34
-    static let spacing: CGFloat = 8
-    static let waveformHeight: CGFloat = 26
-    static let barWidth: CGFloat = 2
+    static let playButton: CGFloat = 36
+    static let spacing: CGFloat = 9
+    static let waveformHeight: CGFloat = 24
+    static let barWidth: CGFloat = 2.5
     static let barSpacing: CGFloat = 2
-    static let maxBars: Int = 24
-    static let minBars: Int = 10
-    static let defaultBars: Int = 24
-    static let placeholderBar: Int = 12
-    /// Ширина текста длительности/ошибки справа. Фиксирована, чтобы ширина
-    /// пузыря не прыгала при смене состояния и совпадала с расчётом.
-    static let trailingTextWidth: CGFloat = 40
+    static let minWaveformWidth: CGFloat = 96
+    static let maxWaveformWidth: CGFloat = 150
+    static let maxBars: Int = 28
+    static let minBars: Int = 12
+    static let defaultBars: Int = 28
+    static let placeholderBar: Int = 14
 
-    /// Усредняет длинную волну и добивает короткую: число столбиков
-    /// предсказуемо, пузырь не растягивается и не сжимается случайно.
-    static func compact(_ values: [Int], count: Int) -> [Int] {
+    /// Усредняет длинную волну и добивает короткую, чтобы число столбиков
+    /// было предсказуемым. Повторяет логику Android-плеера.
+    static func compact(_ values: [Int], count: Int = defaultBars) -> [Int] {
         let target = max(1, count)
         guard !values.isEmpty else {
             return Array(repeating: placeholderBar, count: target)
@@ -114,6 +113,8 @@ enum NXAudioBubbleLayout {
         return result
     }
 
+    /// Столбики для показа: не больше 28 и не меньше 12; пустая волна — ровные
+    /// столбики по умолчанию.
     static func displayBars(for waveform: [Int]?) -> [Int] {
         guard let waveform, !waveform.isEmpty else {
             return Array(repeating: placeholderBar, count: defaultBars)
@@ -122,18 +123,18 @@ enum NXAudioBubbleLayout {
         return compact(waveform, count: count)
     }
 
-    /// Ширина области волны: ровно сумма столбиков и промежутков.
+    /// Ширина области волны: по числу столбиков, в разумных пределах.
     static func waveformWidth(barCount: Int) -> CGFloat {
         let count = max(1, barCount)
-        return CGFloat(count) * barWidth + CGFloat(count - 1) * barSpacing
+        let natural = CGFloat(count) * barWidth + CGFloat(count - 1) * barSpacing
+        return min(maxWaveformWidth, max(minWaveformWidth, natural))
     }
 
-    /// Полная ширина содержимого голосового пузыря (без полей пузыря):
-    /// кнопка + волна + длительность. Совпадает с раскладкой `NXVoiceBubbleView`.
+    /// Полная ширина содержимого голосового пузыря (без полей пузыря).
+    /// Должна совпадать с тем, что реально раскладывает `VoiceBubble`.
     static func width(for media: NXMedia) -> CGFloat {
         let bars = displayBars(for: media.waveform)
         return playButton + spacing + waveformWidth(barCount: bars.count)
-            + spacing + trailingTextWidth
     }
 }
 
@@ -150,24 +151,18 @@ enum NXDocumentBubbleLayout {
 // MARK: - Пузырь вложения
 
 enum NXChatBubbleLayout {
-    /// Поля строки сообщения (`messageList` → `.padding(.horizontal, 24)` по
-    /// краям ленты) и самого пузыря (`bubble` → `.padding(.horizontal, 12)`).
-    static let listHorizontalPadding: CGFloat = 12
-    static let bubbleHorizontalPadding: CGFloat = 12
-    static let oppositeSideGap: CGFloat = 48
+    static let listHorizontalPadding: CGFloat = 10
+    static let bubbleHorizontalPadding: CGFloat = 10
+    static let oppositeSideGap: CGFloat = 52
     static let fallbackListWidth: CGFloat = 393
     static let minMediaWidth: CGFloat = 96
-    static let stickerSide: CGFloat = 148
+    static let stickerSide: CGFloat = 150
+    static let maxWidth: CGFloat = 320
 
-    /// Сколько места остаётся вложению: ширина ленты минус поля ленты (2×12),
-    /// минимальный зазор до противоположного края (48) и поля пузыря (2×12).
     static func mediaAvailableWidth(listWidth: CGFloat) -> CGFloat {
         let width = listWidth > 0 ? listWidth : fallbackListWidth
-        let outer = width
-            - 2 * listHorizontalPadding
-            - oppositeSideGap
-            - 2 * bubbleHorizontalPadding
-        return max(minMediaWidth, outer)
+        let outer = width - 2 * listHorizontalPadding - oppositeSideGap
+        return max(minMediaWidth, min(maxWidth, outer) - 2 * bubbleHorizontalPadding)
     }
 
     static func contentWidth(for media: NXMedia, listWidth: CGFloat) -> CGFloat {

@@ -329,6 +329,28 @@ object MediaBridge {
     }
 
     @JvmStatic
+    fun pauseVoice(paused: Boolean): Boolean {
+        val active = player ?: return false
+        return try {
+            if (paused) active.pause() else active.start()
+            true
+        } catch (_: IllegalStateException) { false }
+    }
+
+    @JvmStatic
+    fun setVoiceRate(percent: Long): Boolean {
+        val active = player ?: return false
+        if (percent != 100L && percent != 150L && percent != 200L) return false
+        return try {
+            // Setting a non-zero PlaybackParams speed resumes a paused MediaPlayer.
+            val wasPlaying = active.isPlaying
+            active.playbackParams = active.playbackParams.setSpeed(percent / 100f)
+            if (!wasPlaying) active.pause()
+            true
+        } catch (_: RuntimeException) { false }
+    }
+
+    @JvmStatic
     fun voicePositionMs(): Long = try { player?.currentPosition?.toLong() ?: 0L } catch (e: Exception) { 0L }
 
     @JvmStatic

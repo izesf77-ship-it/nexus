@@ -30,9 +30,9 @@ enum AndroidVoiceFormat {
     static let maximumDuration: Double = 300
     static let cancelSwipe: Double = 90
     static let lockSwipe: Double = 52
-    static let liveBars = 40
-    static let waveformBars: Int = 40
-    static let minimumBar = 12
+    static let liveBars = 48
+    static let waveformBars: Int = 48
+    static let minimumBar = 10
 
     static func clock(_ elapsed: Double) -> String {
         let total = max(0, Int(elapsed.rounded(.down)))
@@ -361,26 +361,17 @@ final class AndroidVoiceRecorder {
         }
     }
 
-    /// Сорок столбиков — столько же, сколько рисует iOS. Длинную запись
-    /// усредняем, короткую добиваем, чтобы волна не прыгала при первом кадре.
+    /// Sample 48 evenly spaced levels including both endpoints, like iOS.
     static func compact(_ values: [Int], count: Int = AndroidVoiceFormat.waveformBars) -> [Int] {
         let target = max(1, count)
         guard !values.isEmpty else {
             return Array(repeating: AndroidVoiceFormat.minimumBar, count: target)
         }
-        if values.count <= target {
-            let padding = Array(repeating: AndroidVoiceFormat.minimumBar, count: target - values.count)
-            return padding + values
+        return (0..<target).map { index in
+            let position = Double(index) / Double(max(1, target - 1))
+            let sample = values[Int(position * Double(values.count - 1))]
+            return max(AndroidVoiceFormat.minimumBar, min(100, sample))
         }
-        var result: [Int] = []
-        let step = Double(values.count) / Double(target)
-        for index in 0..<target {
-            let start = Int(Double(index) * step)
-            let end = min(values.count, max(start + 1, Int(Double(index + 1) * step)))
-            let slice = values[start..<end]
-            result.append(slice.max() ?? AndroidVoiceFormat.minimumBar)
-        }
-        return result
     }
 }
 
@@ -564,39 +555,65 @@ final class AndroidVoicePlayer {
 
     private(set) var playingId: String?
     private(set) var progress: Double = 0
-
+    private(set) var paused = false
+    private(set) var rate: Double = 1
+    private var requestID = UUID()
     private var ticker: Task<Void, Never>?
 
-    func isPlaying(_ id: String) -> Bool { playingId == id }
+    func isPlaying(_ id: String) -> Bool { playingId == id && !paused }
+    func isCurrent(_ request: UUID) -> Bool { request == requestID }
 
-    func toggle(media: NXMedia, url: URL) {
-        if playingId == media.mediaId {
-            stop()
-            return
-        }
+    func beginRequest() -> UUID {
         stop()
-        #if os(Android)
-        guard AndroidBridge.startVoicePlayback(url.path) else { return }
+        return requestID
+    }
+
+    func play(media: NXMedia, url: URL, request: UUID) -> Bool {
+        guard isCurrent(request), AndroidBridge.startVoicePlayback(url.path) else { return false }
         playingId = media.mediaId
-        progress = 0
-        ticker = Task { [weak self] in
-            while let self, self.playingId == media.mediaId {
-                try? await Task.sleep(nanoseconds: 100_000_000)
+        if rate != 1 && !AndroidBridge.setVoiceRate(rate) { rate = 1 }
+        startTimer()
+        return true
+    }
+
+    private func startTimer() {
+        let request = requestID
+        ticker?.cancel()
+        ticker = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
+                guard let self, self.isCurrent(request), !self.paused else { return }
                 let duration = max(AndroidBridge.voiceDuration(), 0.1)
-                let position = AndroidBridge.voicePosition()
-                self.progress = min(1, position / duration)
+                self.progress = min(1, max(0, AndroidBridge.voicePosition() / duration))
                 if !AndroidBridge.voiceIsPlaying() {
                     self.stop()
-                    break
+                    return
                 }
             }
         }
-        #endif
     }
 
-    /// Перемотка по волне. Работает только во время проигрывания: держать
-    /// отдельную «паузу с позицией» ради перетаскивания — лишнее состояние,
-    /// которое расходится с плеером.
+    func togglePause() -> Bool {
+        guard playingId != nil else { return false }
+        if paused && progress >= 0.999 { seek(fraction: 0) }
+        guard AndroidBridge.pauseVoice(!paused) else { stop(); return false }
+        paused.toggle()
+        if paused {
+            ticker?.cancel()
+        } else {
+            if !AndroidBridge.setVoiceRate(rate) { rate = 1 }
+            startTimer()
+        }
+        return true
+    }
+
+    func cycleRate() {
+        guard playingId != nil else { return }
+        let next: Double = rate == 1 ? 1.5 : (rate == 1.5 ? 2 : 1)
+        // Setting PlaybackParams on a paused MediaPlayer would resume it.
+        if paused || AndroidBridge.setVoiceRate(next) { rate = next }
+    }
+
     func seek(fraction: Double) {
         #if os(Android)
         guard playingId != nil else { return }
@@ -609,6 +626,8 @@ final class AndroidVoicePlayer {
     }
 
     func stop() {
+        requestID = UUID()
+        paused = false
         ticker?.cancel()
         ticker = nil
         #if os(Android)
