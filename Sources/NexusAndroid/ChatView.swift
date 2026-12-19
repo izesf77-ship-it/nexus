@@ -272,7 +272,7 @@ struct ChatView: View {
                 }
             }
             .sheet(isPresented: $showLibrary) {
-                NXChatLibrary(session: session, close: { showLibrary = false }) { id in
+                NXChatLibrary(session: session, chat: chat, close: { showLibrary = false }) { id in
                     showLibrary = false
                     searching = false
                     jumpID = id
@@ -1243,7 +1243,10 @@ struct ForwardPicker: View {
                                 defer { busy = false }
                                 do {
                                     let target = try await session.api.savedMessages()
-                                    guard target.isSaved, target.createdBy == session.me?.id else { return }
+                                    guard target.isSaved, target.createdBy == session.me?.id else {
+                                        problem = "Не удалось открыть Избранное"
+                                        return
+                                    }
                                     try await session.forward(message, to: target)
                                     await session.reloadChats()
                                     onClose()
@@ -1293,7 +1296,7 @@ struct ForwardPicker: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
             }
-            .navigationTitle("Переслать")
+            .navigationTitle("Кому переслать")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigation) {
@@ -1307,10 +1310,11 @@ struct ForwardPicker: View {
     /// Текущий чат исключён: пересылка в него самого — это копия, а не пересылка.
     var targets: [APIChat] {
         let filter = NXChatFilter(query, unreadOnly: false)
-        return session.chats.filter {
+        let matches = session.chats.filter {
             $0.id != message.chatId && !$0.isOfficial && $0.type != "system" &&
             filter.matches(title: $0.displayTitle, username: $0.peer?.username, unread: $0.unreadCount)
         }
+        return matches.filter { $0.isSaved } + matches.filter { !$0.isSaved }
     }
 
 }
@@ -1374,65 +1378,108 @@ struct NXEmojiPanel: View {
 
 struct NXChatLibrary: View {
     let session: Session
+    let chat: APIChat
     let close: () -> Void
     let jump: (String) -> Void
     @Environment(\.nx) private var p
     @State private var category = 0
     @State private var query = ""
-    private let names = ["Медиа", "Файлы", "Аудио", "Ссылки"]
+    private let names = ["Фото", "Видео", "Видеосообщения", "Файлы", "Голосовые", "Аудио", "Ссылки"]
 
     private var entries: [ChatMessage] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return session.messages.reversed().filter { message in
-            guard !message.isDeleted else { return false }
+            guard message.chatId == chat.id, !message.isDeleted else { return false }
             let searchable = message.text + " " + (message.media?.name ?? "")
             guard term.isEmpty || searchable.localizedCaseInsensitiveContains(term) else { return false }
-            if category == 3 {
+            if category == 6 {
                 return message.text.localizedCaseInsensitiveContains("https://") || message.text.localizedCaseInsensitiveContains("http://")
             }
             guard let media = message.media else { return false }
             switch category {
-            case 0: return media.kind == .photo || media.kind == .video || media.kind == .videoNote
-            case 1: return media.kind == .document
-            default: return media.kind == .audio || media.kind == .voice
+            case 0: return media.kind == .photo
+            case 1: return media.kind == .video
+            case 2: return media.kind == .videoNote
+            case 3: return media.kind == .document
+            case 4: return media.kind == .voice
+            default: return media.kind == .audio
             }
         }
     }
 
     var body: some View {
-        NXPanel("Медиа и файлы", close: close) {
-            TextField("Поиск по тексту и имени файла", text: $query).textFieldStyle(.roundedBorder)
-            HStack(spacing: 4) {
-                ForEach(0..<names.count, id: \.self) { i in
-                    Button { category = i } label: {
-                        Text(names[i]).font(.system(size: 13, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .foregroundStyle(category == i ? p.accentText : p.text)
-                            .background(category == i ? p.accentSolid : p.field, in: Capsule())
-                    }.buttonStyle(.plain)
+        let results = entries
+        return NXPanel("Медиа и файлы", close: close) {
+            TextField("Поиск по тексту и имени файла", text: $query)
+                .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(0..<names.count, id: \.self) { i in
+                        Button { category = i } label: {
+                            Text(names[i]).font(.system(size: 14, weight: .medium))
+                                .padding(.horizontal, 14).frame(height: 44)
+                                .foregroundStyle(category == i ? p.accentText : p.text)
+                                .background(category == i ? p.accentSolid : p.field, in: Capsule())
+                        }.buttonStyle(.plain)
+                    }
                 }
             }
-            if entries.isEmpty {
-                Text("В загруженной истории ничего не найдено").font(.subheadline).foregroundStyle(p.textSecondary)
-            }
-            LazyVStack(spacing: 8) {
-                ForEach(entries) { message in
-                    Button { jump(message.id) } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: category == 3 ? "link" : (message.media?.kind.symbol ?? "doc"))
-                                .foregroundStyle(p.accent).frame(width: 40, height: 40)
-                                .background(p.accentSoft, in: Circle())
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(category == 3 ? message.text : (message.media?.name ?? message.previewText))
-                                    .lineLimit(2).foregroundStyle(p.text)
-                                Text(message.createdAt.formatted()).font(.caption).foregroundStyle(p.textSecondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right").foregroundStyle(p.textSecondary)
-                        }.accountCard(p)
-                    }.buttonStyle(.plain)
+            if results.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass").font(.title2)
+                    Text("В загруженной истории ничего не найдено").font(.subheadline)
+                        .multilineTextAlignment(.center)
+                }.foregroundStyle(p.textSecondary).frame(maxWidth: .infinity).padding(.vertical, 28)
+            } else {
+                Text(names[category] + " · " + String(results.count)).font(.caption).foregroundStyle(p.textSecondary)
+                LazyVStack(spacing: 8) {
+                    ForEach(results) { message in
+                        Button { jump(message.id) } label: {
+                            NXLibraryRow(message: message, link: category == 6)
+                        }.buttonStyle(.plain)
+                    }
                 }
             }
+            if chat.isSaved && session.savedCursor != nil {
+                Button(session.loadingEarlier ? "Загрузка…" : "Загрузить более раннее") {
+                    Task { await session.earlierNotes(chat) }
+                }.disabled(session.loadingEarlier).foregroundStyle(p.accent)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+        }
+    }
+}
+
+private struct NXLibraryRow: View {
+    let message: ChatMessage
+    let link: Bool
+    @Environment(\.nx) private var p
+    @State private var thumbnail: Image?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let thumbnail, !link {
+                thumbnail.resizable().scaledToFill().frame(width: 50, height: 50)
+                    .clipShape(RoundedRectangle(cornerRadius: message.media?.kind == .videoNote ? 25 : 10))
+            } else {
+                Image(systemName: link ? "link" : (message.media?.kind.symbol ?? "doc"))
+                    .foregroundStyle(p.accent).frame(width: 50, height: 50).background(p.accentSoft, in: Circle())
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(link ? message.text : (message.media?.name ?? message.previewText))
+                    .lineLimit(2).foregroundStyle(p.text)
+                HStack(spacing: 6) {
+                    if !link, let seconds = message.media?.duration, seconds.isFinite, seconds > 0 {
+                        Text(NXVoiceBubbleView.duration(seconds))
+                    }
+                    Text(message.createdAt.formatted()).lineLimit(1)
+                }.font(.caption).foregroundStyle(p.textSecondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(p.textTertiary)
+        }.accountCard(p)
+        .task(id: message.media?.mediaId) {
+            thumbnail = message.media?.thumbnail.flatMap(NXImageTools.image)
         }
     }
 }
@@ -1453,6 +1500,8 @@ struct NXChatPeer: View {
     @State private var reported = false
     @State private var reason = ""
     @State private var notice: String?
+    @State private var copied = false
+    @State private var verification = false
     private var user: APIUser { latest ?? peer }
     private var name: String { user.displayName.isEmpty ? user.username : user.displayName }
 
@@ -1462,19 +1511,48 @@ struct NXChatPeer: View {
                 ProfileGallery(api: session.api, user: user, accent: p.accent, size: 86).id(user.id)
                 HStack(spacing: 5) {
                     Text(name).font(.title2.bold())
-                    if user.verified == true { NXVerifiedBadge(size: 19) }
+                    if user.verified == true {
+                        Button { verification.toggle() } label: {
+                            NXVerifiedBadge(size: 19).frame(width: 44, height: 44)
+                        }.buttonStyle(.plain).accessibilityLabel("Что значит галочка")
+                    }
                 }
-                Text("@" + user.username).foregroundStyle(p.accent)
+                if verification && user.verified == true {
+                    Text("NEXUS подтвердил, что за аккаунтом стоит реальный человек или организация.")
+                        .font(.caption).multilineTextAlignment(.center).foregroundStyle(p.textSecondary)
+                }
+                Button {
+                    UIPasteboard.general.string = "@" + user.username
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copied = false }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(copied ? "Скопировано" : "@" + user.username).lineLimit(1)
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.caption)
+                    }.foregroundStyle(p.accent).frame(minHeight: 44)
+                }.buttonStyle(.plain)
                 Text(blocked ? "Заблокирован" : status).font(.caption).foregroundStyle(p.textSecondary)
                 if let bio = user.bio, !bio.isEmpty { Text(bio).multilineTextAlignment(.center) }
             }.frame(maxWidth: .infinity).accountCard(p)
-            HStack(spacing: 12) {
-                Button("Написать", action: close)
-                Spacer()
-                Button("Звонок") { call(.audio) }.disabled(!AndroidCallCenter.shared.canStartCalls)
-                Button("Видео") { call(.video) }.disabled(!AndroidCallCenter.shared.canStartCalls)
-            }.foregroundStyle(p.accent).frame(minHeight: 44).disabled(blocked || busy)
-            Button("Медиа и файлы", action: library).foregroundStyle(p.accent).accountCard(p)
+            HStack(spacing: 8) {
+                peerAction("Написать", "message", close)
+                peerAction("Звонок", "phone") { call(.audio) }.disabled(!AndroidCallCenter.shared.canStartCalls)
+                peerAction("Видео", "video") { call(.video) }.disabled(!AndroidCallCenter.shared.canStartCalls)
+            }.disabled(blocked || busy || peer.blocked == true && latest == nil)
+            Button(action: library) {
+                HStack {
+                    Label("Медиа и файлы", systemImage: "photo")
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption)
+                }.foregroundStyle(p.accent).accountCard(p)
+            }.buttonStyle(.plain)
+            if let raw = user.createdAt, let date = DateParsing.date(from: raw) {
+                HStack {
+                    Text("С нами с").foregroundStyle(p.textSecondary)
+                    Spacer()
+                    Text(date.formatted(date: .long, time: .omitted)).foregroundStyle(p.text)
+                }.font(.subheadline).accountCard(p)
+            }
             if let notice { Text(notice).font(.subheadline) }
             if busy { ProgressView() }
             if latest == nil && !busy {
@@ -1510,6 +1588,16 @@ struct NXChatPeer: View {
                 Text("Жалоба отправлена").foregroundStyle(p.accent)
             }
         }.task { await load() }
+    }
+
+    private func peerAction(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: symbol).font(.system(size: 18, weight: .medium))
+                Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.8)
+            }.foregroundStyle(p.accent).frame(maxWidth: .infinity, minHeight: 64)
+                .background(p.card, in: RoundedRectangle(cornerRadius: 16))
+        }.buttonStyle(.plain)
     }
 
     private func option(_ title: String, _ id: String) -> some View {

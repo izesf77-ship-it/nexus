@@ -17,8 +17,8 @@ struct ChatsView: View {
     @State var showNewChat = false
     @State var showContacts = false
 
-    @State private var query = ""
-    @State private var unreadOnly = false
+    @Binding var query: String
+    @Binding var unreadOnly: Bool
     @State private var actionChat: APIChat?
     @State private var showActions = false
     @State private var found: [APIUser] = []

@@ -263,7 +263,7 @@ struct NXBackgroundPicker: View {
     private func tile(_ preset: NXChatBackgroundPreset) -> some View {
         VStack(spacing: 6) {
             ZStack {
-                LinearGradient(colors: preset.light.map { Color(hex: $0) },
+                LinearGradient(colors: (p.isDark ? preset.dark : preset.light).map { Color(hex: $0) },
                                startPoint: .top, endPoint: .bottom)
                 if selected == preset.id && draft.photo == nil {
                     Circle().fill(p.accentSolid)

@@ -18,6 +18,8 @@ struct RootView: View {
     @State var session = Session(baseURL: NexusConfig.apiURL)
     @Environment(\.scenePhase) private var scenePhase
     @State var tab = 0
+    @State private var chatQuery = ""
+    @State private var unreadOnly = false
     @State private var displayedPhase: Session.Phase = .launching
     /// Скрытый экран «Диагностика»: только тройной тап по вкладке «Чаты».
     @State var showDiagnostics = false
@@ -66,6 +68,8 @@ struct RootView: View {
             }
             if phase == .signedOut {
                 feed = FeedStore()
+                chatQuery = ""
+                unreadOnly = false
                 tab = 0
                 showDiagnostics = false
             }
@@ -93,7 +97,7 @@ struct RootView: View {
                 case 0:
                     FeedView(session: session, store: feed)
                 case 1:
-                    ChatsView(session: session)
+                    ChatsView(session: session, query: $chatQuery, unreadOnly: $unreadOnly)
                 case 2:
                     NXSettingsScreen(session: session, embedded: true) { tab = 3 }
                 default:
@@ -110,7 +114,7 @@ struct RootView: View {
     }
 
     var tabBar: some View {
-        NXTabBar(selection: $tab, unread: session.chats.filter { !$0.isOfficial }.reduce(0) { $0 + $1.unreadCount },
+        NXTabBar(selection: $tab, unread: session.chats.filter { !$0.isOfficial && $0.type != "system" }.reduce(0) { $0 + $1.unreadCount },
                  onOpenDiagnostics: { showDiagnostics = true })
     }
 }
