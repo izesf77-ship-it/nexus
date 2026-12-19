@@ -124,7 +124,7 @@ root = ET.parse(sys.argv[1])
 if any(n.get("resource-id") == "android:id/alertTitle" and n.get("package") == "android"
        and n.get("text") == "Pixel Launcher isn't responding" for n in root.iter("node")):
     for n in root.iter("node"):
-        if n.get("resource-id") == "android:id/aerr_wait" and n.get("package") == "android":
+        if n.get("resource-id") == "android:id/aerr_close" and n.get("package") == "android":
             left, top, right, bottom = map(int, re.findall(r'\d+', n.get("bounds","")))
             print((left+right)//2, (top+bottom)//2)
             break
