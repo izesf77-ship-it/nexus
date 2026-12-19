@@ -19,10 +19,10 @@ struct ProfileView: View {
     @State var copied = false
     @State var showVerification = false
     @State var showEdit = false
-    @State var showSettings = false
+    @State var showPublicPreview = false
 
     private var username: String { session.me?.username ?? "" }
-    private var name: String { session.me?.displayName ?? "Вы" }
+    private var name: String { session.me?.displayName.isEmpty == false ? (session.me?.displayName ?? "") : username }
 
     var body: some View {
         NavigationStack {
@@ -30,30 +30,28 @@ struct ProfileView: View {
                 p.bg.ignoresSafeArea()
 
                 ScrollView {
-                    VStack(spacing: 16) {
-                        Text("Профиль").font(.system(size: 28, weight: .bold)).tracking(-0.4)
-                            .foregroundStyle(p.text).frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(spacing: 18) {
                         header
-                        linkCard
-                        accountCard
+                        actions
+                        stats
+                        NXSettingsScreen(session: session, profileShortcuts: true) {}
                         callsCard
-                        signOutButton
-                        footer
                     }
                     .padding(.horizontal, 18)
-                    .padding(.top, 8)
-                    .padding(.bottom, 28)
+                    .padding(.top, 4)
+                    .padding(.bottom, 30)
                 }
             }
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle("Профиль")
+            .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showQR) {
                 ProfileQRSheet(session: session)
             }
             .sheet(isPresented: $showEdit) {
                 NXProfileEditScreen(session: session) { showEdit = false }
             }
-            .sheet(isPresented: $showSettings) {
-                NXSettingsScreen(session: session) { showSettings = false }
+            .sheet(isPresented: $showPublicPreview) {
+                publicPreview
             }
             .task {
                 await session.refreshMe()
@@ -72,7 +70,7 @@ struct ProfileView: View {
     // MARK: - Шапка
 
     var header: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             if let me = session.me {
                 ProfileGallery(api: session.api, user: me, accent: p.accent, update: session.applyProfilePhoto)
                     .id(me.id)
@@ -80,7 +78,7 @@ struct ProfileView: View {
 
             HStack(spacing: 5) {
                 Text(name)
-                    .font(.system(size: 23, weight: .bold))
+                    .font(.system(size: 25, weight: .bold))
                     .foregroundStyle(p.text)
                     .multilineTextAlignment(.center)
                     .lineLimit(1)
@@ -88,7 +86,7 @@ struct ProfileView: View {
                     Button {
                         showVerification = true
                     } label: {
-                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 23))
+                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 25))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Подтверждённый аккаунт. Подробнее")
@@ -108,8 +106,8 @@ struct ProfileView: View {
                             .font(.system(size: 10.5, weight: .semibold))
                     }
                     .foregroundStyle(p.accent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
                     .background(p.accentSoft, in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -120,147 +118,89 @@ struct ProfileView: View {
                     Image(systemName: "qrcode")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(p.accent)
-                        .frame(width: 30, height: 27)
+                        .frame(width: 28, height: 25)
                         .background(p.accentSoft, in: Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Показать QR-код профиля")
             }
 
-            HStack(spacing: 10) {
-                Button {
-                    showEdit = true
-                } label: {
-                    Text("Редактировать")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(p.accent)
-                        .padding(.horizontal, 14)
-                        .frame(height: 34)
-                        .background(p.accentSoft, in: Capsule())
-                }
-                .buttonStyle(.plain)
+            if let bio = session.me?.bio, !bio.isEmpty {
+                Text(bio).font(.system(size: 13)).foregroundStyle(p.textSecondary)
+                    .multilineTextAlignment(.center).lineSpacing(2).padding(.horizontal, 12)
+            } else {
+                Text("Добавьте короткое описание — его увидят собеседники.")
+                    .font(.system(size: 12.5)).foregroundStyle(p.textTertiary)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
 
-                Button {
-                    showSettings = true
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("Настройки")
-                            .font(.system(size: 13.5, weight: .semibold))
+    private var actions: some View {
+        HStack(spacing: 10) {
+            Button { showEdit = true } label: {
+                Label("Изменить профиль", systemImage: "pencil")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(p.accentText)
+                    .frame(maxWidth: .infinity).frame(height: 48)
+                    .background(p.accentSolid, in: RoundedRectangle(cornerRadius: 14))
+            }.buttonStyle(.plain)
+            Button { showPublicPreview = true } label: {
+                Image(systemName: "eye").font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(p.accent).frame(width: 48, height: 48)
+                    .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 14))
+            }.buttonStyle(.plain).accessibilityLabel("Как вас видят другие")
+        }
+    }
+
+    private var stats: some View {
+        HStack(spacing: 0) {
+            stat(String(session.chats.count), "диалогов")
+            Rectangle().fill(p.hairline).frame(width: 0.6, height: 30)
+            stat(String(session.chats.reduce(0) { $0 + $1.unreadCount }), "непрочитанных")
+            Rectangle().fill(p.hairline).frame(width: 0.6, height: 30)
+            stat("E2EE", "шифрование")
+        }
+        .background(p.card, in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(p.hairline, lineWidth: 1))
+    }
+
+    private func stat(_ value: String, _ title: String) -> some View {
+        VStack(spacing: 3) {
+            Text(value).font(.system(size: 17, weight: .semibold)).foregroundStyle(p.text)
+            Text(title).font(.system(size: 11)).foregroundStyle(p.textSecondary)
+                .lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 13)
+    }
+
+    private var publicPreview: some View {
+        NXPanel("Публичный профиль", close: { showPublicPreview = false }) {
+            VStack(spacing: 12) {
+                if let me = session.me {
+                    ProfileGallery(api: session.api, user: me, accent: p.accent).id(me.id)
+                }
+                HStack(spacing: 5) {
+                    Text(name).font(.system(size: 23, weight: .bold)).foregroundStyle(p.text).lineLimit(1)
+                    if session.me?.verified == true {
+                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 23))
                     }
+                }
+                Text("@" + username).font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(p.textSecondary)
-                    .padding(.horizontal, 14)
-                    .frame(height: 34)
-                    .background(p.field, in: Capsule())
+                if let bio = session.me?.bio, !bio.isEmpty {
+                    Text(bio).font(.system(size: 13)).foregroundStyle(p.textSecondary)
+                        .multilineTextAlignment(.center).lineSpacing(2).padding(.horizontal, 20)
                 }
-                .buttonStyle(.plain)
-            }
-            .padding(.top, 6)
-
-            Text("Аккаунт Nexus. Собеседник найдёт вас по @\(username) или по QR-коду.")
-                .font(.system(size: 12.5))
-                .foregroundStyle(p.textTertiary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-                .padding(.top, 2)
+            }.frame(maxWidth: .infinity)
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Так вас видят другие", systemImage: "eye")
+                    .font(.system(size: 15, weight: .medium)).foregroundStyle(p.text)
+                Text("Собеседникам видны имя, username и описание. Адрес почты скрыт в поиске и профиле.")
+                    .font(.system(size: 12.5)).foregroundStyle(p.textSecondary).lineSpacing(2)
+            }.padding(16).background(p.card, in: RoundedRectangle(cornerRadius: 20))
         }
-    }
-
-    // MARK: - Ссылка
-
-    var linkCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Ссылка на профиль")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(p.textSecondary)
-
-            Text(NexusProfileLink.string(for: username))
-                .font(.system(size: 12.5, design: .monospaced))
-                .foregroundStyle(p.text)
-                .lineLimit(1)
-
-            HStack(spacing: 10) {
-                Button {
-                    UIPasteboard.general.string = NexusProfileLink.string(for: username)
-                    copied = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copied = false }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "link")
-                            .font(.system(size: 13, weight: .semibold))
-                        Text(copied ? "Скопировано" : "Копировать")
-                            .font(.system(size: 14, weight: .semibold))
-                    }
-                    .foregroundStyle(p.accent)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .buttonStyle(.plain)
-
-                ShareLink(item: NexusProfileLink.string(for: username)) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 13, weight: .semibold))
-                        Text("Поделиться")
-                            .font(.system(size: 14, weight: .semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(p.accentSolid, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-            }
-
-            Button {
-                showQR = true
-            } label: {
-                HStack(spacing: 10) {
-                    NXQRCodeView(text: NexusProfileLink.string(for: username), side: 54)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Показать QR-код")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(p.text)
-                        Text("Для встречи вживую — навели камеру и открыли чат")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(p.textSecondary)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(10)
-                .background(p.field, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(16)
-        .background(p.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-    }
-
-    // MARK: - Аккаунт
-
-    var accountCard: some View {
-        VStack(spacing: 0) {
-            row("Платформа", "Android")
-            Divider().overlay(p.hairline)
-            row("Версия", "0.2.0 (3)")
-            Divider().overlay(p.hairline)
-            row("Шифрование", "MLS · RFC 9420")
-        }
-        .padding(.horizontal, 16)
-        .background(p.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-    }
-
-    func row(_ title: String, _ value: String) -> some View {
-        HStack {
-            Text(title)
-                .font(.system(size: 14))
-                .foregroundStyle(p.textSecondary)
-            Spacer(minLength: 8)
-            Text(value)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(p.text)
-        }
-        .padding(.vertical, 13)
     }
 
     // MARK: - Звонки
@@ -374,22 +314,6 @@ struct ProfileView: View {
         return kind + " · " + NXCallText.endTitle(stub)
     }
 
-    var signOutButton: some View {
-        NXConfirmLogout(session: session) {}
-    }
-
-    var footer: some View {
-        Text("Nexus — продукт компании Zoomix")
-            .font(.system(size: 11))
-            .foregroundStyle(p.textTertiary)
-            .padding(.top, 4)
-    }
-
-    func initials(_ value: String) -> String {
-        let letters = value.split(separator: " ").prefix(2).compactMap { $0.first }
-        let text = String(letters).uppercased()
-        return text.isEmpty ? "N" : text
-    }
 }
 
 struct ProfileQRSheet: View {
