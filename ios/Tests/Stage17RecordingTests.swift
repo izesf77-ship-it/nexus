@@ -71,6 +71,23 @@ final class Stage17RecordingTests: XCTestCase {
 
     // MARK: - Видеокружок
 
+    func testVideoNoteReleaseBeforeCameraStarts() {
+        var gate = VideoNoteStopGate()
+        XCTAssertFalse(gate.requestStop())
+        XCTAssertFalse(gate.requestStop())
+        XCTAssertTrue(gate.didStart())
+        XCTAssertFalse(gate.didStart())
+        XCTAssertFalse(gate.requestStop())
+    }
+
+    func testVideoNoteReleaseAfterCameraStarts() {
+        var gate = VideoNoteStopGate()
+        XCTAssertFalse(gate.didStart())
+        XCTAssertTrue(gate.requestStop())
+        XCTAssertFalse(gate.requestStop())
+        XCTAssertFalse(gate.didStart())
+    }
+
     func testVideoNoteDurationAndValidation() {
         XCTAssertEqual(VideoNoteRecordingRules.maximumDuration,
                        NXMediaLimits.videoNoteSeconds)

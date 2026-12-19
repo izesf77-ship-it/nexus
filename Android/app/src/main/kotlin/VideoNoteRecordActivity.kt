@@ -128,7 +128,7 @@ class VideoNoteRecordActivity : AppCompatActivity() {
     private val ticker = object : Runnable {
         override fun run() {
             if (phase != Phase.RECORDING) return
-            val elapsed = (System.currentTimeMillis() - startedAt) / 1000.0
+            val elapsed = (android.os.SystemClock.elapsedRealtime() - startedAt) / 1000.0
             timer.text = RecordingGesturePolicy.clock(elapsed)
             ring.progress = RecordingGesturePolicy.progress(elapsed)
             if (elapsed >= RecordingGesturePolicy.MAX_SECONDS) {
@@ -228,7 +228,7 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         handler.removeCallbacksAndMessages(null)
         if (phase == Phase.RECORDING || phase == Phase.STOPPING) {
             abortCurrent = true
-            try { recording?.stop() } catch (_: Exception) {}
+            if (phase == Phase.RECORDING) recording?.let { stopOffMain(it) }
         }
         recording = null
         releaseReviewPlayer()
@@ -642,6 +642,7 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         }, 9_000)
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
+            if (generation != bindGeneration || closing) return@addListener
             binding = false
             if (isFinishing || isDestroyed || phase != Phase.CAMERA) return@addListener
             try {
@@ -818,10 +819,12 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         recordingStarted = false
         val options = FileOutputOptions.Builder(target).build()
         try {
-        recording = capture.output
+            recording = capture.output
                 .prepareRecording(this, options)
                 .withAudioEnabled()
-                .start(ContextCompat.getMainExecutor(this)) { event -> handleVideoEvent(event) }
+                .start(ContextCompat.getMainExecutor(this)) { event ->
+                    if (startToken == recordingStartToken && !closing) handleVideoEvent(event)
+                }
         } catch (_: SecurityException) {
             outputFile = null
             fail("Микрофон занят другим приложением")
@@ -833,7 +836,6 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         }
         requestAudioFocus()
         phase = Phase.RECORDING
-        startedAt = System.currentTimeMillis()
         ring.progress = 0f
         ring.isRecording = true
         recordButton.isRecording = true
@@ -844,7 +846,6 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         flipButton.alpha = 0.35f
         flipButton.isEnabled = false
         updateHint()
-        handler.post(ticker)
         handler.postDelayed({
             if (phase == Phase.RECORDING && startToken == recordingStartToken && !recordingStarted) {
                 fail("Запись не началась. Попробуйте ещё раз.")
@@ -852,17 +853,15 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         }, 8_000)
     }
 
-    private fun stopRecording() {
+    private fun stopRecording() = finishTake(discard = false)
+
+    private fun abortRecording() = finishTake(discard = true)
+
+    private fun finishTake(discard: Boolean) {
         if (phase != Phase.RECORDING) return
-        val active = recording
-        if (active == null) {
-            outputFile?.delete()
-            outputFile = null
-            resetToCamera()
-            return
-        }
+        val active = recording ?: return fail("Запись не началась")
         phase = Phase.STOPPING
-        abortCurrent = false
+        abortCurrent = discard
         recordingLocked = false
         cancelArmed = false
         handler.removeCallbacks(ticker)
@@ -872,51 +871,40 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         recordButton.alpha = 0.45f
         updateHint()
         abandonAudioFocus()
-        try {
-            active.stop()
-        } catch (_: Exception) {
-            fail("Запись не удалась")
-        }
+        // Finalize may never arrive on a camera disconnect. Never let a
+        // delayed timeout from a previous take close a later recording.
+        handler.postDelayed({
+            if (!closing && phase == Phase.STOPPING && recording === active) {
+                fail("Не удалось завершить запись. Откройте камеру ещё раз.")
+            }
+        }, 8_000)
+        stopOffMain(active)
     }
 
-    /** Свайп влево / ACTION_CANCEL: выбрасываем take и возвращаемся к камере. */
-    private fun abortRecording() {
-        if (phase != Phase.RECORDING) return
-        val active = recording
-        phase = Phase.STOPPING
-        abortCurrent = true
-        recordingLocked = false
-        cancelArmed = false
-        handler.removeCallbacks(ticker)
-        ring.isRecording = false
-        recordButton.isRecording = false
-        recordButton.locked = false
-        recordButton.alpha = 0.45f
-        updateHint()
-        abandonAudioFocus()
-        if (active == null) {
-            outputFile?.delete()
-            outputFile = null
-            resetToCamera()
-            return
-        }
-        try {
-            active.stop()
-        } catch (_: Exception) {
-            outputFile?.delete()
-            outputFile = null
-            resetToCamera()
-        }
+    private fun stopOffMain(active: Recording) {
+        Thread({
+            try {
+                active.stop()
+            } catch (_: Exception) {
+                handler.post {
+                    if (!closing && recording === active) fail("Запись не удалась")
+                }
+            }
+        }, "nexus-video-stop").start()
     }
 
     private fun handleVideoEvent(event: VideoRecordEvent) {
         if (event is VideoRecordEvent.Start) {
+            if (phase != Phase.RECORDING || recordingStarted) return
+            startedAt = android.os.SystemClock.elapsedRealtime()
+            handler.post(ticker)
             recordingStarted = true
             return
         }
         if (event !is VideoRecordEvent.Finalize) return
         handler.removeCallbacks(ticker)
         recording = null
+        abandonAudioFocus()
         val file = outputFile
         outputFile = null
         if (isFinishing || isDestroyed || closing) {
@@ -1088,7 +1076,7 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         handler.removeCallbacksAndMessages(null)
         if (phase == Phase.RECORDING || phase == Phase.STOPPING) {
             abortCurrent = true
-            try { recording?.stop() } catch (_: Exception) {}
+            if (phase == Phase.RECORDING) recording?.let { stopOffMain(it) }
         }
         recording = null
         releaseReviewPlayer()
@@ -1113,7 +1101,7 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         handler.removeCallbacksAndMessages(null)
         if (phase == Phase.RECORDING || phase == Phase.STOPPING) {
             abortCurrent = true
-            try { recording?.stop() } catch (_: Exception) {}
+            if (phase == Phase.RECORDING) recording?.let { stopOffMain(it) }
         }
         recording = null
         releaseReviewPlayer()
