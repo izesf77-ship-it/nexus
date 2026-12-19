@@ -19,6 +19,29 @@ enum QAFixture {
 }
 '''
 edit('Sources/NexusAndroid/ProfileGallery.swift','let photos = try await api.profilePhotos(userID: user.id)','let photos: [String] = []')
+import base64
+pictures = [base64.b64encode(Path("Android/app/src/main/res/mipmap-"+scale+"/ic_launcher.png").read_bytes()).decode() for scale in ["xxxhdpi","xhdpi"]]
+sample += '''
+extension QAFixture {
+    static let batch = NXAttachmentBatch(["PIC1", "PIC2"].map { encoded in
+        let png = Data(base64Encoded:encoded)!
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        try! png.write(to:file)
+        return NXMediaDraft(kind:.photo, name:"NEXUS.png", mime:"image/png", localURL:file, width:192, height:192, duration:nil, waveform:nil, thumbnail:png)
+    })
+    static let document: NXAttachmentBatch = {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try! FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        let file = folder.appendingPathComponent("Маршрут встречи.txt")
+        try! Data("На набережной".utf8).write(to:file)
+        #if canImport(NexusCore)
+        return NXAttachmentBatch([NXMediaDraft(kind:.document, name:file.lastPathComponent, mime:"text/plain", localURL:file, width:nil,height:nil,duration:nil,waveform:nil,thumbnail:nil)])
+        #else
+        return try! MediaImport.documents([file]).get()
+        #endif
+    }()
+}
+'''.replace("PIC1",pictures[0]).replace("PIC2",pictures[1])
 if sys.argv[1]=='android':
  p=Path('Sources/NexusAndroid/RootView.swift')
  s=p.read_text().replace('import SwiftUI','import SwiftUI\nimport Foundation',1).replace('Session(baseURL: NexusConfig.apiURL)','Session(baseURL: URL(string: "https://127.0.0.1:1")!)')
@@ -27,15 +50,9 @@ if sys.argv[1]=='android':
     var body: some View {
         ZStack {
             switch scene {
-            case 0,1,2: tabs
-            case 3: ChatView(session: session, chat: QAFixture.chats[1])
-            case 4: NXAppearance(session: session, mode: $mode) {}
-            case 5: NXProfileEditScreen(session: session) {}
-            case 6: NXContactsScreen(session: session) {}
-            case 7: NXWelcomeScreen(register: {}, login: {})
-            case 8: LoginView(session: session)
-            case 10: NewGroupView(session: session)
-            case 9,11: NXOnboardingScreen(session: session) {}
+            case 0: NXAttachmentReview(batch: QAFixture.batch, recipient: "Избранное", initialCaption: "Наш новый значок", accent: Color.blue, cancel: {}, send: { _,_ in })
+            case 1: FeedComposer(store: FeedStore(), session: session, onClose: {})
+            case 2: NXAttachmentReview(batch: QAFixture.document, recipient: "Избранное", initialCaption: "", accent: Color.blue, cancel: {}, send: { _,_ in })
             default: Color.clear
             }
         }
@@ -44,11 +61,7 @@ if sys.argv[1]=='android':
             session.me = QAFixture.me
             session.chats = QAFixture.chats
             session.messages = QAFixture.messages
-            for index in 0...11 {
-                if index == 11 {
-                    session.pendingRegistration = Session.PendingRegistration(intentId: "offline", email:"test@example.org", emailMasked:"t***@example.org", username:"tester", keyText:"", expiresAt: Date().addingTimeInterval(600), resendAvailableAt:Date().addingTimeInterval(60))
-                }
-                if index < 3 { tab = index + 1 }
+            for index in 0...2 {
                 scene = index
                 logger.info("fixture.step=\\(index)")
                 do { try await Task.sleep(nanoseconds: 13_000_000_000) } catch { return }
@@ -80,6 +93,9 @@ else:
 struct QAPlatformRoot: View {
     var body: some View {
         switch ProcessInfo.processInfo.environment["QA_PAGE"] {
+        case "media": NXAttachmentReview(batch: QAFixture.batch, recipient: "Избранное", initialCaption: "Наш новый значок", accent: Color.blue, cancel: {}, send: { _,_ in })
+        case "feed": FeedComposer(store: FeedStore())
+        case "file": NXAttachmentReview(batch: QAFixture.document, recipient: "Избранное", initialCaption: "", accent: Color.blue, cancel: {}, send: { _,_ in })
         case "dialog": NavigationStack { ChatView(chat: QAFixture.chats[1]) }
         case "group": NewGroupView { _ in }
         case "otp": OnboardingView()

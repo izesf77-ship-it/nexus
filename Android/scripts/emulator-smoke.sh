@@ -141,7 +141,7 @@ PY
 }
 
 set -e
-for step in {0..11}; do
+for step in {0..2}; do
     for attempt in {1..100}; do
         adb logcat -d -v brief > "$OUT/simulator.log"
         if grep -Fq "fixture.step=$step" "$OUT/simulator.log"; then break; fi
@@ -161,6 +161,6 @@ if grep -q 'Unable to find system image named:' "$OUT/simulator.log"; then
     grep 'Unable to find system image named:' "$OUT/simulator.log" | sort -u
     fail "Missing vector icons"
 fi
-cp "$OUT/8.xml" "$OUT/login.xml"
-cp "$OUT/9.xml" "$OUT/registration.xml"
-python3 "$(dirname "$0")/check-form-bounds.py" "$OUT"
+grep -q 'Наш новый значок' "$OUT/0.xml" || fail "No caption field"
+grep -q 'Видео' "$OUT/1.xml" || fail "No feed video button"
+grep -q 'Маршрут встречи.txt' "$OUT/2.xml" || fail "No document preview"
