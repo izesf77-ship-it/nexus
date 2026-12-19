@@ -195,9 +195,16 @@ fi
 
 # --- crash / native-load failure detection ----------------------------------
 CRASH_RE="FATAL EXCEPTION|UnsatisfiedLinkError|dlopen failed|cannot locate symbol|Unable to start activity ComponentInfo\\{$PKG|ANR in $PKG|>>> $PKG <<<"
-if grep -Eq "$CRASH_RE" "$OUT/emulator-crash.txt" "$OUT/emulator-logcat.txt" 2>/dev/null; then
+# The stock emulator can log a missing OEM DRM library from the separate
+# Widevine process during app launch. Keep the raw log and crash buffer intact.
+awk -v ids=" $PID " '
+    $3 ~ /^[0-9]+$/ && !index(ids, " " $3 " ") && $5 == "W" && $6 == "WVCdm" &&
+    /oemcrypto_adapter_dynamic/ && /dlopen failed: library "liboemcrypto[.]so" not found$/ { next }
+    { print }
+' "$OUT/emulator-logcat.txt" > "$OUT/emulator-load-check.txt"
+if grep -Eq "$CRASH_RE" "$OUT/emulator-crash.txt" "$OUT/emulator-load-check.txt" 2>/dev/null; then
     echo "--- crash evidence ---" >&2
-    grep -En "$CRASH_RE" "$OUT/emulator-crash.txt" "$OUT/emulator-logcat.txt" 2>/dev/null | head -30 >&2 || true
+    grep -En "$CRASH_RE" "$OUT/emulator-crash.txt" "$OUT/emulator-load-check.txt" 2>/dev/null | head -30 >&2 || true
     fail "crash or native-load failure detected after launch"
 fi
 if grep -Eq "am_crash.*$PKG|am_anr.*$PKG" "$OUT/emulator-events.txt" 2>/dev/null; then
