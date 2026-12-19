@@ -1,4 +1,4 @@
-name: ios-unsigned-ipa
+name: iOS media simulator tests
 
 # Every run produces an artifact that is uniquely named and provably built from
 # one commit: the bundle identifier carries the channel, CFBundleVersion carries
@@ -41,7 +41,8 @@ jobs:
   # тратилась на двадцатисекундную проверку, после чего сборка садилась в
   # очередь заново и умирала, не начавшись. Теперь проверка — первый шаг.
   build:
-    runs-on: xcode-27
+    runs-on: macos-latest
+    timeout-minutes: 35
     permissions:
       contents: read
       # Needed to look up the previous successful run for the UI change report.
@@ -53,27 +54,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify Xcode 27
+      - name: Record secondary device toolchain
         run: |
-          set -euo pipefail
-          # Capture the whole output first: piping `xcodebuild -version` into
-          # `head` kills it with SIGPIPE (Xcode 27 exits 134) and the check
-          # fails before a single line is compiled.
-          XCODE_VERSION_OUTPUT="$(xcodebuild -version)"
-          printf '%s\n' "$XCODE_VERSION_OUTPUT"
-          FIRST_LINE="${XCODE_VERSION_OUTPUT%%$'\n'*}"
-          MAJOR="${FIRST_LINE#Xcode }"
-          MAJOR="${MAJOR%%.*}"
-          echo "Detected Xcode major: $MAJOR"
-          if [ "$MAJOR" != "27" ]; then
-            echo "::error::Xcode 27 is required, found $MAJOR. Failing instead of silently switching."
-            exit 1
-          fi
+          xcodebuild -version
           swift --version
-          rustc --version || true
           xcrun --sdk iphoneos --show-sdk-version
-          xcrun simctl list devices available | head -20
-
       - name: Verify checkout is the triggering commit
         run: |
           set -euo pipefail
@@ -309,8 +294,7 @@ jobs:
             echo "::warning::no iPhone simulator for an iOS runtime this SDK can run; building the IPA without a launch test"
             xcrun simctl list runtimes || true
             xcrun simctl list devices available || true
-            echo "SMOKE_SKIPPED=1" >> "$GITHUB_ENV"
-            exit 0
+            exit 1
           fi
 
           # Six candidates at six minutes each is half an hour spent proving
@@ -363,8 +347,7 @@ jobs:
             # Publish the IPA, and say plainly that it was not launch-tested.
             echo "::warning::no simulator on this runner could boot; building the IPA without a launch test"
             xcrun simctl list runtimes || true
-            echo "SMOKE_SKIPPED=1" >> "$GITHUB_ENV"
-            exit 0
+            exit 1
           fi
 
           mkdir -p ../build
@@ -410,7 +393,7 @@ jobs:
             local device="$1" attempt="$2" status=0
             set +e
             perl -e 'alarm shift; exec @ARGV' 600 \
-              xcodebuild test-without-building -project Nexus.xcodeproj -scheme Nexus \
+              xcodebuild test-without-building -only-testing:NexusTests/Stage18MediaTests -only-testing:NexusTests/FeedTests -project Nexus.xcodeproj -scheme Nexus \
                 -destination "platform=iOS Simulator,id=$device" \
                 -destination-timeout 60 -parallel-testing-enabled NO \
                 ARCHS=arm64 \
@@ -452,126 +435,3 @@ jobs:
             echo "::error::no simulator finished the test run; the tail of each attempt is above"
             exit 1
           fi
-
-      - name: Say out loud that this build was not tested
-        if: ${{ inputs.skip_simulator_tests == true || env.SMOKE_SKIPPED == '1' }}
-        run: |
-          echo "::warning::This IPA is built and verified, but no test ran against it: the simulator was skipped by dispatch input or this runner could not boot one. The Go suite and the unit tests in this run are still the gate for the code; only the on-device launch was missed."
-
-      - name: Build unsigned device app
-        run: |
-          set -euo pipefail
-          cd ios
-          xcodebuild clean build -project Nexus.xcodeproj -scheme Nexus -configuration Release \
-            -destination 'generic/platform=iOS' -derivedDataPath ../build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
-            SWIFT_COMPILATION_MODE=singlefile \
-            | tee ../build.log
-
-      - name: Package unsigned IPA
-        run: |
-          set -euo pipefail
-          APP="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name 'Nexus.app' | head -1)"
-          if [ -z "$APP" ]; then
-            echo "::error::Nexus.app was not produced"
-            exit 1
-          fi
-          if [ ! -x "$APP/Nexus" ]; then
-            echo "::error::$APP has no executable"
-            exit 1
-          fi
-
-          IPA_NAME="$IPA_BASENAME.ipa"
-          echo "IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
-
-          rm -rf Payload
-          mkdir -p Payload
-          cp -R "$APP" Payload/
-          /usr/bin/zip -qry "$IPA_NAME" Payload
-          rm -rf Payload
-
-          ls -la "$IPA_NAME"
-
-      - name: Verify LiveKit SDK packaging
-        run: |
-          set -euo pipefail
-          bash ios/scripts/verify-livekit-frameworks.sh --ipa "$IPA_NAME"
-
-      - name: Verify IPA identity and provenance
-        run: |
-          set -euo pipefail
-          export NEXUS_XCODE="$(xcodebuild -version | tr '\n' ' ')"
-          export NEXUS_SWIFT="$(swift --version | head -1)"
-          export NEXUS_RUST="$(rustc --version)"
-          export NEXUS_SDK="$(xcrun --sdk iphoneos --show-sdk-version)"
-
-          MANIFEST_NAME="${IPA_BASENAME}-manifest.json"
-          ./ios/scripts/verify-ipa.sh \
-            --ipa "$IPA_NAME" \
-            --build-info ios/Generated/build-info.env \
-            --manifest "$MANIFEST_NAME"
-
-          shasum -a 256 "$IPA_NAME" > "${IPA_BASENAME}.sha256"
-          echo "MANIFEST_NAME=$MANIFEST_NAME" >> "$GITHUB_ENV"
-          echo "SHA256_FILE=${IPA_BASENAME}.sha256" >> "$GITHUB_ENV"
-          cat "$MANIFEST_NAME"
-
-      - name: Publish build report
-        run: |
-          set -euo pipefail
-          SHA256="$(awk '{print $1}' "$SHA256_FILE")"
-
-          PREV_SHA="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ios-unsigned-ipa.yml/runs?branch=$GITHUB_REF_NAME&status=success&per_page=1" \
-            --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null || true)"
-
-          if [ -n "${PREV_SHA:-}" ] && [ "$PREV_SHA" != "$GITHUB_SHA" ]; then
-            UI_BASE="changes since the previous successful build $PREV_SHA"
-            UI_LOG="$(git log --oneline "$PREV_SHA..$GITHUB_SHA" -- ios/Nexus/App ios/Nexus/Design ios/Nexus/Features || true)"
-          else
-            UI_BASE="UI files touched by the last 10 commits"
-            UI_LOG="$(git log --oneline -10 -- ios/Nexus/App ios/Nexus/Design ios/Nexus/Features || true)"
-          fi
-
-          {
-            echo "## NEXUS iOS build"
-            echo ""
-            echo "| Field | Value |"
-            echo "|---|---|"
-            echo "| Branch | \`$GITHUB_REF_NAME\` |"
-            echo "| Commit | \`$GITHUB_SHA\` |"
-            echo "| Version | \`$VERSION\` |"
-            echo "| Build | \`$BUILD_NUMBER\` |"
-            echo "| Bundle ID | \`$BUNDLE_ID\` |"
-            echo "| Channel | \`$CHANNEL\` |"
-            echo "| Display name | \`$DISPLAY_NAME\` |"
-            echo "| IPA | \`$IPA_NAME\` |"
-            echo "| SHA256 | \`$SHA256\` |"
-            echo "| UI fingerprint | \`$UI_FINGERPRINT\` |"
-            echo "| Signature | unsigned (no certificates, no profiles) |"
-            echo "| Run | $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID |"
-            echo ""
-            echo "### UI changes ($UI_BASE)"
-            echo ""
-            echo '```'
-            echo "${UI_LOG:-no UI files changed}"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          echo "artifact: $IPA_BASENAME"
-          echo "sha256:   $SHA256"
-
-      # Artifact names include the build number and the commit, and v4 refuses
-      # to overwrite an existing artifact, so a previous build can never be
-      # republished under a new name.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.IPA_BASENAME }}
-          path: |
-            ${{ env.IPA_NAME }}
-            ${{ env.MANIFEST_NAME }}
-            ${{ env.SHA256_FILE }}
-            test-*.log
-            build-test.log
-            build.log
-          if-no-files-found: error
-          retention-days: 30
