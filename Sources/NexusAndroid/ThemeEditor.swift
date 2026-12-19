@@ -11,13 +11,17 @@ struct NXAppearance: View {
     @State private var base = NXTheme.nexus
     @State private var dark = false
     @State private var query = ""
+    @State private var category: NXThemeCategory?
+    @State private var deleting = false
     @State private var notice: String?
     @State private var initialized = false
     @State private var customID = UUID().uuidString.lowercased()
 
     private var preview: NXPalette { NXPalette(dark: dark, theme: draft) }
     private var choices: [NXTheme] {
-        (session.appearance.custom + NXThemeCatalog.builtIn).filter { $0.matches(query) }
+        (session.appearance.custom + NXThemeCatalog.builtIn).filter {
+            (category == nil || $0.category == category) && $0.matches(query)
+        }
     }
     private var result: NXTheme {
         var theme = draft
@@ -54,9 +58,50 @@ struct NXAppearance: View {
                 Text(problem).font(.footnote)
                 Button("Синхронизировать") { Task { await session.appearance.synchronize(session.api) } }
             }
-            TextField("Поиск по темам", text: $query).accountCard(p)
-            gallery
+            TextField("Название, автор или стиль", text: $query).accountCard(p)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    option("Все", category == nil) { category = nil }
+                    ForEach(NXThemeCategory.allCases) { item in
+                        option(item.title, category == item) { category = item }
+                    }
+                }
+            }
+            if choices.isEmpty {
+                Text("Нет подходящих тем").foregroundStyle(p.textSecondary)
+                Button("Сбросить фильтры") { query = ""; category = nil }
+            }
+            gallery("Мои темы", choices.filter { !NXThemeCatalog.isBuiltIn($0.id) })
+            gallery("Каталог", choices.filter { NXThemeCatalog.isBuiltIn($0.id) })
+            HStack {
+                Text("Редактор темы").font(.headline)
+                Spacer()
+                Button("Создать копию") {
+                    var copy = draft
+                    copy.id = UUID().uuidString.lowercased()
+                    copy.author = "Вы"
+                    copy.name = String((String(draft.name.prefix(30)) + " · копия").prefix(40))
+                    select(copy)
+                    notice = "Измените копию и нажмите «Применить»"
+                }.foregroundStyle(p.accent).frame(minHeight: 44)
+            }
             controls
+            if session.appearance.custom.contains(where: { $0.id == base.id }) {
+                Button("Удалить тему") { deleting = true }
+                    .foregroundStyle(p.danger).frame(minHeight: 44)
+                    .alert("Удалить тему?", isPresented: $deleting) {
+                        Button("Удалить", role: .destructive) {
+                            let id = base.id
+                            Task {
+                                await session.appearance.deleteCustom(id: id, api: session.api)
+                                if base.id == id { select(session.appearance.active) }
+                            }
+                        }
+                        Button("Отмена", role: .cancel) {}
+                    } message: {
+                        Text("Тема исчезнет с этого устройства. Если она была активной, вернётся оформление NEXUS.")
+                    }
+            }
             HStack {
                 Button("Импорт темы") { importTheme() }
                 Spacer()
@@ -92,26 +137,43 @@ struct NXAppearance: View {
                 .fill(preview.bubbleFill(mine: mine)).opacity(preview.bubbleOpacity))
     }
 
-    private var gallery: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                if choices.isEmpty { Text("Нет подходящих тем") }
-                ForEach(choices) { theme in
-                    Button { select(theme) } label: {
-                        VStack(spacing: 8) {
-                            HStack(spacing: 3) {
-                                Circle().fill(Color(hex: theme.light.accent))
-                                Circle().fill(Color(hex: theme.dark.bubbleOut))
-                                Circle().fill(Color(hex: theme.dark.background))
-                            }.frame(width: 82, height: 26)
-                            Text(theme.name).font(.caption).lineLimit(1)
-                        }.padding(12)
-                        .background(p.card, in: RoundedRectangle(cornerRadius: 16))
-                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(base.id == theme.id ? p.accent : p.hairline, lineWidth: 2))
-                    }.buttonStyle(.plain)
-                }
-            }.padding(3)
+    @ViewBuilder private func gallery(_ title: String, _ themes: [NXTheme]) -> some View {
+        if !themes.isEmpty {
+            Text(title).font(.headline)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(themes) { theme in
+                        Button { select(theme) } label: { themeTile(theme) }.buttonStyle(.plain)
+                    }
+                }.padding(3)
+            }
         }
+    }
+
+    private func themeTile(_ theme: NXTheme) -> some View {
+        let tone = dark ? theme.dark : theme.light
+        return VStack(alignment: .leading, spacing: 8) {
+            VStack(spacing: 8) {
+                HStack {
+                    Capsule().fill(Color(hex: tone.bubbleIn)).frame(width: 56, height: 18)
+                    Spacer()
+                }
+                HStack {
+                    Spacer()
+                    Capsule().fill(Color(hex: tone.bubbleOut)).frame(width: 72, height: 18)
+                }
+            }.padding(10).frame(width: 130)
+                .background(Color(hex: tone.background), in: RoundedRectangle(cornerRadius: 12))
+            HStack(spacing: 4) {
+                Text(theme.name).font(.caption).lineLimit(1).foregroundStyle(p.text)
+                Spacer(minLength: 0)
+                if session.appearance.active.id == theme.id {
+                    Image(systemName: "checkmark").font(.caption).foregroundStyle(p.accent)
+                }
+            }.frame(width: 130)
+        }.padding(8)
+            .background(p.card, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(base.id == theme.id ? p.accent : p.hairline, lineWidth: 2))
     }
 
     private func option(_ title: String, _ selected: Bool, _ action: @escaping () -> Void) -> some View {
@@ -126,6 +188,7 @@ struct NXAppearance: View {
     private var controls: some View {
         VStack(alignment: .leading, spacing: 14) {
             TextField("Название темы", text: $draft.name).accountCard(p)
+            Text("Шрифт").font(.headline)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
                     ForEach(NXThemeTypeface.allCases) { face in
@@ -142,6 +205,8 @@ struct NXAppearance: View {
                     Button("−") { draft.bubble.radius = max(4, draft.bubble.radius - 2) }.frame(width: 44, height: 44)
                     Button("+") { draft.bubble.radius = min(30, draft.bubble.radius + 2) }.frame(width: 44, height: 44)
                 }
+                Text("Непрозрачность · " + String(Int(draft.bubble.opacity * 100)) + "%")
+                    .font(.subheadline).foregroundStyle(p.textSecondary)
                 Slider(value: $draft.bubble.opacity, in: 0.3...1).accessibilityLabel("Непрозрачность")
             }.accountCard(p)
             Text("Акцент и сообщения").font(.headline)

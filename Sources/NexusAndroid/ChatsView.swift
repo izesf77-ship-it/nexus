@@ -25,6 +25,9 @@ struct ChatsView: View {
     @State private var completedQuery = ""
     @State private var searchFailed = false
     @State private var retry = 0
+    @State private var revealed: String?
+    @State private var readPending = false
+    @State private var readFailed = false
 
     private var people: [APIUser] {
         guard filter.searchesPeople, completedQuery == filter.query else { return [] }
@@ -118,6 +121,11 @@ struct ChatsView: View {
             }
             .task(id: String(retry) + ":" + (filter.searchesPeople ? filter.query : "")) { await searchPeople() }
             .toolbar(.hidden, for: .navigationBar)
+            .onChange(of: query) { _, _ in revealed = nil }
+            .onChange(of: unreadOnly) { _, _ in revealed = nil }
+            .alert("Не удалось отметить чат прочитанным", isPresented: $readFailed) {
+                Button("Закрыть", role: .cancel) {}
+            }
             .sheet(isPresented: $showActions) {
                 if let actionChat {
                     NXListActions(session: session, chat: actionChat) { showActions = false }
@@ -190,14 +198,7 @@ struct ChatsView: View {
     var list: some View {
         List {
             ForEach(visibleChats) { chat in
-                row(chat)
-                    .background(p.card)
-                    .onTapGesture { Task { await session.open(chat) } }
-                    .onLongPressGesture(minimumDuration: 0.45) {
-                        actionChat = chat
-                        showActions = true
-                    }
-                    .listRowBackground(p.card)
+                swipeRow(chat).listRowBackground(p.card)
             }
             if !people.isEmpty {
                 Text("Люди").font(.headline).foregroundStyle(p.textSecondary).listRowBackground(p.bg)
@@ -222,6 +223,65 @@ struct ChatsView: View {
         .refreshable { await session.reloadChats() }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+    }
+
+    private func swipeRow(_ chat: APIChat) -> some View {
+        let open = revealed == chat.id
+        let width: CGFloat = chat.unreadCount > 0 ? 144 : 64
+        return ZStack(alignment: .trailing) {
+            if open {
+                HStack(spacing: 0) {
+                    if chat.unreadCount > 0 {
+                        Button {
+                            guard !readPending else { return }
+                            readPending = true
+                            revealed = nil
+                            Task { @MainActor in
+                                defer { readPending = false }
+                                do { try await session.markFromList(chat) }
+                                catch { readFailed = true }
+                            }
+                        } label: {
+                            quickAction("Прочитано", "checkmark.circle", 80)
+                        }.disabled(readPending)
+                    }
+                    Button {
+                        UIPasteboard.general.string = chat.displayTitle
+                        revealed = nil
+                    } label: {
+                        quickAction("Имя", "doc.on.doc", 64)
+                    }.accessibilityLabel("Скопировать имя")
+                }.buttonStyle(.plain)
+            }
+            row(chat)
+                .background(p.card)
+                .onTapGesture {
+                    if revealed != nil { revealed = nil }
+                    else { Task { await session.open(chat) } }
+                }
+                .onLongPressGesture(minimumDuration: 0.45) {
+                    revealed = nil
+                    actionChat = chat
+                    showActions = true
+                }
+                .offset(x: open ? -width : 0)
+        }
+        .clipped()
+        .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { value in
+            let dx = value.translation.width
+            let dy = value.translation.height
+            guard abs(dx) >= 44, abs(dx) > abs(dy) * 1.6 else { return }
+            // A swipe only reveals actions. Copying or reading requires a tap.
+            revealed = dx < 0 ? chat.id : nil
+        })
+    }
+
+    private func quickAction(_ title: String, _ symbol: String, _ width: CGFloat) -> some View {
+        VStack(spacing: 5) {
+            Image(systemName: symbol).font(.system(size: 17))
+            Text(title).font(.system(size: 11, weight: .medium)).lineLimit(1)
+        }.foregroundStyle(p.accent).frame(width: width, height: 58)
+            .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 12))
     }
 
     func row(_ chat: APIChat) -> some View {
@@ -357,6 +417,10 @@ struct NXListActions: View {
                 onClose()
                 Task { await session.open(chat) }
             }.foregroundStyle(p.accent).accountCard(p)
+            Button("Скопировать имя") {
+                UIPasteboard.general.string = chat.displayTitle
+                onClose()
+            }.foregroundStyle(p.text).accountCard(p)
             action(chat.pinned == true ? "Открепить" : "Закрепить", pin: true)
             action(chat.isMuted ? "Включить уведомления" : "Без звука на 8 часов", pin: false)
             if chat.unreadCount > 0 { action("Отметить прочитанным", pin: nil) }
