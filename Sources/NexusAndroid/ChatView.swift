@@ -1450,7 +1450,7 @@ struct NXChatLibrary: View {
     }
 }
 
-private struct NXLibraryRow: View {
+struct NXLibraryRow: View {
     let message: ChatMessage
     let link: Bool
     @Environment(\.nx) private var p
