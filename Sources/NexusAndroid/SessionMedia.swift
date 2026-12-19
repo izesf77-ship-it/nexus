@@ -17,7 +17,7 @@ extension Session {
     /// подпись ставится на первое: так же ведёт себя iOS-клиент, и так
     /// альбом из десяти фото не превращается в десять одинаковых подписей.
     public func sendMedia(_ drafts: [NXMediaDraft], caption: String = "",
-                          stickerPack: NXStickerPackRef? = nil) async {
+                          stickerPack: NXStickerPackRef? = nil, onQueued: (() -> Void)? = nil) async {
         guard let open = openChat, let core = self.chat, !drafts.isEmpty else { return }
         // Медиа — такое же первое реальное действие, как текст: только здесь
         // черновик превращается в серверный чат (и MLS-группу).
@@ -48,7 +48,10 @@ extension Session {
                                       media: media,
                                       uploadProgress: 0,
                                       stickerPack: stickerPack)
-            messages.append(pending)
+            if openChat?.id == chat.id || openChat?.id == open.id {
+                messages.append(pending)
+                if index == 0 { onQueued?() }
+            }
             NexusDiagnostics.record(.messageSendStarted, fields: [
                 .chatID: chat.id,
                 .clientMessageID: clientMsgId,

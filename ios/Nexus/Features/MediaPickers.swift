@@ -138,26 +138,22 @@ enum MediaImport {
             finalName += "." + source.pathExtension
         }
 
-        // File providers (iCloud Drive, third-party providers, "On My iPhone"
-        // with a security-scoped URL) may refuse a bare copyItem until the
-        // coordinated read has downloaded/materialised the file. Fall back to
-        // a coordinated copy instead of silently returning no draft.
+        guard (try? source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true else { return nil }
         guard let copied = copyDocument(from: source, name: finalName) else { return nil }
         let resolvedMime = mime.flatMap { $0.isEmpty ? nil : $0 } ?? mimeType(for: source)
         return NXMediaDraft(kind: .document, name: finalName, mime: resolvedMime, localURL: copied)
     }
 
     private static func copyDocument(from source: URL, name: String) -> URL? {
-        if let copied = try? MediaOutbox.copy(from: source, name: name) {
-            return copied
-        }
         let coordinator = NSFileCoordinator()
         var coordinationError: NSError?
         var copied: URL?
         coordinator.coordinate(readingItemAt: source, options: [], error: &coordinationError) { readURL in
             copied = try? MediaOutbox.copy(from: readURL, name: name)
         }
-        return copied
+        // The imported copy may be a regular sandbox URL with no provider.
+        if let copied { return copied }
+        return try? MediaOutbox.copy(from: source, name: name)
     }
 
     /// MIME по содержимому файла, а не только по расширению: Files может
@@ -248,5 +244,62 @@ struct CameraPicker: UIViewControllerRepresentable {
             parent.onPicked(nil, nil)
             picker.dismiss(animated: true)
         }
+    }
+}
+
+/// Ask Files for materialized copies. In particular a file provider need not
+/// grant our process a persistent security-scoped URL to its own document.
+struct NXDocumentPicker: UIViewControllerRepresentable {
+    let finish: ([URL]) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(finish) }
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
+        picker.allowsMultipleSelection = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        private var callback: (([URL]) -> Void)?
+        init(_ finish: @escaping ([URL]) -> Void) { callback = finish }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            callback?(urls)
+            callback = nil
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            callback?([])
+            callback = nil
+        }
+    }
+}
+
+extension MediaImport {
+    enum DocumentIssue: LocalizedError {
+        case empty(String), size(String), cannotRead(String)
+        var errorDescription: String? {
+            switch self {
+            case .empty(let name): return "Файл «\(name)» пуст."
+            case .size(let name): return "Файл «\(name)» слишком большой. Лимит загрузки с учётом шифрования — 2 ГБ."
+            case .cannotRead(let name): return "Не удалось открыть «\(name)». Проверьте доступ к файлу и свободное место."
+            }
+        }
+    }
+
+    static func documents(_ urls: [URL]) -> Result<NXAttachmentBatch, DocumentIssue> {
+        var drafts: [NXMediaDraft] = []
+        func fail(_ issue: DocumentIssue) -> Result<NXAttachmentBatch, DocumentIssue> {
+            for item in drafts { MediaOutbox.remove(item.localURL.path) }
+            return .failure(issue)
+        }
+        for source in urls {
+            let name = source.lastPathComponent
+            guard let item = document(from: source) else { return fail(.cannotRead(name)) }
+            drafts.append(item)
+            guard item.size > 0 else { return fail(.empty(name)) }
+            guard item.size <= 2_147_483_648 - 13 - 32 * 2048 else { return fail(.size(name)) }
+        }
+        return .success(NXAttachmentBatch(drafts))
     }
 }

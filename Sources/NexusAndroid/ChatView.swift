@@ -43,6 +43,8 @@ struct ChatView: View {
     @State var showBackground = false
     @State var photoTarget: NXMedia?
     @State var showPhoto = false
+    @State private var review: NXAttachmentBatch?
+    @State private var preparingPhotos = false
     @State var recorder = AndroidVoiceRecorder()
     @State var showStickers = false
     @State private var showEmoji = false
@@ -233,6 +235,21 @@ struct ChatView: View {
                     }
                 }
             }
+            .fullScreenCover(isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } })) {
+                if let batch = review {
+                    NXAttachmentReview(batch: batch, recipient: chat.displayTitle,
+                                       initialCaption: session.editing == nil ? session.composer : "",
+                                       accent: p.accentSolid, cancel: { review = nil }) { order, caption in
+                        sendReviewed(batch, order: order, caption: caption)
+                    }
+                }
+            }
+            .overlay {
+                if preparingPhotos {
+                    ProgressView("Подготовка фото…").padding(20)
+                        .background(p.card, in: RoundedRectangle(cornerRadius: 16))
+                }
+            }
             .sheet(isPresented: $showAttach) {
                 attachSheet
             }
@@ -360,15 +377,45 @@ struct ChatView: View {
         }
     }
 
-    private func sendPickedPhoto(_ data: Data) {
+    private func preparePhotos(_ data: [Data]) {
+        guard !data.isEmpty, !preparingPhotos, session.openChat?.id == chat.id else { return }
+        preparingPhotos = true
+        composerFocused = false
         Task { @MainActor in
-            guard let open = session.openChat, open.id == chat.id else { return }
+            defer { preparingPhotos = false }
+            let batch = await Task.detached(priority: .userInitiated) {
+                NXAttachmentBatch(data.compactMap { NXMediaDrafts.photo(data: $0) })
+            }.value
+            guard session.openChat?.id == chat.id else { return }
+            guard batch.drafts.count == data.count else {
+                session.error = "Не удалось подготовить все фотографии. Выберите их ещё раз."
+                return
+            }
+            review = batch
+        }
+    }
+
+    private func sendReviewed(_ batch: NXAttachmentBatch, order: [Int], caption: String) {
+        guard review === batch, session.openChat?.id == chat.id else { return }
+        let items = batch.take(order)
+        guard !items.isEmpty else { return }
+        review = nil
+        let original = session.composer
+        Task { @MainActor in
+            guard session.openChat?.id == chat.id else {
+                for item in items { try? FileManager.default.removeItem(at: item.localURL) }
+                return
+            }
             let target = session.canonicalChatID(for: chat.id)
             if !chat.isSaved && !chat.isOfficial && !isSystem {
                 session.presenceEvents.update(chat: target, kind: "photo")
             }
-            await session.sendPhoto(data: data)
-            session.presenceEvents.endPhoto(chat: target)
+            defer { session.presenceEvents.endPhoto(chat: target) }
+            await session.sendMedia(items, caption: caption, onQueued: {
+                if session.composer == original && session.editing == nil {
+                    session.updateComposer("")
+                }
+            })
         }
     }
 
@@ -1009,14 +1056,15 @@ struct ChatView: View {
 
             attachRow(title: "Фото", icon: "photo") {
                 showAttach = false
-                AndroidPhotoPicker.pickImage(onError: { session.error = $0 }) { data in
-                    sendPickedPhoto(data)
+                AndroidPhotoPicker.pickFeedImages(maximum: 10) { photos, problem in
+                    if let problem { session.error = problem }
+                    else { preparePhotos(photos) }
                 }
             }
             attachRow(title: "Камера", icon: "camera") {
                 showAttach = false
                 AndroidFilePicker.capturePhoto(onCaptured: { data in
-                    sendPickedPhoto(data)
+                    preparePhotos([data])
                 }, onError: { message in
                     session.error = message
                 })
@@ -1025,6 +1073,10 @@ struct ChatView: View {
                 showAttach = false
                 AndroidFilePicker.pickDocument(onPicked: { picked in
                     Task {
+                        guard session.openChat?.id == chat.id else {
+                            try? FileManager.default.removeItem(at: picked.url)
+                            return
+                        }
                         await session.sendDocument(file: picked.url,
                                                    name: picked.name,
                                                    mime: picked.mime)

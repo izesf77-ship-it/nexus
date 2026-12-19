@@ -2669,7 +2669,7 @@ final class AppSession: ObservableObject {
     /// belongs to the first one, which is how a multi-photo send reads in a
     /// chat: one line of text, then the rest of the frames.
     func sendMedia(_ drafts: [NXMediaDraft], caption: String, to chat: APIChat,
-                   stickerPack: NXStickerPackRef? = nil) async {
+                   stickerPack: NXStickerPackRef? = nil, onQueued: (() -> Void)? = nil) async {
         guard !drafts.isEmpty else { return }
         // Медиа — такое же первое реальное действие, как текст: только здесь
         // черновик превращается в серверный чат и MLS-группу.
@@ -2708,6 +2708,7 @@ final class AppSession: ObservableObject {
                                       uploadProgress: 0,
                                       stickerPack: stickerPack)
             messages[chatID, default: []].append(pending)
+            if index == 0 { onQueued?() }
             cache.saveMessages(messages[chatID] ?? [], for: chatID)
             updatePreview(for: chatID, text: index == 0 && !trimmed.isEmpty
                           ? trimmed : media.kind.title)
