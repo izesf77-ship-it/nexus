@@ -66,7 +66,9 @@ struct ProfileGallery: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
+                #if !canImport(NexusCore)
                 .contentShape(Rectangle())
+                #endif
                 .onTapGesture {
                     if !ids.isEmpty { expanded = true }
                     else if update != nil && loaded { pick() }
@@ -173,7 +175,10 @@ struct ProfileGallery: View {
                         }
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped().contentShape(Rectangle())
+                    .clipped()
+                    #if !canImport(NexusCore)
+                    .contentShape(Rectangle())
+                    #endif
                     .onTapGesture { if !full { fullscreen = true } }
                 }.tag(pair.offset)
             }
