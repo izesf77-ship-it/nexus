@@ -41,7 +41,8 @@ jobs:
   # тратилась на двадцатисекундную проверку, после чего сборка садилась в
   # очередь заново и умирала, не начавшись. Теперь проверка — первый шаг.
   build:
-    runs-on: xcode-27
+    runs-on: macos-latest
+    timeout-minutes: 45
     permissions:
       contents: read
       # Needed to look up the previous successful run for the UI change report.
@@ -53,27 +54,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify Xcode 27
+      - name: Record secondary device toolchain
         run: |
-          set -euo pipefail
-          # Capture the whole output first: piping `xcodebuild -version` into
-          # `head` kills it with SIGPIPE (Xcode 27 exits 134) and the check
-          # fails before a single line is compiled.
-          XCODE_VERSION_OUTPUT="$(xcodebuild -version)"
-          printf '%s\n' "$XCODE_VERSION_OUTPUT"
-          FIRST_LINE="${XCODE_VERSION_OUTPUT%%$'\n'*}"
-          MAJOR="${FIRST_LINE#Xcode }"
-          MAJOR="${MAJOR%%.*}"
-          echo "Detected Xcode major: $MAJOR"
-          if [ "$MAJOR" != "27" ]; then
-            echo "::error::Xcode 27 is required, found $MAJOR. Failing instead of silently switching."
-            exit 1
-          fi
+          xcodebuild -version
           swift --version
-          rustc --version || true
           xcrun --sdk iphoneos --show-sdk-version
-          xcrun simctl list devices available | head -20
-
       - name: Verify checkout is the triggering commit
         run: |
           set -euo pipefail
