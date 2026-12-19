@@ -958,6 +958,7 @@ struct FeedComposer: View {
 
     @State var text = UserDefaults.standard.string(forKey: "feed.draft") ?? ""
     @State private var images: [Data] = []
+    @State private var video: FeedVideoDraft?
     @State private var picking = false
     @State var posting = false
     @State var error: String?
@@ -994,6 +995,20 @@ struct FeedComposer: View {
                                 UserDefaults.standard.set(text, forKey: "feed.draft")
                             }
                     }
+
+                if let clip = video {
+                    HStack(spacing: 12) {
+                        Image(systemName: "video").foregroundStyle(p.accent)
+                        Text("Видео · " + String(max(1, (clip.bytes + 1048575) / 1048576)) + " МБ")
+                            .font(.subheadline)
+                        Spacer()
+                        Button { video = nil; error = nil } label: {
+                            Image(systemName: "xmark").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Убрать видео")
+                    }.padding(.horizontal, 12)
+                        .background(p.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
+                }
+                if picking { ProgressView().tint(p.accent) }
 
                 if !images.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -1043,7 +1058,23 @@ struct FeedComposer: View {
                             .padding(.vertical, 7)
                             .background(p.accentSoft, in: Capsule())
                     }
-                    .disabled(picking || posting)
+                    .disabled(picking || posting || video != nil)
+                    Button {
+                        picking = true
+                        error = nil
+                        AndroidPhotoPicker.pickFeedVideo { clip, problem in
+                            picking = false
+                            error = problem
+                            if let clip { video = clip }
+                        }
+                    } label: {
+                        Label("Видео", systemImage: "video")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(p.accent)
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(p.accentSoft, in: Capsule())
+                    }
+                    .disabled(picking || posting || !images.isEmpty)
                         Spacer()
                         Text("\(text.count)/\(limit)")
                             .font(.system(size: 12, weight: .medium))
@@ -1079,7 +1110,7 @@ struct FeedComposer: View {
                             Text("Опубликовать").font(.system(size: 15, weight: .semibold))
                         }
                     }
-                    .disabled(posting || picking || (images.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                    .disabled(posting || picking || (video == nil && images.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 }
             }
         }
@@ -1089,9 +1120,10 @@ struct FeedComposer: View {
         guard !posting, !picking else { return }
         posting = true
         error = nil
-        let ok = await store.create(text: text, images: images)
+        let ok = await store.create(text: text, images: images, video: video)
         posting = false
         if ok {
+            video = nil
             images = []
             text = ""
             onClose()

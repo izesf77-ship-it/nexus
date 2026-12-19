@@ -606,6 +606,9 @@ struct FeedVideoSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer?
+    @State private var local: URL?
+    @State private var failed = false
+    @State private var retry = 0
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -614,6 +617,8 @@ struct FeedVideoSheet: View {
             if let player {
                 VideoPlayer(player: player)
                     .ignoresSafeArea()
+            } else if failed {
+                Button("Не удалось открыть видео. Повторить") { retry += 1 }.tint(.white)
             } else {
                 ProgressView().tint(.white)
             }
@@ -631,15 +636,35 @@ struct FeedVideoSheet: View {
             .padding(16)
             .accessibilityLabel("Закрыть")
         }
-        .onAppear {
-            guard let url = FeedMediaURL.url(media.url) else { return }
-            let created = AVPlayer(url: url)
-            player = created
-            created.play()
+        .task(id: retry) {
+            failed = false
+            // The public feed endpoint currently serves whole files without
+            // byte ranges. Play a local copy to make seeking reliable.
+            guard let url = FeedMediaURL.url(media.url) else { failed = true; return }
+            do {
+                let (temp, response) = try await URLSession.shared.download(from: url)
+                defer { try? FileManager.default.removeItem(at: temp) }
+                try Task.checkCancellation()
+                guard (response as? HTTPURLResponse)?.statusCode == 200,
+                      response.expectedContentLength <= FeedVideoDraft.maximum else {
+                    throw URLError(.badServerResponse)
+                }
+                let destination = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(UUID().uuidString).appendingPathExtension("mp4")
+                try FileManager.default.moveItem(at: temp, to: destination)
+                local = destination
+                let created = AVPlayer(url: destination)
+                player = created
+                created.play()
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
         }
         .onDisappear {
             player?.pause()
             player = nil
+            if let local { try? FileManager.default.removeItem(at: local) }
+            local = nil
         }
     }
 }
@@ -749,6 +774,9 @@ struct FeedComposer: View {
     @State private var text = UserDefaults.standard.string(forKey: "feed.draft") ?? ""
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var images: [Data] = []
+    @State private var video: FeedVideoDraft?
+    @State private var movieItem: PhotosPickerItem?
+    @State private var picking = false
     @State private var posting = false
     @State private var error: String?
 
@@ -783,6 +811,20 @@ struct FeedComposer: View {
                             UserDefaults.standard.set(text, forKey: "feed.draft")
                         }
                 }
+
+                if let clip = video {
+                    HStack(spacing: 12) {
+                        Image(systemName: "video").foregroundStyle(NXColor.accent)
+                        Text("Видео · " + String(max(1, (clip.bytes + 1048575) / 1048576)) + " МБ")
+                            .font(.subheadline)
+                        Spacer()
+                        Button { video = nil; error = nil } label: {
+                            Image(systemName: "xmark").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Убрать видео")
+                    }.padding(.horizontal, 12)
+                        .background(NXColor.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
+                }
+                if picking { ProgressView().tint(NXColor.accent) }
 
                 if !images.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -824,8 +866,32 @@ struct FeedComposer: View {
                             .padding(.vertical, 7)
                             .background(NXColor.accentSoft, in: Capsule())
                     }
+                    .disabled(picking || posting || video != nil)
                     .onChange(of: pickerItems) { _, items in
+                        guard !items.isEmpty else { return }
+                        picking = true
                         Task { await load(items) }
+                    }
+                    PhotosPicker(selection: $movieItem, matching: .videos) {
+                        Label("Видео", systemImage: "video")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(NXColor.accent)
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(NXColor.accentSoft, in: Capsule())
+                    }
+                    .disabled(picking || posting || !images.isEmpty)
+                    .onChange(of: movieItem) { _, item in
+                        guard let item else { return }
+                        picking = true
+                        error = nil
+                        Task {
+                            defer { picking = false; movieItem = nil }
+                            do {
+                                guard let picked = try await item.loadTransferable(type: PickedMovie.self)
+                                else { throw FeedVideoDraft.Issue.unreadable }
+                                video = try FeedVideoDraft(temporaryFile: picked.url)
+                            } catch { self.error = error.localizedDescription }
+                        }
                     }
 
                     Spacer()
@@ -843,6 +909,7 @@ struct FeedComposer: View {
 
                 Spacer(minLength: 0)
             }
+            .disabled(posting)
             .padding(.horizontal, NXMetric.screenPadding)
             .padding(.top, 8)
             .background(NXColor.bg)
@@ -863,13 +930,15 @@ struct FeedComposer: View {
                             Text("Опубликовать").fontWeight(.semibold)
                         }
                     }
-                    .disabled(posting || (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.isEmpty))
+                    .disabled(posting || picking || (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.isEmpty && video == nil))
                 }
             }
         }
     }
 
     private func load(_ items: [PhotosPickerItem]) async {
+        defer { picking = false; pickerItems = [] }
+        error = nil
         var result: [Data] = []
         for item in items.prefix(4) {
             guard let data = try? await item.loadTransferable(type: Data.self),
@@ -877,16 +946,22 @@ struct FeedComposer: View {
                   let jpeg = image.jpegData(compressionQuality: 0.82) else { continue }
             result.append(jpeg)
         }
+        guard result.count == items.count else {
+            error = "Не удалось открыть все фотографии. Попробуйте выбрать их снова."
+            return
+        }
         images = result
     }
 
     private func publish() async {
+        guard !posting, !picking else { return }
         posting = true
         error = nil
-        let ok = await store.create(text: text, images: images)
+        let ok = await store.create(text: text, images: images, video: video)
         posting = false
         if ok {
             text = ""
+            video = nil
             images = []
             pickerItems = []
             Haptics.success()

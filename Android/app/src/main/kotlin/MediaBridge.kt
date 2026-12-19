@@ -407,9 +407,19 @@ object MediaBridge {
         val intent = Intent().apply {
             setClassName(packageName(), "nexus.android.MediaPickActivity")
             putExtra("feedRequest", request)
-            putExtra("maximum", maximum.coerceIn(1, if (profile) 20 else 4))
+            putExtra("maximum", maximum.coerceIn(1, if (profile) 20 else 10))
             putExtra("profile", profile)
             putExtra("crop", crop)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return start(intent, null)
+    }
+
+    @JvmStatic
+    fun pickFeedVideo(request: String): Boolean {
+        val intent = Intent().apply {
+            setClassName(packageName(), "nexus.android.MediaPickActivity")
+            putExtra("videoRequest", request)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return start(intent, null)

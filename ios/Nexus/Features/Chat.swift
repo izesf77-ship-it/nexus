@@ -46,10 +46,10 @@ struct DialogueView: View {
     @State private var showPhotoPicker = false
     @State private var showCamera = false
     @State private var showFiles = false
+    @State private var preparingAttachments = false
+    @State private var review: NXAttachmentBatch?
+    @State private var stagedCamera: NXAttachmentBatch?
     @State private var showVideoNote = false
-    /// «Отправляет фото…» уже объявлено серверу с этого экрана. Флаг не даёт
-    /// повторно начинать состояние после каждого onAppear/onChange.
-    @State private var photoActivity = false
     @State private var photoItems: [PhotosPickerItem] = []
     @StateObject private var voice = VoiceRecorder()
     @State private var voiceLocked = false
@@ -139,7 +139,7 @@ struct DialogueView: View {
                     AttachmentPanel(
             onPhotos: { showAttachments = false; showPhotoPicker = true },
             onCamera: { showAttachments = false; showCamera = true },
-            onFile: { showAttachments = false; showFiles = true },
+            onFile: { inputFocused = false; showAttachments = false; showFiles = true },
             onStickers: { showAttachments = false; showStickers = true }
                     )
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -218,17 +218,18 @@ struct DialogueView: View {
         } message: {
             Text("Сообщение исчезнет у вас и у собеседника.")
         }
-        .sheet(isPresented: $showCamera) {
+        .sheet(isPresented: $showCamera, onDismiss: {
+            if let batch = stagedCamera { stagedCamera = nil; review = batch }
+        }) {
             CameraPicker { image, url in
                 if let image, let draft = MediaImport.image(image) {
-                    beginPhotoActivity()
-                    sendDrafts([draft])
-                    endPhotoActivity()
+                    stagedCamera = NXAttachmentBatch([draft])
                 } else if let url {
                     Task {
                         if let draft = await MediaImport.video(
                             from: url, name: "Видео \(MediaImport.stamp()).mov") {
-                            sendDrafts([draft])
+                            let batch = NXAttachmentBatch([draft])
+                            if showCamera { stagedCamera = batch } else { review = batch }
                         }
                     }
                 }
@@ -242,30 +243,49 @@ struct DialogueView: View {
         }
         .photosPicker(isPresented: $showPhotoPicker,
                       selection: $photoItems,
-                      maxSelectionCount: 10,
+                      maxSelectionCount: 10, selectionBehavior: .ordered,
                       matching: .any(of: [.images, .videos]))
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }
-            // Выбор из Photos — ещё не отправка: индикатор «отправляет фото…»
-            // продлевается, пока идут импорт и загрузка.
-            beginPhotoActivity()
+            preparingAttachments = true
             Task { await importPhotos(items) }
         }
-        .fileImporter(isPresented: $showFiles,
-                      allowedContentTypes: [.item],
-                      allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result else {
-                session.error = "Не удалось открыть выбранный файл"
-                return
+        .sheet(isPresented: $showFiles) {
+            NXDocumentPicker { urls in
+                showFiles = false
+                guard !urls.isEmpty else { return }
+                preparingAttachments = true
+                Task { await importDocuments(urls) }
             }
-            // Files — всегда документ: байты, имя, расширение и MIME файла
-            // сохраняются как есть. Изображения и видео идут только через
-            // PhotosPicker и становятся .photo/.video, а не подделкой.
-            let drafts = urls.compactMap { MediaImport.document(from: $0) }
-            if drafts.isEmpty {
-                session.error = "Не удалось прочитать файл. Проверьте, что он доступен на устройстве."
-            } else {
-                sendDrafts(drafts)
+        }
+        .overlay {
+            if preparingAttachments {
+                ZStack {
+                    Color.black.opacity(0.18).ignoresSafeArea()
+                    ProgressView("Подготовка вложений…").padding(20)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                }
+            }
+        }
+        .fullScreenCover(isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } })) {
+            if let batch = review {
+                NXAttachmentReview(batch: batch, recipient: chat.displayTitle,
+                                   initialCaption: editingMessage == nil ? draft : "",
+                                   accent: NXColor.accentSolid, cancel: { review = nil }) { order, caption in
+                    guard review === batch else { return }
+                    let items = batch.take(order)
+                    guard !items.isEmpty else { return }
+                    review = nil
+                    let original = draft
+                    Task {
+                        await session.sendMedia(items, caption: caption, to: chat, onQueued: {
+                            if editingMessage == nil && draft == original {
+                                draft = ""
+                                Drafts.clear(chat.id)
+                            }
+                        })
+                    }
+                }
             }
         }
         .task {
@@ -310,14 +330,8 @@ struct DialogueView: View {
         .onChange(of: voice.error) { _, message in
             if let message { session.error = message }
         }
-        .onChange(of: showPhotoPicker) { _, shown in
-            if shown {
-                beginPhotoActivity()
-            } else if photoItems.isEmpty {
-                endPhotoActivity()
-            }
-        }
         .onDisappear {
+            guard review == nil, !showCamera, !showFiles, !showPhotoPicker else { return }
             if voice.isActive { voice.cancel() }
             // Эфемерное состояние диалога не должно пережить сам экран:
             // исходящий набор гасим, входящий индикатор убираем сразу, а не
@@ -329,10 +343,7 @@ struct DialogueView: View {
             session.closeDraft(chatID: chat.id)
         }
         .onChange(of: scenePhase) { _, phase in
-            // Фон: сессия гасит эфемерное состояние глобально, а экрану нужно
-            // сбросить собственный флаг, чтобы следующая отправка снова
-            // объявила «отправляет фото…».
-            if phase == .background { photoActivity = false }
+            if phase == .background { inputFocused = false }
         }
     }
 
@@ -1010,24 +1021,19 @@ struct DialogueView: View {
         Task { await session.sendMedia(drafts, caption: caption, to: chat) }
     }
 
-    /// «Отправляет фото…» начинается с открытия выбора и живёт до конца
-    /// загрузки. Флаг нужен, потому что состояние живёт в сессии, а экран
-    /// может получить несколько onAppear/onChange подряд.
-    private func beginPhotoActivity() {
-        guard !photoActivity else { return }
-        photoActivity = true
-        session.beginSendingPhoto(chatID: chat.id)
-    }
-
-    /// Снимает фото-состояние. Если следом начнётся загрузка, `sendMedia`
-    /// объявит его повторно и погасит сам после последнего файла.
-    private func endPhotoActivity() {
-        guard photoActivity else { return }
-        photoActivity = false
-        session.endSendingPhoto(chatID: chat.id)
+    private func importDocuments(_ urls: [URL]) async {
+        defer { preparingAttachments = false }
+        let result = await Task.detached(priority: .userInitiated) {
+            MediaImport.documents(urls)
+        }.value
+        switch result {
+        case .success(let batch): review = batch
+        case .failure(let problem): session.error = problem.localizedDescription
+        }
     }
 
     private func importPhotos(_ items: [PhotosPickerItem]) async {
+        defer { preparingAttachments = false; photoItems = [] }
         var drafts: [NXMediaDraft] = []
         for (index, item) in items.enumerated() {
             if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
@@ -1037,19 +1043,19 @@ struct DialogueView: View {
                                                        copy: false) {
                     drafts.append(draft)
                 }
-            } else if let data = try? await item.loadTransferable(type: Data.self),
-                      let draft = MediaImport.image(from: data,
-                                                    name: "Фото \(MediaImport.stamp()) \(index + 1).jpg") {
-                drafts.append(draft)
+            } else if let data = try? await item.loadTransferable(type: Data.self) {
+                let name = "Фото \(MediaImport.stamp()) \(index + 1).jpg"
+                if let item = await Task.detached(priority: .userInitiated, operation: {
+                    MediaImport.image(from: data, name: name)
+                }).value { drafts.append(item) }
             }
         }
-        photoItems = []
-        if drafts.isEmpty {
-            endPhotoActivity()
+        let batch = NXAttachmentBatch(drafts)
+        guard drafts.count == items.count else {
+            session.error = "Не удалось открыть все вложения. Проверьте доступ к выбранным фото или видео."
             return
         }
-        sendDrafts(drafts)
-        endPhotoActivity()
+        review = batch
     }
 
     private func send() {

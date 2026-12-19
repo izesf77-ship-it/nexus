@@ -34,6 +34,42 @@ class MediaPickActivity : AppCompatActivity() {
         finish()
     }
 
+    private val videoPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val request = intent.getStringExtra("videoRequest") ?: return@registerForActivityResult
+        if (uri == null) {
+            MediaBridge.postFeedImages(request, emptyList())
+            finish()
+            return@registerForActivityResult
+        }
+        Thread {
+            var partial: File? = null
+            var tooLarge = false
+            try {
+                val file = File.createTempFile("post-", ".mp4", cacheDir)
+                partial = file
+                checkNotNull(contentResolver.openInputStream(uri)).use { input ->
+                    file.outputStream().use { output ->
+                        val buffer = ByteArray(65536)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            if (output.channel.position() + count > 64L * 1024 * 1024) {
+                                tooLarge = true
+                                throw java.io.IOException()
+                            }
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+                MediaBridge.postFeedImages(request, listOf(file.absolutePath))
+            } catch (_: Exception) {
+                partial?.delete()
+                MediaBridge.postPickerError(request, if (tooLarge) "Видео должно быть не больше 64 МБ." else "Не удалось открыть видео")
+            }
+            runOnUiThread { finish() }
+        }.start()
+    }
+
     private val feedPicker = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         val request = intent.getStringExtra("feedRequest") ?: return@registerForActivityResult
         val maximum = intent.getIntExtra("maximum", 4)
@@ -108,7 +144,9 @@ class MediaPickActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
-            if (intent.hasExtra("feedRequest")) {
+            if (intent.hasExtra("videoRequest")) {
+                videoPicker.launch("video/*")
+            } else if (intent.hasExtra("feedRequest")) {
                 feedPicker.launch("image/*")
             } else {
                 picker.launch("image/*")
