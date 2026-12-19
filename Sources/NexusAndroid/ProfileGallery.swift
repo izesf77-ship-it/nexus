@@ -2,10 +2,6 @@ import Foundation
 import SwiftUI
 #if canImport(NexusCore)
 import NexusCore
-#else
-import PhotosUI
-import UIKit
-import ImageIO
 #endif
 
 /// Shared with the iOS app via XcodeGen. Index zero is always the account avatar.
@@ -29,7 +25,6 @@ struct ProfileGallery: View {
     @State private var revision = UUID()
     #if !canImport(NexusCore)
     @State private var picking = false
-    @State private var items: [PhotosPickerItem] = []
     #endif
 
     private var name: String { user.displayName.isEmpty ? user.username : user.displayName }
@@ -103,16 +98,9 @@ struct ProfileGallery: View {
             Text("Фото исчезнет из профиля на всех устройствах.")
         }
         #if !canImport(NexusCore)
-        .photosPicker(isPresented: $picking, selection: $items, maxSelectionCount: max(1, remaining),
-                      selectionBehavior: .ordered, matching: .images)
-        .onChange(of: items) { _, batch in
-            guard !batch.isEmpty else { return }
-            items = []
-            Task { await upload(count: batch.count) { i in
-                guard let raw = try await batch[i].loadTransferable(type: Data.self) else { return nil }
-                return await Task.detached { Self.jpeg(raw) }.value
-            } }
-        }
+        .modifier(ProfilePhotoPicker(picking: $picking, limit: max(1, remaining)) { batch in
+            Task { await upload(count: batch.count) { i in try await batch.photo(i) } }
+        })
         #endif
     }
 
@@ -229,15 +217,7 @@ struct ProfileGallery: View {
         #endif
     }
 
-    #if !canImport(NexusCore)
-    nonisolated private static func jpeg(_ data: Data) -> Data? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 1600]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return UIImage(cgImage: image).jpegData(compressionQuality: 0.86)
-    }
-    #endif
+
 
     @MainActor private func reload() async {
         let request = UUID()

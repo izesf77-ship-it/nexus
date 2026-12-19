@@ -385,7 +385,7 @@ public final class Session {
         restoration = nil
         if phase == .launching {
             self.setPhase(.signedOut)
-            logger.info("session.phase=signedOut restored=false saved=\(storedSessionAvailable)")
+            logger.info("session.phase=signedOut restored=false saved=\(self.storedSessionAvailable)")
             if error == nil {
                 error = "Не удалось восстановить сессию. Войдите по ключу или повторите попытку."
             }
