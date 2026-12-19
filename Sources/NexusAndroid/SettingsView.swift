@@ -935,7 +935,7 @@ enum NXProfileRules {
     }
 }
 
-private struct NXDefaultWallpapers: View {
+struct NXDefaultWallpapers: View {
     let session: Session
     let close: () -> Void
     @Environment(\.nx) private var p
