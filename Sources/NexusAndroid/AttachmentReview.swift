@@ -159,7 +159,7 @@ struct NXAttachmentReview: View {
                     } else { order.append(page) }
                 } label: {
                     badge(page).frame(width: 44, height: 44)
-                }.accessibilityLabel(order.contains(page) ? "Снять выбор" : "Выбрать")
+                }.accessibilityLabel(Text(order.contains(page) ? "Снять выбор" : "Выбрать"))
             }
         }.padding(.horizontal, 14).padding(.top, 6)
     }
@@ -172,22 +172,35 @@ struct NXAttachmentReview: View {
             .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
     }
 
+    @ViewBuilder
+    private func thumbnailImage(_ item: NXMediaDraft) -> some View {
+        if let bytes = item.thumbnail, let image = UIImage(data: bytes) {
+            Image(uiImage: image).resizable().scaledToFill()
+                .frame(width: 62, height: 62).clipped()
+        } else {
+            Image(systemName: "doc").frame(width: 62, height: 62)
+        }
+    }
+
+    private func thumbnailButton(_ i: Int) -> some View {
+        let item = items[i]
+        let border: Color = i == page ? accent : Color.clear
+        let shape = RoundedRectangle(cornerRadius: 12)
+        return Button { page = i } label: {
+            ZStack(alignment: .topTrailing) {
+                thumbnailImage(item)
+                badge(i).padding(3)
+            }
+            .clipShape(shape)
+            .overlay(shape.stroke(border, lineWidth: 2))
+        }.accessibilityLabel(Text(item.name))
+    }
+
     private var thumbnails: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(0..<items.count, id: \.self) { i in
-                    Button { page = i } label: {
-                        ZStack(alignment: .topTrailing) {
-                            if let thumb = items[i].thumbnail, let image = UIImage(data: thumb) {
-                                Image(uiImage: image).resizable().scaledToFill()
-                                    .frame(width: 62, height: 62).clipped()
-                            } else {
-                                Image(systemName: "doc").frame(width: 62, height: 62)
-                            }
-                            badge(i).padding(3)
-                        }.clipShape(RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(i == page ? accent : Color.clear, lineWidth: 2))
-                    }.accessibilityLabel(items[i].name)
+                    thumbnailButton(i)
                 }
             }.padding(.horizontal, 14)
         }.frame(height: 66)
