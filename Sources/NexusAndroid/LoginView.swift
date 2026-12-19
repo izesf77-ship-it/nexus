@@ -266,7 +266,7 @@ struct NXOnboardingPage<Content: View>: View {
     }
 }
 
-private struct NXOnboardingBackground: View {
+struct NXOnboardingBackground: View {
     @Environment(\.nx) private var p
     var body: some View {
         ZStack {
