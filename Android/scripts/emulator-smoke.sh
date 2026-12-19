@@ -141,7 +141,7 @@ PY
 }
 
 set -e
-for step in {0..9}; do
+for step in {0..11}; do
     for attempt in {1..100}; do
         adb logcat -d -v brief > "$OUT/simulator.log"
         if grep -Fq "fixture.step=$step" "$OUT/simulator.log"; then break; fi
@@ -149,9 +149,15 @@ for step in {0..9}; do
     done
     grep -F "fixture.step=$step" "$OUT/simulator.log" || fail "No screen $step"
     sleep 2
+    adb exec-out screencap -p > "$OUT/pre$step.png"
     adb shell uiautomator dump /sdcard/page.xml >/dev/null || true
     adb pull /sdcard/page.xml "$OUT/$step.xml" >/dev/null || true
     wait_for_launcher "$OUT/$step.xml" "$step"
     adb exec-out screencap -p > "$OUT/$step.png"
     adb shell pidof "$PKG" || fail "Process stopped"
 done
+
+if grep -q 'Unable to find system image named:' "$OUT/simulator.log"; then
+    grep 'Unable to find system image named:' "$OUT/simulator.log" | sort -u
+    fail "Missing vector icons"
+fi

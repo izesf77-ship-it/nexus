@@ -2,8 +2,8 @@
 //  AndroidSecureStore.swift
 //  NexusAndroid
 //
-//  Keystore-backed storage for the Android session bootstrap. The only stored
-//  secret is the account recovery key; Kotlin (`SecureStore.kt`) encrypts it
+//  Keystore-backed storage for the Android session bootstrap. Registration and login
+//  records are private. Kotlin (`SecureStore.kt`) encrypts it
 //  with a non-exportable AndroidKeyStore AES-256-GCM key.
 //
 
@@ -57,6 +57,33 @@ enum AndroidSecureStore {
         #endif
     }
 
+    private static let registrationName = "session.registration.v1"
+
+    static func registration() -> String? {
+        #if os(Android)
+        guard let store else { return nil }
+        return try? store.load(registrationName)
+        #else
+        return nil
+        #endif
+    }
+
+    static func saveRegistration(_ value: String) -> Bool {
+        #if os(Android)
+        guard let store else { return false }
+        let ok: Bool? = try? store.save(registrationName, value)
+        return ok == true
+        #else
+        return false
+        #endif
+    }
+
+    static func discardRegistration() {
+        #if os(Android)
+        if let store { let _: Bool? = try? store.delete(registrationName) }
+        #endif
+    }
+
     private static let pendingName = "session.pendingRecovery"
 
     static func stage(_ key: String, username: String) -> Bool {
@@ -92,6 +119,7 @@ enum AndroidSecureStore {
     }
 
     static func clear() {
+        discardRegistration()
         discardPending()
         #if os(Android)
         if let store {

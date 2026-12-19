@@ -14,6 +14,8 @@ import NexusCore
 struct ChatsView: View {
     let session: Session
     @Environment(\.nx) var p
+    @State private var showCreateMenu = false
+    @State private var showNewGroup = false
     @State var showNewChat = false
     @State var showContacts = false
 
@@ -57,6 +59,7 @@ struct ChatsView: View {
     private var subtitle: String {
         let all = session.chats.filter { !$0.isOfficial && $0.type != "system" }
         let count = all.count
+        guard count > 0 else { return "Личные диалоги" }
         let unread = all.reduce(0) { $0 + $1.unreadCount }
         let title = String(count) + " " + RussianPlural.of(count, "диалог", "диалога", "диалогов")
         guard unread > 0 else { return title }
@@ -131,6 +134,12 @@ struct ChatsView: View {
                     NXListActions(session: session, chat: actionChat) { showActions = false }
                 }
             }
+            .confirmationDialog("Создать", isPresented: $showCreateMenu, titleVisibility: .visible) {
+                Button("Новый чат") { showNewChat = true }
+                Button("Новая группа") { showNewGroup = true }
+                Button("Отмена", role: .cancel) {}
+            }
+            .sheet(isPresented: $showNewGroup) { NewGroupView(session: session) }
             .sheet(isPresented: $showNewChat) {
                 NewChatView(session: session, query: query)
             }
@@ -144,19 +153,19 @@ struct ChatsView: View {
         return HStack(spacing: 8) {
             NXBrandMark(size: 30)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Чаты").font(.system(size: 28, weight: .bold)).foregroundStyle(p.text)
+                Text("Чаты").font(.system(size: 32, weight: .bold)).tracking(-0.4).foregroundStyle(p.text)
                 Text(subtitle).lineLimit(1).minimumScaleFactor(0.75)
                     .font(.system(size: 13)).foregroundStyle(p.textSecondary)
             }
             Spacer(minLength: 2)
             headerButton("person.2", "Контакты") { showContacts = true }
-            headerButton("square.and.pencil", "Новый чат или группа") { showNewChat = true }
-        }.padding(.horizontal, 16).padding(.vertical, 8)
+            headerButton("square.and.pencil", "Создать чат или группу") { showCreateMenu = true }
+        }.padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 14)
     }
 
     private func headerButton(_ icon: String, _ label: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).foregroundStyle(p.accent)
+            Image(systemName: icon).foregroundStyle(icon == "person.2" ? p.textSecondary : p.accent)
                 .frame(width: 44, height: 44).background(p.card, in: Circle())
         }.buttonStyle(.plain).accessibilityLabel(Text(label))
     }
@@ -173,26 +182,26 @@ struct ChatsView: View {
                 if !query.isEmpty {
                     Button { query = "" } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(p.textSecondary)
-                            .frame(width: 40, height: 48)
+                            .frame(width: 40, height: 44)
                     }
                     .accessibilityLabel("Очистить поиск")
                 }
             }
             .padding(.leading, 14)
-            .frame(height: 48)
-            .background(p.field, in: RoundedRectangle(cornerRadius: 15))
+            .frame(height: 44)
+            .background(p.field, in: RoundedRectangle(cornerRadius: 13))
             Button { unreadOnly.toggle() } label: {
                 Image(systemName: "line.3.horizontal.decrease.circle")
                     .font(.system(size: 22))
                     .foregroundStyle(unreadOnly ? p.accentText : p.accent)
-                    .frame(width: 48, height: 48)
-                    .background(unreadOnly ? p.accentSolid : p.field, in: RoundedRectangle(cornerRadius: 15))
+                    .frame(width: 44, height: 44)
+                    .background(unreadOnly ? p.accentSolid : p.field, in: RoundedRectangle(cornerRadius: 13))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text(unreadOnly ? "Показать все чаты" : "Только непрочитанные"))
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 10)
     }
 
     var list: some View {

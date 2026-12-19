@@ -70,7 +70,7 @@ object SecureStore {
             val editor = prefs()?.edit() ?: return false
             editor.putString(name, encoded)
             // The replacement must survive process death before the server switches keys.
-            if (name == "session.pendingRecovery") editor.commit()
+            if (name == "session.pendingRecovery" || name == "session.registration.v1") editor.commit()
             else { editor.apply(); true }
         } catch (_: Exception) {
             false
@@ -101,6 +101,7 @@ object SecureStore {
         return try {
             val editor = prefs()?.edit() ?: return false
             editor.remove(name)
+            if (name == "session.registration.v1") return editor.commit()
             editor.apply()
             true
         } catch (_: Exception) {

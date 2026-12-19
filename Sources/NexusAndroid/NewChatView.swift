@@ -7,6 +7,7 @@
 //  только совпадения от трёх символов.
 //
 
+import Foundation
 import SwiftUI
 import NexusCore
 
@@ -21,7 +22,6 @@ struct NewChatView: View {
     @State private var failed = false
     @State private var retry = 0
     private var term: String { NXChatFilter(query, unreadOnly: false).query }
-    @State var showGroup = false
     @State var opened = false
 
     var body: some View {
@@ -32,36 +32,6 @@ struct NewChatView: View {
                 ScrollView {
                     VStack(spacing: 14) {
                         searchField
-
-                        Button {
-                            showGroup = true
-                        } label: {
-                            HStack(spacing: 12) {
-                                ZStack {
-                                    Circle().fill(p.accentSoft)
-                                    Image(systemName: "person.2.fill")
-                                        .font(.system(size: 16))
-                                        .foregroundStyle(p.accent)
-                                }
-                                .frame(width: 42, height: 42)
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Новая группа")
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(p.text)
-                                    Text("Выберите участников и название")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(p.textSecondary)
-                                }
-                                Spacer(minLength: 0)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(p.textTertiary)
-                            }
-                            .padding(12)
-                            .background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
 
                         if isSearching {
                             ProgressView().tint(p.accent).padding(.top, 12)
@@ -104,9 +74,6 @@ struct NewChatView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Закрыть") { dismiss() }
                 }
-            }
-            .sheet(isPresented: $showGroup) {
-                NewGroupView(session: session)
             }
         }
     }
@@ -190,153 +157,171 @@ struct NewChatView: View {
     }
 }
 
+enum NXGroupPicker {
+    static let maxInvitees = 31 // The API limit of 32 includes the creator.
+
+    static func canCreate(_ title: String, invitees: Int, busy: Bool) -> Bool {
+        let n = title.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count
+        return !busy && (1...64).contains(n) && invitees <= maxInvitees
+    }
+
+    static func candidates(contacts: [APIUser], results: [APIUser], owner: String?, query: String) -> [APIUser] {
+        var seen = Set<String>()
+        let sorted = contacts.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+        return (sorted + results).filter { user in
+            guard user.id != owner, user.id != NXSystemIdentity.userID, user.official != true,
+                  seen.insert(user.id).inserted else { return false }
+            return query.isEmpty || user.displayName.localizedCaseInsensitiveContains(query)
+                || user.username.localizedCaseInsensitiveContains(query)
+        }
+    }
+}
+
 struct NewGroupView: View {
     let session: Session
-    @Environment(\.nx) var p
-    @Environment(\.dismiss) var dismiss
+    @Environment(\.nx) private var p
+    @Environment(\.dismiss) private var dismiss
+    @State private var title = ""
+    @State private var query = ""
+    @State private var results: [APIUser] = []
+    @State private var selected: [APIUser] = []
+    @State private var isSearching = false
+    @State private var isCreating = false
+    @State private var failed = false
+    @State private var retry = 0
+    @State private var warning: String?
 
-    @State var title = ""
-    @State var query = ""
-    @State var results: [APIUser] = []
-    @State var selected: [APIUser] = []
-    @State var isSearching = false
-    @State var isCreating = false
+    private var term: String { NXChatFilter(query, unreadOnly: false).query }
+    private var visible: [APIUser] {
+        let contacts = session.chats.filter { !$0.isOfficial && !$0.isSaved && $0.type == "direct" }.compactMap { $0.peer }
+        return NXGroupPicker.candidates(contacts: contacts, results: results, owner: session.me?.id, query: term)
+    }
+    private var canCreate: Bool { NXGroupPicker.canCreate(title, invitees: selected.count, busy: isCreating) }
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                p.bg.ignoresSafeArea()
-
-                ScrollView {
-                    VStack(spacing: 14) {
-                        TextField("Название группы", text: $title)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(p.text)
-                            .padding(.horizontal, 14)
-                            .frame(height: 50)
-                            .background(p.field, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-                        if !selected.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("Участники: \(selected.count)")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(p.textSecondary)
-                                ForEach(selected) { user in
-                                    HStack(spacing: 10) {
-                                        HStack(spacing: 3) {
-                                            Text(user.displayName)
-                                                .font(.system(size: 14))
-                                                .foregroundStyle(p.text)
-                                            if user.verified == true {
-                                                NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 14))
-                                            }
-                                        }
-                                        Text("@" + user.username)
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(p.textSecondary)
-                                        Spacer(minLength: 0)
-                                        Button {
-                                            selected.removeAll { $0.id == user.id }
-                                        } label: {
-                                            Image(systemName: "xmark")
-                                                .font(.system(size: 11, weight: .semibold))
-                                                .foregroundStyle(p.textTertiary)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .frame(height: 40)
-                                    .background(p.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                }
-                            }
-                        }
-
-                        HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 14))
-                                .foregroundStyle(p.textTertiary)
-                            TextField("Добавить по @username", text: $query)
-                                .textFieldStyle(.plain)
-                                .font(.system(size: 15))
-                                .foregroundStyle(p.text)
-                                .autocorrectionDisabled(true)
-                                .textInputAutocapitalization(.never)
-                                .onSubmit { Task { await search() } }
-                        }
-                        .padding(.horizontal, 14)
-                        .frame(height: 46)
-                        .background(p.field, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-                        if isSearching {
-                            ProgressView().tint(p.accent)
-                        }
-
-                        ForEach(results) { user in
-                            Button {
-                                if !selected.contains(where: { $0.id == user.id }) {
-                                    selected.append(user)
-                                }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    HStack(spacing: 3) {
-                                        Text(user.displayName)
-                                            .font(.system(size: 15, weight: .medium))
-                                            .foregroundStyle(p.text)
-                                        if user.verified == true {
-                                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 15))
-                                        }
-                                    }
-                                    Text("@" + user.username)
-                                        .font(.system(size: 12.5))
-                                        .foregroundStyle(p.textSecondary)
-                                    Spacer(minLength: 0)
-                                    Image(systemName: selected.contains(where: { $0.id == user.id })
-                                          ? "checkmark.circle.fill" : "plus.circle")
-                                        .font(.system(size: 18))
-                                        .foregroundStyle(p.accent)
-                                }
-                                .padding(12)
-                                .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                        }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "person.2.fill").foregroundStyle(p.accent)
+                            .frame(width: 34, height: 34).background(p.accentSoft, in: Circle())
+                        TextField("Название группы", text: $title).textFieldStyle(.plain)
+                            .font(.system(size: 16)).foregroundStyle(p.text)
+                    }.padding(.horizontal, 14).frame(height: 52)
+                        .background(p.card, in: RoundedRectangle(cornerRadius: 14))
+                    if title.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count > 64 {
+                        Text("Максимум 64 символа").font(.caption).foregroundStyle(p.danger)
                     }
-                    .padding(16)
+                    if !selected.isEmpty { selection }
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(p.textSecondary)
+                        TextField("Кого добавить", text: $query).textFieldStyle(.plain)
+                            .autocorrectionDisabled().textInputAutocapitalization(.never).foregroundStyle(p.text)
+                    }.padding(.horizontal, 14).frame(height: 44)
+                        .background(p.field, in: RoundedRectangle(cornerRadius: 13))
+                    if let warning { Text(warning).font(.caption).foregroundStyle(p.danger) }
+                    if isSearching { ProgressView().tint(p.accent) }
+                    if failed {
+                        Button("Не удалось найти людей. Повторить") { retry += 1 }.foregroundStyle(p.accent)
+                    } else if visible.isEmpty && !isSearching {
+                        Text(term.isEmpty ? "Найдите участника по @username" : "Совпадений нет")
+                            .font(.subheadline).foregroundStyle(p.textSecondary)
+                    }
+                    ForEach(visible) { user in participant(user) }
+                }.padding(18).disabled(isCreating)
+            }
+            .task(id: String(retry) + ":" + term) { await search() }
+            .background(p.bg.ignoresSafeArea()).scrollDismissesKeyboard(.interactively)
+            .navigationTitle("Новая группа").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Отмена") { dismiss() }.disabled(isCreating)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isCreating ? "Создаём…" : "Создать") { create() }.disabled(!canCreate)
                 }
             }
-            .navigationTitle("Новая группа")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Создать") { Task { await create() } }
-                        .disabled(!canCreate)
+        }.interactiveDismissDisabled(isCreating)
+    }
+
+    private var selection: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(selected) { user in
+                    Button { toggle(user) } label: {
+                        HStack(spacing: 6) {
+                            NXAvatar(name: user.displayName, size: 26, url: user.avatarURL)
+                            Text(user.displayName).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                            Image(systemName: "xmark").font(.caption)
+                        }.foregroundStyle(p.accent).padding(6).background(p.accentSoft, in: Capsule())
+                    }.buttonStyle(.plain)
                 }
             }
         }
     }
 
-    var canCreate: Bool {
-        !isCreating
-            && title.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2
-            && !selected.isEmpty
+    private func participant(_ user: APIUser) -> some View {
+        let picked = selected.contains { $0.id == user.id }
+        return Button { toggle(user) } label: {
+            HStack(spacing: 12) {
+                NXAvatar(name: user.displayName, size: 44, url: user.avatarURL)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Text(user.displayName).font(.system(size: 15, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
+                        if user.verified == true { NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 15)) }
+                    }
+                    Text("@" + user.username).font(.system(size: 13)).foregroundStyle(p.textSecondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: picked ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 21)).foregroundStyle(picked ? p.accent : p.textTertiary)
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 
-    func search() async {
-        isSearching = true
-        results = await session.searchUsers(query)
+    private func toggle(_ user: APIUser) {
+        warning = nil
+        if let index = selected.firstIndex(where: { $0.id == user.id }) {
+            selected.remove(at: index)
+        } else if selected.count < NXGroupPicker.maxInvitees {
+            selected.append(user)
+        } else {
+            warning = "В группе может быть до 32 человек вместе с вами."
+        }
+    }
+
+    @MainActor private func search() async {
+        let value = term
+        results = []
+        failed = false
+        isSearching = value.count >= 3
+        guard isSearching else { return }
+        do {
+            try await Task.sleep(nanoseconds: 280_000_000)
+            try Task.checkCancellation()
+            let found = try await session.api.searchUsers(value)
+            guard !Task.isCancelled, term == value else { return }
+            results = found
+        } catch {
+            guard !Task.isCancelled, term == value else { return }
+            failed = true
+        }
         isSearching = false
     }
 
-    func create() async {
+    private func create() {
+        guard canCreate else { return }
         isCreating = true
+        warning = nil
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let chat = await session.createGroup(title: name, members: selected) {
-            isCreating = false
+        Task { @MainActor in
+            guard let chat = await session.createGroup(title: name, members: selected) else {
+                warning = session.error ?? "Не удалось создать группу"
+                isCreating = false
+                return
+            }
             dismiss()
             await session.open(chat)
-        } else {
-            isCreating = false
         }
     }
 }

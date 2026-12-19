@@ -34,7 +34,8 @@ if sys.argv[1]=='android':
             case 6: NXContactsScreen(session: session) {}
             case 7: NXWelcomeScreen(register: {}, login: {})
             case 8: LoginView(session: session)
-            case 9: NXOnboardingScreen(session: session) {}
+            case 10: NewGroupView(session: session)
+            case 9,11: NXOnboardingScreen(session: session) {}
             default: Color.clear
             }
         }
@@ -43,11 +44,14 @@ if sys.argv[1]=='android':
             session.me = QAFixture.me
             session.chats = QAFixture.chats
             session.messages = QAFixture.messages
-            for index in 0...9 {
+            for index in 0...11 {
+                if index == 11 {
+                    session.pendingRegistration = Session.PendingRegistration(intentId: "offline", email:"test@example.org", emailMasked:"t***@example.org", username:"tester", keyText:"", expiresAt: Date().addingTimeInterval(600), resendAvailableAt:Date().addingTimeInterval(60))
+                }
                 if index < 3 { tab = index + 1 }
                 scene = index
                 logger.info("fixture.step=\\(index)")
-                do { try await Task.sleep(nanoseconds: 10_000_000_000) } catch { return }
+                do { try await Task.sleep(nanoseconds: 13_000_000_000) } catch { return }
             }
         }
     }
