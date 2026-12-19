@@ -17,6 +17,7 @@ struct LoginView: View {
 
     @State var username = ""
     @State var key = ""
+    @State private var invalidClipboard = false
     @State var showSignUp = false
     @State private var entering = false
     @FocusState var focus: Field?
@@ -55,6 +56,7 @@ struct LoginView: View {
                         Button {
                             focus = nil
                             key = ""
+                            invalidClipboard = false
                             session.error = nil
                             entering = false
                         } label: {
@@ -123,12 +125,31 @@ struct LoginView: View {
             }
 
             fieldBox {
-                TextField("Ключ восстановления", text: $key)
-                    .textInputAutocapitalization(.characters)
-                    .autocorrectionDisabled()
-                    .focused($focus, equals: .key)
-                    .submitLabel(.go)
-                    .onSubmit { submit() }
+                HStack(spacing: 6) {
+                    TextField("Ключ восстановления", text: $key)
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                        .focused($focus, equals: .key)
+                        .submitLabel(.go)
+                        .onSubmit { submit() }
+                        .onChange(of: key) { _, _ in invalidClipboard = false }
+                    Button {
+                        guard let input = UIPasteboard.general.string,
+                              let parsed = RecoveryKey.parse(input) else {
+                            invalidClipboard = true
+                            return
+                        }
+                        invalidClipboard = false
+                        key = parsed.text
+                        focus = nil
+                    } label: {
+                        Text("Вставить").font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(p.accent).frame(minWidth: 68, minHeight: 44)
+                    }.buttonStyle(.plain).disabled(session.isWorking)
+                }
+            }
+            if invalidClipboard {
+                Text("В буфере обмена нет подходящего ключа.").font(.caption).foregroundStyle(p.danger)
             }
         }
     }

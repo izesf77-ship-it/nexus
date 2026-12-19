@@ -60,6 +60,16 @@ final class AndroidAppearance {
         await synchronize(api)
     }
 
+    // Wallpaper is an independent server preference, not a custom theme.
+    @MainActor func setDefaultBackground(_ id: String, api: APIClient) async {
+        guard !stopped, NXChatBackgroundPreset.preset(id: id) != nil else { return }
+        revision += 1
+        state.wallpaper = id
+        state.pending = true
+        persist()
+        await synchronize(api)
+    }
+
     @MainActor func synchronize(_ api: APIClient) async {
         guard !syncing, !stopped else { return }
         syncing = true

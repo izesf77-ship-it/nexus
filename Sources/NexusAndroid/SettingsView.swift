@@ -46,6 +46,7 @@ struct NXSettingsScreen: View {
     @State private var showStorage = false
     @State private var showLimits = false
     @State private var showStyle = false
+    @State private var showWallpaper = false
     @AppStorage("nexus.appearance.mode") private var theme = "system"
     @State var email: APIEmailStatus?
 
@@ -57,15 +58,18 @@ struct NXSettingsScreen: View {
 
             ScrollView {
                 VStack(spacing: 14) {
-                    if embedded {
+                    HStack {
                         Text("Настройки").font(.system(size: 28, weight: .bold)).foregroundStyle(p.text)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Spacer()
+                        if !embedded { Button("Готово", action: onClose).foregroundStyle(p.accent).frame(height: 44) }
                     }
                     if let me {
                         ProfileGallery(api: session.api, user: me, accent: p.accent, size: 76, update: session.applyProfilePhoto)
                             .id(me.id)
                     }
-                    header
+                    Button {
+                        if embedded { onClose() } else { showEdit = true }
+                    } label: { header }.buttonStyle(.plain)
                     section("Аккаунт")
                     card {
                         navRow("Редактировать профиль", detail: nil, icon: "person.crop.circle") {
@@ -86,6 +90,10 @@ struct NXSettingsScreen: View {
                         navRow("Темы и оформление", detail: session.appearance.active.name, icon: "paintbrush") {
                             showStyle = true
                         }
+                        divider
+                        navRow("Фон по умолчанию",
+                               detail: NXChatBackgroundPreset.preset(id: session.appearance.wallpaper)?.title,
+                               icon: "photo") { showWallpaper = true }
                         divider
                         VStack(alignment: .leading, spacing: 10) {
                             Text("Размер текста").font(p.messageFont).foregroundStyle(p.text)
@@ -226,6 +234,9 @@ struct NXSettingsScreen: View {
         .sheet(isPresented: $showLimits) {
             NXLimitsScreen(session: session) { showLimits = false }
         }
+        .sheet(isPresented: $showWallpaper) {
+            NXDefaultWallpapers(session: session) { showWallpaper = false }
+        }
         .sheet(isPresented: $showStyle) {
             NXAppearance(session: session, mode: $theme) { showStyle = false }
         }
@@ -362,16 +373,13 @@ struct NXSettingsScreen: View {
                 Text("@" + (me?.username ?? ""))
                     .font(.system(size: 12.5))
                     .foregroundStyle(p.textSecondary)
+                Text(me?.bio?.isEmpty == false ? (me?.bio ?? "") : "Профиль и безопасность")
+                    .font(.caption).lineLimit(1).foregroundStyle(p.textTertiary)
             }
             Spacer(minLength: 0)
-
-            if embedded {
-                Button("Изменить") { showEdit = true }.foregroundStyle(p.accent)
-            } else {
-                Button("Готово", action: onClose).foregroundStyle(p.accent)
-            }
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(p.textTertiary)
         }
-        .padding(.bottom, 4)
+        .accountCard(p)
     }
 
     private func section(_ title: String) -> some View {
@@ -453,8 +461,45 @@ struct NXProfileEditScreen: View {
     @State var saving = false
     @State var note: String?
 
+    @State private var checkedHandle = ""
+    @State private var availability = ""
+    @State private var confirmAvatarRemoval = false
+    private var handle: String { username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+    private var changed: Bool { !handle.isEmpty && handle != session.me?.username.lowercased() }
+    private var validHandle: Bool { NXProfileRules.valid(handle) }
+
     private var canSave: Bool {
-        !name.trimmingCharacters(in: .whitespaces).isEmpty && !saving
+        guard !saving, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              name.count <= 64, bio.count <= 512 else { return false }
+        return !changed || (validHandle && checkedHandle == handle && availability != "taken")
+    }
+
+    @MainActor private func checkHandle() async {
+        checkedHandle = ""
+        availability = ""
+        guard changed, validHandle else { return }
+        let target = handle
+        let owner = session.me?.id
+        do {
+            try await Task.sleep(nanoseconds: 350_000_000)
+            try Task.checkCancellation()
+            _ = try await session.api.lookup(username: target)
+            guard !Task.isCancelled, target == handle, owner == session.me?.id else { return }
+            availability = "taken"
+        } catch {
+            guard !Task.isCancelled, target == handle, owner == session.me?.id else { return }
+            availability = (error as? APIError)?.code == "not_found" ? "available" : "unknown"
+        }
+        checkedHandle = target
+    }
+
+    private var usernameHint: String {
+        if !changed { return "По этому адресу вас смогут найти другие люди." }
+        if !validHandle { return "Введите от 4 до 32 латинских букв без пробелов и цифр." }
+        if checkedHandle != handle { return "Проверяем…" }
+        if availability == "taken" { return "Занят другим аккаунтом" }
+        if availability == "available" { return "Свободен" }
+        return "Не удалось проверить. Сервер проверит имя при сохранении."
     }
 
     var body: some View {
@@ -473,11 +518,27 @@ struct NXProfileEditScreen: View {
                             .foregroundStyle(p.textSecondary)
                     }
 
-                    avatarRow
+                    avatarRow.disabled(saving)
+                        .alert("Удалить главное фото?", isPresented: $confirmAvatarRemoval) {
+                            Button("Удалить", role: .destructive) {
+                                Task {
+                                    saving = true
+                                    if !(await session.removeAvatar()) { note = session.error }
+                                    saving = false
+                                }
+                            }
+                            Button("Отмена", role: .cancel) {}
+                        }
 
                     field("Имя", text: $name, hint: "До 64 символов")
                     field("О себе", text: $bio, hint: "До 512 символов")
-                    field("Имя пользователя", text: $username, hint: "Латиница, от 4 символов", plain: true)
+                    field("Имя пользователя", text: $username, hint: "4–32 латинские буквы", plain: true)
+                    Text(usernameHint).font(.caption)
+                        .foregroundStyle(changed && (!validHandle || availability == "taken") ? p.danger : p.textSecondary)
+                        .task(id: handle) { await checkHandle() }
+                    if name.count > 64 || bio.count > 512 {
+                        Text("Имя до 64 символов, описание до 512.").font(.caption).foregroundStyle(p.danger)
+                    }
 
                     if let note {
                         Text(note)
@@ -539,7 +600,7 @@ struct NXProfileEditScreen: View {
 
                 if session.me?.avatarURL != nil {
                     Button {
-                        Task { _ = await session.removeAvatar() }
+                        confirmAvatarRemoval = true
                     } label: {
                         Text("Удалить фото")
                             .font(.system(size: 13))
@@ -577,12 +638,11 @@ struct NXProfileEditScreen: View {
         guard canSave else { return }
         saving = true
         note = nil
-        let handle = username.trimmingCharacters(in: .whitespaces).lowercased()
-        let original = session.me?.username ?? ""
+        let newUsername = changed ? handle : nil
         Task {
             let ok = await session.updateProfile(displayName: name.trimmingCharacters(in: .whitespaces),
                                                  bio: bio.trimmingCharacters(in: .whitespaces),
-                                                 username: handle == original ? nil : handle)
+                                                 username: newUsername)
             saving = false
             if ok {
                 onClose()
@@ -866,5 +926,64 @@ struct NXAboutAndroid: View {
                 }.foregroundStyle(p.accent)
             }
         }
+    }
+}
+
+enum NXProfileRules {
+    static func valid(_ handle: String) -> Bool {
+        (4...32).contains(handle.utf8.count) && handle.utf8.allSatisfy { (97...122).contains($0) }
+    }
+}
+
+private struct NXDefaultWallpapers: View {
+    let session: Session
+    let close: () -> Void
+    @Environment(\.nx) private var p
+    @State private var choice = ""
+
+    var body: some View {
+        NXPanel("Фон по умолчанию", close: close) {
+            Text("Для всех чатов без собственного фона").font(.subheadline).foregroundStyle(p.textSecondary)
+            if let preset = NXChatBackgroundPreset.preset(id: choice) {
+                ZStack {
+                    NXChatBackgroundView(preset: preset, dark: p.isDark)
+                    VStack(spacing: 12) {
+                        HStack {
+                            sample("Привет!", false)
+                            Spacer()
+                        }
+                        HStack {
+                            Spacer()
+                            sample("Как ты?", true)
+                        }
+                    }.padding(16)
+                }.frame(height: 150).clipShape(RoundedRectangle(cornerRadius: 18))
+            }
+            Button {
+                let id = choice
+                Task { await session.appearance.setDefaultBackground(id, api: session.api) }
+                close()
+            } label: {
+                Text("Применить").font(.headline).foregroundStyle(p.accentText)
+                    .frame(maxWidth: .infinity, minHeight: 46).background(p.accentSolid, in: Capsule())
+            }.buttonStyle(.plain).disabled(choice.isEmpty)
+            ForEach(NXChatBackgroundPreset.all) { item in
+                Button { choice = item.id } label: {
+                    HStack(spacing: 14) {
+                        NXChatBackgroundView(preset: item, dark: p.isDark)
+                            .frame(width: 62, height: 48).clipShape(RoundedRectangle(cornerRadius: 10))
+                        Text(item.title).foregroundStyle(p.text)
+                        Spacer()
+                        if item.id == choice { Image(systemName: "checkmark").foregroundStyle(p.accent) }
+                    }
+                }.buttonStyle(.plain)
+            }
+        }.onAppear { choice = session.appearance.wallpaper }
+    }
+
+    private func sample(_ text: String, _ mine: Bool) -> some View {
+        Text(text).font(p.messageFont).foregroundStyle(mine ? p.bubbleOutText : p.bubbleInText)
+            .padding(11).background(RoundedRectangle(cornerRadius: p.bubbleRadius)
+                .fill(p.bubbleFill(mine: mine)).opacity(p.bubbleOpacity))
     }
 }
