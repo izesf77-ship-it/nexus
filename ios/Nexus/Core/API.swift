@@ -1702,6 +1702,36 @@ actor APIClient {
         return try JSONDecoder().decode(FeedMediaUpload.self, from: payload)
     }
 
+    func uploadFeedVideo(_ video: FeedVideoDraft) async throws -> FeedMediaUpload {
+        let boundary = "nexus-\(UUID().uuidString)"
+        let file = try video.multipart(boundary: boundary)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let owner = deviceId
+        for attempt in 0...1 {
+            try Task.checkCancellation()
+            guard owner == deviceId else { throw SessionExpiredError() }
+            var req = URLRequest(url: url("/v1/feed/media"))
+            req.httpMethod = "POST"
+            req.timeoutInterval = 180
+            req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            req.setValue(UUID().uuidString, forHTTPHeaderField: "X-Request-Id")
+            if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+            if let deviceId { req.setValue(deviceId, forHTTPHeaderField: "X-Device-Id") }
+            let (payload, response) = try await urlSession.upload(for: req, fromFile: file)
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            guard owner == deviceId else { throw SessionExpiredError() }
+            if http.statusCode == 401 && attempt == 0 {
+                _ = try await coordinatedRefresh()
+                continue
+            }
+            guard (200..<300).contains(http.statusCode) else { throw decodeError(payload, status: http.statusCode) }
+            let media = try JSONDecoder().decode(FeedMediaUpload.self, from: payload)
+            guard media.kind == "video" else { throw URLError(.cannotParseResponse) }
+            return media
+        }
+        throw SessionExpiredError()
+    }
+
     // MARK: push-токены
 
     /// Регистрирует push-токен этого устройства (`PUT /v1/devices/{id}/push-token`).

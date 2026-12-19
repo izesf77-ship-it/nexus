@@ -233,12 +233,20 @@ final class FeedStore {
 
     // MARK: - Публикация
 
-    func create(text: String, images: [Data]) async -> Bool {
+    func create(text: String, images: [Data], video: FeedVideoDraft? = nil) async -> Bool {
         guard let api else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !images.isEmpty else { return false }
+        guard !trimmed.isEmpty || !images.isEmpty || video != nil else { return false }
+        guard video == nil || images.isEmpty else {
+            self.error = "К публикации можно добавить одно видео или до четырёх фото."
+            return false
+        }
         do {
             var mediaIDs: [String] = []
+            if let video {
+                let uploaded = try await api.uploadFeedVideo(video)
+                mediaIDs.append(uploaded.id)
+            }
             for (index, data) in images.prefix(4).enumerated() {
                 let upload = try await api.uploadFeedMedia(data: data, filename: "photo-\(index).jpg")
                 mediaIDs.append(upload.id)

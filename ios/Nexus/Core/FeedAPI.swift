@@ -501,3 +501,71 @@ extension APIClient {
         return try await request("GET", path, body: Optional<FeedEmpty>.none)
     }
 }
+
+/// Single local copy, owned until the composer and any in-flight request release it.
+final class FeedVideoDraft: Sendable {
+    static let maximum = 64 * 1024 * 1024
+    let url: URL
+    let bytes: Int
+
+    enum Issue: LocalizedError {
+        case size, format, unreadable
+        var errorDescription: String? {
+            switch self {
+            case .size: return "Видео должно быть не больше 64 МБ."
+            case .format: return "Выберите видео MP4 или MOV."
+            case .unreadable: return "Не удалось прочитать видео. Проверьте доступ к файлу."
+            }
+        }
+    }
+
+    /// The caller transfers ownership of a picker-created temporary file, never the original.
+    init(temporaryFile file: URL) throws {
+        do {
+            let count = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard count > 0 else { throw Issue.unreadable }
+            guard count <= Self.maximum else { throw Issue.size }
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            let head = try handle.read(upToCount: 12) ?? Data()
+            // Match sniffFeedMedia in the API, including QuickTime from an iPhone.
+            guard head.count == 12, String(decoding: head[4..<8], as: UTF8.self) == "ftyp",
+                  ["isom", "iso2", "mp41", "mp42", "avc1", "M4V ", "qt  "]
+                    .contains(String(decoding: head[8..<12], as: UTF8.self)) else { throw Issue.format }
+            url = file
+            bytes = count
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            throw error
+        }
+    }
+
+    deinit { try? FileManager.default.removeItem(at: url) }
+
+    /// Multipart goes to disk so a large video isn't duplicated on the UI heap.
+    func multipart(boundary: String) throws -> URL {
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        do {
+            let header = "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"video.mp4\"\r\nContent-Type: video/mp4\r\n\r\n"
+            try Data(header.utf8).write(to: target)
+            let output = try FileHandle(forWritingTo: target)
+            defer { try? output.close() }
+            try output.seekToEnd()
+            let source = try FileHandle(forReadingFrom: url)
+            defer { try? source.close() }
+            var written = 0
+            while let block = try source.read(upToCount: 256 * 1024), !block.isEmpty {
+                try Task.checkCancellation()
+                written += block.count
+                guard written <= bytes else { throw Issue.size }
+                try output.write(contentsOf: block)
+            }
+            guard written == bytes else { throw Issue.unreadable }
+            try output.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
+            return target
+        } catch {
+            try? FileManager.default.removeItem(at: target)
+            throw error
+        }
+    }
+}

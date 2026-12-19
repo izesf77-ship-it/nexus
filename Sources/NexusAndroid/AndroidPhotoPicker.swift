@@ -14,8 +14,27 @@
 //
 
 import Foundation
+import NexusCore
 
 enum AndroidPhotoPicker {
+    static func pickFeedVideo(_ completion: @escaping (FeedVideoDraft?, String?) -> Void) {
+        let request = "video-" + UUID().uuidString
+        guard AndroidBridge.pickFeedVideo(request) else {
+            completion(nil, "Не удалось открыть галерею")
+            return
+        }
+        AndroidBridge.pollEvents(channel: request, kinds: [request], seconds: 600) { events in
+            guard let event = events.first else { return false }
+            guard let path = event.path, !path.isEmpty else {
+                completion(nil, event.message)
+                return true
+            }
+            do { completion(try FeedVideoDraft(temporaryFile: URL(fileURLWithPath: path)), nil) }
+            catch { completion(nil, error.localizedDescription) }
+            return true
+        }
+    }
+
     static func pickFeedImages(maximum: Int = 4, profile: Bool = false, crop: Bool = false, _ completion: @escaping ([Data], String?) -> Void) {
         let request = "feed-" + UUID().uuidString
         guard AndroidBridge.pickFeedImages(request, maximum: maximum, profile: profile, crop: crop) else {
