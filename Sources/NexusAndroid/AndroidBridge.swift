@@ -239,6 +239,26 @@ enum AndroidBridge {
         #endif
     }
 
+    static func pauseVoice(_ paused: Bool) -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let ok: Bool? = try? media.pauseVoice(paused)
+        return ok ?? false
+        #else
+        return false
+        #endif
+    }
+
+    static func setVoiceRate(_ rate: Double) -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let ok: Bool? = try? media.setVoiceRate(Int64(rate * 100))
+        return ok ?? false
+        #else
+        return false
+        #endif
+    }
+
     static func voicePosition() -> Double {
         #if os(Android)
         guard let media else { return 0 }
