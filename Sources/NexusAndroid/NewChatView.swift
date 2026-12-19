@@ -275,7 +275,7 @@ struct NewGroupView: View {
                 Spacer(minLength: 0)
                 Image(systemName: picked ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 21)).foregroundStyle(picked ? p.accent : p.textTertiary)
-            }.contentShape(Rectangle())
+            }.frame(maxWidth: .infinity).background(Color.clear)
         }.buttonStyle(.plain)
     }
 
