@@ -51,47 +51,40 @@ struct NXOnboardingScreen: View {
     @State var copied = false
 
     var body: some View {
-        ZStack {
-            NXOnboardingBackground()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if step == 3 {
-                        Text("Ключ восстановления").font(.system(size: 24, weight: .bold)).foregroundStyle(p.text)
-                    } else {
-                        HStack {
-                            Button {
-                                if step == 2 { changeEmail() } else { onClose() }
-                            } label: {
-                                Label("Назад", systemImage: "chevron.left").font(.system(size: 14, weight: .medium))
-                                    .foregroundStyle(p.textSecondary).frame(minHeight: 40)
-                            }.buttonStyle(.plain).disabled(working)
-                            Spacer()
-                            if step == 2 { stepBadge }
-                        }
-                    }
-                    if !session.registrationSaved {
-                        Text("Не удалось сохранить регистрацию на устройстве. Завершите её до закрытия приложения.")
-                            .font(.caption).foregroundStyle(p.danger)
-                    }
-
-                    if step == 1 {
-                        stepOne
-                    } else if step == 2 {
-                        stepTwo
-                    } else {
-                        stepThree
-                    }
-
-                    if let note {
-                        Text(note)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(p.danger)
-                            .lineSpacing(2)
+        NXOnboardingPage(top: 24) {
+            VStack(alignment: .leading, spacing: 16) {
+                if step == 3 {
+                    Text("Ключ восстановления").font(.system(size: 24, weight: .bold)).foregroundStyle(p.text)
+                } else {
+                    HStack {
+                        Button {
+                            if step == 2 { changeEmail() } else { onClose() }
+                        } label: {
+                            Label("Назад", systemImage: "chevron.left").font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(p.textSecondary).frame(minHeight: 40)
+                        }.buttonStyle(.plain).disabled(working)
+                        Spacer()
+                        if step == 2 { stepBadge }
                     }
                 }
-                .padding(.horizontal, 22).padding(.top, 24).padding(.bottom, 34)
-                .frame(maxWidth: 520).frame(maxWidth: .infinity)
-            }.scrollDismissesKeyboard(.interactively)
+                if !session.registrationSaved {
+                    Text("Не удалось сохранить регистрацию на устройстве. Завершите её до закрытия приложения.")
+                        .font(.caption).foregroundStyle(p.danger)
+                }
+                if step == 1 {
+                    stepOne
+                } else if step == 2 {
+                    stepTwo
+                } else {
+                    stepThree
+                }
+                if let note {
+                    Text(note)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(p.danger)
+                        .lineSpacing(2)
+                }
+            }
         }
         .onAppear {
             if let pending = session.pendingRegistration {

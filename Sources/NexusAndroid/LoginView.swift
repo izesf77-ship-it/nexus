@@ -49,54 +49,45 @@ struct LoginView: View {
     }
 
     private var login: some View {
-        ZStack {
-            NXOnboardingBackground()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    if !session.storedSessionAvailable {
-                        Button {
-                            focus = nil
-                            key = ""
-                            invalidClipboard = false
-                            session.error = nil
-                            entering = false
-                        } label: {
-                            Label("Назад", systemImage: "chevron.left").foregroundStyle(p.accent)
-                        }.disabled(session.isWorking)
-                    }
-                    header
-                    fields
-                    if !key.isEmpty && RecoveryKey.parse(key) == nil {
-                        Text("Проверьте ключ. Нужно 32 символа, пробелы между группами можно оставить.")
-                            .font(.footnote).foregroundStyle(p.textSecondary)
-                    }
-                    if let error = session.error {
-                        errorBox(error)
-                    }
-                    if session.storedSessionAvailable && !session.isWorking {
-                        Button {
-                            Task { await session.retrySavedSession() }
-                        } label: {
-                            Text("Повторить вход")
-                                .font(.system(size: 14.5, weight: .semibold))
-                                .foregroundStyle(p.accent)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 46)
-                                .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    submitButton
-                    signUpButton
-                    footer
+        NXOnboardingPage {
+            VStack(alignment: .leading, spacing: 22) {
+                if !session.storedSessionAvailable {
+                    Button {
+                        focus = nil
+                        key = ""
+                        invalidClipboard = false
+                        session.error = nil
+                        entering = false
+                    } label: {
+                        Label("Назад", systemImage: "chevron.left").foregroundStyle(p.accent)
+                    }.disabled(session.isWorking)
                 }
-                .padding(.horizontal, 22)
-                .padding(.top, 30)
-                .padding(.bottom, 34)
-                .frame(maxWidth: 520).frame(maxWidth: .infinity)
+                header
+                fields
+                if !key.isEmpty && RecoveryKey.parse(key) == nil {
+                    Text("Проверьте ключ. Нужно 32 символа, пробелы между группами можно оставить.")
+                        .font(.footnote).foregroundStyle(p.textSecondary)
+                }
+                if let error = session.error {
+                    errorBox(error)
+                }
+                if session.storedSessionAvailable && !session.isWorking {
+                    Button {
+                        Task { await session.retrySavedSession() }
+                    } label: {
+                        Text("Повторить вход")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(p.accent)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                            .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+                submitButton
+                signUpButton
+                footer
             }
-            .scrollDismissesKeyboard(.interactively)
         }
     }
 
@@ -252,7 +243,30 @@ struct LoginView: View {
     }
 }
 
-struct NXOnboardingBackground: View {
+/// SkipUI may expand a finite maxWidth to that width even on narrower phones.
+/// Constrain the margins instead, preserving the 520 pt column on wide screens.
+struct NXOnboardingPage<Content: View>: View {
+    private let top: CGFloat
+    private let content: Content
+
+    init(top: CGFloat = 30, @ViewBuilder content: () -> Content) {
+        self.top = top
+        self.content = content()
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                content
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, max(22, (geometry.size.width - 476) / 2))
+                    .padding(.top, top).padding(.bottom, 34)
+            }.scrollDismissesKeyboard(.interactively)
+        }.background(NXOnboardingBackground())
+    }
+}
+
+private struct NXOnboardingBackground: View {
     @Environment(\.nx) private var p
     var body: some View {
         ZStack {
@@ -271,7 +285,7 @@ struct NXWelcomeScreen: View {
     @Environment(\.nx) private var p
 
     var body: some View {
-        ScrollView {
+        NXOnboardingPage {
             VStack(spacing: 0) {
                 Spacer(minLength: 18)
                 NXBrandMark(size: 84).padding(.bottom, 22)
@@ -295,9 +309,7 @@ struct NXWelcomeScreen: View {
                     .font(.system(size: 11.5)).foregroundStyle(p.textSecondary)
                     .multilineTextAlignment(.center).lineSpacing(2).padding(.top, 16)
             }
-            .padding(.horizontal, 22).padding(.top, 30).padding(.bottom, 34)
-            .frame(maxWidth: 520).frame(maxWidth: .infinity)
-        }.background(NXOnboardingBackground())
+        }
     }
 
     private func feature(_ symbol: String, _ title: String, _ detail: String) -> some View {
