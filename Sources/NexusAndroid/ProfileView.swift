@@ -31,6 +31,8 @@ struct ProfileView: View {
 
                 ScrollView {
                     VStack(spacing: 18) {
+                        Text("Профиль").font(.system(size: 32, weight: .bold)).foregroundStyle(p.text)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
                         header
                         actions
                         stats
@@ -42,8 +44,7 @@ struct ProfileView: View {
                     .padding(.bottom, 30)
                 }
             }
-            .navigationTitle("Профиль")
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showQR) {
                 ProfileQRSheet(session: session)
             }

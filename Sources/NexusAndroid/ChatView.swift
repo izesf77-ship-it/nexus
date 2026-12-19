@@ -877,8 +877,7 @@ struct ChatView: View {
                     .textFieldStyle(.plain)
                     .font(p.messageFont)
                     .foregroundStyle(p.text)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 11)
+                    .padding(.horizontal, 2)
                     .background(p.field)
                     .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                     // SkipUI принимает только целое число строк.
