@@ -119,6 +119,8 @@ struct ChatsView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         list
+                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                            .padding(.horizontal, 16)
                     }
                 }
             }
@@ -188,13 +190,13 @@ struct ChatsView: View {
                 }
             }
             .padding(.leading, 14)
-            .frame(height: 44)
+            .frame(minHeight: 56)
             .background(p.field, in: RoundedRectangle(cornerRadius: 13))
             Button { unreadOnly.toggle() } label: {
                 Image(systemName: "line.3.horizontal.decrease.circle")
                     .font(.system(size: 22))
                     .foregroundStyle(unreadOnly ? p.accentText : p.accent)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 50, height: 56)
                     .background(unreadOnly ? p.accentSolid : p.field, in: RoundedRectangle(cornerRadius: 13))
             }
             .buttonStyle(.plain)

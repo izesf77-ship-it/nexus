@@ -520,7 +520,7 @@ struct NXProfileEditScreen: View {
 
     private var canSave: Bool {
         guard !saving, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              name.count <= 64, bio.count <= 512 else { return false }
+              name.count <= 64, bio.count <= 160 || bio == session.me?.bio else { return false }
         return !changed || (validHandle && checkedHandle == handle && availability != "taken")
     }
 
@@ -544,7 +544,7 @@ struct NXProfileEditScreen: View {
     }
 
     private var usernameHint: String {
-        if !changed { return "По этому адресу вас смогут найти другие люди." }
+        if !changed { return "Менять можно в любой момент, но не чаще пяти раз в сутки." }
         if !validHandle { return "Введите от 4 до 32 латинских букв без пробелов и цифр." }
         if checkedHandle != handle { return "Проверяем…" }
         if availability == "taken" { return "Занят другим аккаунтом" }
@@ -558,14 +558,15 @@ struct NXProfileEditScreen: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        Text("Профиль")
-                            .font(.system(size: 20, weight: .bold))
-                            .foregroundStyle(p.text)
-                        Spacer()
-                        Button("Отмена") { onClose() }
-                            .font(.system(size: 15))
-                            .foregroundStyle(p.textSecondary)
+                    ZStack {
+                        Text("Профиль").font(.headline).foregroundStyle(p.text)
+                        HStack {
+                            Button("Отмена") { onClose() }
+                                .font(.system(size: 15)).foregroundStyle(p.text)
+                                .padding(.horizontal, 14).frame(minHeight: 44)
+                                .background(p.card, in: Capsule())
+                            Spacer()
+                        }
                     }
 
                     avatarRow.disabled(saving)
@@ -580,14 +581,28 @@ struct NXProfileEditScreen: View {
                             Button("Отмена", role: .cancel) {}
                         }
 
-                    field("Имя", text: $name, hint: "До 64 символов")
-                    field("О себе", text: $bio, hint: "До 512 символов")
-                    field("Имя пользователя", text: $username, hint: "4–32 латинские буквы", plain: true)
+                    field("Имя", text: $name, hint: "Как вас называть")
+                    field("Username", text: $username, hint: "4–32 латинские буквы", plain: true)
                     Text(usernameHint).font(.caption)
                         .foregroundStyle(changed && (!validHandle || availability == "taken") ? p.danger : p.textSecondary)
                         .task(id: handle) { await checkHandle() }
-                    if name.count > 64 || bio.count > 512 {
-                        Text("Имя до 64 символов, описание до 512.").font(.caption).foregroundStyle(p.danger)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("О себе").font(.caption)
+                            Spacer()
+                            Text(String(bio.count) + "/160").font(.caption)
+                                .foregroundStyle(bio.count > 160 ? p.danger : p.textSecondary)
+                        }.foregroundStyle(p.textSecondary)
+                        TextField("О себе", text: $bio, axis: .vertical)
+                            .textFieldStyle(.plain).lineLimit(5)
+                            .font(.system(size: 15)).foregroundStyle(p.text)
+                            .frame(minHeight: 80, alignment: .topLeading)
+                            .background(p.field, in: RoundedRectangle(cornerRadius: 13))
+                    }
+                    Text("Username — это адрес, по которому вас находят. 4–32 латинские буквы, без цифр, пробелов и знаков препинания.")
+                        .font(.caption).foregroundStyle(p.textSecondary)
+                    if name.count > 64 || (bio.count > 160 && bio != session.me?.bio) {
+                        Text("Имя до 64 символов, описание до 160.").font(.caption).foregroundStyle(p.danger)
                     }
 
                     if let note {
@@ -624,43 +639,41 @@ struct NXProfileEditScreen: View {
     }
 
     private var avatarRow: some View {
-        HStack(spacing: 14) {
-            NXAvatar(name: name, size: 74, url: session.me?.avatarURL)
-            VStack(alignment: .leading, spacing: 6) {
-                Button {
-                    let owner = session.me?.id
-                    AndroidPhotoPicker.pickFeedImages(maximum: 1, profile: true, crop: true) { photos, failure in
-                        guard session.me?.id == owner, let data = photos.first else {
-                            note = failure
-                            return
-                        }
-                        Task {
-                            saving = true
-                            let ok = await session.updateAvatar(data: data)
-                            saving = false
-                            if !ok { note = session.error }
-                        }
+        VStack(spacing: 6) {
+            Button {
+                let owner = session.me?.id
+                AndroidPhotoPicker.pickFeedImages(maximum: 1, profile: true, crop: true) { photos, failure in
+                    guard session.me?.id == owner, let data = photos.first else {
+                        note = failure
+                        return
                     }
-                } label: {
-                    Text("Сменить фото")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(p.accent)
+                    Task {
+                        saving = true
+                        let ok = await session.updateAvatar(data: data)
+                        saving = false
+                        if !ok { note = session.error }
+                    }
                 }
-                .buttonStyle(.plain)
-
-                if session.me?.avatarURL != nil {
-                    Button {
-                        confirmAvatarRemoval = true
-                    } label: {
-                        Text("Удалить фото")
-                            .font(.system(size: 13))
-                            .foregroundStyle(p.danger)
-                    }
-                    .buttonStyle(.plain)
+            } label: {
+                VStack(spacing: 10) {
+                    NXAvatar(name: name, size: 96, url: session.me?.avatarURL)
+                    Text("Нажмите на фото, чтобы изменить")
+                        .font(.caption).foregroundStyle(p.textSecondary)
                 }
             }
-            Spacer(minLength: 0)
-        }
+            .buttonStyle(.plain)
+
+            if session.me?.avatarURL != nil {
+                Button {
+                    confirmAvatarRemoval = true
+                } label: {
+                    Text("Удалить фото")
+                        .font(.system(size: 13))
+                        .foregroundStyle(p.danger)
+                }
+                .buttonStyle(.plain)
+            }
+        }.frame(maxWidth: .infinity)
     }
 
     private func field(_ title: String, text: Binding<String>, hint: String,
@@ -669,18 +682,17 @@ struct NXProfileEditScreen: View {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(p.textSecondary)
-            TextField(hint, text: text)
-                .font(.system(size: 15))
-                .foregroundStyle(p.text)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .padding(.horizontal, 14)
-                .frame(height: 48)
-                .background(p.card, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .stroke(p.hairline, lineWidth: 1)
-                }
+            HStack(spacing: 0) {
+                if plain { Text("@").foregroundStyle(p.textSecondary).padding(.leading, 14) }
+                TextField(hint, text: text)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 15))
+                    .foregroundStyle(p.text)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            .frame(minHeight: 56)
+            .background(p.field, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         }
     }
 
@@ -722,15 +734,19 @@ struct NXContactsScreen: View {
     @State private var failed = false
     private var term: String { NXChatFilter(query, unreadOnly: false).query }
 
-    private var people: [APIUser] {
+    private var contacts: [APIUser] {
         var seen = Set<String>()
-        let filter = NXChatFilter(query, unreadOnly: false)
         return session.chats.compactMap { chat -> APIUser? in
             guard !chat.isOfficial, chat.type == "direct", let peer = chat.peer,
-                  filter.matches(title: chat.displayTitle, username: peer.username, unread: 0),
+                  !chat.isSaved, peer.id != session.me?.id,
                   seen.insert(peer.id).inserted else { return nil }
             return peer
         }.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+    }
+
+    private var people: [APIUser] {
+        let filter = NXChatFilter(query, unreadOnly: false)
+        return contacts.filter { filter.matches(title: $0.displayName, username: $0.username, unread: 0) }
     }
 
     @MainActor private func search() async {
@@ -759,35 +775,36 @@ struct NXContactsScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Text("Контакты")
-                            .font(.system(size: 20, weight: .bold))
-                            .foregroundStyle(p.text)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Контакты").font(.system(size: 32, weight: .bold)).foregroundStyle(p.text)
+                            Text(contacts.isEmpty ? "Люди из ваших диалогов" : String(contacts.count) + " человек")
+                                .font(.caption).foregroundStyle(p.textSecondary)
+                        }
                         Spacer()
-                        Button("Готово") { onClose() }
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(p.accent)
+                        Button("Готово") { onClose() }.foregroundStyle(p.accent).frame(minHeight: 44)
                     }
 
-                    TextField("Поиск по @username", text: $query)
-                        .font(.system(size: 15))
-                        .foregroundStyle(p.text)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding(.horizontal, 14)
-                        .frame(height: 44)
-                        .background(p.field, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .onSubmit { retry += 1 }
+                    HStack(spacing: 4) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(p.textSecondary)
+                        TextField("Имя или @username", text: $query)
+                            .textFieldStyle(.plain).font(.system(size: 15))
+                            .foregroundStyle(p.text)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .onSubmit { retry += 1 }
+                    }.padding(.horizontal, 14).frame(minHeight: 56)
+                        .background(p.field, in: RoundedRectangle(cornerRadius: 13))
 
                     if !people.isEmpty {
                         Text("Люди в диалогах").font(.caption).foregroundStyle(p.textSecondary)
-                        ForEach(people) { user in personRow(user) }
+                        contactList(people)
                     }
                     if searching { ProgressView() }
                     if failed {
                         Button("Повторить поиск в NEXUS") { retry += 1 }.foregroundStyle(p.accent)
                     } else if !results.isEmpty {
                         Text("Найдено в NEXUS").font(.caption).foregroundStyle(p.textSecondary)
-                        ForEach(results) { user in personRow(user) }
+                        contactList(results)
                     } else if !searching && people.isEmpty {
                         Text(term.count < 3 ? "Для поиска в NEXUS введите не менее трёх символов." : "Ничего не найдено")
                             .font(.subheadline).foregroundStyle(p.textSecondary)
@@ -797,6 +814,16 @@ struct NXContactsScreen: View {
             }
         }
         .task(id: String(retry) + ":" + term) { await search() }
+    }
+
+    private func contactList(_ users: [APIUser]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(users) { user in
+                personRow(user)
+                if user.id != users.last?.id { Divider().padding(.leading, 58) }
+            }
+        }.padding(.horizontal, 12)
+            .background(p.card, in: RoundedRectangle(cornerRadius: 20))
     }
 
     private func personRow(_ user: APIUser) -> some View {
@@ -817,8 +844,9 @@ struct NXContactsScreen: View {
                     Text("@" + user.username).font(.subheadline).foregroundStyle(p.textSecondary)
                 }
                 Spacer()
-                Image(systemName: "chevron.right").foregroundStyle(p.textSecondary)
-            }.padding(.vertical, 6)
+                Image(systemName: "bubble.left").foregroundStyle(p.accent)
+                    .frame(width: 36, height: 36).background(p.accentSoft, in: Circle())
+            }.padding(.vertical, 10)
         }.buttonStyle(.plain)
     }
 }

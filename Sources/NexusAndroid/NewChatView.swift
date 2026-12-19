@@ -105,7 +105,7 @@ struct NewChatView: View {
             }
         }
         .padding(.horizontal, 14)
-        .frame(height: 46)
+        .frame(minHeight: 56)
         .background(p.field, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
@@ -202,23 +202,23 @@ struct NewGroupView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(p.textSecondary)
+                        TextField("Кого добавить", text: $query).textFieldStyle(.plain)
+                            .autocorrectionDisabled().textInputAutocapitalization(.never).foregroundStyle(p.text)
+                    }.padding(.horizontal, 14).frame(minHeight: 56)
+                        .background(p.field, in: RoundedRectangle(cornerRadius: 13))
                     HStack(spacing: 10) {
                         Image(systemName: "person.2.fill").foregroundStyle(p.accent)
                             .frame(width: 34, height: 34).background(p.accentSoft, in: Circle())
                         TextField("Название группы", text: $title).textFieldStyle(.plain)
                             .font(.system(size: 16)).foregroundStyle(p.text)
-                    }.padding(.horizontal, 14).frame(height: 52)
+                    }.padding(.horizontal, 14).frame(minHeight: 56)
                         .background(p.card, in: RoundedRectangle(cornerRadius: 14))
                     if title.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count > 64 {
                         Text("Максимум 64 символа").font(.caption).foregroundStyle(p.danger)
                     }
                     if !selected.isEmpty { selection }
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass").foregroundStyle(p.textSecondary)
-                        TextField("Кого добавить", text: $query).textFieldStyle(.plain)
-                            .autocorrectionDisabled().textInputAutocapitalization(.never).foregroundStyle(p.text)
-                    }.padding(.horizontal, 14).frame(height: 44)
-                        .background(p.field, in: RoundedRectangle(cornerRadius: 13))
                     if let warning { Text(warning).font(.caption).foregroundStyle(p.danger) }
                     if isSearching { ProgressView().tint(p.accent) }
                     if failed {

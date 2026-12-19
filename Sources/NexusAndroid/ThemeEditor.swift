@@ -33,32 +33,26 @@ struct NXAppearance: View {
         return theme
     }
 
+    @State private var showingTheme = false
+
     var body: some View {
-        NXPanel("Оформление", close: onClose) {
-            HStack {
-                option("Авто", mode == "system") { mode = "system" }
-                option("Светлая", mode == "light") { mode = "light"; dark = false }
-                option("Тёмная", mode == "dark") { mode = "dark"; dark = true }
-            }
-            HStack {
-                Text(draft.name).font(.headline)
-                Spacer()
-                Button(dark ? "Дневной вид" : "Ночной вид") { dark.toggle() }
-            }
-            sample
-            HStack {
-                Button("Применить") { Task { await apply() } }
-                    .foregroundStyle(p.accentText).padding(.horizontal, 22).frame(height: 46)
-                    .background(p.accentSolid, in: Capsule())
-                Spacer()
-                Button("Сбросить") { select(session.appearance.active) }
-            }
+        NXPanel("Темы", close: onClose) {
+            HStack(spacing: 4) {
+                modeButton("Светлая", "light")
+                modeButton("Тёмная", "dark")
+                modeButton("Система", "system")
+            }.padding(4).background(p.field, in: RoundedRectangle(cornerRadius: 16))
+            HStack(spacing: 2) {
+                Image(systemName: "magnifyingglass").foregroundStyle(p.textSecondary)
+                TextField("Название, автор или стиль", text: $query)
+                    .textFieldStyle(.plain).autocorrectionDisabled().textInputAutocapitalization(.never)
+            }.padding(.horizontal, 12).frame(minHeight: 56)
+                .background(p.field, in: RoundedRectangle(cornerRadius: 13))
             if let notice { Text(notice).font(.footnote) }
             if let problem = session.appearance.problem {
                 Text(problem).font(.footnote)
                 Button("Синхронизировать") { Task { await session.appearance.synchronize(session.api) } }
             }
-            TextField("Название, автор или стиль", text: $query).accountCard(p)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     option("Все", category == nil) { category = nil }
@@ -73,6 +67,45 @@ struct NXAppearance: View {
             }
             gallery("Мои темы", choices.filter { !NXThemeCatalog.isBuiltIn($0.id) })
             gallery("Каталог", choices.filter { NXThemeCatalog.isBuiltIn($0.id) })
+            Button("Импорт темы") { importTheme() }.foregroundStyle(p.accent).frame(minHeight: 44)
+        }
+        .sheet(isPresented: $showingTheme) { themeDetail }
+        .onAppear {
+            if !initialized {
+                select(session.appearance.active)
+                dark = p.isDark
+                initialized = true
+            }
+        }
+    }
+
+    private func modeButton(_ title: String, _ value: String) -> some View {
+        Button {
+            mode = value
+        } label: {
+            Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                .foregroundStyle(mode == value ? p.text : p.textSecondary)
+                .frame(maxWidth: .infinity).frame(minHeight: 44)
+                .background(mode == value ? p.card : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+        }.buttonStyle(.plain)
+    }
+
+    private var themeDetail: some View {
+        NXPanel("Оформление", close: { showingTheme = false }) {
+            HStack {
+                Text(draft.name).font(.headline)
+                Spacer()
+                Button(dark ? "Дневной вид" : "Ночной вид") { dark.toggle() }
+            }
+            sample
+            HStack {
+                Button("Применить") { Task { await apply() } }
+                    .foregroundStyle(p.accentText).padding(.horizontal, 22).frame(height: 46)
+                    .background(p.accentSolid, in: Capsule())
+                Spacer()
+                Button("Сбросить") { select(session.appearance.active) }
+            }
+            if let notice { Text(notice).font(.footnote) }
             HStack {
                 Text("Редактор темы").font(.headline)
                 Spacer()
@@ -108,13 +141,6 @@ struct NXAppearance: View {
                 Button("Поделиться") { share() }
             }.accountCard(p)
         }
-        .onAppear {
-            if !initialized {
-                select(session.appearance.active)
-                dark = p.isDark
-                initialized = true
-            }
-        }
     }
 
     private var sample: some View {
@@ -139,41 +165,62 @@ struct NXAppearance: View {
 
     @ViewBuilder private func gallery(_ title: String, _ themes: [NXTheme]) -> some View {
         if !themes.isEmpty {
-            Text(title).font(.headline)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(themes) { theme in
-                        Button { select(theme) } label: { themeTile(theme) }.buttonStyle(.plain)
+            Text(title.uppercased()).font(.caption).foregroundStyle(p.textSecondary)
+            ForEach(0..<((themes.count + 1) / 2), id: \.self) { row in
+                HStack(alignment: .top, spacing: 12) {
+                    themeTile(themes[row * 2])
+                    if row * 2 + 1 < themes.count {
+                        themeTile(themes[row * 2 + 1])
+                    } else {
+                        Color.clear.frame(maxWidth: .infinity).frame(height: 1)
                     }
-                }.padding(3)
+                }
             }
         }
     }
 
     private func themeTile(_ theme: NXTheme) -> some View {
-        let tone = dark ? theme.dark : theme.light
-        return VStack(alignment: .leading, spacing: 8) {
-            VStack(spacing: 8) {
-                HStack {
-                    Capsule().fill(Color(hex: tone.bubbleIn)).frame(width: 56, height: 18)
-                    Spacer()
-                }
-                HStack {
-                    Spacer()
-                    Capsule().fill(Color(hex: tone.bubbleOut)).frame(width: 72, height: 18)
-                }
-            }.padding(10).frame(width: 130)
-                .background(Color(hex: tone.background), in: RoundedRectangle(cornerRadius: 12))
-            HStack(spacing: 4) {
-                Text(theme.name).font(.caption).lineLimit(1).foregroundStyle(p.text)
-                Spacer(minLength: 0)
-                if session.appearance.active.id == theme.id {
-                    Image(systemName: "checkmark").font(.caption).foregroundStyle(p.accent)
-                }
-            }.frame(width: 130)
-        }.padding(8)
-            .background(p.card, in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(base.id == theme.id ? p.accent : p.hairline, lineWidth: 2))
+        let palette = NXPalette(dark: theme.prefersDark, theme: theme)
+        let preset = NXChatBackgroundPreset.preset(id: theme.wallpaper) ?? NXChatBackgroundPreset.all[0]
+        let colors = (theme.prefersDark ? preset.dark : preset.light).map { Color(hex: $0) }
+        return Button {
+            select(theme)
+            dark = theme.prefersDark
+            showingTheme = true
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                VStack(spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text(String(theme.name.prefix(1))).font(.caption)
+                            .foregroundStyle(palette.accentText).frame(width: 21, height: 21)
+                            .background(palette.accentSolid, in: Circle())
+                        Capsule().fill(palette.text.opacity(0.55)).frame(width: 36, height: 4)
+                        Spacer(minLength: 0)
+                        if session.appearance.active.id == theme.id {
+                            Image(systemName: "checkmark").font(.caption).foregroundStyle(p.accentText)
+                                .frame(width: 21, height: 21).background(p.accentSolid, in: Circle())
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    HStack {
+                        Text("Привет").font(.caption).foregroundStyle(palette.bubbleInText)
+                            .padding(.horizontal, 9).padding(.vertical, 6)
+                            .background(palette.bubbleIn, in: RoundedRectangle(cornerRadius: 11))
+                        Spacer(minLength: 0)
+                    }
+                    HStack {
+                        Spacer(minLength: 0)
+                        Text("Как ты?").font(.caption).foregroundStyle(palette.bubbleOutText)
+                            .padding(.horizontal, 9).padding(.vertical, 6)
+                            .background(palette.bubbleOut, in: RoundedRectangle(cornerRadius: 11))
+                    }
+                }.padding(10).frame(maxWidth: .infinity).frame(height: 132)
+                    .background(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                Text(theme.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
+                Text(theme.category.title).font(.caption).foregroundStyle(p.textSecondary).lineLimit(1)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.buttonStyle(.plain)
     }
 
     private func option(_ title: String, _ selected: Bool, _ action: @escaping () -> Void) -> some View {
@@ -262,6 +309,8 @@ struct NXAppearance: View {
                 var theme = try NXThemePackage.decodePackage(bytes)
                 theme.id = UUID().uuidString.lowercased()
                 select(theme)
+                dark = theme.prefersDark
+                showingTheme = true
                 notice = "Проверьте тему и нажмите «Применить»"
             } catch { notice = "Не удалось открыть тему. Проверьте формат и размер файла." }
         }, onError: { notice = $0 })
