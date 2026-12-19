@@ -96,6 +96,7 @@ struct QAPlatformRoot: View {
         case "media": NXAttachmentReview(batch: QAFixture.batch, recipient: "Избранное", initialCaption: "Наш новый значок", accent: Color.blue, cancel: {}, send: { _,_ in })
         case "feed": FeedComposer(store: FeedStore())
         case "file": NXAttachmentReview(batch: QAFixture.document, recipient: "Избранное", initialCaption: "", accent: Color.blue, cancel: {}, send: { _,_ in })
+        case "fileflow": NavigationStack { ChatView(chat: QAFixture.chats[0]) }
         case "dialog": NavigationStack { ChatView(chat: QAFixture.chats[1]) }
         case "group": NewGroupView { _ in }
         case "otp": OnboardingView()
@@ -111,3 +112,20 @@ struct QAPlatformRoot: View {
  edit('ios/Nexus/Features/Shell.swift','@State private var tab: NXTab = .news','@State private var tab: NXTab = ProcessInfo.processInfo.environment["QA_PAGE"] == "profile" ? .profile : (ProcessInfo.processInfo.environment["QA_PAGE"] == "settings" ? .settings : .chats)')
  edit('ios/Nexus/Features/Onboarding.swift','@State private var step: Step = .welcome','@State private var step: Step = ProcessInfo.processInfo.environment["QA_PAGE"] == "registration" ? .register : (ProcessInfo.processInfo.environment["QA_PAGE"] == "login" ? .login : .welcome)')
  edit('ios/Nexus/Features/Chat.swift','await session.loadMessages(for: chat)','// Local sample messages are already in memory.')
+ edit('ios/Nexus/Features/Chat.swift','// Local sample messages are already in memory.', '''if ProcessInfo.processInfo.environment["QA_PAGE"] == "fileflow", isLoading {
+                isLoading = false
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                showFiles = true
+            }''')
+ edit('ios/Nexus/Features/MediaPickers.swift','picker.allowsMultipleSelection = true','''picker.allowsMultipleSelection = true
+        if ProcessInfo.processInfo.environment["QA_PAGE"] == "fileflow" {
+            let handler = context.coordinator
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                guard picker.viewIfLoaded?.window != nil else { return }
+                let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let file = folder.appendingPathComponent("Встреча в субботу.txt")
+                try! Data("На набережной".utf8).write(to: file)
+                handler.documentPicker(picker, didPickDocumentsAt: [file])
+            }
+        }''')
