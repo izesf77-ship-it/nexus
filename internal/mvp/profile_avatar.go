@@ -7,6 +7,7 @@ import (
 	_ "image/png"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/nexusgram/nexus/internal/abuse"
@@ -26,8 +27,26 @@ const (
 // is what every other client fetches. The old row is retired after the swap so
 // the blob store does not accumulate every photo a person ever tried.
 func (s *Server) UploadAvatar(w http.ResponseWriter, r *http.Request, c session.Claims) {
-	dec, err := s.abuse.Consume(r.Context(), abuse.User(c.UserID),
-		abuse.Rule{Name: "avatar:hour", Window: time.Hour, Limit: 10})
+	s.saveAvatar(w, r, c, false)
+}
+
+func (s *Server) AddProfilePhoto(w http.ResponseWriter, r *http.Request, c session.Claims) {
+	if owner := r.Header.Get("X-Profile-Owner"); owner != "" && owner != c.UserID {
+		writeError(w, 409, "account_changed", "profile changed")
+		return
+	}
+	s.saveAvatar(w, r, c, true)
+}
+
+const profilePhotoLimit = 20
+
+func (s *Server) saveAvatar(w http.ResponseWriter, r *http.Request, c session.Claims, gallery bool) {
+	rule := abuse.Rule{Name: "avatar:hour", Window: time.Hour, Limit: 10}
+	if gallery {
+		rule = abuse.Rule{Name: "profile-photos:hour", Window: time.Hour, Limit: 40}
+	}
+	dec, err := s.abuse.Consume(r.Context(), abuse.User(c.UserID), rule)
+	r.Body = http.MaxBytesReader(w, r.Body, avatarMaxBytes+(128<<10))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "storage")
 		return
@@ -92,11 +111,19 @@ func (s *Server) UploadAvatar(w http.ResponseWriter, r *http.Request, c session.
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var previous *string
-	if err := tx.QueryRow(ctx, `SELECT avatar_media_id FROM users WHERE id = $1 FOR UPDATE`, c.UserID).
-		Scan(&previous); err != nil {
+	var extra []string
+	if err := tx.QueryRow(ctx, "SELECT avatar_media_id,profile_photo_ids FROM users WHERE id=$1 FOR UPDATE", c.UserID).Scan(&previous, &extra); err != nil {
 		_ = s.blobs.Delete(ctx, key)
-		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		writeError(w, 500, "internal", "storage")
 		return
+	}
+	if gallery && previous != nil {
+		if len(extra) >= profilePhotoLimit-1 {
+			_ = s.blobs.Delete(ctx, key)
+			writeError(w, 409, "profile_photos_full", "maximum 20 profile photos")
+			return
+		}
+		extra = append([]string{*previous}, extra...)
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO feed_media (id, owner_id, kind, mime, bytes, width, height, storage_key)
@@ -107,54 +134,113 @@ func (s *Server) UploadAvatar(w http.ResponseWriter, r *http.Request, c session.
 		return
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE users SET avatar_media_id = $1, updated_at = now() WHERE id = $2`, id, c.UserID); err != nil {
+		UPDATE users SET avatar_media_id = $1, profile_photo_ids=$3, updated_at = now() WHERE id = $2`, id, c.UserID, extra); err != nil {
 		_ = s.blobs.Delete(ctx, key)
 		writeError(w, http.StatusInternalServerError, "internal", "storage")
 		return
 	}
-	if previous != nil && *previous != "" {
-		_, _ = tx.Exec(ctx, `UPDATE feed_media SET status = 'deleted' WHERE id = $1`, *previous)
+	// Legacy replace requests retire the old avatar only. A feed attachment
+	// selected via PATCH remains a feed attachment, even when detached.
+	var retired string
+	if !gallery && previous != nil {
+		if err := tx.QueryRow(ctx, `WITH retired AS (UPDATE feed_media SET status='deleted'
+            WHERE owner_id=$1 AND id=$2 AND storage_key='avatars/'||id RETURNING storage_key)
+            SELECT coalesce((SELECT storage_key FROM retired),'')`, c.UserID, *previous).Scan(&retired); err != nil {
+			_ = s.blobs.Delete(ctx, key)
+			writeError(w, 500, "internal", "storage")
+			return
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		_ = s.blobs.Delete(ctx, key)
-		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		writeError(w, 500, "internal", "storage")
 		return
 	}
-	if previous != nil && *previous != "" {
-		_ = s.blobs.Delete(ctx, "avatars/"+*previous)
+	if retired != "" {
+		_ = s.blobs.Delete(ctx, retired)
 	}
-
-	u, err := s.loadUser(ctx, c.UserID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "storage")
-		return
-	}
-	writeJSON(w, http.StatusOK, u)
+	s.GetMe(w, r, c)
 }
 
-// DeleteAvatar removes the photo. The account falls back to initials; there is
-// no "empty picture" placeholder pretending to be one.
-func (s *Server) DeleteAvatar(w http.ResponseWriter, r *http.Request, c session.Claims) {
-	ctx := r.Context()
-	var previous *string
-	if err := s.pool.QueryRow(ctx, `SELECT avatar_media_id FROM users WHERE id = $1`, c.UserID).
-		Scan(&previous); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "storage")
-		return
-	}
-	if _, err := s.pool.Exec(ctx, `
-		UPDATE users SET avatar_media_id = NULL, updated_at = now() WHERE id = $1`, c.UserID); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "storage")
-		return
-	}
-	if previous != nil && *previous != "" {
-		_, _ = s.pool.Exec(ctx, `UPDATE feed_media SET status = 'deleted' WHERE id = $1`, *previous)
-		_ = s.blobs.Delete(ctx, "avatars/"+*previous)
-	}
-	u, err := s.loadUser(ctx, c.UserID)
+func (s *Server) ProfilePhotos(w http.ResponseWriter, r *http.Request, c session.Claims) {
+	var ids []string
+	err := s.pool.QueryRow(r.Context(), `SELECT array_remove(array_prepend(avatar_media_id,profile_photo_ids),NULL)
+        FROM users WHERE id=$1 AND deleted_at IS NULL AND status='active'`, r.PathValue("id")).Scan(&ids)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "storage")
+		writeError(w, 404, "not_found", "profile not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, u)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, ids)
+}
+
+func (s *Server) DeleteAvatar(w http.ResponseWriter, r *http.Request, c session.Claims) {
+	s.changePhoto(w, r, c, "", true)
+}
+
+func (s *Server) RemoveProfilePhoto(w http.ResponseWriter, r *http.Request, c session.Claims) {
+	s.changePhoto(w, r, c, r.PathValue("photo"), true)
+}
+
+func (s *Server) MakePrimaryPhoto(w http.ResponseWriter, r *http.Request, c session.Claims) {
+	s.changePhoto(w, r, c, r.PathValue("photo"), false)
+}
+
+func (s *Server) changePhoto(w http.ResponseWriter, r *http.Request, c session.Claims, photo string, remove bool) {
+	ctx := r.Context()
+	fail := func() { writeError(w, 500, "internal", "storage") }
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		fail()
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var ids []string
+	if err := tx.QueryRow(ctx, `SELECT array_remove(array_prepend(avatar_media_id,profile_photo_ids),NULL)
+        FROM users WHERE id=$1 FOR UPDATE`, c.UserID).Scan(&ids); err != nil {
+		fail()
+		return
+	}
+	if photo == "" && remove {
+		if len(ids) == 0 {
+			_ = tx.Rollback(ctx)
+			s.GetMe(w, r, c)
+			return
+		}
+		photo = ids[0]
+	}
+	index := slices.Index(ids, photo)
+	if index < 0 {
+		writeError(w, 404, "not_found", "profile photo not found")
+		return
+	}
+	ids = slices.Delete(ids, index, index+1)
+	if !remove {
+		ids = append([]string{photo}, ids...)
+	}
+	var primary *string
+	if len(ids) > 0 {
+		primary = &ids[0]
+		ids = ids[1:]
+	}
+	if _, err := tx.Exec(ctx, `UPDATE users SET avatar_media_id=$2,profile_photo_ids=$3,updated_at=now() WHERE id=$1`, c.UserID, primary, ids); err != nil {
+		fail()
+		return
+	}
+	var retired string
+	if remove {
+		if err := tx.QueryRow(ctx, `WITH retired AS (UPDATE feed_media SET status='deleted'
+            WHERE owner_id=$1 AND id=$2 AND storage_key='avatars/'||id RETURNING storage_key)
+            SELECT coalesce((SELECT storage_key FROM retired),'')`, c.UserID, photo).Scan(&retired); err != nil {
+			fail()
+			return
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		fail()
+		return
+	}
+	if retired != "" {
+		_ = s.blobs.Delete(ctx, retired)
+	}
+	s.GetMe(w, r, c)
 }
