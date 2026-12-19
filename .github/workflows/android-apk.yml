@@ -156,6 +156,12 @@ jobs:
       # Pass 2: x86_64 (emulators / Chromebooks). Same tree, x86_64 Rust .so
       # staged; the arm64 build output stays on disk but abiFilters (derived
       # from SKIP_EXPORT_ARCHS) keeps this APK x86_64-only.
+      - name: Generate a temporary debug-only signing key
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10 -dname "CN=Android Debug,O=Android,C=US"
+          fi
       - name: Assemble x86_64 APK
         env:
           SKIP_EXPORT_ARCHS: x86_64
