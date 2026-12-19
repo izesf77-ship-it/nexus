@@ -640,7 +640,10 @@ struct ChatView: View {
                 composerFocused = false
                 session.actionTarget = message
             }
-            .frame(maxWidth: NXChatBubbleLayout.maxWidth, alignment: mine ? .trailing : .leading)
+            .frame(maxWidth: min(NXChatBubbleLayout.maxWidth,
+                                 max(1, listWidth - 2 * NXChatBubbleLayout.listHorizontalPadding
+                                     - NXChatBubbleLayout.oppositeSideGap)),
+                   alignment: mine ? .trailing : .leading)
             if !mine { Spacer(minLength: NXChatBubbleLayout.oppositeSideGap) }
         }
     }

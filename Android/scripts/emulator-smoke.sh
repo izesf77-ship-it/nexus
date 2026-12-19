@@ -161,3 +161,6 @@ if grep -q 'Unable to find system image named:' "$OUT/simulator.log"; then
     grep 'Unable to find system image named:' "$OUT/simulator.log" | sort -u
     fail "Missing vector icons"
 fi
+cp "$OUT/8.xml" "$OUT/login.xml"
+cp "$OUT/9.xml" "$OUT/registration.xml"
+python3 "$(dirname "$0")/check-form-bounds.py" "$OUT"
