@@ -77,3 +77,53 @@ final class Stage18MediaTests: XCTestCase {
         XCTAssertEqual(decoded.media?.sha256, media.cipherSHA256)
     }
 }
+
+extension Stage18MediaTests {
+    func testReadMultipleFilesWithOriginalNamesAndCancelReview() throws {
+        let first = directory.appendingPathComponent("Маршрут встречи.txt")
+        let second = directory.appendingPathComponent("Без расширения")
+        try Data("Проверка".utf8).write(to: first)
+        try Data([1, 0, 4]).write(to: second)
+        var batch: NXAttachmentBatch? = try MediaImport.documents([first, second]).get()
+        let paths = try XCTUnwrap(batch?.drafts.map { $0.localURL })
+        XCTAssertEqual(batch?.drafts.map { $0.name }, [first.lastPathComponent, second.lastPathComponent])
+        XCTAssertEqual(try Data(contentsOf: paths[1]), Data([1, 0, 4]))
+        batch = nil
+        for path in paths { XCTAssertFalse(FileManager.default.fileExists(atPath: path.path)) }
+        for path in [first, second] { XCTAssertTrue(FileManager.default.fileExists(atPath: path.path)) }
+    }
+
+    func testNoPartialBatchForEmptyOrUnreadableFiles() throws {
+        let source = directory.appendingPathComponent("photo.jpg")
+        let empty = directory.appendingPathComponent("empty.pdf")
+        try Data([1, 2, 3]).write(to: source)
+        try Data().write(to: empty)
+        XCTAssertThrowsError(try MediaImport.documents([source, empty]).get())
+        XCTAssertThrowsError(try MediaImport.documents([source, directory]).get())
+        XCTAssertThrowsError(try MediaImport.documents([source, directory.appendingPathComponent("missing")]).get())
+    }
+
+    func testSelectionOrderAndOwnershipAfterSend() throws {
+        let urls = (0..<3).map { directory.appendingPathComponent("файл-\($0).txt") }
+        for source in urls { try Data([9]).write(to: source) }
+        var batch: NXAttachmentBatch? = try MediaImport.documents(urls).get()
+        let omitted = try XCTUnwrap(batch?.drafts[1].localURL)
+        let picked = try XCTUnwrap(batch?.take([2, 0, 2]))
+        defer { for item in picked { MediaOutbox.remove(item.localURL.path) } }
+        XCTAssertEqual(picked.map { $0.name }, ["файл-2.txt", "файл-0.txt"])
+        XCTAssertTrue(batch?.take([1]).isEmpty == true)
+        batch = nil
+        XCTAssertFalse(FileManager.default.fileExists(atPath: omitted.path))
+        for item in picked { XCTAssertTrue(FileManager.default.fileExists(atPath: item.localURL.path)) }
+    }
+
+    func testCaptionAndPhotoShareOneMessage() throws {
+        let media = NXMedia(mediaId: "img", attachmentId: "photo-1", kind: .photo,
+                            name: "photo.jpg", mime: "image/jpeg", size: 212)
+        let payload = NXMessagePayload(v: 2, text: "До встречи! ☀️", media: media.wire)
+        let copy = try JSONDecoder().decode(NXMessagePayload.self, from: JSONEncoder().encode(payload))
+        XCTAssertEqual(copy.media?.kind, .photo)
+        XCTAssertEqual(copy.media?.attachment, "photo-1")
+        XCTAssertEqual(copy.text, "До встречи! ☀️")
+    }
+}

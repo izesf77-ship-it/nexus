@@ -22,11 +22,17 @@ SWIFT
 sed '/^import /d; /^@Observable/d' Sources/NexusAndroid/AndroidPresence.swift
 cat <<'SWIFT'
 struct Post { let id: String }
+struct FeedVideoDraft {}
 struct TestFailure: Error {}
 final class APIClient {
     var uploaded: [String] = []
     var published: [[String]] = []
     var fail = false
+    func uploadFeedVideo(_ video: FeedVideoDraft) async throws -> Post {
+        if fail { throw TestFailure() }
+        uploaded.append("clip")
+        return Post(id: "clip")
+    }
     func uploadFeedMedia(data: Data, filename: String) async throws -> Post {
         if fail { throw TestFailure() }
         uploaded.append(filename)
@@ -79,7 +85,21 @@ let failed = await feed.create(text: "Hello", images: photos)
 precondition(!failed && api.published.count == 1 && feed.posts.count == 1)
 let plain = await feed.create(text: "Hello", images: [])
 precondition(plain && feed.posts.count == 2 && api.published.last?.isEmpty == true)
-print("PASS: empty post, four-photo limit, upload order, failed upload, text-only post")
+let clip = FeedVideoDraft()
+let failVideo = await feed.create(text:"Не публиковать без видео",images:[],video:clip)
+precondition(!failVideo && api.published.count == 2)
+api.fail = false
+let mixed = await feed.create(text:"",images:photos,video:clip)
+precondition(!mixed && api.published.count == 2 && api.uploaded.count == 4)
+let videoOnly = await feed.create(text:"",images:[],video:clip)
+let withText = await feed.create(text:"Тест",images:[],video:clip)
+precondition(videoOnly && withText && api.published.suffix(2) == [["clip"], ["clip"]])
+print("PASS: text, four-photo limit, order, video-only, video with text, mixed media refused, upload errors")
 SWIFT
 } > "$work/main.swift"
+for store in Sources/NexusAndroid/FeedModel.swift ios/Nexus/Core/FeedStore.swift; do
+    sed -n '/    func create(text: String, images:/,/^    }/p' "$store" > "$work/actual"
+    sed -n '/    func create(text: String, images:/,/^    }/p' "$work/main.swift" > "$work/reference"
+    diff -u "$work/reference" "$work/actual"
+done
 "${SWIFT_FRONTEND:-swift-frontend}" -interpret "$work/main.swift"
