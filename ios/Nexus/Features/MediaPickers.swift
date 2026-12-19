@@ -9,6 +9,7 @@
 
 import Foundation
 import UIKit
+import ImageIO
 import SwiftUI
 import PhotosUI
 import AVFoundation
@@ -16,6 +17,18 @@ import UniformTypeIdentifiers
 import CoreTransferable
 
 enum MediaImport {
+    static func reviewImage(_ url: URL) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1800
+        ]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return nil }
+        return UIImage(cgImage: cg)
+    }
+
     static func image(from data: Data, name: String) -> NXMediaDraft? {
         guard let image = UIImage(data: data) else { return nil }
         let resized = NXThumbnail.scaled(image, maxDimension: NXMediaLimits.imageMaxDimension)
