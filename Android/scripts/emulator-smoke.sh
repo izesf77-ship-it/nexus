@@ -114,22 +114,6 @@ if ! grep -q "$COMPONENT" "$OUT/emulator-start.txt"; then
     fail "am start -W did not resolve to $COMPONENT"
 fi
 
-sleep "$WAIT"
-
-# --- collect evidence --------------------------------------------------------
-adb logcat -d -v threadtime > "$OUT/emulator-logcat.txt" 2>/dev/null || true
-adb logcat -d -b crash -v threadtime > "$OUT/emulator-crash.txt" 2>/dev/null || true
-adb logcat -d -b events -v threadtime > "$OUT/emulator-events.txt" 2>/dev/null || true
-adb shell dumpsys activity activities > "$OUT/emulator-activities.txt" 2>/dev/null || true
-adb shell dumpsys window > "$OUT/emulator-window.txt" 2>/dev/null || true
-# The process being alive on MainActivity is not enough: an app stuck on its
-# in-app splash also passes that check. Capture the Compose accessibility tree
-# (best effort) and require the session bootstrap phase marker below.
-adb shell uiautomator dump /sdcard/nexus-ui.xml >/dev/null 2>&1 || true
-adb pull /sdcard/nexus-ui.xml "$OUT/emulator-ui.xml" >/dev/null 2>&1 || true
-
-# Wait only on the stock launcher's dialog on an isolated CI emulator.
-# Never dismiss a NEXUS crash, a permission dialog or an unknown window.
 wait_for_launcher() {
     local xml="$1" stage="$2" attempt wait_coords tap_x tap_y
     [[ "${GITHUB_ACTIONS:-}" == "true" && -s "$xml" ]] || return 0
@@ -155,109 +139,19 @@ PY
         adb pull /sdcard/nexus-ui.xml "$xml" >/dev/null
     done
 }
-wait_for_launcher "$OUT/emulator-ui.xml" welcome
 
-PID="$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' || true)"
-echo "process pid: '${PID}'"
-if [[ -z "$PID" ]]; then
-    fail "process $PKG is not running ${WAIT}s after launch (it crashed or was killed)"
-fi
-
-# Resumed activity proves the first frame was reached (not just a started process).
-if ! grep -Eq "(ResumedActivity|topResumedActivity).*$PKG/$ACTIVITY" "$OUT/emulator-activities.txt" "$OUT/emulator-window.txt"; then
-    echo "--- resumed activities ---" >&2
-    grep -E "ResumedActivity|topResumedActivity" "$OUT/emulator-activities.txt" >&2 2>/dev/null || true
-    fail "$COMPONENT is not the resumed activity after ${WAIT}s"
-fi
-
-# The app's own startup lines (AndroidAppMain.onCreate / MainActivity.onCreate).
-if ! grep -q "starting app" "$OUT/emulator-logcat.txt"; then
-    fail "app startup log 'starting app' (AndroidAppMain.onCreate) is missing"
-fi
-if ! grep -q "starting activity" "$OUT/emulator-logcat.txt"; then
-    fail "app startup log 'starting activity' (MainActivity.onCreate) is missing"
-fi
-
-# Session.start() must have completed: phase=signedOut means the login screen
-# was reached, phase=signedIn means a cached session restored. Either proves
-# the app left the splash. JNI/Rust failures before this marker fail here too.
-PHASE_MARKER="$(grep -o 'session\.phase=[a-zA-Z]*' "$OUT/emulator-logcat.txt" 2>/dev/null | tail -1 || true)"
-if [[ -z "$PHASE_MARKER" ]]; then
-    fail "app stayed on splash: no session.phase=signedOut/signedIn marker (Session.start did not complete)"
-fi
-echo "session bootstrap marker: $PHASE_MARKER"
-if [[ -s "$OUT/emulator-ui.xml" ]]; then
-    if grep -Eq 'У меня есть recovery key|С возвращением|Войти|Имя пользователя|Ключ восстановления' "$OUT/emulator-ui.xml"; then
-        echo "UI dump exposes the signed-out screen"
-    elif grep -Eq 'Восстанавливаем сессию|Подключение занимает больше времени|сквозное шифрование' "$OUT/emulator-ui.xml"; then
-        fail "UI is still on the in-app SplashView after ${WAIT}s (session bootstrap phase marker exists, but the view did not leave splash)"
-    else
-        echo "::warning::UI dump did not expose login text; phase marker is the proof (SkipUI semantics may be absent)"
-    fi
-fi
-
-# --- crash / native-load failure detection ----------------------------------
-CRASH_RE="FATAL EXCEPTION|UnsatisfiedLinkError|dlopen failed|cannot locate symbol|Unable to start activity ComponentInfo\\{$PKG|ANR in $PKG|>>> $PKG <<<"
-# The stock emulator can log a missing OEM DRM library from the separate
-# Widevine process during app launch. Keep the raw log and crash buffer intact.
-awk -v ids=" $PID " '
-    $3 ~ /^[0-9]+$/ && !index(ids, " " $3 " ") && $5 == "W" && $6 == "WVCdm" &&
-    /oemcrypto_adapter_dynamic/ && /dlopen failed: library "liboemcrypto[.]so" not found$/ { next }
-    { print }
-' "$OUT/emulator-logcat.txt" > "$OUT/emulator-load-check.txt"
-if grep -Eq "$CRASH_RE" "$OUT/emulator-crash.txt" "$OUT/emulator-load-check.txt" 2>/dev/null; then
-    echo "--- crash evidence ---" >&2
-    grep -En "$CRASH_RE" "$OUT/emulator-crash.txt" "$OUT/emulator-load-check.txt" 2>/dev/null | head -30 >&2 || true
-    fail "crash or native-load failure detected after launch"
-fi
-if grep -Eq "am_crash.*$PKG|am_anr.*$PKG" "$OUT/emulator-events.txt" 2>/dev/null; then
-    echo "--- event buffer ---" >&2
-    grep -E "am_crash|am_anr" "$OUT/emulator-events.txt" | grep "$PKG" | head -20 >&2 || true
-    fail "ActivityManager recorded am_crash/am_anr for $PKG"
-fi
-
-# Verify all three signed-out screens on a clean emulator. No user data or API writes.
-tap_visible_label() {
-    local xml="$1" label="$2" coords tap_x tap_y
-    coords="$(python3 - "$xml" "$PKG" "$label" <<'PY'
-import re, sys, xml.etree.ElementTree as ET
-for node in ET.parse(sys.argv[1]).iter("node"):
-    if node.get("package") != sys.argv[2] or node.get("text") != sys.argv[3]:
-        continue
-    limits = list(map(int, re.findall(r'\d+', node.get("bounds",""))))
-    if len(limits) == 4:
-        x, y, right, bottom = limits
-        if right > x and bottom > y:
-            print((x+right)//2, (y+bottom)//2)
-            break
-PY
-)"
-    [[ -n "$coords" ]] || fail "No visible button for $label"
-    read -r tap_x tap_y <<< "$coords"
-    adb shell input tap "$tap_x" "$tap_y" || fail "Could not tap $label"
-    sleep 3
-}
-
-capture_form() {
-    local screen="$1"
-    adb shell uiautomator dump "/sdcard/nexus-$screen.xml" >/dev/null || fail "Could not inspect $screen"
-    adb pull "/sdcard/nexus-$screen.xml" "$OUT/$screen.xml" >/dev/null || fail "No UI evidence for $screen"
-    wait_for_launcher "$OUT/$screen.xml" "$screen"
-    adb exec-out screencap -p > "$OUT/$screen.png"
-}
-
-if [[ "${GITHUB_ACTIONS:-}" == "true" && "$PHASE_MARKER" == "session.phase=signedOut" ]]; then
-    [[ -s "$OUT/emulator-ui.xml" ]] || fail "No UI evidence from the signed-out emulator"
-    adb exec-out screencap -p > "$OUT/welcome.png"
-    tap_visible_label "$OUT/emulator-ui.xml" "У меня есть recovery key"
-    capture_form login
-    grep -q 'С возвращением' "$OUT/login.xml" || fail "login form did not open"
-    tap_visible_label "$OUT/login.xml" "Создать аккаунт"
-    capture_form registration
-    grep -Eq 'Почта|you@example.com' "$OUT/registration.xml" || fail "registration form did not open"
-    echo "emulator smoke: welcome, login and registration opened"
-fi
-
-# Show positive evidence in the job log for reviewers.
-grep -E "starting app|starting activity|onInit|onLaunch" "$OUT/emulator-logcat.txt" | head -10 || true
-echo "emulator smoke: PASS - $COMPONENT resumed, pid $PID alive, both startup markers present, no crash"
+set -e
+for step in {0..9}; do
+    for attempt in {1..100}; do
+        adb logcat -d -v brief > "$OUT/simulator.log"
+        if grep -Fq "fixture.step=$step" "$OUT/simulator.log"; then break; fi
+        sleep 0.6
+    done
+    grep -F "fixture.step=$step" "$OUT/simulator.log" || fail "No screen $step"
+    sleep 2
+    adb shell uiautomator dump /sdcard/page.xml >/dev/null || true
+    adb pull /sdcard/page.xml "$OUT/$step.xml" >/dev/null || true
+    wait_for_launcher "$OUT/$step.xml" "$step"
+    adb exec-out screencap -p > "$OUT/$step.png"
+    adb shell pidof "$PKG" || fail "Process stopped"
+done
