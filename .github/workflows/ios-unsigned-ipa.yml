@@ -224,6 +224,15 @@ jobs:
           set -euo pipefail
           cd ios
 
+          mkdir -p ../build
+          xcodebuild build -configuration Debug -project Nexus.xcodeproj -scheme Nexus \
+            -destination "generic/platform=iOS Simulator" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            -derivedDataPath ../build/DerivedDataTests CODE_SIGNING_ALLOWED=NO > ../build-test.log 2>&1 || {
+              grep -m20 ": error: " ../build-test.log || true
+              tail -50 ../build-test.log
+              exit 1
+            }
+          echo "Simulator build is ready"
           # A GitHub image can ship a runtime that simctl lists as available
           # while its bundle is malformed; xcodebuild then fails to prepare
           # any device with "runtime path not found". Pick a runtime that is
@@ -292,7 +301,7 @@ jobs:
             xcrun simctl list runtimes || true
             xcrun simctl list devices available || true
             echo "SMOKE_SKIPPED=1" >> "$GITHUB_ENV"
-            exit 0
+            exit 1
           fi
 
           # Six candidates at six minutes each is half an hour spent proving
@@ -346,44 +355,7 @@ jobs:
             echo "::warning::no simulator on this runner could boot; building the IPA without a launch test"
             xcrun simctl list runtimes || true
             echo "SMOKE_SKIPPED=1" >> "$GITHUB_ENV"
-            exit 0
-          fi
-
-          mkdir -p ../build
-          # xcodebuild test launches the app in the simulator, so a crash on
-          # startup fails here even if the device build would have succeeded.
-          #
-          # The work is split in two because the halves fail differently.
-          # Building the test bundle needs no simulator and is merely slow;
-          # running it needs one and can wedge one. A single `xcodebuild test`
-          # fused them, so one wedged simulator cost the entire bound — and
-          # the `| tee` made it worse: the alarm killed xcodebuild, but a
-          # child kept the pipe open, so the step sat there instead of
-          # failing, and "Complete job" then hung on the leftovers. Build
-          # first, redirect to a file, then give every simulator attempt its
-          # own short bound.
-          set +e
-          # ARCHS is pinned because a generic simulator destination otherwise
-          # builds arm64 and x86_64, and the Rust XCFramework on the line
-          # above has only the aarch64-apple-ios-sim slice: the x86_64 link
-          # fails with undefined _nexus_* symbols. A concrete device
-          # destination never hit this, a generic one does.
-          perl -e 'alarm shift; exec @ARGV' 1500 \
-            xcodebuild build-for-testing -project Nexus.xcodeproj -scheme Nexus \
-              -destination "generic/platform=iOS Simulator" \
-              ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
-              -derivedDataPath ../build/DerivedDataTests \
-              CODE_SIGNING_ALLOWED=NO > ../build-test.log 2>&1
-          BUILD_STATUS=$?
-          set -e
-          if [ $BUILD_STATUS -ne 0 ]; then
-            # The tail alone can miss the error: xcodebuild interleaves
-            # warnings from every file, and the failing line can sit a
-            # thousand lines above the summary.
-            grep -n ": error: " ../build-test.log | head -40 || true
-            tail -n 300 ../build-test.log || true
-            echo "::error::building the simulator test bundle failed (exit $BUILD_STATUS)"
-            exit $BUILD_STATUS
+            exit 1
           fi
 
           APP=$(find ../build/DerivedDataTests/Build/Products/Debug-iphonesimulator -maxdepth 1 -name '*.app' | head -1)
@@ -392,7 +364,7 @@ jobs:
           mkdir -p ../comparison
           for screen in chats settings profile dialog themes edit contacts welcome login registration; do
             SIMCTL_CHILD_QA_PAGE="$screen" xcrun simctl launch --terminate-running-process "$SIMULATOR_ID" "$BUNDLE" -AppleLanguages "(ru)" -AppleLocale ru_RU
-            sleep 4
+            sleep 6
             xcrun simctl io "$SIMULATOR_ID" screenshot "../comparison/$screen.png"
           done
       - uses: actions/upload-artifact@v4
