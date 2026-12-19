@@ -5,10 +5,7 @@
 //  Регистрация: почта → код из письма → ключ восстановления. Тот же порядок,
 //  что на iOS, и тот же серверный поток `/v1/registrations`.
 //
-//  Ключ восстановления показывается последним и один раз: он выводится из
-//  случайных байтов на этом устройстве, сервер его не знает (хранит только
-//  escrow), поэтому «потом посмотрю в настройках» здесь невозможно — так же,
-//  как на iOS.
+//  Шаг с кодом восстанавливается из Android Keystore после перезапуска.
 //
 
 import Foundation
@@ -41,10 +38,13 @@ struct NXOnboardingScreen: View {
 
     @State var email = ""
     @State var username = ""
-    @State var name = ""
     @State var code = ""
-    @State var awaitingCode = false
-    private var step: Int { session.verifiedRegistration != nil ? 3 : (awaitingCode ? 2 : 1) }
+    @State private var now = Date()
+    @State private var resentAt: Date?
+    @FocusState private var codeFocused: Bool
+    private var remaining: Int { session.pendingRegistration?.secondsLeft(at: now) ?? 0 }
+    private var wait: Int { session.pendingRegistration?.resendWait(at: now) ?? 0 }
+    private var step: Int { session.verifiedRegistration != nil ? 3 : (session.pendingRegistration != nil ? 2 : 1) }
     @State var working = false
     @State var note: String?
     private var recoveryKey: String { session.verifiedRegistration?.keyText ?? "" }
@@ -52,20 +52,26 @@ struct NXOnboardingScreen: View {
 
     var body: some View {
         ZStack {
-            p.bg.ignoresSafeArea()
+            NXOnboardingBackground()
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        Text(step == 1 ? "Создать аккаунт" : (step == 2 ? "Код из письма" : "Ключ восстановления"))
-                            .font(.system(size: 20, weight: .bold))
-                            .foregroundStyle(p.text)
-                        Spacer()
-                        if step != 3 {
-                            Button("Закрыть") { onClose() }
-                                .font(.system(size: 15))
-                                .foregroundStyle(p.textSecondary)
-                                .disabled(working)
+                    if step == 3 {
+                        Text("Ключ восстановления").font(.system(size: 24, weight: .bold)).foregroundStyle(p.text)
+                    } else {
+                        HStack {
+                            Button {
+                                if step == 2 { changeEmail() } else { onClose() }
+                            } label: {
+                                Label("Назад", systemImage: "chevron.left").font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(p.textSecondary).frame(minHeight: 40)
+                            }.buttonStyle(.plain).disabled(working)
+                            Spacer()
+                            if step == 2 { stepBadge }
                         }
+                    }
+                    if !session.registrationSaved {
+                        Text("Не удалось сохранить регистрацию на устройстве. Завершите её до закрытия приложения.")
+                            .font(.caption).foregroundStyle(p.danger)
                     }
 
                     if step == 1 {
@@ -83,9 +89,23 @@ struct NXOnboardingScreen: View {
                             .lineSpacing(2)
                     }
                 }
-                .padding(18)
+                .padding(.horizontal, 22).padding(.top, 24).padding(.bottom, 34)
+                .frame(maxWidth: 520).frame(maxWidth: .infinity)
+            }.scrollDismissesKeyboard(.interactively)
+        }
+        .onAppear {
+            if let pending = session.pendingRegistration {
+                username = pending.username
+                email = pending.email
             }
         }
+    }
+
+    private var stepBadge: some View {
+        Text(step == 1 ? "Шаг 1 из 2" : "Шаг 2 из 2")
+            .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(p.accent)
+            .padding(.horizontal, 9).padding(.vertical, 4)
+            .background(p.accentSoft, in: Capsule())
     }
 
     // MARK: - Шаг 1
@@ -104,84 +124,124 @@ struct NXOnboardingScreen: View {
     }
 
     private var canRequestCode: Bool {
-        emailValid && usernameValid && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !working
+        emailValid && usernameValid && !working
     }
 
     private var stepOne: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("На почту придёт код подтверждения. Для входа с другого устройства понадобится ключ восстановления. Вы получите его после регистрации.")
-                .font(.system(size: 12.5))
-                .foregroundStyle(p.textSecondary)
-                .lineSpacing(2)
+            stepBadge
+            Text("Создайте аккаунт").font(.system(size: 28, weight: .bold)).foregroundStyle(p.text)
+            Text("Username увидят собеседники. Email нужен для подтверждения и восстановления. В поиске его не видно.")
+                .font(.system(size: 13.5)).foregroundStyle(p.textSecondary).lineSpacing(3)
 
-            field("Почта", text: $email, hint: "you@example.com", plain: true)
-            field("Имя пользователя", text: $username, hint: "латиница, от 5 символов", plain: true)
-            if !username.isEmpty && !usernameValid {
-                Text("Начните с латинской буквы. Можно использовать цифры и подчёркивание. Длина от 5 до 32 символов.")
-                    .font(.caption).foregroundStyle(p.textSecondary)
-            }
-            field("Имя", text: $name, hint: "Как вас показывать")
-
-            Button {
-                submit()
-            } label: {
+            field("Username", text: $username, hint: "anna_01", isEmail: false).padding(.top, 8)
+            Text(username.isEmpty ? "Латиница, цифры и _, от 5 до 32 символов" :
+                    (usernameValid ? "Формат подходит. Свободно ли имя, проверит сервер." :
+                     "Начните с латинской буквы. Допустимы цифры и _, от 5 до 32 символов."))
+                .font(.system(size: 11.5))
+                .foregroundStyle(username.isEmpty ? p.textTertiary : (usernameValid ? p.online : p.danger))
+            field("Email", text: $email, hint: "you@example.com", isEmail: true)
+            Text("Адрес виден только вам. Собеседники знают username.")
+                .font(.system(size: 11.5)).foregroundStyle(p.textTertiary)
+            Button { submit() } label: {
                 HStack(spacing: 8) {
-                    if working { ProgressView().tint(.white) }
-                    Text(working ? "Отправляем код…" : "Получить код")
-                        .font(.system(size: 15, weight: .semibold))
-                }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 50)
-                .background(canRequestCode ? p.accentSolid : p.textTertiary.opacity(0.4),
-                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .disabled(!canRequestCode)
+                    if working { ProgressView().tint(p.accentText) }
+                    Text(working ? "Отправляем код…" : "Получить код").font(.system(size: 16, weight: .semibold))
+                }.foregroundStyle(p.accentText).frame(maxWidth: .infinity, minHeight: 52)
+                    .background(canRequestCode ? p.accentSolid : p.textTertiary.opacity(0.4),
+                                in: RoundedRectangle(cornerRadius: 14))
+            }.buttonStyle(.plain).disabled(!canRequestCode).padding(.top, 8)
+            Text("Мы отправим шесть цифр на этот адрес. После подтверждения NEXUS покажет ключ восстановления.")
+                .font(.system(size: 11.5)).foregroundStyle(p.textTertiary).lineSpacing(2)
         }
     }
 
-    // MARK: - Шаг 2
-
     private var stepTwo: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Код отправлен на \(session.pendingRegistration?.emailMasked ?? "вашу почту"). Он действует ограниченное время; письмо можно запросить снова.")
-                .font(.system(size: 12.5))
-                .foregroundStyle(p.textSecondary)
-                .lineSpacing(2)
+        VStack(alignment: .leading, spacing: 16) {
+            NXBrandMark(size: 64)
+            Text("Подтвердите почту").font(.system(size: 30, weight: .bold)).foregroundStyle(p.text)
+            Text("Мы отправили шесть цифр. Введите их, чтобы создать аккаунт.")
+                .font(.system(size: 13.5)).foregroundStyle(p.textSecondary).lineSpacing(3)
+            Button { changeEmail() } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "envelope").foregroundStyle(p.accent)
+                    Text(session.pendingRegistration?.email ?? email)
+                        .font(.system(size: 14, weight: .medium)).foregroundStyle(p.text).lineLimit(2)
+                    Spacer(minLength: 0)
+                    Image(systemName: "pencil").foregroundStyle(p.accent)
+                }.padding(14).background(p.card, in: RoundedRectangle(cornerRadius: 16))
+            }.buttonStyle(.plain).disabled(working).accessibilityLabel("Изменить адрес почты")
 
-            field("Код", text: $code, hint: "6 цифр", plain: true)
+            otpField
+            HStack {
+                if working { ProgressView().tint(p.accent) }
+                if remaining == 0 {
+                    Text("Срок действия кода истёк").foregroundStyle(p.danger)
+                } else if let resentAt, now.timeIntervalSince(resentAt) < 4 {
+                    Text("Код отправлен повторно").foregroundStyle(p.online)
+                } else {
+                    Text("Код из письма").foregroundStyle(p.textSecondary)
+                }
+                Spacer()
+                Text(clock(remaining)).foregroundStyle(remaining < 60 ? p.danger : p.textTertiary)
+            }.font(.system(size: 12.5, weight: .medium))
+
+            Button { resend() } label: {
+                Text(wait > 0 ? "Отправить снова через " + clock(wait) : "Отправить код снова")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(wait > 0 ? p.textTertiary : p.accent)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(p.card, in: RoundedRectangle(cornerRadius: 14))
+            }.buttonStyle(.plain).disabled(working || wait > 0)
+            Text("Не сообщайте код другим людям. Он нужен только для подтверждения почты в NEXUS.")
+                .font(.caption).foregroundStyle(p.textSecondary)
+        }
+        .task {
+            now = Date()
+            codeFocused = remaining > 0
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+                now = Date()
+            }
+        }
+    }
+
+    private var otpField: some View {
+        ZStack {
+            TextField("", text: $code)
+                .keyboardType(.numberPad).autocorrectionDisabled().focused($codeFocused)
+                .textFieldStyle(.plain).opacity(0.02).frame(height: 58)
+                .disabled(working || remaining == 0)
+                .accessibilityLabel("Шестизначный код из письма")
                 .onChange(of: code) { _, value in
                     let digits = OTPCode.normalize(value)
-                    if digits != value { code = digits }
+                    if value != digits { code = digits; return }
+                    if digits.count == 6 { confirm() }
                 }
-
-            Button {
-                confirm()
-            } label: {
-                HStack(spacing: 8) {
-                    if working { ProgressView().tint(.white) }
-                    Text(working ? "Проверяем…" : "Подтвердить")
-                        .font(.system(size: 15, weight: .semibold))
+            HStack(spacing: 7) {
+                ForEach(0..<6, id: \.self) { index in
+                    Text(String(code.dropFirst(index).prefix(1)))
+                        .font(.system(size: 24, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.text).frame(maxWidth: .infinity, minHeight: 56)
+                        .background(p.card, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12)
+                            .stroke(codeFocused && index == code.count ? p.accent : p.hairline, lineWidth: 1.5))
                 }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 50)
-                .background(working || code.count != 6 ? p.textTertiary.opacity(0.4) : p.accentSolid,
-                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .disabled(working || code.count != 6)
-
-            Button {
-                resend()
-            } label: {
-                Text("Отправить код снова")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(p.accent)
-            }
-            .buttonStyle(.plain)
+            }.allowsHitTesting(false).accessibilityHidden(true)
         }
+    }
+
+    private func changeEmail() {
+        guard !working else { return }
+        codeFocused = false
+        code = ""
+        note = nil
+        resentAt = nil
+        session.clearRegistration()
+    }
+
+    private func clock(_ seconds: Int) -> String {
+        String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 
     // MARK: - Шаг 3
@@ -193,7 +253,7 @@ struct NXOnboardingScreen: View {
                 .foregroundStyle(p.textSecondary)
                 .lineSpacing(2)
 
-            Text(recoveryKey)
+            Text(RecoveryKey.parse(recoveryKey)?.grouped ?? recoveryKey)
                 .font(.system(size: 17, weight: .semibold, design: .monospaced))
                 .foregroundStyle(p.text)
                 .lineSpacing(5)
@@ -241,12 +301,14 @@ struct NXOnboardingScreen: View {
 
     // MARK: - Поля и действия
 
-    private func field(_ title: String, text: Binding<String>, hint: String, plain: Bool = false) -> some View {
+    private func field(_ title: String, text: Binding<String>, hint: String, isEmail: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(p.textSecondary)
             TextField(hint, text: text)
+                .keyboardType(isEmail ? .emailAddress : .asciiCapable)
+                .disabled(working)
                 .textFieldStyle(.plain)
                 .font(.system(size: 15))
                 .foregroundStyle(p.text)
@@ -267,18 +329,21 @@ struct NXOnboardingScreen: View {
         working = true
         note = nil
         Task {
-            let failure = await session.startRegistration(email: email, username: username, displayName: name)
+            let handle = username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let address = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let failure = await session.startRegistration(email: address, username: handle, displayName: handle)
             working = false
             if let failure {
                 note = failure
             } else {
-                awaitingCode = true
+                now = Date()
+                code = ""
             }
         }
     }
 
     private func confirm() {
-        guard !working else { return }
+        guard !working, remaining > 0, code.count == 6 else { return }
         working = true
         note = nil
         Task {
@@ -286,19 +351,27 @@ struct NXOnboardingScreen: View {
             working = false
             if let failure {
                 note = failure
-                if session.pendingRegistration == nil { awaitingCode = false }
+                code = ""
+                now = Date()
+                codeFocused = remaining > 0
             }
         }
     }
 
     private func resend() {
-        guard !working else { return }
+        guard !working, wait == 0 else { return }
         working = true
         note = nil
         Task {
             let failure = await session.resendRegistrationCode()
             working = false
             if let failure { note = failure }
+            else {
+                code = ""
+                now = Date()
+                resentAt = now
+                codeFocused = true
+            }
         }
     }
 }

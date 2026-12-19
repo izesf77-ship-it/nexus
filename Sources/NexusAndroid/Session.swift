@@ -303,14 +303,18 @@ public final class Session {
         restoration = request
         let cached = await Task.detached(priority: .userInitiated) { AndroidSecureStore.load() }.value
         guard phase == .launching, restoration == request else { return }
-        restoration = nil
         savedUsername = cached?.username
         if let cached, cached.autoLogin {
+            restoration = nil
             storedSessionAvailable = true
             logger.info("session.bootstrap.cached")
             await restoreSavedSession(cached)
             return
         }
+        let checkpoint = await Task.detached(priority: .userInitiated) { AndroidSecureStore.registration() }.value
+        guard phase == .launching, restoration == request else { return }
+        restoration = nil
+        if let checkpoint { restoreRegistration(checkpoint) }
         // No automatic session: show the login screen now, check the server
         // in the background, and let the user retry from there.
         self.setPhase(.signedOut)
@@ -2150,25 +2154,74 @@ public final class Session {
 
     // MARK: - Регистрация
 
-    /// Что нужно помнить между отправкой письма и вводом кода. Ключ и seed
-    /// живут только в памяти: если приложение закроют, регистрацию придётся
-    /// начать заново — потерять ключ, который сервер уже запечатал, хуже,
-    /// чем потерять минуту.
-    public struct PendingRegistration {
+    /// Store the registration only in the Keystore-backed private store. Never persist the OTP.
+    public struct PendingRegistration: Codable {
         public let intentId: String
         public let email: String
         public let emailMasked: String
         public let username: String
         public let keyText: String
-        public let expiresAt: Date
+        public var expiresAt: Date
+        public var resendAvailableAt: Date = .distantPast
+
+        func secondsLeft(at now: Date) -> Int {
+            max(0, Int(ceil(expiresAt.timeIntervalSince(now))))
+        }
+
+        func resendWait(at now: Date) -> Int {
+            max(0, Int(ceil(resendAvailableAt.timeIntervalSince(now))))
+        }
     }
 
+    private struct RegistrationCheckpoint: Codable {
+        let registration: PendingRegistration
+        let seed: Data
+        let device: String
+        let origin: String
+        let verified: Bool
+    }
+
+    private func persistRegistration(_ pending: PendingRegistration, verified: Bool) {
+        guard let seed = registrationSeed else { return }
+        let record = RegistrationCheckpoint(registration: pending, seed: seed, device: deviceId,
+                                            origin: baseURL.absoluteString, verified: verified)
+        guard let data = try? JSONEncoder().encode(record),
+              AndroidSecureStore.saveRegistration(data.base64EncodedString()) else {
+            // A stale intent must not replace the current one on restart.
+            AndroidSecureStore.discardRegistration()
+            registrationSaved = false
+            return
+        }
+        registrationSaved = true
+    }
+
+    private func restoreRegistration(_ value: String) {
+        guard let data = Data(base64Encoded: value),
+              let record = try? JSONDecoder().decode(RegistrationCheckpoint.self, from: data),
+              record.device == deviceId, record.origin == baseURL.absoluteString,
+              record.seed.count == 32, !record.registration.intentId.isEmpty,
+              let key = RecoveryKey.parse(record.registration.keyText) else {
+            AndroidSecureStore.discardRegistration()
+            return
+        }
+        registrationKey = key
+        registrationSeed = record.seed
+        if record.verified {
+            verifiedRegistration = record.registration
+        } else {
+            pendingRegistration = record.registration
+        }
+    }
+
+    private(set) var registrationSaved = true
     public var pendingRegistration: PendingRegistration?
     private var registrationKey: RecoveryKey?
     private var registrationSeed: Data?
     private(set) var verifiedRegistration: PendingRegistration?
 
     func clearRegistration() {
+        AndroidSecureStore.discardRegistration()
+        registrationSaved = true
         pendingRegistration = nil
         verifiedRegistration = nil
         registrationSeed = nil
@@ -2225,12 +2278,12 @@ public final class Session {
                 captchaToken: nil)
             registrationKey = key
             registrationSeed = seed
-            pendingRegistration = PendingRegistration(intentId: start.intentId,
-                                                      email: email,
-                                                      emailMasked: start.emailMasked,
-                                                      username: username,
-                                                      keyText: key.text,
-                                                      expiresAt: Date().addingTimeInterval(Double(start.expiresIn)))
+            let pending = PendingRegistration(intentId: start.intentId, email: email,
+                                              emailMasked: start.emailMasked, username: username,
+                                              keyText: key.text, expiresAt: Date().addingTimeInterval(Double(start.expiresIn)),
+                                              resendAvailableAt: Date().addingTimeInterval(Double(start.resendAfter)))
+            persistRegistration(pending, verified: false)
+            pendingRegistration = pending
             return nil
         } catch let apiError as APIError {
             return Session.describe(apiError)
@@ -2247,7 +2300,9 @@ public final class Session {
             return "Регистрация не найдена. Начните заново."
         }
         let code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard code.count >= 4 else { return "Введите код из письма" }
+        guard !isWorking, code.count == 6, code.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+            return "Введите шесть цифр из письма"
+        }
 
         let attempt = authEpoch.begin()
         isWorking = true
@@ -2256,6 +2311,7 @@ public final class Session {
             let result = try await api.verifyRegistration(intentId: pending.intentId, code: code)
             try requireCurrentAttempt(attempt)
             guard result.username == pending.username else { return "Имя аккаунта не совпало" }
+            persistRegistration(pending, verified: true)
             verifiedRegistration = pending
             pendingRegistration = nil
             return nil
@@ -2264,7 +2320,10 @@ public final class Session {
         } catch let apiError as APIError {
             switch apiError.code {
             case "invalid_code": return "Код не подошёл"
-            case "code_expired", "already_used", "invalid_intent":
+            case "code_expired":
+                pendingRegistration?.expiresAt = Date()
+                return "Срок действия кода истёк. Запросите новый код."
+            case "already_used", "invalid_intent":
                 clearRegistration()
                 return "Код истёк. Начните регистрацию заново."
             case "too_many_attempts": return "Слишком много попыток. Подождите немного."
@@ -2302,11 +2361,22 @@ public final class Session {
     }
 
     public func resendRegistrationCode() async -> String? {
-        guard let pending = pendingRegistration else { return "Регистрация не найдена" }
+        guard var pending = pendingRegistration, !isWorking else { return "Регистрация недоступна" }
+        guard pending.resendWait(at: Date()) == 0 else { return "Подождите перед повторной отправкой" }
+        isWorking = true
+        defer { isWorking = false }
         do {
-            _ = try await api.resendRegistration(intentId: pending.intentId)
+            let response = try await api.resendRegistration(intentId: pending.intentId)
+            guard response.intentId == pending.intentId, pendingRegistration?.intentId == pending.intentId else {
+                return "Регистрация изменилась"
+            }
+            pending.expiresAt = Date().addingTimeInterval(Double(response.expiresIn))
+            pending.resendAvailableAt = Date().addingTimeInterval(Double(response.resendAfter))
+            persistRegistration(pending, verified: false)
+            pendingRegistration = pending
             return nil
         } catch let apiError as APIError {
+            if apiError.code == "invalid_intent" || apiError.code == "already_used" { clearRegistration() }
             return Session.describe(apiError)
         } catch {
             return Session.describe(error)
