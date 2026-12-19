@@ -323,7 +323,7 @@ jobs:
               # decides whether the device is actually usable.
               echo "::warning::$CANDIDATE_NAME did not accept a boot request; checking its state"
             fi
-            if ! perl -e 'alarm shift; exec @ARGV' 180 xcrun simctl bootstatus "$CANDIDATE_ID" -b; then
+            if ! perl -e 'alarm shift; exec @ARGV' 540 xcrun simctl bootstatus "$CANDIDATE_ID" -b; then
               echo "::warning::$CANDIDATE_NAME did not finish booting; trying the next runtime"
               continue
             fi

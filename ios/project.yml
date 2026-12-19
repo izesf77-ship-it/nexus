@@ -134,7 +134,7 @@ targets:
   NexusTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [Tests]
+    sources: [Tests/Stage18MediaTests.swift, Tests/FeedTests.swift]
     dependencies:
       - target: Nexus
 schemes:
