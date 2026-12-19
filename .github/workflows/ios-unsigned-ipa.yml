@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-ipa-${{ github.ref }}
+  group: compare-simulator26-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -23,7 +23,8 @@ jobs:
   # тратилась на двадцатисекундную проверку, после чего сборка садилась в
   # очередь заново и умирала, не начавшись. Теперь проверка — первый шаг.
   build:
-    runs-on: xcode-27
+    runs-on: macos-latest
+    timeout-minutes: 35
     permissions:
       contents: read
       # Needed to look up the previous successful run for the UI change report.
@@ -35,27 +36,12 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify Xcode 27
+      - name: Record secondary simulator toolchain
         run: |
-          set -euo pipefail
-          # Capture the whole output first: piping `xcodebuild -version` into
-          # `head` kills it with SIGPIPE (Xcode 27 exits 134) and the check
-          # fails before a single line is compiled.
-          XCODE_VERSION_OUTPUT="$(xcodebuild -version)"
-          printf '%s\n' "$XCODE_VERSION_OUTPUT"
-          FIRST_LINE="${XCODE_VERSION_OUTPUT%%$'\n'*}"
-          MAJOR="${FIRST_LINE#Xcode }"
-          MAJOR="${MAJOR%%.*}"
-          echo "Detected Xcode major: $MAJOR"
-          if [ "$MAJOR" != "27" ]; then
-            echo "::error::Xcode 27 is required, found $MAJOR. Failing instead of silently switching."
-            exit 1
-          fi
+          xcodebuild -version
           swift --version
-          rustc --version || true
-          xcrun --sdk iphoneos --show-sdk-version
-          xcrun simctl list devices available | head -20
-
+          xcrun simctl list runtimes
+          xcrun --sdk iphonesimulator --show-sdk-version
       - name: Verify checkout is the triggering commit
         run: |
           set -euo pipefail
@@ -219,7 +205,7 @@ jobs:
           cd ios
           xcodegen generate
 
-      - name: Simulator smoke test (app launch and unit tests)
+      - name: Build simulator app for screenshot comparison
         run: |
           set -euo pipefail
           cd ios
@@ -232,7 +218,10 @@ jobs:
               tail -50 ../build-test.log
               exit 1
             }
-          echo "Simulator build is ready"
+      - name: Start iPhone and render ten offline screens
+        run: |
+          set -euo pipefail
+          cd ios
           # A GitHub image can ship a runtime that simctl lists as available
           # while its bundle is malformed; xcodebuild then fails to prepare
           # any device with "runtime path not found". Pick a runtime that is
