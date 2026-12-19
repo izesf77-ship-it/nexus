@@ -60,6 +60,19 @@ final class AndroidAppearance {
         await synchronize(api)
     }
 
+    @MainActor func deleteCustom(id: String, api: APIClient) async {
+        guard !stopped, !NXThemeCatalog.isBuiltIn(id), state.custom.contains(where: { $0.id == id }) else { return }
+        let wasActive = state.selected == id
+        state.custom.removeAll { $0.id == id }
+        if wasActive {
+            revision += 1
+            select(.nexus, background: NXTheme.nexus.wallpaper)
+            state.pending = true
+        }
+        persist()
+        if wasActive { await synchronize(api) }
+    }
+
     // Wallpaper is an independent server preference, not a custom theme.
     @MainActor func setDefaultBackground(_ id: String, api: APIClient) async {
         guard !stopped, NXChatBackgroundPreset.preset(id: id) != nil else { return }
