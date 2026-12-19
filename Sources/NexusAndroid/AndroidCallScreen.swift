@@ -37,22 +37,24 @@ struct NXCallScreen: View {
                     .ignoresSafeArea()
                     .onTapGesture { /* фон не закрывает звонок: только кнопки */ }
 
-                Group {
-                    switch calls.phase {
-                    case .incoming:
-                        AndroidIncomingCallCard()
-                    case .outgoing, .connecting:
-                        AndroidRingingCallCard()
-                    case .active:
-                        AndroidActiveCallCard()
-                    case .ended, .failed:
-                        AndroidCallTerminalCard()
-                    case .idle:
-                        EmptyView()
+                GeometryReader { geometry in
+                    Group {
+                        switch calls.phase {
+                        case .incoming:
+                            AndroidIncomingCallCard()
+                        case .outgoing, .connecting:
+                            AndroidRingingCallCard()
+                        case .active:
+                            AndroidActiveCallCard()
+                        case .ended, .failed:
+                            AndroidCallTerminalCard()
+                        case .idle:
+                            EmptyView()
+                        }
                     }
+                    .padding(.horizontal, max(20, (geometry.size.width - 380) / 2))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .padding(.horizontal, 20)
-                .frame(maxWidth: 420)
             }
         }
     }

@@ -260,6 +260,7 @@ if [[ "${GITHUB_ACTIONS:-}" == "true" && "$PHASE_MARKER" == "session.phase=signe
     if grep -Fq 'missing icon' "$OUT"/{emulator-ui,login,registration}.xml; then
         fail "Android failed to resolve an onboarding icon"
     fi
+    python3 "$(dirname "$0")/check-form-bounds.py" "$OUT" || fail "clipped registration or login controls"
     echo "emulator smoke: welcome, login and registration opened"
 fi
 
