@@ -2,9 +2,6 @@ import Foundation
 import SwiftUI
 #if canImport(NexusCore)
 import NexusCore
-#else
-import UIKit
-import ImageIO
 #endif
 
 /// Only private copies made by the picker belong here. Once claimed, an item
@@ -63,15 +60,7 @@ struct NXReviewPage: View {
             if !Task.isCancelled { preview = NXImageTools.image(from: data) }
             #else
             let picture = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-                let options: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 1800
-                ]
-                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                      let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-                else { return nil }
-                return UIImage(cgImage: cg)
+                MediaImport.reviewImage(url)
             }.value
             if !Task.isCancelled, let picture { preview = Image(uiImage: picture) }
             #endif
@@ -113,7 +102,7 @@ struct NXAttachmentReview: View {
                         .font(.caption).foregroundStyle(Color.white.opacity(0.8))
                 }
                 HStack(alignment: .bottom, spacing: 10) {
-                    TextField("Добавить подпись…", text: $caption, axis: .vertical)
+                    captionField
                         .textFieldStyle(.plain).focused($focused)
                         .lineLimit(4)
                         .padding(.horizontal, 14)
@@ -142,6 +131,16 @@ struct NXAttachmentReview: View {
             caption = initialCaption
             ready = true
         }
+    }
+
+    private var captionField: some View {
+        #if canImport(NexusCore)
+        TextField("Добавить подпись…", text: $caption, axis: .vertical)
+        #else
+        TextField("Подпись", text: $caption,
+                  prompt: Text("Добавить подпись…").foregroundColor(.white.opacity(0.65)),
+                  axis: .vertical)
+        #endif
     }
 
     private var header: some View {
