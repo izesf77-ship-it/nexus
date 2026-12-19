@@ -254,7 +254,12 @@ if [[ "${GITHUB_ACTIONS:-}" == "true" && "$PHASE_MARKER" == "session.phase=signe
     grep -q 'С возвращением' "$OUT/login.xml" || fail "login form did not open"
     tap_visible_label "$OUT/login.xml" "Создать аккаунт"
     capture_form registration
-    grep -Eq 'Почта|you@example.com' "$OUT/registration.xml" || fail "registration form did not open"
+    for label in "Шаг 1 из 2" Username Email "Получить код"; do
+        grep -Fq "$label" "$OUT/registration.xml" || fail "Registration control missing: $label"
+    done
+    if grep -Fq 'missing icon' "$OUT"/{emulator-ui,login,registration}.xml; then
+        fail "Android failed to resolve an onboarding icon"
+    fi
     echo "emulator smoke: welcome, login and registration opened"
 fi
 
