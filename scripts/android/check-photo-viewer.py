@@ -21,7 +21,7 @@ struct FeedMedia { let id: String; let url: String; let isVideo: Bool }
 '''
 swift += snippet(src / 'FeedModel.swift', 'enum FeedMediaURL {')
 swift += snippet(src / 'FeedView.swift', 'struct FeedPhoto:')
-swift += snippet(src / 'PhotoViewer.swift', 'enum NXPhotoMotion {')
+swift += snippet(src / 'PhotoGestures.swift', 'enum NXPhotoMotion {')
 swift += '''
 let items = [
     FeedMedia(id:"p1",url:"/first",isVideo:false),
