@@ -306,7 +306,7 @@ struct NXChatWallpaper: View {
 
 /// Only the parent sheet's Apply action persists edits. A legacy palette
 /// remains the fallback for untouched colors until the user resets it.
-private struct NXChatColorsEditor: View {
+struct NXChatColorsEditor: View {
     @Binding var draft: AndroidChatStyle
     @Environment(\.nx) private var p
     @State private var editing = ""
