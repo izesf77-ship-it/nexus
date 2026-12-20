@@ -141,7 +141,7 @@ PY
 }
 
 set -e
-for step in {0..3}; do
+for step in {0..4}; do
     for attempt in {1..100}; do
         adb logcat -d -v brief > "$OUT/simulator.log"
         if grep -Fq "fixture.step=$step" "$OUT/simulator.log"; then break; fi
@@ -155,6 +155,24 @@ for step in {0..3}; do
     wait_for_launcher "$OUT/$step.xml" "$step"
     adb exec-out screencap -p > "$OUT/$step.png"
     adb shell pidof "$PKG" || fail "Process stopped"
+    if [[ "$step" == 3 ]]; then
+        cp "$OUT/3.png" "$OUT/viewer.png"
+        cp "$OUT/3.xml" "$OUT/viewer.xml"
+        python3 - "$OUT/3.xml" <<'PY2'
+import re,sys,xml.etree.ElementTree as ET,subprocess
+for n in ET.parse(sys.argv[1]).iter("node"):
+    if 'Сохранить фото' in [n.get('text'),n.get('content-desc')]:
+        a,b,c,d=map(int,re.findall(r'\d+',n.get("bounds","")))
+        subprocess.run(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)])
+        break
+PY2
+        sleep 1
+        adb shell input tap 540 1150
+        adb shell input tap 540 1150
+        sleep 2
+        adb exec-out screencap -p > "$OUT/zoom.png"
+        adb shell ls /sdcard/Pictures/NEXUS/ > "$OUT/saved.txt" || true
+    fi
 done
 
 if grep -q 'Unable to find system image named:' "$OUT/simulator.log"; then
@@ -182,8 +200,8 @@ snap() {
     adb pull /sdcard/page.xml "$OUT/$1.xml" >/dev/null || true
     adb logcat -d -v brief > "$OUT/simulator.log"
 }
-cp "$OUT/3.png" "$OUT/panel.png"
-cp "$OUT/3.xml" "$OUT/panel.xml"
+cp "$OUT/4.png" "$OUT/panel.png"
+cp "$OUT/4.xml" "$OUT/panel.xml"
 tap_text panel Файл
 snap 3
 if ! grep -q 'Маршрут встречи.txt' "$OUT/3.xml"; then snap 3; fi
@@ -206,3 +224,5 @@ grep -q 'Маршрут встречи.txt' "$OUT/3.xml" || fail "No document re
 grep -q 'Встреча в субботу' "$OUT/3.xml" || fail "No prefill"
 grep -q 'Подпись будет' "$OUT/6.xml" || fail "No gallery review"
 grep -q 'Встреча.mp4' "$OUT/7.xml" || fail "No video preview"
+
+grep -q NEXUS "$OUT/saved.txt" || fail "Photo not saved"
