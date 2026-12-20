@@ -324,7 +324,7 @@ struct ChatsView: View {
                             .font(.system(size: 12)).accessibilityLabel("Без звука")
                     }
                     if let stamp = chat.lastMessage?.createdAt, let date = DateParsing.date(from: stamp) {
-                        Text(Self.timeLabel(date))
+                        Text(NXDate.listStamp(date))
                             .font(.system(size: 12))
                             .foregroundStyle(chat.unreadCount > 0 && !chat.isMuted ? p.accent : p.textSecondary)
                     }
@@ -398,12 +398,6 @@ struct ChatsView: View {
         return session.cachedPreview(for: message) ?? "Новое сообщение"
     }
 
-    private static func timeLabel(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "d MMM"
-        formatter.locale = Locale(identifier: "ru_RU")
-        return formatter.string(from: date)
-    }
 }
 
 struct NXListActions: View {
@@ -473,7 +467,7 @@ struct NXCachedPreview: View {
     let close: () -> Void
     @Environment(\.nx) private var palette
     @State private var style = AndroidChatStyle()
-    private var p: NXPalette { palette.chatColors(style.colors) }
+    private var p: NXPalette { palette.chatColors(style) }
 
     var body: some View {
         let messages = session.previewMessages(chat.id)
@@ -523,8 +517,8 @@ struct NXCachedPreview: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(message.isDeleted ? "Сообщение удалено" : message.previewText)
                     .font(.system(size: 14)).foregroundStyle(mine ? p.bubbleOutText : p.bubbleInText)
-                Text(ChatView.time(message.createdAt)).font(.system(size: 9.5))
-                    .foregroundStyle(mine ? p.bubbleOutText.opacity(0.76) : p.textTertiary)
+                Text(NXDate.timeString(message.createdAt)).font(.system(size: 9.5))
+                    .foregroundStyle(mine ? p.bubbleOutText.opacity(0.72) : p.bubbleInText.opacity(0.56))
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             .background(p.bubbleFill(mine: mine), in: RoundedRectangle(cornerRadius: 13))

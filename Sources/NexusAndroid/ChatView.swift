@@ -28,7 +28,7 @@ struct ChatView: View {
     @State private var showPeer = false
     @State private var extraReaction: ChatMessage?
     @State private var jumpID: String?
-    private var p: NXPalette { palette.chatColors(style.colors) }
+    private var p: NXPalette { palette.chatColors(style) }
     @FocusState var composerFocused: Bool
 
     @State var forwardMessage: ChatMessage?
@@ -475,6 +475,7 @@ struct ChatView: View {
     // MARK: - Лента
 
     var messageList: some View {
+        let items = session.messages
         let matches = hits
         let currentID = matches.indices.contains(hit) ? matches[hit] : nil
         return GeometryReader { geo in
@@ -491,10 +492,9 @@ struct ChatView: View {
                                 Task { await session.earlierNotes(chat) }
                             }.disabled(session.loadingEarlier)
                         }
-                        ForEach(session.messages) { message in
-                            bubble(message)
-                                .background(currentID == message.id ? p.accentSoft : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 16))
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, message in
+                            messageRow(message, position: NXBubblePosition(items, index: index),
+                                       highlighted: currentID == message.id)
                                 .id(message.id)
                         }
                     }
@@ -540,7 +540,33 @@ struct ChatView: View {
         }
     }
 
-    func bubble(_ message: ChatMessage) -> some View {
+    private func messageRow(_ message: ChatMessage, position: NXBubblePosition,
+                            highlighted: Bool) -> some View {
+        VStack(spacing: 0) {
+            if position.showsDay {
+                Text(NXDate.dayHeader(message.createdAt))
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(p.textSecondary)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(p.card.opacity(0.93), in: Capsule())
+                    .overlay(Capsule().stroke(p.hairline, lineWidth: 1))
+                    .padding(.vertical, 12)
+            }
+            bubble(message, position: position)
+                .background(highlighted ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 16))
+        }
+    }
+
+    private func bubbleShape(_ position: NXBubblePosition, mine: Bool) -> UnevenRoundedRectangle {
+        let radius = p.bubbleRadius
+        return UnevenRoundedRectangle(topLeadingRadius: !mine && !position.first ? 6 : radius,
+                                      bottomLeadingRadius: !mine && !position.last ? 6 : radius,
+                                      bottomTrailingRadius: mine && !position.last ? 6 : radius,
+                                      topTrailingRadius: mine && !position.first ? 6 : radius)
+    }
+
+    private var incomingAccent: Color { style.incomingHex == nil ? p.accent : p.bubbleInText.opacity(0.92) }
+
+    func bubble(_ message: ChatMessage, position: NXBubblePosition) -> some View {
         let mine = message.senderId == session.me?.id
         let isSticker = message.media?.kind == .sticker
         let isVideoNote = message.media?.kind == .videoNote
@@ -557,7 +583,7 @@ struct ChatView: View {
                     HStack(spacing: 3) {
                         Text(sender)
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(p.accent)
+                            .foregroundStyle(incomingAccent)
                             .lineLimit(1)
                         if session.isVerifiedSender(message.senderId) {
                             NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 11.5))
@@ -568,7 +594,7 @@ struct ChatView: View {
                     HStack(spacing: 3) {
                         Text("Переслано от \(forwarded)")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(mine ? p.bubbleOutText.opacity(0.75) : p.textSecondary)
+                            .foregroundStyle(mine ? p.bubbleOutText.opacity(0.75) : p.bubbleInText.opacity(0.72))
                             .lineLimit(1)
                         if message.forwardedVerified == true {
                             NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 11),
@@ -589,13 +615,13 @@ struct ChatView: View {
                                   availableWidth: NXChatBubbleLayout.mediaAvailableWidth(listWidth: listWidth))
                         if let progress = message.uploadProgress, progress < 1 {
                             ProgressView(value: progress)
-                                .tint(mine ? p.bubbleOutText : p.accent)
+                                .tint(mine ? p.bubbleOutText : incomingAccent)
                                 .frame(width: 140)
                         }
                     }
                     if !message.text.isEmpty {
                         NXAndroidMessageText(text: message.text, formatted: message.system == nil)
-                            .tint(mine ? p.bubbleOutText : p.accent)
+                            .tint(mine ? p.bubbleOutText : incomingAccent)
                             .font(message.system == nil ? p.messageFont : .system(size: 15, weight: .semibold))
                             .foregroundStyle(mine ? p.bubbleOutText : p.bubbleInText)
                             .fixedSize(horizontal: false, vertical: true)
@@ -614,7 +640,7 @@ struct ChatView: View {
                             .font(.system(size: 10))
                             .foregroundStyle(mine ? p.bubbleOutText.opacity(0.76) : p.bubbleInText.opacity(0.76))
                     }
-                    Text(Self.time(message.createdAt))
+                    Text(NXDate.timeString(message.createdAt))
                         .font(.system(size: 10))
                         .foregroundStyle(mine ? p.bubbleOutText.opacity(0.76) : p.bubbleInText.opacity(0.76))
                     if message.status == .sending {
@@ -660,7 +686,7 @@ struct ChatView: View {
                     p.bubbleFill(mine: mine).opacity(p.bubbleOpacity)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: p.bubbleRadius, style: .continuous))
+            .clipShape(bubbleShape(position, mine: mine))
             .onTapGesture {
                 guard !isSystem else { return }
                 // A failed upload is retried from the bubble; a pending one
@@ -740,7 +766,7 @@ struct ChatView: View {
             HStack(spacing: 8) {
                 Image(systemName: media.kind.symbol)
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(mine ? p.bubbleOutText : p.accent)
+                    .foregroundStyle(mine ? p.bubbleOutText : incomingAccent)
                 Text(media.name)
                     .font(.system(size: 13))
                     .foregroundStyle(mine ? p.bubbleOutText : p.text)
@@ -769,7 +795,7 @@ struct ChatView: View {
                 }
                 Text(quoted.previewText)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(mine ? p.bubbleOutText.opacity(0.75) : p.textSecondary)
+                    .foregroundStyle(mine ? p.bubbleOutText.opacity(0.75) : p.bubbleInText.opacity(0.72))
                     .lineLimit(2)
             }
             Spacer(minLength: 0)
@@ -1222,11 +1248,6 @@ struct ChatView: View {
         .buttonStyle(.plain)
     }
 
-    static func time(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
-        return formatter.string(from: date)
-    }
 }
 
 /// Выбор чата для пересылки. Показываем только то, что уже есть в списке:
