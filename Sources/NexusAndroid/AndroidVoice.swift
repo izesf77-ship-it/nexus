@@ -408,7 +408,7 @@ struct AndroidVoiceMicButton: View {
                 .foregroundStyle(isSendMode ? p.accentText : p.text)
         }
         .frame(width: diameter, height: diameter)
-        .frame(width: 44, height: 44).contentShape(Rectangle())
+        .frame(width: 44, height: 44).background(Color.clear)
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { value in

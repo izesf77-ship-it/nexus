@@ -12,6 +12,16 @@ import Foundation
 import SwiftUI
 import NexusCore
 
+enum NXEmailAddress {
+    static func valid(_ email: String) -> Bool {
+        let address = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = address.components(separatedBy: "@")
+        guard parts.count == 2, !parts[0].isEmpty, address.count <= 254,
+              !address.contains(where: { $0.isWhitespace }) else { return false }
+        return parts[1].contains(".") && !parts[1].hasPrefix(".") && !parts[1].hasSuffix(".") && !parts[1].contains("..")
+    }
+}
+
 /// Сейф для генерации ключа регистрации. Постоянного хранилища нет намеренно:
 /// между отправкой письма и вводом кода ключ живёт в памяти Session, а после
 /// успеха человек сохраняет его сам.
@@ -82,6 +92,10 @@ struct NXOnboardingScreen: View {
                         .font(.system(size: 12.5))
                         .foregroundStyle(p.danger)
                         .lineSpacing(2)
+                    if step == 2 {
+                        Button("Начать заново") { changeEmail() }
+                            .foregroundStyle(p.accent).disabled(working)
+                    }
                 }
             }
         }
@@ -107,13 +121,7 @@ struct NXOnboardingScreen: View {
         return handle.range(of: "^[a-z][a-z0-9_]{4,31}$", options: .regularExpression) != nil
     }
 
-    private var emailValid: Bool {
-        let address = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = address.components(separatedBy: "@")
-        guard parts.count == 2, !parts[0].isEmpty, address.count <= 254,
-              !address.contains(where: { $0.isWhitespace }) else { return false }
-        return parts[1].contains(".") && !parts[1].hasPrefix(".") && !parts[1].hasSuffix(".")
-    }
+    private var emailValid: Bool { NXEmailAddress.valid(email) }
 
     private var canRequestCode: Bool {
         emailValid && usernameValid && !working

@@ -21,11 +21,18 @@
 //  передали.
 //
 
+import Foundation
 import SwiftUI
 import NexusCore
 import NexusCallCore
 
-/// Карточка звонка поверх всего приложения.
+// Keep call content readable even when a custom chat theme changes its foreground.
+private extension NXPalette {
+    var callText: Color { Color(hex: isDark ? 0xF4F6FB : 0x0E1220) }
+    var callSecondary: Color { Color(hex: isDark ? 0x9AA4B8 : 0x5B6478) }
+    var callControl: Color { Color(hex: isDark ? 0x1B2433 : 0xFFFFFF) }
+}
+
 struct NXCallScreen: View {
     @Environment(\.nx) var p
     private var calls: AndroidCallCenter { .shared }
@@ -33,28 +40,65 @@ struct NXCallScreen: View {
     var body: some View {
         if calls.isPresenting {
             ZStack {
-                Color.black.opacity(0.55)
-                    .ignoresSafeArea()
-                    .onTapGesture { /* фон не закрывает звонок: только кнопки */ }
-
+                LinearGradient(colors: [Color(hex: p.isDark ? 0x070A12 : 0xEEF1F8),
+                                        Color(hex: p.isDark ? 0x111827 : 0xDCE2EE)],
+                               startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea().onTapGesture {}
+                RadialGradient(colors: [p.accent.opacity(0.20), .clear],
+                               center: .top, startRadius: 10, endRadius: 520).ignoresSafeArea()
                 GeometryReader { geometry in
-                    Group {
-                        switch calls.phase {
-                        case .incoming:
-                            AndroidIncomingCallCard()
-                        case .outgoing, .connecting:
-                            AndroidRingingCallCard()
-                        case .active:
-                            AndroidActiveCallCard()
-                        case .ended, .failed:
-                            AndroidCallTerminalCard()
-                        case .idle:
-                            EmptyView()
-                        }
+                    ScrollView {
+                        content.padding(.horizontal, 18).padding(.vertical, 16)
+                            .frame(maxWidth: 420)
+                            .frame(maxWidth: .infinity, minHeight: geometry.size.height)
                     }
-                    .padding(.horizontal, max(20, (geometry.size.width - 380) / 2))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+            }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch calls.phase {
+        case .incoming: AndroidIncomingCallCard()
+        case .outgoing, .connecting: AndroidRingingCallCard()
+        case .active: AndroidActiveCallCard()
+        case .ended, .failed: AndroidCallTerminalCard()
+        case .idle: EmptyView()
+        }
+    }
+}
+
+struct AndroidCallSecurity: View {
+    private var calls: AndroidCallCenter { .shared }
+    @Environment(\.nx) var p
+
+    var body: some View {
+        Text(calls.session?.isE2EE == true
+             ? "Медиа: WebRTC DTLS-SRTP + E2EE (общий ключ)"
+             : "Медиа: WebRTC DTLS-SRTP, E2EE не подтверждён")
+            .font(.system(size: 10.5))
+            .foregroundStyle(p.callSecondary)
+            .multilineTextAlignment(.center)
+    }
+}
+
+/// Display only. The shared service still owns expiry and rejection.
+struct RingCountdown: View {
+    let deadline: Date
+    @Environment(\.nx) var p
+    @State private var now = Date()
+
+    var body: some View {
+        let seconds = min(30, Int(deadline.timeIntervalSince(now).rounded(.up)))
+        return Group {
+            if seconds > 0 {
+                Text("Истекает через \(seconds) с").font(.system(size: 11.5)).foregroundStyle(p.callSecondary)
+            }
+        }.task(id: deadline) {
+            now = Date()
+            while now < deadline && !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+                now = Date()
             }
         }
     }
@@ -70,17 +114,16 @@ struct AndroidIncomingCallCard: View {
         VStack(spacing: 16) {
             Text(calls.session?.isVideo == true ? "Входящий видеозвонок" : "Входящий звонок")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(p.textSecondary)
+                .foregroundStyle(p.callSecondary)
 
-            AndroidCallAvatar(size: 82)
+            AndroidCallAvatar(size: 124)
 
             AndroidCallPeerTitle()
 
-            Text("Без общего MLS-ключа медиа не поднимается; E2EE подтвердится после проверки обеих сторон.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(p.textTertiary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 10)
+            if let notice = calls.session?.notice {
+                Text(notice).font(.system(size: 12.5)).foregroundStyle(p.callSecondary)
+                    .multilineTextAlignment(.center)
+            }
 
             HStack(spacing: 46) {
                 AndroidCallAction(icon: "phone.down.fill", title: "Отклонить",
@@ -92,11 +135,15 @@ struct AndroidIncomingCallCard: View {
                     calls.accept()
                 }
             }
-            .padding(.top, 4)
+            .padding(.top, 28).disabled(calls.isWorking)
+            if calls.isWorking {
+                ProgressView().tint(p.callSecondary)
+            } else if let deadline = calls.session?.ringExpiresAt {
+                RingCountdown(deadline: deadline)
+            }
+            AndroidCallSecurity()
         }
-        .padding(22)
         .frame(maxWidth: .infinity)
-        .background(p.card, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 }
 
@@ -110,27 +157,27 @@ struct AndroidRingingCallCard: View {
         VStack(spacing: 14) {
             Text(calls.session?.isVideo == true ? "Видеозвонок" : "Аудиозвонок")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(p.textSecondary)
+                .foregroundStyle(p.callSecondary)
 
-            AndroidCallAvatar(size: 82)
+            AndroidCallAvatar(size: 124)
             AndroidCallPeerTitle()
 
             Text(statusText)
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(p.text)
+                .foregroundStyle(p.callText)
                 .multilineTextAlignment(.center)
 
             if let media = calls.session?.media.shortLabel {
                 Text(media)
                     .font(.system(size: 12))
-                    .foregroundStyle(p.textSecondary)
+                    .foregroundStyle(p.callSecondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 10)
             }
             if let notice = calls.session?.notice {
                 Text(notice)
                     .font(.system(size: 12))
-                    .foregroundStyle(p.textSecondary)
+                    .foregroundStyle(p.callSecondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 10)
             }
@@ -140,11 +187,10 @@ struct AndroidRingingCallCard: View {
                               tint: p.danger) {
                 calls.hangup()
             }
-            .padding(.top, 6)
+            .padding(.top, 28).disabled(calls.isWorking)
+            AndroidCallSecurity()
         }
-        .padding(22)
         .frame(maxWidth: .infinity)
-        .background(p.card, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 
     private var statusText: String {
@@ -161,26 +207,23 @@ struct AndroidActiveCallCard: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            AndroidCallAvatar(size: 76)
+            AndroidCallAvatar(size: 132)
             AndroidCallPeerTitle()
 
             Text(NXCallText.duration(calls.elapsed))
-                .font(.system(size: 30, weight: .light, design: .monospaced))
-                .foregroundStyle(p.text)
-
-            Text(securityLabel)
-                .font(.system(size: 11.5))
-                .foregroundStyle(calls.isE2EE ? p.online : p.textTertiary)
+                .font(.system(size: 32, weight: .medium, design: .monospaced))
+                .accessibilityLabel("Длительность звонка")
+                .foregroundStyle(p.callText)
 
             if let notice = calls.session?.notice {
                 Text(notice)
                     .font(.system(size: 12))
-                    .foregroundStyle(p.textSecondary)
+                    .foregroundStyle(p.callSecondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 8)
             }
 
-            HStack(spacing: 18) {
+            HStack(spacing: calls.session?.isVideo == true ? 6 : 18) {
                 AndroidCallToggle(icon: calls.isMuted ? "mic.slash.fill" : "mic.fill",
                                   title: calls.isMuted ? "Микрофон выкл." : "Микрофон",
                                   active: !calls.isMuted) {
@@ -198,7 +241,7 @@ struct AndroidActiveCallCard: View {
                         calls.toggleCamera()
                     }
                     AndroidCallToggle(icon: "arrow.triangle.2.circlepath.camera",
-                                      title: "Поворот",
+                                      title: "Повернуть",
                                       active: true) {
                         calls.flipCamera()
                     }
@@ -210,17 +253,10 @@ struct AndroidActiveCallCard: View {
                               tint: p.danger) {
                 calls.hangup()
             }
-            .padding(.top, 4)
+            .padding(.top, 12).disabled(calls.isWorking)
+            AndroidCallSecurity()
         }
-        .padding(22)
         .frame(maxWidth: .infinity)
-        .background(p.card, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-    }
-
-    private var securityLabel: String {
-        calls.isE2EE
-            ? "Медиа: WebRTC + E2EE (общий MLS-ключ)"
-            : "Медиа: WebRTC, E2EE не подтверждён"
     }
 }
 
@@ -233,24 +269,24 @@ struct AndroidCallTerminalCard: View {
     var body: some View {
         VStack(spacing: 12) {
             if calls.phase == .failed {
-                Text(calls.failure?.title ?? "Не удалось позвонить")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(p.text)
+                Text(calls.failure?.title ?? "Звонок не удался")
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(p.callText)
                     .multilineTextAlignment(.center)
                 Text(calls.failure?.message ?? "Звонок завершён с ошибкой.")
                     .font(.system(size: 13))
-                    .foregroundStyle(p.textSecondary)
+                    .foregroundStyle(p.callSecondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 6)
             } else {
                 Text(endTitle)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(p.text)
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(p.callText)
                     .multilineTextAlignment(.center)
                 if let subtitle = endSubtitle {
                     Text(subtitle)
                         .font(.system(size: 13))
-                        .foregroundStyle(p.textSecondary)
+                        .foregroundStyle(p.callSecondary)
                 }
             }
 
@@ -260,7 +296,7 @@ struct AndroidCallTerminalCard: View {
                 } label: {
                     Text("Повторить")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(p.accentText)
                         .frame(maxWidth: .infinity)
                         .frame(height: 46)
                         .background(p.accentSolid, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -274,16 +310,14 @@ struct AndroidCallTerminalCard: View {
             } label: {
                 Text("Закрыть")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(p.accent)
+                    .foregroundStyle(p.callText)
                     .frame(maxWidth: .infinity)
                     .frame(height: 46)
-                    .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(p.callControl, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(.plain)
         }
-        .padding(22)
         .frame(maxWidth: .infinity)
-        .background(p.card, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 
     private var endTitle: String {
@@ -316,18 +350,18 @@ struct AndroidCallPeerTitle: View {
         VStack(spacing: 4) {
             HStack(spacing: 5) {
                 Text(calls.peerName)
-                    .font(.system(size: 21, weight: .bold))
-                    .foregroundStyle(p.text)
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundStyle(p.callText)
                     .multilineTextAlignment(.center)
                     .lineLimit(1)
                 if calls.peerVerified {
-                    NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 21))
+                    NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 26))
                 }
             }
             if let handle = calls.peerHandle {
                 Text(handle)
                     .font(.system(size: 13))
-                    .foregroundStyle(p.textSecondary)
+                    .foregroundStyle(p.callSecondary)
             }
         }
     }
@@ -347,13 +381,13 @@ struct AndroidCallAction: View {
                 Image(systemName: icon)
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 62, height: 62)
+                    .frame(width: 64, height: 64)
                     .background(tint, in: Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain).accessibilityLabel(Text(title))
             Text(title)
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(p.textSecondary)
+                .foregroundStyle(p.callSecondary)
         }
     }
 }
@@ -371,15 +405,15 @@ struct AndroidCallToggle: View {
             Button(action: action) {
                 Image(systemName: icon)
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(active ? p.accent : p.textSecondary)
-                    .frame(width: 52, height: 52)
-                    .background(active ? p.accentSoft : p.field, in: Circle())
+                    .foregroundStyle(active ? p.callText : p.callSecondary)
+                    .frame(width: 56, height: 56)
+                    .background(active ? p.callControl : p.callText.opacity(0.08), in: Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain).accessibilityLabel(Text(title))
             Text(title)
                 .font(.system(size: 10.5))
-                .foregroundStyle(p.textTertiary)
-                .lineLimit(1)
+                .foregroundStyle(p.callSecondary)
+                .lineLimit(1).minimumScaleFactor(0.75)
         }
         .frame(maxWidth: 78)
     }

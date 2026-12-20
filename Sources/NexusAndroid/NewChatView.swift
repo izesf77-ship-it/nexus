@@ -199,15 +199,22 @@ struct NewGroupView: View {
     private var canCreate: Bool { NXGroupPicker.canCreate(title, invitees: selected.count, busy: isCreating) }
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 10) {
+            HStack(spacing: 4) {
+                Button { dismiss() } label: { NXToolbarLabel(title: "Отмена") }
+                    .buttonStyle(.plain).disabled(isCreating)
+                Spacer(minLength: 0)
+                Text("Новая группа").font(p.font(17, weight: .semibold))
+                    .foregroundStyle(p.text).lineLimit(1).minimumScaleFactor(0.75)
+                Spacer(minLength: 0)
+                Button { create() } label: {
+                    if isCreating { ProgressView().tint(p.accent).frame(width: 88, height: 40) }
+                    else { NXToolbarLabel(title: "Создать").opacity(canCreate ? 1 : 0.52) }
+                }.buttonStyle(.plain).disabled(!canCreate)
+            }
+            NXSheetSearch(query: $query, placeholder: "Кого добавить").disabled(isCreating)
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass").foregroundStyle(p.textSecondary)
-                        TextField("Кого добавить", text: $query).textFieldStyle(.plain)
-                            .autocorrectionDisabled().textInputAutocapitalization(.never).foregroundStyle(p.text)
-                    }.padding(.horizontal, 14).frame(minHeight: 56)
-                        .background(p.field, in: RoundedRectangle(cornerRadius: 13))
                     HStack(spacing: 10) {
                         Image(systemName: "person.2.fill").foregroundStyle(p.accent)
                             .frame(width: 34, height: 34).background(p.accentSoft, in: Circle())
@@ -224,24 +231,21 @@ struct NewGroupView: View {
                     if failed {
                         Button("Не удалось найти людей. Повторить") { retry += 1 }.foregroundStyle(p.accent)
                     } else if visible.isEmpty && !isSearching {
-                        Text(term.isEmpty ? "Найдите участника по @username" : "Совпадений нет")
+                        Text("Никого не нашли. Группу можно создать и одному — участников добавите позже.")
                             .font(.subheadline).foregroundStyle(p.textSecondary)
                     }
-                    ForEach(visible) { user in participant(user) }
-                }.padding(18).disabled(isCreating)
+                    ForEach(visible) { user in
+                        participant(user)
+                        Divider().padding(.leading, 56)
+                    }
+                }.padding(.top, 12).padding(.bottom, 32).disabled(isCreating)
             }
             .task(id: String(retry) + ":" + term) { await search() }
-            .background(p.bg.ignoresSafeArea()).scrollDismissesKeyboard(.interactively)
-            .navigationTitle("Новая группа").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена") { dismiss() }.disabled(isCreating)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(isCreating ? "Создаём…" : "Создать") { create() }.disabled(!canCreate)
-                }
-            }
-        }.interactiveDismissDisabled(isCreating)
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .padding(.horizontal, 18).padding(.top, 10)
+        .background(NXScreenBackground())
+        .interactiveDismissDisabled(isCreating)
     }
 
     private var selection: some View {
@@ -267,10 +271,10 @@ struct NewGroupView: View {
                 NXAvatar(name: user.displayName, size: 44, url: user.avatarURL)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 4) {
-                        Text(user.displayName).font(.system(size: 15, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
-                        if user.verified == true { NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 15)) }
+                        Text(user.displayName).font(p.font(16.5, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
+                        if user.verified == true { NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 16.5)) }
                     }
-                    Text("@" + user.username).font(.system(size: 13)).foregroundStyle(p.textSecondary)
+                    Text("@" + user.username).font(p.font(13)).foregroundStyle(p.textSecondary)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: picked ? "checkmark.circle.fill" : "circle")

@@ -165,24 +165,34 @@ struct NXLimitsScreen: View {
                 if let date = DateParsing.date(from: info.restrictedUntil) {
                     Text("До " + DateFormatter.localizedString(from: date, dateStyle: .medium, timeStyle: .short))
                 }
+                Text("Что это значит на практике").font(.caption).foregroundStyle(p.textSecondary)
                 VStack(spacing: 14) {
                     row("Сообщений в минуту", info.limits.messagesPerMinute)
-                    row("Новых чатов в день", info.limits.newChatsPerDay)
+                    row("Новых диалогов в сутки", info.limits.newChatsPerDay)
                     row("Контактов в день", info.limits.contactsPerDay)
-                    row("Жалоб в день", info.limits.reportsPerDay)
+                    row("Жалоб в сутки", info.limits.reportsPerDay)
                 }.accountCard(p)
                 if let appeal = info.appeal {
-                    Text("Статус обращения · " + appeal.status)
+                    Text("Апелляция отправлена").font(.headline)
+                    if let date = DateParsing.date(from: appeal.createdAt) {
+                        let status = appeal.status == "pending" ? "Рассматривается" : appeal.status
+                        Text(status + " · " + DateFormatter.localizedString(from: date, dateStyle: .medium, timeStyle: .short))
+                            .font(.caption).foregroundStyle(p.textSecondary)
+                    } else { Text(appeal.status) }
                 } else if sent {
-                    Text("Обращение отправлено").foregroundStyle(p.accent)
+                    Text("Апелляция принята. Ответ придёт в этот аккаунт.").foregroundStyle(p.accent)
                 } else if info.appealable {
-                    Text("Объясните модератору, почему ограничение стоит пересмотреть.")
+                    Text("Апелляция").font(.headline)
+                    Text("Объясните, почему ограничение стоит пересмотреть. Текст увидит только модератор.")
                     TextField("Что произошло", text: $text, axis: .vertical)
                         .lineLimit(8).accountCard(p).disabled(busy)
                     Text("\(text.count) / 2000").foregroundStyle(text.count > 2000 ? p.danger : p.textSecondary)
-                    Button("Отправить обращение") { Task { await submit() } }
-                        .disabled(busy || clean.isEmpty || text.count > 2000).foregroundStyle(p.accent)
+                    NXAuthButton(title: "Отправить апелляцию", enabled: !busy && !clean.isEmpty && text.count <= 2000) {
+                        Task { await submit() }
+                    }
                 }
+                Text("Уровень пересматривается автоматически: старые нарушения перестают учитываться, а новый аккаунт со временем становится обычным.")
+                    .font(.caption).foregroundStyle(p.textSecondary)
             }
             if busy { ProgressView() }
         }.task { await load() }
@@ -191,14 +201,15 @@ struct NXLimitsScreen: View {
     private func summary(_ level: String) -> String {
         switch level {
         case "blocked": return "Аккаунт заблокирован"
-        case "restricted": return "Временные ограничения"
-        case "new": return "Стартовые лимиты"
+        case "restricted": return "Действуют ограничения"
+        case "new": return "Новый аккаунт"
+        case "normal": return "Ограничений нет"
         default: return "Лимиты аккаунта"
         }
     }
 
     private func row(_ title: String, _ count: Int) -> some View {
-        HStack { Text(title); Spacer(); Text(String(count)).foregroundStyle(p.accent) }
+        HStack { Text(title); Spacer(); Text(count > 0 ? String(count) : "нет").foregroundStyle(p.accent) }
     }
 
     @MainActor private func load() async {

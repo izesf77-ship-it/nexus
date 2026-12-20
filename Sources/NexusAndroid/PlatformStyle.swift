@@ -85,3 +85,29 @@ struct NXAuthButton: View {
         }.buttonStyle(.plain).disabled(!enabled || busy)
     }
 }
+
+/// Shared search chrome for sheets with scrollable results.
+struct NXSheetSearch: View {
+    @Binding var query: String
+    let placeholder: String
+    var submit: () -> Void = {}
+    @Environment(\.nx) private var p
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "magnifyingglass").font(.system(size: 15)).foregroundStyle(p.textSecondary)
+            TextField(placeholder, text: $query)
+                .textFieldStyle(.plain).font(p.font(16)).foregroundStyle(p.text)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .submitLabel(.search).onSubmit { submit() }
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark").font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(p.textSecondary).frame(width: 40, height: 44)
+                }.buttonStyle(.plain).accessibilityLabel("Очистить поиск")
+            }
+        }
+        .padding(.leading, 14).padding(.trailing, 6).frame(minHeight: 44)
+        .background(p.field, in: RoundedRectangle(cornerRadius: 13))
+    }
+}
