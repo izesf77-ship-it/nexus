@@ -59,6 +59,12 @@ if sys.argv[1]=='android':
             case 12, 13, 14: ChatView(session: session, chat: QAFixture.chats[1]).id(scene)
             case 15: NXThemeImportView(session: session, theme: QAFixture.importedTheme, close: {})
             case 16: NXShareThemeLink(link: QAFixture.themeURL, title: QAFixture.importedTheme.name, close: {})
+            case 17: ChatView(session: session, chat: QAFixture.chats[1]).id(scene)
+            case 18: NXContactsScreen(session: session, onClose: {})
+            case 19: NXProfileEditScreen(session: session, onClose: {})
+            case 20: NewGroupView(session: session)
+            case 21: NXAppearance(session: session, mode: $mode, onClose: {})
+            case 22: NXOnboardingScreen(session: session, onClose: {})
             case 4: ChatView(session: session, chat: QAFixture.chats[1])
                 .onAppear { session.actionTarget = nil }
             default: Color.clear
@@ -71,7 +77,7 @@ if sys.argv[1]=='android':
             session.messages = QAFixture.messages
             session.openChat = QAFixture.chats[1]
             session.composer = "Встреча в субботу"
-            for index in [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 4] {
+            for index in [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 4] {
                 session.actionTarget = nil
                 session.messages = QAFixture.messages
                 session.openChat = QAFixture.chats[1]
@@ -83,6 +89,15 @@ if sys.argv[1]=='android':
                 case 12: session.actionTarget = QAFixture.messages[1]
                 case 13: session.messages[1].status = .failed
                 case 14: session.messages = []
+                case 17: session.composer = ""
+                case 22:
+                    session.pendingRegistration = Session.PendingRegistration(
+                        intentId: "offline", email: "test@example.org", emailMasked: "t***@example.org",
+                        username: "tester", keyText: "", expiresAt: Date().addingTimeInterval(600),
+                        resendAvailableAt: Date().addingTimeInterval(60))
+                case 4:
+                    session.pendingRegistration = nil
+                    session.composer = "Встреча в субботу"
                 default: break
                 }
                 scene = index
