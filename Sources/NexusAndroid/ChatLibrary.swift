@@ -208,7 +208,7 @@ struct NXChatLibrary: View {
     }
 }
 
-private struct NXLibraryThumbnail: View {
+struct NXLibraryThumbnail: View {
     let media: NXMedia
     let loading: Bool
     @Environment(\.nx) private var p
