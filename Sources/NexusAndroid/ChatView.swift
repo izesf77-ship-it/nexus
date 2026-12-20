@@ -605,6 +605,14 @@ struct ChatView: View {
                     if let media = message.media {
                         mediaBody(media, mine: mine,
                                   availableWidth: NXChatBubbleLayout.mediaAvailableWidth(listWidth: listWidth))
+                            .overlay(alignment: .bottomTrailing) {
+                                if isSticker && message.text.isEmpty {
+                                    messageMeta(message, mine: mine, overlay: true)
+                                        .padding(.horizontal, 5).padding(.vertical, 2)
+                                        .background(Color.black.opacity(0.35), in: Capsule())
+                                        .padding(6).allowsHitTesting(false)
+                                }
+                            }
                         if let progress = message.uploadProgress, progress < 1 {
                             ProgressView(value: progress)
                                 .tint(mine ? p.bubbleOutText : incomingAccent)
@@ -612,11 +620,14 @@ struct ChatView: View {
                         }
                     }
                     if !message.text.isEmpty {
-                        NXAndroidMessageText(text: message.text, formatted: message.system == nil)
-                            .tint(mine ? p.bubbleOutText : incomingAccent)
-                            .font(message.system == nil ? p.messageFont : .system(size: 15, weight: .semibold))
-                            .foregroundStyle(mine ? p.bubbleOutText : p.bubbleInText)
-                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(alignment: .bottom, spacing: 7) {
+                            NXAndroidMessageText(text: message.text, formatted: message.system == nil)
+                                .tint(mine ? p.bubbleOutText : incomingAccent)
+                                .font(message.system == nil ? p.messageFont : .system(size: 15, weight: .semibold))
+                                .foregroundStyle(mine ? p.bubbleOutText : p.bubbleInText)
+                                .fixedSize(horizontal: false, vertical: true)
+                            messageMeta(message, mine: mine)
+                        }
                     }
                     if let body = message.system?.body, !body.isEmpty {
                         Text(body)
@@ -626,44 +637,8 @@ struct ChatView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                HStack(spacing: 4) {
-                    if message.editedAt != nil {
-                        Text("изм.")
-                            .font(.system(size: 10))
-                            .foregroundStyle(mine ? p.bubbleOutText.opacity(0.76) : p.bubbleInText.opacity(0.76))
-                    }
-                    Text(NXDate.timeString(message.createdAt))
-                        .font(.system(size: 10))
-                        .foregroundStyle(mine ? p.bubbleOutText.opacity(0.76) : p.bubbleInText.opacity(0.76))
-                    if message.status == .sending {
-                        Image(systemName: "clock")
-                            .font(.system(size: 9))
-                            .foregroundStyle(p.bubbleOutText.opacity(0.7))
-                    }
-                    if message.status == .failed {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(p.danger)
-                    }
-                    if mine, message.status == .sent, message.seq > 0, message.seq != Int64.max {
-                        // Три различимых состояния: отправлено (одна галочка),
-                        // доставлено на устройство (двойная) и прочитано
-                        // собеседником (двойная акцентом). Вторая галочка — только
-                        // по подтверждению сервера/устройства.
-                        switch NXReceiptPolicy.tick(seq: message.seq,
-                                                    status: message.status,
-                                                    peerDeliveredSeq: liveChat.peerDeliveredSeq,
-                                                    peerReadSeq: liveChat.peerReadSeq) {
-                        case .read:
-                            doubleCheck(color: p.bubbleOutText)
-                        case .delivered:
-                            doubleCheck(color: p.bubbleOutText.opacity(0.7))
-                        case .sent, .none:
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(p.bubbleOutText.opacity(0.7))
-                        }
-                    }
+                if message.text.isEmpty && !isSticker {
+                    messageMeta(message, mine: mine)
                 }
                 if message.status == .failed && mine {
                     Button { Task { await session.retryMessage(message) } } label: {
@@ -734,6 +709,51 @@ struct ChatView: View {
 
     /// Две галочки рисуются вручную: в SF Symbols нет отдельного глифа, а
     /// кружок вместо привычной пары менял бы язык статусов.
+    private func messageMeta(_ message: ChatMessage, mine: Bool, overlay: Bool = false) -> some View {
+        let color = overlay ? Color.white : (mine ? p.bubbleOutText : p.bubbleInText).opacity(0.68)
+        return HStack(spacing: 3) {
+            if message.editedAt != nil {
+                Text("изменено")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(color)
+            }
+            Text(NXDate.timeString(message.createdAt))
+                .font(.system(size: 10.5))
+                .foregroundStyle(color)
+            if message.status == .sending {
+                Image(systemName: "clock")
+                    .font(.system(size: 9))
+                    .foregroundStyle(color)
+            }
+            if message.status == .failed {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(p.danger)
+            }
+            if mine, message.status == .sent, message.seq > 0, message.seq != Int64.max {
+                // Три различимых состояния: отправлено (одна галочка),
+                // доставлено на устройство (двойная) и прочитано
+                // собеседником (двойная акцентом). Вторая галочка — только
+                // по подтверждению сервера/устройства.
+                switch NXReceiptPolicy.tick(seq: message.seq,
+                                            status: message.status,
+                                            peerDeliveredSeq: liveChat.peerDeliveredSeq,
+                                            peerReadSeq: liveChat.peerReadSeq) {
+                case .read:
+                    doubleCheck(color: overlay ? Color.white : p.bubbleOutText)
+                case .delivered:
+                    doubleCheck(color: color)
+                case .sent, .none:
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(color)
+                }
+            }
+        }
+        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+        .padding(.bottom, 1)
+    }
+
     func doubleCheck(color: Color) -> some View {
         ZStack {
             Image(systemName: "checkmark")
