@@ -216,9 +216,12 @@ struct ChatsView: View {
     }
 
     var list: some View {
-        List {
-            ForEach(visibleChats) { chat in
-                swipeRow(chat).listRowBackground(p.card)
+        let items = visibleChats
+        return List {
+            ForEach(items) { chat in
+                swipeRow(chat)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(rowBackground(first: chat.id == items.first?.id, last: chat.id == items.last?.id))
             }
             if !people.isEmpty {
                 Text("Люди").font(.headline).foregroundStyle(p.textSecondary).listRowBackground(p.bg)
@@ -243,6 +246,17 @@ struct ChatsView: View {
         .refreshable { await session.reloadChats() }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+    }
+
+    private func rowBackground(first: Bool, last: Bool) -> some View {
+        UnevenRoundedRectangle(topLeadingRadius: first ? 20 : 0,
+                               bottomLeadingRadius: last ? 20 : 0,
+                               bottomTrailingRadius: last ? 20 : 0,
+                               topTrailingRadius: first ? 20 : 0)
+            .fill(p.card)
+            .overlay(alignment: .bottom) {
+                if !last { Rectangle().fill(p.hairline).frame(height: 0.6).padding(.leading, 78) }
+            }
     }
 
     private func swipeRow(_ chat: APIChat) -> some View {
@@ -371,7 +385,7 @@ struct ChatsView: View {
             .background(p.card)
             .onTapGesture { openRow(chat) }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 2)
     }
 
     var emptyState: some View {
