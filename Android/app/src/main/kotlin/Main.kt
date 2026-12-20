@@ -53,6 +53,8 @@ open class MainActivity: AppCompatActivity {
     constructor() {
     }
 
+    internal val recoveryExport = RecoveryExport(this)
+
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         logger.info("starting activity")
@@ -115,6 +117,7 @@ open class MainActivity: AppCompatActivity {
     }
 
     override fun onDestroy() {
+        recoveryExport.clear()
         super.onDestroy()
         AppDelegate.shared.onDestroy()
     }

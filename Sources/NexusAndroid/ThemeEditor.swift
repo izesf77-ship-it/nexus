@@ -17,7 +17,6 @@ struct NXAppearance: View {
     @State private var initialized = false
     @State private var customID = UUID().uuidString.lowercased()
 
-    private var preview: NXPalette { NXPalette(dark: dark, theme: draft) }
     private var choices: [NXTheme] {
         (session.appearance.custom + NXThemeCatalog.builtIn).filter {
             (category == nil || $0.category == category) && $0.matches(query)
@@ -34,6 +33,11 @@ struct NXAppearance: View {
     }
 
     @State private var showingTheme = false
+
+    @State private var shareLink: String?
+    @State private var linkInput = ""
+
+    @State private var offeredTheme: NXTheme?
 
     var body: some View {
         NXPanel("Темы", close: onClose) {
@@ -67,9 +71,23 @@ struct NXAppearance: View {
             }
             gallery("Мои темы", choices.filter { !NXThemeCatalog.isBuiltIn($0.id) })
             gallery("Каталог", choices.filter { NXThemeCatalog.isBuiltIn($0.id) })
-            Button("Импорт темы") { importTheme() }.foregroundStyle(p.accent).frame(minHeight: 44)
+            VStack(spacing: 8) {
+                TextField("nexus://theme/…", text: $linkInput)
+                    .autocorrectionDisabled().textInputAutocapitalization(.never).lineLimit(1)
+                Button("Открыть ссылку") {
+                    let raw = linkInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let url = URL(string: raw), let theme = NXAndroidThemeLink.decode(url) {
+                        offeredTheme = theme
+                        linkInput = ""
+                    } else { notice = "Проверьте ссылку на тему NEXUS" }
+                }.disabled(linkInput.isEmpty).frame(minHeight: 44)
+                Button("Импортировать файл") { importTheme() }.foregroundStyle(p.accent).frame(minHeight: 44)
+            }.accountCard(p)
         }
         .sheet(isPresented: $showingTheme) { themeDetail }
+        .sheet(item: $offeredTheme) { theme in
+            NXThemeImportView(session: session, theme: theme) { offeredTheme = nil }
+        }
         .onAppear {
             if !initialized {
                 select(session.appearance.active)
@@ -97,7 +115,7 @@ struct NXAppearance: View {
                 Spacer()
                 Button(dark ? "Дневной вид" : "Ночной вид") { dark.toggle() }
             }
-            sample
+            NXThemeSample(draft: draft, dark: dark, height: 154)
             HStack {
                 Button("Применить") { Task { await apply() } }
                     .foregroundStyle(p.accentText).padding(.horizontal, 22).frame(height: 46)
@@ -135,32 +153,20 @@ struct NXAppearance: View {
                         Text("Тема исчезнет с этого устройства. Если она была активной, вернётся оформление NEXUS.")
                     }
             }
-            HStack {
-                Button("Импорт темы") { importTheme() }
-                Spacer()
-                Button("Поделиться") { share() }
+            VStack(spacing: 0) {
+                Button("Поделиться ссылкой") {
+                    do { shareLink = try NXAndroidThemeLink.encode(result) }
+                    catch { notice = error.localizedDescription }
+                }.frame(minHeight: 44)
+                Divider()
+                Button("Поделиться файлом") { share() }.frame(minHeight: 44)
             }.accountCard(p)
         }
-    }
-
-    private var sample: some View {
-        ZStack {
-            if let preset = NXChatBackgroundPreset.preset(id: draft.wallpaper) {
-                NXChatBackgroundView(preset: preset, dark: dark)
+        .sheet(isPresented: Binding(get: { shareLink != nil }, set: { if !$0 { shareLink = nil } })) {
+            if let shareLink {
+                NXShareThemeLink(link: shareLink, title: draft.name) { self.shareLink = nil }
             }
-            VStack(spacing: 10) {
-                HStack { bubble("Пойдём гулять?", false); Spacer() }
-                HStack { Spacer(); bubble("Встречаемся у реки ☀️", true) }
-            }.padding(14)
-        }.frame(height: 154).clipShape(RoundedRectangle(cornerRadius: 22))
-    }
-
-    private func bubble(_ title: String, _ mine: Bool) -> some View {
-        Text(title).font(preview.messageFont)
-            .foregroundStyle(mine ? preview.bubbleOutText : preview.bubbleInText)
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: preview.bubbleRadius)
-                .fill(preview.bubbleFill(mine: mine)).opacity(preview.bubbleOpacity))
+        }
     }
 
     @ViewBuilder private func gallery(_ title: String, _ themes: [NXTheme]) -> some View {
@@ -299,6 +305,13 @@ struct NXAppearance: View {
         } catch { notice = error.localizedDescription }
     }
 
+    private func previewImport(_ theme: NXTheme) {
+        select(theme)
+        dark = theme.prefersDark
+        showingTheme = true
+        notice = "Проверьте тему и нажмите «Применить»"
+    }
+
     private func importTheme() {
         AndroidFilePicker.pickDocument(onPicked: { picked in
             defer { try? FileManager.default.removeItem(at: picked.url) }
@@ -308,10 +321,7 @@ struct NXAppearance: View {
                 let bytes = try handle.read(upToCount: NXThemePackage.maxPackageBytes + 1) ?? Data()
                 var theme = try NXThemePackage.decodePackage(bytes)
                 theme.id = UUID().uuidString.lowercased()
-                select(theme)
-                dark = theme.prefersDark
-                showingTheme = true
-                notice = "Проверьте тему и нажмите «Применить»"
+                previewImport(theme)
             } catch { notice = "Не удалось открыть тему. Проверьте формат и размер файла." }
         }, onError: { notice = $0 })
     }
@@ -397,5 +407,117 @@ struct NXColorEditor: View {
             Text(String(Int((channel(part).wrappedValue * 255).rounded())))
                 .font(.caption).frame(width: 28)
         }
+    }
+}
+
+
+struct NXShareThemeLink: View {
+    let link: String
+    let title: String
+    let close: () -> Void
+    @Environment(\.nx) private var p
+    @State private var qr: Data?
+    @State private var ready = false
+    @State private var copied = false
+
+    var body: some View {
+        NXPanel("Поделиться темой", close: close) {
+            Text(title).font(.headline)
+            if let qr, let image = NXImageTools.image(from: qr) {
+                image.resizable().scaledToFit().frame(maxWidth: 310)
+                    .accessibilityLabel("QR-код темы")
+            } else if ready {
+                Text("QR-код недоступен. Отправьте ссылку или файл темы.")
+                    .foregroundStyle(p.textSecondary)
+            } else { ProgressView() }
+            Text(link).lineLimit(2).font(.caption).foregroundStyle(p.textSecondary)
+            Button(copied ? "Скопировано" : "Скопировать ссылку") {
+                UIPasteboard.general.string = link
+                copied = true
+            }.frame(minHeight: 44)
+            Button("Поделиться ссылкой") { AndroidBridge.shareFeedText(link) }
+                .frame(maxWidth: .infinity).frame(minHeight: 48)
+                .foregroundStyle(p.accentText).background(p.accentSolid, in: Capsule())
+        }
+        .task(id: link) {
+            let value = link
+            let data = await Task.detached(priority: .userInitiated) { AndroidBridge.themeQR(value) }.value
+            guard !Task.isCancelled else { return }
+            qr = data
+            ready = true
+        }
+    }
+}
+
+struct NXThemeSample: View {
+    let draft: NXTheme
+    let dark: Bool
+    let height: CGFloat
+    private var preview: NXPalette { NXPalette(dark: dark, theme: draft) }
+
+    var body: some View {
+        ZStack {
+            if let preset = NXChatBackgroundPreset.preset(id: draft.wallpaper) {
+                NXChatBackgroundView(preset: preset, dark: dark)
+            }
+            VStack(spacing: 10) {
+                HStack { bubble("Пойдём гулять?", false); Spacer() }
+                HStack { Spacer(); bubble("Встречаемся у реки ☀️", true) }
+            }.padding(14)
+        }.frame(height: height).clipShape(RoundedRectangle(cornerRadius: 22))
+    }
+
+    private func bubble(_ title: String, _ mine: Bool) -> some View {
+        Text(title).font(preview.messageFont)
+            .foregroundStyle(mine ? preview.bubbleOutText : preview.bubbleInText)
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: preview.bubbleRadius)
+                .fill(preview.bubbleFill(mine: mine)).opacity(preview.bubbleOpacity))
+    }
+}
+
+struct NXThemeImportView: View {
+    let session: Session
+    let theme: NXTheme
+    let close: () -> Void
+    @Environment(\.nx) private var p
+    @State private var applying = false
+    @State private var problem: String?
+
+    var body: some View {
+        NXPanel("Новая тема", close: close) {
+            NXThemeSample(draft: theme, dark: theme.prefersDark, height: 280)
+            VStack(spacing: 5) {
+                Text(theme.name).font(.title2).bold()
+                Text((theme.author.isEmpty ? "" : theme.author + " · ") + theme.category.title)
+                    .font(.caption).foregroundStyle(p.textSecondary)
+                if !theme.summary.isEmpty {
+                    Text(theme.summary).font(.system(size: 13)).foregroundStyle(p.textSecondary)
+                }
+                Text("Тема пришла по ссылке. Она не содержит кода и не получает доступ к переписке, ключам или сети.")
+                    .font(.system(size: 11.5)).foregroundStyle(p.textTertiary).padding(.top, 10)
+            }.frame(maxWidth: .infinity).multilineTextAlignment(.center)
+            if let problem { Text(problem).foregroundStyle(p.danger) }
+            Button {
+                Task { await install() }
+            } label: {
+                Text(applying ? "Установка…" : "Установить тему").font(.headline)
+                    .frame(maxWidth: .infinity).frame(minHeight: 48)
+                    .foregroundStyle(p.accentText).background(p.accentSolid, in: Capsule())
+            }.buttonStyle(.plain).disabled(applying)
+            Button("Не сейчас", action: close).foregroundStyle(p.textSecondary)
+                .frame(maxWidth: .infinity, minHeight: 44).disabled(applying)
+        }
+    }
+
+    @MainActor private func install() async {
+        guard !applying, session.phase == .signedIn else { return }
+        applying = true
+        defer { applying = false }
+        do {
+            try await session.appearance.apply(theme, api: session.api)
+            AndroidBridge.feedback("success")
+            close()
+        } catch { problem = error.localizedDescription }
     }
 }

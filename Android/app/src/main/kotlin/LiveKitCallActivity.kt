@@ -145,7 +145,13 @@ class LiveKitCallActivity : AppCompatActivity(), LiveKitCallSession.Listener {
 
     override fun onResume() {
         super.onResume()
+        MediaBridge.callVisible(this, true)
         if (!finishing) updateControls()
+    }
+
+    override fun onPause() {
+        MediaBridge.callVisible(this, false)
+        super.onPause()
     }
 
     override fun onDestroy() {
