@@ -36,6 +36,7 @@
 // Exit code: 0 iff no FAIL (INFO/BLOCKED rows do not pass-fail the verifier).
 
 import fs from 'node:fs';
+import { checkResetSequences } from './lib/reset-sequence-check.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -445,7 +446,7 @@ check('messages', 'messages.roster_before_add', 'MLSChat proves the group from t
 });
 
 check('messages', 'messages.markerless_existing_group', 'existing group readiness never depends on the UserDefaults marker', (a) => {
-  a.notContains(mlsChat, 'UserDefaults', 'MLSChat.swift');
+  checkResetSequences(mlsChat, app);
   const t = readOrFail(app, 'ios/Nexus/App/NexusApp.swift');
   const readiness = functionBody(t, 'static func readiness(members: [String],');
   a.ok(readiness, 'MLSGroupRoster.readiness body not found');
@@ -719,21 +720,29 @@ check('calls', 'calls.android_attach_order', 'Android attaches after auth before
   a.contains(body, 'NXCallService.shared.attach(', 'sessionDidSignIn');
   a.contains(body, 'guard NXCallService.shared.isAttached else { return false }', 'sessionDidSignIn');
   a.contains(body, 'AndroidCallCenter.shared.bind(to: session)', 'sessionDidSignIn');
-  a.contains(body, 'AndroidCallCenter.shared.startRealtime(api: session.api)', 'sessionDidSignIn');
+  a.notContains(body, 'AndroidCallCenter.shared.startRealtime(', 'never start realtime during sign-in');
+  const ready = functionBody(t, 'static func sessionDidBecomeReady(_ session: Session) -> Bool');
+  a.ok(ready, 'sessionDidBecomeReady body not found');
+  for (const gate of ['session.phase == .signedIn', 'NXCallService.shared.isAttached', 'AndroidCallCenter.shared.isBound(to: session)']) {
+    a.before(ready, 'guard ' + gate + ' else', 'return AndroidCallCenter.shared.startRealtime(api: session.api)', 'sessionDidBecomeReady');
+  }
   const s = readOrFail(androidSession, 'Sources/NexusAndroid/Session.swift');
   const establish = functionBody(s, 'private func establish(seed: Data, username: String,');
   a.ok(establish, 'Android Session.establish body not found');
   a.contains(establish, 'await AndroidCallAppWiring.sessionDidSignIn(self)', 'Session.establish');
   a.contains(establish, 'guard wired else', 'Session.establish (attach failure blocks signedIn)');
-  a.before(establish, 'await AndroidCallAppWiring.sessionDidSignIn(self)', 'self.phase = .signedIn', 'Session.establish (attach before signedIn)');
+  a.before(establish, 'await AndroidCallAppWiring.sessionDidSignIn(self)', 'self.setPhase(.signedIn)', 'Session.establish (attach before signedIn)');
+  a.before(establish, 'self.setPhase(.signedIn)', 'await AndroidCallAppWiring.sessionDidBecomeReady(self)', 'realtime after signedIn');
+  a.contains(establish, 'guard ready else', 'realtime failure rolls back sign-in');
   a.contains(establish, 'rollbackUnfinishedSignIn(attempt: attempt)', 'Session.establish');
 });
 
 check('calls', 'calls.android_logout_teardown', 'Android logout synchronously registers teardown and clears call state', (a) => {
   const t = readOrFail(androidApp, 'Sources/NexusAndroid/NexusAndroidApp.swift');
   a.contains(t, 'final class AndroidCallTeardown', 'NexusAndroidApp.swift');
-  a.contains(t, 'nonisolated static func sessionDidSignOut()', 'NexusAndroidApp.swift');
-  const signOut = functionBody(t, 'nonisolated static func sessionDidSignOut()');
+  a.contains(t, 'static func sessionDidSignOut()', 'NexusAndroidApp.swift');
+  a.matches(t, /@MainActor\s+static func sessionDidSignOut\(\)/, 'synchronous MainActor logout');
+  const signOut = functionBody(t, 'static func sessionDidSignOut()');
   a.ok(signOut, 'sessionDidSignOut body not found');
   a.contains(signOut, 'AndroidCallCenter.shared.stopRealtime()', 'sessionDidSignOut');
   a.contains(signOut, 'AndroidCallCenter.shared.unbind()', 'sessionDidSignOut');
@@ -763,12 +772,13 @@ check('calls', 'calls.android_ui_gate', 'Android UI exposes call buttons only wh
   const c = readOrFail(androidCenter, 'Sources/NexusAndroid/AndroidCallCenter.swift');
   a.contains(c, 'private(set) var isCallServiceReady = false', 'AndroidCallCenter.swift');
   a.contains(c, 'var canStartCalls: Bool', 'AndroidCallCenter.swift');
-  a.contains(c, 'isCallServiceReady && !isPresenting && !isWorking', 'canStartCalls');
+  const gate = functionBody(c, 'var canStartCalls: Bool');
+  a.contains(gate.replace(/\s+/g, ' '), 'isCallServiceReady && bound && appSession?.phase == .signedIn && !isPresenting && !isWorking', 'canStartCalls');
   a.contains(c, 'isCallServiceReady = service.isAttached', 'syncFromService');
   a.contains(c, 'isCallServiceReady = false', 'unbind');
   const chat = androidChatView || '';
   a.contains(chat, 'AndroidCallCenter.shared.canStartCalls', 'ChatView.swift');
-  a.matches(chat, /\.disabled\(AndroidCallCenter\.shared\.canStartCalls == false\)/, 'ChatView.swift disabled call buttons');
+  a.matches(chat, /\.disabled\(!AndroidCallCenter\.shared\.canStartCalls\)/, 'ChatView.swift disabled call buttons');
 });
 
 check('calls', 'calls.android_roster_parity', 'Android uses the same strict MLS roster path and keeps call-chat ingest', (a) => {
@@ -781,8 +791,14 @@ check('calls', 'calls.android_roster_parity', 'Android uses the same strict MLS 
   a.contains(s, 'handleInvite', 'Session.swift (incoming call invites preserved)');
   a.contains(readOrFail(androidApp, 'Sources/NexusAndroid/NexusAndroidApp.swift'),
     'AndroidCallPlatform.makeCallKeySender(session: session)', 'NexusAndroidApp.swift (NXEK sender preserved)');
-  a.contains(readOrFail(androidCenter, 'Sources/NexusAndroid/AndroidCallCenter.swift'),
-    'guard let appSession, appSession.phase == .signedIn else { return .drop }', 'AndroidCallCenter realtime gate');
+  const center = readOrFail(androidCenter, 'Sources/NexusAndroid/AndroidCallCenter.swift');
+  const apply = functionBody(center, 'private func applyRealtime(_ event: RealtimeEvent,');
+  a.ok(apply, 'Android realtime gate missing');
+  const normalized = apply.replace(/\/\/.*$/gm, '').replace(/\s+/g, ' ');
+  a.contains(normalized, 'guard let appSession else { return .drop }', 'unbound events');
+  a.contains(normalized, 'switch appSession.phase { case .signedOut: return .drop case .launching:', 'signed-out events');
+  a.contains(normalized, 'return .retry case .signedIn:', 'do not acknowledge transitional events');
+  a.contains(center, 'switch await appSession.ingestLiveCallMessage(payload, chatId:', 'shared call-chat ingest');
 });
 
 // ===========================================================================

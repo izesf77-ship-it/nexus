@@ -43,6 +43,7 @@
  */
 
 import fs from 'node:fs';
+import { checkResetSequences } from './lib/reset-sequence-check.mjs';
 import path from 'node:path';
 import process from 'node:process';
 
@@ -232,7 +233,7 @@ function checkRouteFilter() {
 
 function checkIosHistoryRouting() {
   const mls = src('mls');
-  const decode = fnBody(mls, /private func decodeText\(_ item: APIMessage, chatId: String\) -> ChatMessage\?/);
+  const decode = fnBody(mls, /private func decodeText\(_ item: APIMessage, chatId: String, saved: Bool,\s*transport: String = "rest"\) -> ChatMessage\?/);
   expect(decode, 'MLSChat.decodeText is missing');
   const routeAt = decode.indexOf('routeDecryptedApplicationPlaintext');
   const jsonAt = decode.indexOf('JSONDecoder().decode(NXMessagePayload.self');
@@ -243,7 +244,7 @@ function checkIosHistoryRouting() {
     'MLSChat.decodeText does not drop NXEK from history (no nil return after routing)');
   // live/current-chat decrypt path in AppSession
   const app = src('app');
-  const decrypt = fnBody(app, /private func decrypt\(_ item: APIMessage, chatId: String\) -> NXMessagePayload\?/);
+  const decrypt = fnBody(app, /private func decrypt\(_ item: APIMessage, chatId: String,\s*transport: String = "rest"\) -> NXMessagePayload\?/);
   expect(decrypt, 'AppSession.decrypt (iOS live paths) is missing');
   const aRoute = decrypt.indexOf('routeDecryptedApplicationPlaintext');
   const aJson = decrypt.indexOf('JSONDecoder().decode(NXMessagePayload.self');
@@ -300,15 +301,18 @@ function checkAndroidReceive() {
   // shared MLSChat decode (which routes NXEK), and an NXEK-only item must be
   // consumed instead of surfacing as chat. `retry` is the new explicit
   // "not applied, resync history and repeat" path.
-  const ingest = fnBody(session, /func ingestLiveCallMessage\(_ item: APIMessage, chatId: String\) async -> LiveIngestResult/);
-  expect(ingest, 'Session.ingestLiveCallMessage is missing');
-  expect(/\.decodeWithReport\(\[item\], chat: target\)|\.decode\(\[item\], chat: target\)/.test(ingest),
-    'Session.ingestLiveCallMessage does not go through MLSChat.decode/decodeWithReport (would skip NXEK routing)');
-  const normalized = ingest.replace(/\s+/g, ' ');
-  expect(/report\.filteredCallKeyCount > 0 \{ return \.applied \}/.test(normalized),
-    'Session.ingestLiveCallMessage: an NXEK-only item is not treated as consumed (filteredCallKeyCount -> .applied)');
-  expect(/unresolvedApplications\.isEmpty/.test(normalized) && /unresolvedCommits\.isEmpty/.test(normalized) && /return \.retry/.test(normalized),
-    'Session.ingestLiveCallMessage: an unresolved MLS envelope does not return .retry (realtime ACK would lose it)');
+  const entry = fnBody(session, /func ingestLiveCallMessage\(_ item: APIMessage, chatId: String\) async -> LiveIngestResult/);
+  expect(entry && entry.replace(/\s+/g, ' ') === '{ await ingestLiveMessage(item, chatId: chatId) }',
+    'Session.ingestLiveCallMessage must forward the same item and return the shared result');
+  const ingest = fnBody(session, /func ingestLiveMessage\(_ item: APIMessage, chatId: String\) async -> LiveIngestResult/);
+  expect(ingest && /let report = chatCore\.decodeWithReport\(\[item\], chat: target, transport: "ws"\)/.test(ingest),
+    'Session.ingestLiveMessage does not route the realtime item through shared MLSChat');
+  const filtered = fnBody(ingest, /if report\.filteredCallKeyCount > 0/);
+  expect(filtered && /return \.applied\s*}$/.test(filtered) && !/cacheDecoded|messages\.append/.test(filtered),
+    'Filtered call items must be consumed without entering history');
+  const retry = fnBody(ingest, /if unresolved\s*\{/);
+  expect(/let unresolved = !report\.unresolvedApplications\.isEmpty \|\| !report\.unresolvedCommits\.isEmpty/.test(ingest)
+    && retry && /return \.retry\s*}$/.test(retry), 'Unresolved items must request retry');
   // The shared Swift routing is the only place; Android must not re-implement it.
   expect(!/parseCallKeyEnvelope/.test(session) && !/parseCallKeyEnvelope/.test(center),
     'Android re-implements NXEK parsing instead of using the shared MLSChat routing');
@@ -357,10 +361,13 @@ function checkServiceSendOncePerEpoch() {
     'a failed envelope build/send is not terminal (fail closed)');
   const start = fnBody(s, /private func startMediaConnection\(_ call: APICall\)/);
   expect(start, 'startMediaConnection missing');
-  expect(/sendCallKeyEnvelope\(chatID: call\.chatId/.test(start.replace(/\s+/g, ' ')),
-    'the first envelope is not sent after the initial key export');
-  expect(/drainEarlyCallKeyEnvelopes\(/.test(start),
-    'early envelopes are not drained when the session starts');
+  const normalized = start.replace(/\s+/g, ' ');
+  const group = normalized.indexOf('guard let groupID = resolvedGroupID(call)');
+  const material = normalized.indexOf('guard let e2eeMaterial = resolveE2EEKeyMaterial(for: call)');
+  const first = normalized.indexOf('sendCallKeyEnvelope(chatID: groupID, callID: callID, expectedEpoch: e2eeMaterial.epoch)');
+  const drain = normalized.indexOf('drainEarlyCallKeyEnvelopes(callID: callID, groupID: groupID)');
+  expect(group >= 0 && material > group && first > material && drain > first,
+    'Expected group resolution, initial export, send for the same epoch and early envelope drain in order');
   return { sendLine: send.line };
 }
 
@@ -413,7 +420,7 @@ function checkAndroidSenderWiring() {
 function checkNotInHistory() {
   const mls = src('mls');
   // decodeText can only produce a ChatMessage on the non-NXEK path.
-  const decode = fnBody(mls, /private func decodeText\(_ item: APIMessage, chatId: String\) -> ChatMessage\?/);
+  const decode = fnBody(mls, /private func decodeText\(_ item: APIMessage, chatId: String, saved: Bool,\s*transport: String = "rest"\) -> ChatMessage\?/);
   const routeAt = decode.indexOf('routeDecryptedApplicationPlaintext');
   const returnNil = decode.indexOf('return nil', routeAt);
   const chatMessageAt = decode.indexOf('return ChatMessage(');
@@ -454,7 +461,7 @@ function checkNoEnvelopePersistence() {
     }
   }
   expect(leaky.length === 0, `iOS app persists call-key envelope material: ${leaky.join(' | ')}`);
-  expect(!persistenceRe.test(mls), 'MLSChat persists call-key envelope material');
+  expect(!persistenceRe.test(checkResetSequences(mls, app)), 'MLSChat persists call-key envelope material');
   // Envelope bytes are wiped after send.
   const send = fnBody(src('service'), /private func sendCallKeyEnvelope\(chatID: String, callID: String,/);
   expect(/envelopeBytes\.resetBytes\(in: 0\.\.<envelopeBytes\.count\)/.test(send),
