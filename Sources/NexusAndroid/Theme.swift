@@ -84,15 +84,26 @@ struct NXPalette {
         }
     }
 
-    func chatColors(_ id: String?) -> NXPalette {
-        guard let id, let theme = NXThemeCatalog.builtIn.first(where: { $0.id == id }) else { return self }
+    func chatColors(_ style: AndroidChatStyle) -> NXPalette {
+        guard style.colors != nil || style.outgoingHex != nil || style.incomingHex != nil else { return self }
         var result = self
-        let colors = NXPalette(dark: isDark, theme: theme)
-        result.bubbleIn = colors.bubbleIn
-        result.bubbleInText = colors.bubbleInText
-        result.bubbleOut = colors.bubbleOut
-        result.bubbleOutEnd = colors.bubbleOutEnd
-        result.bubbleOutText = colors.bubbleOutText
+        if let id = style.colors, let theme = NXThemeCatalog.builtIn.first(where: { $0.id == id }) {
+            let colors = NXPalette(dark: isDark, theme: theme)
+            result.bubbleIn = colors.bubbleIn
+            result.bubbleInText = colors.bubbleInText
+            result.bubbleOut = colors.bubbleOut
+            result.bubbleOutEnd = colors.bubbleOutEnd
+            result.bubbleOutText = colors.bubbleOutText
+        }
+        if let start = style.outgoingHex {
+            result.bubbleOut = Color(hex: start)
+            result.bubbleOutEnd = Color(hex: style.outgoingHexEnd ?? start)
+            result.bubbleOutText = Color(hex: NXBubbleContrast.outgoing(start, end: style.outgoingHexEnd).text)
+        }
+        if let incoming = style.incomingHex {
+            result.bubbleIn = Color(hex: incoming)
+            result.bubbleInText = Color(hex: NXColorMath.readableTextStrict(on: incoming))
+        }
         return result
     }
 

@@ -90,7 +90,7 @@ struct AndroidHistoryCache {
 
     func saveStyle(_ style: AndroidChatStyle, chatID: String) throws {
         let destination = styleFile(chatID)
-        if style.photo == nil && style.colors == nil {
+        if style.photo == nil && style.colors == nil && style.outgoingHex == nil && style.incomingHex == nil {
             if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
             return
         }
@@ -211,5 +211,9 @@ struct AndroidChatStyle: Codable {
     var photo: Data?
     var zoom: Double = 1
     var dim: Double = 0.25
+    // Existing installs can have a preset theme ID instead of individual colors.
     var colors: String?
+    var outgoingHex: UInt32?
+    var incomingHex: UInt32?
+    var outgoingHexEnd: UInt32?
 }

@@ -116,6 +116,7 @@ struct NXBackgroundPicker: View {
     @State private var reset = false
 
     @Environment(\.nx) var p
+    @Environment(\.dismiss) private var dismiss
     @State var selected: String
 
     let fallback: String
@@ -144,11 +145,13 @@ struct NXBackgroundPicker: View {
             p.bg.ignoresSafeArea()
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
+                    Button("Отмена") { dismiss() }.foregroundStyle(p.accent)
+                    Spacer()
                     Text("Фон чата")
-                        .font(.system(size: 20, weight: .bold))
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(p.text)
                     Spacer()
-                    Button("Готово") { save() }.disabled(loading)
+                    Button("Применить") { save() }.disabled(loading)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(p.accent)
                 }
@@ -213,7 +216,7 @@ struct NXBackgroundPicker: View {
     }
 
     private var photoControls: some View {
-        let palette = p.chatColors(draft.colors)
+        let palette = p.chatColors(draft)
         return VStack(alignment: .leading, spacing: 10) {
             ZStack {
                 NXChatWallpaper(style: draft, preset: NXChatBackgroundPreset.preset(id: selected) ?? NXChatBackgroundPreset.all[0])
@@ -243,19 +246,7 @@ struct NXBackgroundPicker: View {
                 Text("Затемнение").font(.caption)
                 Slider(value: $draft.dim, in: 0...0.85)
             }
-            Text("Цвета сообщений").font(.headline)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack {
-                    ForEach(NXThemeCatalog.builtIn) { theme in
-                        Button { draft.colors = theme.id } label: {
-                            Circle().fill(NXPalette(dark: p.isDark, theme: theme).bubbleFill(mine: true))
-                                .frame(width: 36, height: 36).padding(4)
-                                .overlay { Circle().stroke(draft.colors == theme.id ? p.accent : p.hairline, lineWidth: 2) }
-                        }.accessibilityLabel(Text(theme.name))
-                    }
-                }
-            }
-            Button("Вернуть цвета темы") { draft.colors = nil }.foregroundStyle(p.accent)
+            NXChatColorsEditor(draft: $draft)
             Text("Фоны").font(.headline).padding(.top, 8)
         }
     }
@@ -310,5 +301,133 @@ struct NXChatWallpaper: View {
         .task(id: style.photo) {
             image = style.photo.flatMap(NXImageTools.image)
         }.allowsHitTesting(false)
+    }
+}
+
+/// Only the parent sheet's Apply action persists edits. A legacy palette
+/// remains the fallback for untouched colors until the user resets it.
+private struct NXChatColorsEditor: View {
+    @Binding var draft: AndroidChatStyle
+    @Environment(\.nx) private var p
+    @State private var editing = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Цвета сообщений").font(.headline)
+            Text("Только для этого чата. Предпросмотр обновляется сразу. Чтобы сохранить изменения, нажмите «Применить».")
+                .font(.caption).foregroundStyle(p.textSecondary)
+            colorRow("Исходящие", selection: $draft.outgoingHex, presets: NXBubbleColors.outgoing, incoming: false)
+            if let start = draft.outgoingHex {
+                Toggle("Градиент исходящих", isOn: Binding(get: { draft.outgoingHexEnd != nil }, set: { enabled in
+                    let other: UInt32 = start == 0xFFFFFF ? 0x4F46E5 : 0xFFFFFF
+                    draft.outgoingHexEnd = enabled ? NXColorMath.mix(start, other, 0.4) : nil
+                    editing = ""
+                }))
+                if draft.outgoingHexEnd != nil {
+                    custom("Второй цвет", key: "end", selection: $draft.outgoingHexEnd, fallback: start)
+                }
+                contrast(NXBubbleContrast.outgoing(start, end: draft.outgoingHexEnd).ratio)
+            }
+            colorRow("Входящие", selection: $draft.incomingHex, presets: NXBubbleColors.incoming, incoming: true)
+            if let color = draft.incomingHex {
+                contrast(NXColorMath.contrastRatio(color, NXColorMath.readableTextStrict(on: color)))
+            }
+            if draft.colors != nil || draft.outgoingHex != nil || draft.incomingHex != nil {
+                Button("Вернуть цвета темы") {
+                    draft.colors = nil
+                    draft.incomingHex = nil
+                    draft.outgoingHex = nil
+                    draft.outgoingHexEnd = nil
+                    editing = ""
+                }.foregroundStyle(p.accent).frame(minHeight: 44)
+            }
+        }.foregroundStyle(p.text)
+    }
+
+    private func colorRow(_ title: String, selection: Binding<UInt32?>,
+                          presets: [NXBubbleColorPreset], incoming: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title).font(.subheadline)
+                Spacer()
+                Text(selection.wrappedValue == nil ? "Тема" : (!incoming && draft.outgoingHexEnd != nil ? "Свой градиент" : "Свой цвет"))
+                    .font(.caption).foregroundStyle(p.textSecondary)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    swatch("Тема", color: incoming ? p.bubbleIn : p.bubbleOut, active: selection.wrappedValue == nil) {
+                        selection.wrappedValue = nil
+                        if !incoming { draft.outgoingHexEnd = nil }
+                        editing = ""
+                    }
+                    ForEach(presets) { preset in
+                        swatch(preset.title, color: Color(hex: preset.hex), active: selection.wrappedValue == preset.hex) {
+                            selection.wrappedValue = preset.hex
+                            editing = ""
+                        }
+                    }
+                }
+            }
+            custom("Свой цвет", key: title, selection: selection, fallback: presets[0].hex)
+        }
+    }
+
+    private func swatch(_ title: String, color: Color, active: Bool,
+                        action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Circle().fill(color).frame(width: 34, height: 34)
+                    .overlay(Circle().stroke(p.hairline, lineWidth: 1)).padding(4)
+                    .overlay(Circle().stroke(active ? p.accent : Color.clear, lineWidth: 2))
+                Text(title).font(.system(size: 11)).foregroundStyle(active ? p.accent : p.textSecondary)
+            }.frame(minWidth: 44)
+        }.buttonStyle(.plain)
+    }
+
+    private func custom(_ title: String, key: String, selection: Binding<UInt32?>,
+                        fallback: UInt32) -> some View {
+        let hex = selection.wrappedValue ?? fallback
+        return VStack(spacing: 6) {
+            Button {
+                editing = editing == key ? "" : key
+            } label: {
+                HStack {
+                    Text(title).font(.subheadline)
+                    Spacer()
+                    Text(String(format: "#%06X", hex)).font(.caption).foregroundStyle(p.textSecondary)
+                    Circle().fill(Color(hex: hex)).frame(width: 28, height: 28)
+                        .overlay(Circle().stroke(p.hairline, lineWidth: 1))
+                }.padding(.horizontal, 12).frame(height: 48)
+                    .background(p.card, in: RoundedRectangle(cornerRadius: 13))
+            }.buttonStyle(.plain).accessibilityLabel(Text(key == "end" ? title : key + ", свой цвет"))
+            if editing == key {
+                rgb("Красный", channel: 16, selection: selection, fallback: fallback)
+                rgb("Зелёный", channel: 8, selection: selection, fallback: fallback)
+                rgb("Синий", channel: 0, selection: selection, fallback: fallback)
+            }
+        }
+    }
+
+    private func rgb(_ name: String, channel: Int, selection: Binding<UInt32?>,
+                     fallback: UInt32) -> some View {
+        let component = Binding<Double>(get: {
+            Double(((selection.wrappedValue ?? fallback) >> channel) & 255)
+        }, set: { value in
+            let current = selection.wrappedValue ?? fallback
+            let mask = UInt32(255) << channel
+            selection.wrappedValue = (current & ~mask) | (UInt32(value.rounded()) << channel)
+        })
+        return HStack {
+            Text(name).font(.caption).frame(width: 62, alignment: .leading)
+            Slider(value: component, in: 0...255).accessibilityLabel(Text(name))
+            Text(String(Int(component.wrappedValue))).font(.caption).frame(width: 30)
+        }
+    }
+
+    private func contrast(_ ratio: Double) -> some View {
+        let value = String(format: "%.1f", ratio)
+        let note = ratio >= 4.5 ? " — читается на выбранном цвете" : " ниже нормы 4.5:1 — выберите цвет светлее или темнее"
+        return Text("Контраст текста " + value + ":1" + note)
+            .font(.caption).foregroundStyle(ratio >= 4.5 ? p.textSecondary : p.danger)
     }
 }
