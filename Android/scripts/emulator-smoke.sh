@@ -141,7 +141,7 @@ PY
 }
 
 set -e
-for step in {0..2}; do
+for step in {0..3}; do
     for attempt in {1..100}; do
         adb logcat -d -v brief > "$OUT/simulator.log"
         if grep -Fq "fixture.step=$step" "$OUT/simulator.log"; then break; fi
@@ -182,7 +182,9 @@ snap() {
     adb pull /sdcard/page.xml "$OUT/$1.xml" >/dev/null || true
     adb logcat -d -v brief > "$OUT/simulator.log"
 }
-tap_text 2 Файл
+cp "$OUT/3.png" "$OUT/panel.png"
+cp "$OUT/3.xml" "$OUT/panel.xml"
+tap_text panel Файл
 snap 3
 if ! grep -q 'Маршрут встречи.txt' "$OUT/3.xml"; then snap 3; fi
 adb shell input keyevent KEYCODE_BACK

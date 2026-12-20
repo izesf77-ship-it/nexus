@@ -52,7 +52,8 @@ if sys.argv[1]=='android':
             switch scene {
             case 0: NXCachedPreview(session: session, chat: QAFixture.chats[1], close: {})
             case 1: FeedComposer(store: FeedStore(), session: session, onClose: {})
-            case 2: ChatView(session: session, chat: QAFixture.chats[1])
+            case 2: NXBackgroundPicker(session: session, chatID: "chat", fallback: session.appearance.wallpaper, style: AndroidChatStyle(outgoingHex: 0x4F46E5, incomingHex: 0xE7EDF6, outgoingHexEnd: 0x0B72CC), onClose: { _ in })
+            case 3: ChatView(session: session, chat: QAFixture.chats[1])
             default: Color.clear
             }
         }
@@ -63,7 +64,7 @@ if sys.argv[1]=='android':
             session.messages = QAFixture.messages
             session.openChat = QAFixture.chats[1]
             session.composer = "Встреча в субботу"
-            for index in 0...2 {
+            for index in 0...3 {
                 scene = index
                 logger.info("fixture.step=\\(index)")
                 do { try await Task.sleep(nanoseconds: 13_000_000_000) } catch { return }
