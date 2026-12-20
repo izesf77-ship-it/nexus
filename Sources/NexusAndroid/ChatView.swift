@@ -487,9 +487,12 @@ struct ChatView: View {
                                 .tint(p.accent)
                                 .padding(.top, 24)
                         }
-                        if chat.isSaved && session.savedCursor != nil {
+                        if let detail = session.earlierFailure {
+                            Text(detail).font(.caption).foregroundStyle(p.danger)
+                        }
+                        if session.earlierCursor != nil {
                             Button(session.loadingEarlier ? "Загрузка…" : "Показать предыдущие") {
-                                Task { await session.earlierNotes(chat) }
+                                Task { await session.loadEarlier(chat) }
                             }.disabled(session.loadingEarlier)
                         }
                         ForEach(Array(items.enumerated()), id: \.element.id) { index, message in

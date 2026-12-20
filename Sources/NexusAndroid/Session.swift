@@ -738,27 +738,90 @@ public final class Session {
 
     // MARK: - Переписка
 
-    private(set) var savedCursor: Int64?
-    private(set) var loadingEarlier = false
+    private(set) var earlierCursor: Int64?
+    private(set) var earlierFailure: String?
+    private var earlierLoad: UUID?
+    var loadingEarlier: Bool { earlierLoad != nil }
 
-    @MainActor func earlierNotes(_ target: APIChat) async {
-        guard target.isSaved, let cursor = savedCursor, let core = chat,
-              openChat?.id == target.id, !loadingEarlier else { return }
-        loadingEarlier = true
-        defer { loadingEarlier = false }
+    private func resetEarlier(_ cursor: Int64? = nil) {
+        earlierLoad = nil
+        earlierFailure = nil
+        earlierCursor = cursor
+    }
+
+    /// The timeline requests one page. The library follows iOS and fetches at
+    /// most eight. Only the server page advances the cursor, never a UI row.
+    @MainActor func loadEarlier(_ target: APIChat, maxPages: Int = 1) async {
+        guard phase == .signedIn, let core = chat, target.type != "system",
+              openChat?.id == target.id, earlierCursor != nil, !loadingEarlier else { return }
+        let request = UUID()
+        earlierLoad = request
+        earlierFailure = nil
+        defer { if earlierLoad == request { earlierLoad = nil } }
         do {
-            let page = try await api.messages(chatId: target.id, before: cursor, limit: 50)
-            guard openChat?.id == target.id, core === chat, savedCursor == cursor else { return }
-            let rows = page.messages.filter { $0.chatId == target.id && $0.chatSeq < cursor }
-            let decoded = core.decodeWithReport(rows.filter { $0.deletedAt == nil }, chat: target).messages
-            let known = Set(messages.map(\.id))
-            messages.insert(contentsOf: decoded.filter { !known.contains($0.id) }, at: 0)
-            savedCursor = page.hasMore ? Self.oldestSeq(rows) : nil
-        } catch { if openChat?.id == target.id { self.error = Session.describe(error) } }
+            for _ in 0..<max(0, min(8, maxPages)) {
+                guard let cursor = earlierCursor, cursor > 0, !Task.isCancelled else { break }
+                let page = try await api.messages(chatId: target.id, before: cursor, limit: 50)
+                guard !Task.isCancelled, phase == .signedIn, core === chat, earlierLoad == request,
+                      openChat?.id == target.id, earlierCursor == cursor else { return }
+                var seen = Set<String>()
+                let rows = page.messages.filter {
+                    $0.chatId == target.id && $0.chatSeq > 0 && $0.chatSeq < cursor && seen.insert($0.id).inserted
+                }
+                mergeEarlier(rows, into: target, core: core)
+                earlierCursor = page.hasMore ? Self.oldestSeq(rows) : nil
+            }
+        } catch {
+            if !Task.isCancelled, earlierLoad == request, core === chat, openChat?.id == target.id {
+                earlierFailure = "Не удалось загрузить историю. Попробуйте ещё раз."
+            }
+        }
+    }
+
+    @MainActor private func mergeEarlier(_ rows: [APIMessage], into target: APIChat, core: MLSChat) {
+        guard !rows.isEmpty else { return }
+        let id = target.id
+        let removed = Set(rows.filter { $0.deletedAt != nil }.map(\.id))
+        if !removed.isEmpty {
+            decodedHistory[id]?.removeAll { removed.contains($0.id) }
+            messages.removeAll { removed.contains($0.id) }
+        }
+        let live = rows.filter { $0.deletedAt == nil }
+        let liveIDs = Set(live.map(\.id))
+        let cached = (decodedHistory[id] ?? []).filter { liveIDs.contains($0.id) }
+        var known = Set(messages.map(\.id))
+        let stored = known.union(cached.map(\.id))
+        var handled = handledEnvelopeIDs[id] ?? []
+        let candidates = live.filter { row in
+            if target.isSaved {
+                return row.type == "mls_application" && (row.editedAt != nil || !stored.contains(row.id))
+            }
+            return (row.type == "mls_application" || row.type == "mls_commit")
+                && !stored.contains(row.id) && !handled.contains(row.id)
+        }
+        let report = core.decodeWithReport(candidates, chat: target)
+        // Keep the new rows even when the 300-message disk cache trims an
+        // older page. Never replay a handled envelope or advance read receipts.
+        let decoded = report.messages.filter { $0.chatId == id && liveIDs.contains($0.id) }
+        handled.formUnion(report.handledItemIDs)
+        handledEnvelopeIDs[id] = handled.count > 20_000 ? Set(handled.sorted().suffix(10_000)) : handled
+        if target.isSaved {
+            let replaced = Set(decoded.map(\.id))
+            decodedHistory[id]?.removeAll { replaced.contains($0.id) }
+        }
+        if decoded.isEmpty {
+            historyCache?.save(decodedHistory, handled: handledEnvelopeIDs)
+        } else {
+            cacheDecoded(decoded, chatId: id)
+        }
+        let older = (decoded + cached).filter { !$0.isDeleted && known.insert($0.id).inserted }
+        if !older.isEmpty {
+            messages.insert(contentsOf: older.sorted { $0.seq < $1.seq }, at: 0)
+        }
     }
 
     public func open(_ chat: APIChat) async {
-        savedCursor = nil
+        resetEarlier()
         pendingComposerAction = nil
         openChat = chat
         // Сразу показываем уже расшифрованное: повторный decrypt тех же
@@ -776,6 +839,7 @@ public final class Session {
     }
 
     public func closeChat() {
+        resetEarlier()
         flushDrafts()
         // Закрытие черновика удаляет только локальное состояние (draft-
         // профиль/сообщения); серверных мутаций при этом нет. Материализованный
@@ -827,8 +891,8 @@ public final class Session {
             } else {
                 let loaded = try await loadHistory(for: chat, core: chatCore)
                 guard openChat?.id == chat.id, self.chat === chatCore else { return }
+                resetEarlier(loaded.earlier)
                 if chat.isSaved {
-                    savedCursor = loaded.earlier
                     let known = Set(loaded.messages.map(\.id))
                     let pending = messages.filter { $0.isPending && !known.contains($0.id) }
                     messages = loaded.messages + pending
@@ -997,7 +1061,7 @@ public final class Session {
                              unresolvedMinSeq: unresolvedMin,
                              unresolvedCount: unresolved.count,
                              handledMaxSeq: handledMax,
-                             earlier: chat.isSaved && hasMore ? Self.oldestSeq(raw) : nil)
+                             earlier: hasMore ? Self.oldestSeq(raw) : nil)
     }
 
     /// Отправляет read receipt за фактически показанный рубеж.
@@ -1155,6 +1219,7 @@ public final class Session {
             handledMaxSeqByChat[chatId] = max(handledMaxSeqByChat[chatId] ?? 0,
                                               loaded.handledMaxSeq)
             if openChat?.id == chatId {
+                resetEarlier(loaded.earlier)
                 messages = loaded.messages
             }
             return loaded.unresolvedCount == 0
