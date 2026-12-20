@@ -246,14 +246,28 @@ capture_form() {
     adb exec-out screencap -p > "$OUT/$screen.png"
 }
 
+# Only replay a navigation tap if a launcher dialog interrupted the tap,
+# the expected page did not open, and the original control is still present.
+open_form() {
+    local source="$1" label="$2" target="$3" marker="$4"
+    tap_visible_label "$source" "$label"
+    capture_form "$target"
+    if ! grep -Fq "$marker" "$OUT/$target.xml" && [[ -s "$OUT/launcher-$target-1.xml" ]]; then
+        tap_visible_label "$OUT/$target.xml" "$label"
+        capture_form "$target"
+    fi
+    grep -Fq "$marker" "$OUT/$target.xml" || fail "Could not open $target"
+}
+
 if [[ "${GITHUB_ACTIONS:-}" == "true" && "$PHASE_MARKER" == "session.phase=signedOut" ]]; then
     [[ -s "$OUT/emulator-ui.xml" ]] || fail "No UI evidence from the signed-out emulator"
     adb exec-out screencap -p > "$OUT/welcome.png"
-    tap_visible_label "$OUT/emulator-ui.xml" "У меня есть recovery key"
-    capture_form login
-    grep -q 'С возвращением' "$OUT/login.xml" || fail "login form did not open"
-    tap_visible_label "$OUT/login.xml" "Создать аккаунт"
-    capture_form registration
+    open_form "$OUT/emulator-ui.xml" "У меня есть recovery key" login "С возвращением"
+    if grep -Fq 'Проверить сервер' "$OUT/login.xml" || grep -Fq 'Создать аккаунт' "$OUT/login.xml"; then
+        fail "Unexpected secondary actions on clean sign-in"
+    fi
+    open_form "$OUT/login.xml" "Назад" returned "У меня есть recovery key"
+    open_form "$OUT/returned.xml" "Создать аккаунт" registration "Шаг 1 из 2"
     for label in "Шаг 1 из 2" Username Email "Получить код"; do
         grep -Fq "$label" "$OUT/registration.xml" || fail "Registration control missing: $label"
     done
