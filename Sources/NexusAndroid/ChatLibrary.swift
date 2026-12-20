@@ -74,12 +74,18 @@ struct NXChatLibrary: View {
                     }
                 }
             }
-            if chat.isSaved && session.savedCursor != nil {
+            if let detail = session.earlierFailure {
+                Text(detail).font(.caption).foregroundStyle(p.danger)
+            }
+            if session.earlierCursor != nil {
                 Button(session.loadingEarlier ? "Загрузка…" : "Загрузить более раннее") {
-                    Task { await session.earlierNotes(chat) }
+                    Task { await session.loadEarlier(chat, maxPages: 8) }
                 }.disabled(session.loadingEarlier).foregroundStyle(p.accent)
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
+        }
+        .task(id: session.isLoadingMessages) {
+            if !session.isLoadingMessages { await session.loadEarlier(chat, maxPages: 8) }
         }
         .onDisappear { loadingID = nil }
         .fullScreenCover(item: $photo) { media in
