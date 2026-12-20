@@ -57,6 +57,8 @@ if sys.argv[1]=='android':
             case 8: NXChatLibrary(session: session, chat: QAFixture.chats[1], close: {}, jump: { _ in })
             case 9, 10, 11: tabs
             case 12, 13, 14: ChatView(session: session, chat: QAFixture.chats[1]).id(scene)
+            case 15: NXThemeImportView(session: session, theme: QAFixture.importedTheme, close: {})
+            case 16: NXShareThemeLink(link: QAFixture.themeURL, title: QAFixture.importedTheme.name, close: {})
             case 4: ChatView(session: session, chat: QAFixture.chats[1])
                 .onAppear { session.actionTarget = nil }
             default: Color.clear
@@ -69,7 +71,7 @@ if sys.argv[1]=='android':
             session.messages = QAFixture.messages
             session.openChat = QAFixture.chats[1]
             session.composer = "Встреча в субботу"
-            for index in [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 4] {
+            for index in [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 4] {
                 session.actionTarget = nil
                 session.messages = QAFixture.messages
                 session.openChat = QAFixture.chats[1]
@@ -93,6 +95,8 @@ if sys.argv[1]=='android':
 '''+s[s.index('    var tabs: some View'):]
  p.write_text(s+sample+'''
 extension QAFixture {
+    static let themeURL = try! NXAndroidThemeLink.encode(NXThemeCatalog.builtIn[1])
+    static let importedTheme = NXAndroidThemeLink.decode(URL(string: themeURL)!)!
     static var library: [ChatMessage] {
         let mediaTypes: [NXMediaKind] = [.photo, .photo, .photo, .video, .videoNote, .document, .audio, .voice]
         let media = batch.drafts
