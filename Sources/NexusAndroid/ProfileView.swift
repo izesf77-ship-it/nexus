@@ -31,9 +31,9 @@ struct ProfileView: View {
 
                 ScrollView {
                     VStack(spacing: 18) {
-                        Text("Профиль").font(.system(size: 32, weight: .bold)).foregroundStyle(p.text)
+                        Text("Профиль").font(p.font(32, weight: .bold)).foregroundStyle(p.text)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
-                        header
+                        header.padding(.top, -14)
                         actions
                         stats
                         NXSettingsScreen(session: session, profileShortcuts: true) {}
@@ -77,62 +77,64 @@ struct ProfileView: View {
                     .id(me.id)
             }
 
-            HStack(spacing: 5) {
-                Text(name)
-                    .font(.system(size: 25, weight: .bold))
-                    .foregroundStyle(p.text)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(1)
-                if session.me?.verified ?? false {
+            VStack(spacing: 5) {
+                HStack(spacing: 5) {
+                    Text(name)
+                        .font(.system(size: 25, weight: .bold))
+                        .foregroundStyle(p.text)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(1)
+                    if session.me?.verified ?? false {
+                        Button {
+                            showVerification = true
+                        } label: {
+                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 25))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Подтверждённый аккаунт. Подробнее")
+                    }
+                }
+
+                HStack(spacing: 8) {
                     Button {
-                        showVerification = true
+                        UIPasteboard.general.string = "@" + username
+                        copied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copied = false }
                     } label: {
-                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 25))
+                        HStack(spacing: 5) {
+                            Text("@" + username)
+                                .font(.system(size: 14, weight: .medium))
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(p.accent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(p.accentSoft, in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Подтверждённый аккаунт. Подробнее")
-                }
-            }
 
-            HStack(spacing: 8) {
-                Button {
-                    UIPasteboard.general.string = "@" + username
-                    copied = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copied = false }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text("@" + username)
-                            .font(.system(size: 14, weight: .medium))
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 10.5, weight: .semibold))
+                    Button {
+                        showQR = true
+                    } label: {
+                        Image(systemName: "qrcode")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(p.accent)
+                            .frame(width: 28, height: 25)
+                            .background(p.accentSoft, in: Capsule())
                     }
-                    .foregroundStyle(p.accent)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(p.accentSoft, in: Capsule())
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Показать QR-код профиля")
                 }
-                .buttonStyle(.plain)
 
-                Button {
-                    showQR = true
-                } label: {
-                    Image(systemName: "qrcode")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(p.accent)
-                        .frame(width: 28, height: 25)
-                        .background(p.accentSoft, in: Capsule())
+                if let bio = session.me?.bio, !bio.isEmpty {
+                    Text(bio).font(.system(size: 13)).foregroundStyle(p.textSecondary)
+                        .multilineTextAlignment(.center).lineSpacing(2).padding(.top, 2).padding(.horizontal, 12)
+                } else {
+                    Text("Добавьте короткое описание — его увидят собеседники.")
+                        .font(.system(size: 12.5)).foregroundStyle(p.textTertiary)
+                        .multilineTextAlignment(.center).padding(.top, 2)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Показать QR-код профиля")
-            }
-
-            if let bio = session.me?.bio, !bio.isEmpty {
-                Text(bio).font(.system(size: 13)).foregroundStyle(p.textSecondary)
-                    .multilineTextAlignment(.center).lineSpacing(2).padding(.horizontal, 12)
-            } else {
-                Text("Добавьте короткое описание — его увидят собеседники.")
-                    .font(.system(size: 12.5)).foregroundStyle(p.textTertiary)
-                    .multilineTextAlignment(.center)
             }
         }
         .frame(maxWidth: .infinity)
@@ -140,14 +142,14 @@ struct ProfileView: View {
 
     private var actions: some View {
         HStack(spacing: 10) {
-            Button { showEdit = true } label: {
+            Button { AndroidBridge.tapFeedback(); showEdit = true } label: {
                 Label("Изменить профиль", systemImage: "pencil")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(p.accentText)
                     .frame(maxWidth: .infinity).frame(height: 48)
                     .background(p.accentSolid, in: RoundedRectangle(cornerRadius: 14))
             }.buttonStyle(.plain)
-            Button { showPublicPreview = true } label: {
+            Button { AndroidBridge.tapFeedback(); showPublicPreview = true } label: {
                 Image(systemName: "eye").font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(p.accent).frame(width: 48, height: 48)
                     .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 14))

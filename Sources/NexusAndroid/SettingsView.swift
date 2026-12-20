@@ -247,7 +247,7 @@ struct NXSettingsScreen: View {
             ScrollView {
                 VStack(spacing: 14) {
                     HStack {
-                        Text("Настройки").font(.system(size: 32, weight: .bold)).tracking(-0.4).foregroundStyle(p.text)
+                        Text("Настройки").font(p.font(32, weight: .bold)).tracking(-0.4).foregroundStyle(p.text)
                         Spacer()
                         if !embedded { Button("Готово", action: onClose).foregroundStyle(p.accent).frame(height: 44) }
                     }
@@ -474,17 +474,17 @@ struct NXSettingsScreen: View {
                     .frame(width: 32, height: 32)
                     .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 16)).foregroundStyle(p.text)
+                    Text(title).font(p.font(16)).foregroundStyle(p.text)
                     if let detail, !detail.isEmpty {
-                        Text(detail).font(.system(size: 13)).foregroundStyle(p.textSecondary).lineLimit(2)
+                        Text(detail).font(p.font(13)).foregroundStyle(p.textSecondary).lineLimit(2)
                     }
                 }
-                Spacer(minLength: 6)
+                Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(p.textTertiary)
             }
-            .padding(.vertical, 14)
+            .frame(minHeight: 64).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -783,7 +783,7 @@ struct NXContactsScreen: View {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Контакты").font(.system(size: 32, weight: .bold)).foregroundStyle(p.text)
+                            Text("Контакты").font(p.font(32, weight: .bold)).foregroundStyle(p.text)
                             Text(contacts.isEmpty ? "Люди из ваших диалогов" : String(contacts.count) + " человек")
                                 .font(.caption).foregroundStyle(p.textSecondary)
                         }
