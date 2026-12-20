@@ -37,7 +37,7 @@ struct NXPhotoViewer: View {
     }
 }
 
-private struct NXPhotoPage: View {
+struct NXPhotoPage: View {
     let source: NXPhotoViewer.Source
     let index: Int
     let move: (Int) -> Void
@@ -154,7 +154,7 @@ private struct NXPhotoPage: View {
     }
 }
 
-private struct NXZoomablePhoto: View {
+struct NXZoomablePhoto: View {
     let image: Image
     let dismiss: () -> Void
     let turn: (Int) -> Void
