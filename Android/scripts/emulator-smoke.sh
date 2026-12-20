@@ -155,6 +155,13 @@ for step in 0 1 2 3 8 4; do
     wait_for_launcher "$OUT/$step.xml" "$step"
     adb exec-out screencap -p > "$OUT/$step.png"
     adb shell pidof "$PKG" || fail "Process stopped"
+    if [[ "$step" == 8 ]]; then
+        adb shell input swipe 500 1700 500 440 500
+        sleep 1
+        adb exec-out screencap -p > "$OUT/scrolled.png"
+        adb shell uiautomator dump /sdcard/page.xml >/dev/null || true
+        adb pull /sdcard/page.xml "$OUT/scrolled.xml" >/dev/null || true
+    fi
     if [[ "$step" == 3 ]]; then
         cp "$OUT/3.png" "$OUT/viewer.png"
         cp "$OUT/3.xml" "$OUT/viewer.xml"
@@ -227,3 +234,14 @@ grep -q 'Встреча.mp4' "$OUT/7.xml" || fail "No video preview"
 
 grep -q 'Вложения из этой переписки' "$OUT/8.xml" || fail "No media library"
 grep -q NEXUS "$OUT/saved.txt" || fail "Photo not saved"
+
+python3 - "$OUT/scrolled.xml" <<'PY2'
+import sys, re, xml.etree.ElementTree as ET
+nodes = list(ET.parse(sys.argv[1]).iter("node"))
+for label in ["Маршрут встречи.txt","Демо.mp3","Голосовое сообщение","https://example.org"]:
+    matches = [n for n in nodes if label in n.get("text", "") or label in n.get("content-desc", "")]
+    assert matches, label
+    bounds = [int(x) for x in re.findall(r'\d+', matches[0].get('bounds',''))]
+    print("Library", label, bounds)
+    assert bounds[3] - bounds[1] > 22, label
+PY2
