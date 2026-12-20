@@ -157,7 +157,7 @@ struct NXChatLibrary: View {
 
     private func jumpButton(_ id: String) -> some View {
         Button { loadingID = nil; jump(id) } label: {
-            Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(p.accent)
+            Image(systemName: "arrow.up").font(.caption).rotationEffect(.degrees(45)).foregroundStyle(p.accent)
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel("К сообщению")
     }
@@ -168,7 +168,7 @@ struct NXChatLibrary: View {
                 NXLibraryThumbnail(media: media, loading: loadingID == id)
             }.buttonStyle(.plain).accessibilityLabel(Text(media.kind.title))
             Button { loadingID = nil; jump(id) } label: {
-                Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(.white)
+                Image(systemName: "arrow.up").font(.caption).rotationEffect(.degrees(45)).foregroundStyle(.white)
                     .frame(width: 24, height: 24).background(Color.black.opacity(0.45), in: Circle())
                     .frame(width: 40, height: 40).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel("К сообщению")
