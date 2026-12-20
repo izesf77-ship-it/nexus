@@ -205,7 +205,7 @@ cp "$OUT/4.xml" "$OUT/panel.xml"
 tap_text panel Файл
 snap 3
 if ! grep -q 'Маршрут встречи.txt' "$OUT/3.xml"; then snap 3; fi
-adb shell input keyevent KEYCODE_BACK
+if grep -q "Маршрут встречи.txt" "$OUT/3.xml"; then adb shell input keyevent KEYCODE_BACK; fi
 snap 4
 if ! grep -q 'Стикеры' "$OUT/4.xml"; then
     tap_text 4 Прикрепить

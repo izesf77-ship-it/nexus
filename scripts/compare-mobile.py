@@ -205,3 +205,18 @@ else:
 '''+t[b:]
  t=t.replace('.ifBlank { "Файл" }','.ifBlank { uri.lastPathSegment ?: "Файл" }')
  p.write_text(t.replace("QA_CLIP",Path("scripts/qa-movie.txt").read_text().strip()).replace("QA_IMAGE",pictures[-1]))
+if sys.argv[1] == "android":
+ edit("Sources/NexusAndroid/RootView.swift", "            session.me = QAFixture.me", '''            let version = AndroidBridge.appVersion()
+            logger.info("fixture.bridge=\\(version)")
+            session.me = QAFixture.me''')
+ edit("Sources/NexusAndroid/RootView.swift", "        .nxThemed(theme: session.appearance.active)\n        .task {",'''        .nxThemed(theme: session.appearance.active)
+        .onChange(of: session.error) { _, problem in
+            if let problem { logger.info("fixture.error=\\(problem)") }
+        }
+        .task {''')
+ edit("Sources/NexusAndroid/AndroidBridge.swift", "        let started: Bool? = try? media.pickAttachments(request, source)", '''        let started: Bool?
+        do { started = try media.pickAttachments(request, source) }
+        catch { logger.info("fixture.pick=\\(String(describing: error))"); return false }''')
+ edit("Sources/NexusAndroid/AndroidBridge.swift", "        let result: String? = try? media.exportPhoto(path, save)", '''        let result: String?
+        do { result = try media.exportPhoto(path, save) }
+        catch { logger.info("fixture.save=\\(String(describing: error))"); return "failed" }''')
