@@ -41,6 +41,8 @@ struct NXOnboardingScreen: View {
     @State var code = ""
     @State private var now = Date()
     @State private var resentAt: Date?
+    enum Field { case username, email }
+    @FocusState private var formFocus: Field?
     @FocusState private var codeFocused: Bool
     private var remaining: Int { session.pendingRegistration?.secondsLeft(at: now) ?? 0 }
     private var wait: Int { session.pendingRegistration?.resendWait(at: now) ?? 0 }
@@ -51,18 +53,15 @@ struct NXOnboardingScreen: View {
     @State var copied = false
 
     var body: some View {
-        NXOnboardingPage(top: 24) {
+        NXOnboardingPage(top: step == 2 ? 8 : 18) {
             VStack(alignment: .leading, spacing: 16) {
                 if step == 3 {
                     Text("Ключ восстановления").font(.system(size: 24, weight: .bold)).foregroundStyle(p.text)
                 } else {
                     HStack {
-                        Button {
+                        NXAuthBack {
                             if step == 2 { changeEmail() } else { onClose() }
-                        } label: {
-                            Label("Назад", systemImage: "chevron.left").font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(p.textSecondary).frame(minHeight: 40)
-                        }.buttonStyle(.plain).disabled(working)
+                        }.disabled(working)
                         Spacer()
                         if step == 2 { stepBadge }
                     }
@@ -122,58 +121,63 @@ struct NXOnboardingScreen: View {
 
     private var stepOne: some View {
         VStack(alignment: .leading, spacing: 14) {
-            stepBadge
+            stepBadge.padding(.top, -8)
             Text("Создайте аккаунт").font(.system(size: 28, weight: .bold)).foregroundStyle(p.text)
-            Text("Username увидят собеседники. Email нужен для подтверждения и восстановления. В поиске его не видно.")
-                .font(.system(size: 13.5)).foregroundStyle(p.textSecondary).lineSpacing(3)
+            Text("Username увидят собеседники. Email нужен только для подтверждения и восстановления — его не показывает поиск.")
+                .font(.system(size: 13)).foregroundStyle(p.textSecondary).lineSpacing(3).padding(.top, -6)
 
-            field("Username", text: $username, hint: "anna_01", isEmail: false).padding(.top, 8)
-            Text(username.isEmpty ? "Латиница, цифры и _, от 5 до 32 символов" :
-                    (usernameValid ? "Формат подходит. Свободно ли имя, проверит сервер." :
-                     "Начните с латинской буквы. Допустимы цифры и _, от 5 до 32 символов."))
+            field("Username", text: $username, hint: "anna", isEmail: false).padding(.top, 8)
+            Text(username.isEmpty ? "Латиница, цифры и _, от 5 символов" :
+                    (usernameValid ? "Формат подходит — свободен ли он, сервер скажет при создании" :
+                     "Только латиница в нижнем регистре, цифры и _"))
                 .font(.system(size: 11.5))
                 .foregroundStyle(username.isEmpty ? p.textTertiary : (usernameValid ? p.online : p.danger))
             field("Email", text: $email, hint: "you@example.com", isEmail: true)
             Text("Адрес виден только вам. Собеседники знают username.")
                 .font(.system(size: 11.5)).foregroundStyle(p.textTertiary)
-            Button { submit() } label: {
-                HStack(spacing: 8) {
-                    if working { ProgressView().tint(p.accentText) }
-                    Text(working ? "Отправляем код…" : "Получить код").font(.system(size: 16, weight: .semibold))
-                }.foregroundStyle(p.accentText).frame(maxWidth: .infinity, minHeight: 52)
-                    .background(canRequestCode ? p.accentSolid : p.textTertiary.opacity(0.4),
-                                in: RoundedRectangle(cornerRadius: 14))
-            }.buttonStyle(.plain).disabled(!canRequestCode).padding(.top, 8)
-            Text("Мы отправим шесть цифр на этот адрес. После подтверждения NEXUS покажет ключ восстановления.")
+            NXAuthButton(title: "Получить код", enabled: canRequestCode, busy: working, action: submit)
+                .padding(.top, 8)
+            Text("Мы отправим шесть цифр на этот адрес. После подтверждения NEXUS создаст ключ шифрования и покажет recovery key.")
                 .font(.system(size: 11.5)).foregroundStyle(p.textTertiary).lineSpacing(2)
         }
     }
 
     private var stepTwo: some View {
         VStack(alignment: .leading, spacing: 16) {
-            NXBrandMark(size: 64)
+            ZStack {
+                Circle().fill(p.accent.opacity(0.10)).frame(width: 92, height: 92)
+                NXBrandMark(size: 64)
+            }
             Text("Подтвердите почту").font(.system(size: 30, weight: .bold)).foregroundStyle(p.text)
-            Text("Мы отправили шесть цифр. Введите их, чтобы создать аккаунт.")
-                .font(.system(size: 13.5)).foregroundStyle(p.textSecondary).lineSpacing(3)
+            Text("Мы отправили шесть цифр. Введите их — и аккаунт будет создан.")
+                .font(.system(size: 13)).foregroundStyle(p.textSecondary).lineSpacing(3).padding(.top, -6)
             Button { changeEmail() } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "envelope").foregroundStyle(p.accent)
-                    Text(session.pendingRegistration?.email ?? email)
-                        .font(.system(size: 14, weight: .medium)).foregroundStyle(p.text).lineLimit(2)
-                    Spacer(minLength: 0)
-                    Image(systemName: "pencil").foregroundStyle(p.accent)
-                }.padding(14).background(p.card, in: RoundedRectangle(cornerRadius: 16))
+                HStack(spacing: 11) {
+                    Image(systemName: "envelope.fill").font(.system(size: 13)).foregroundStyle(p.accent)
+                        .frame(width: 30, height: 30).background(p.accentSoft, in: Circle())
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Код отправлен на").font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(p.textTertiary)
+                        Text(session.pendingRegistration?.email ?? email)
+                            .font(.system(size: 14.5, weight: .medium)).foregroundStyle(p.text).lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 6)
+                    Text("Изменить").font(.system(size: 13, weight: .semibold)).foregroundStyle(p.accent)
+                }.padding(.horizontal, 12).padding(.vertical, 10)
+                    .background(p.card, in: RoundedRectangle(cornerRadius: 16))
+                    .overlay { RoundedRectangle(cornerRadius: 16).stroke(p.hairline, lineWidth: 1) }
             }.buttonStyle(.plain).disabled(working).accessibilityLabel("Изменить адрес почты")
 
             otpField
             HStack {
-                if working { ProgressView().tint(p.accent) }
-                if remaining == 0 {
+                if working { ProgressView().tint(p.accent); Text("Проверяем код…") }
+                else if remaining == 0 {
                     Text("Срок действия кода истёк").foregroundStyle(p.danger)
                 } else if let resentAt, now.timeIntervalSince(resentAt) < 4 {
                     Text("Код отправлен повторно").foregroundStyle(p.online)
                 } else {
-                    Text("Код из письма").foregroundStyle(p.textSecondary)
+                    Text("Введите код из письма").foregroundStyle(p.textSecondary)
                 }
                 Spacer()
                 Text(clock(remaining)).foregroundStyle(remaining < 60 ? p.danger : p.textTertiary)
@@ -186,7 +190,7 @@ struct NXOnboardingScreen: View {
                     .frame(maxWidth: .infinity, minHeight: 48)
                     .background(p.card, in: RoundedRectangle(cornerRadius: 14))
             }.buttonStyle(.plain).disabled(working || wait > 0)
-            Text("Не сообщайте код другим людям. Он нужен только для подтверждения почты в NEXUS.")
+            Text("Никому не сообщайте код — сотрудники NEXUS никогда его не спрашивают. Если письма нет, проверьте папку «Спам».")
                 .font(.caption).foregroundStyle(p.textSecondary)
         }
         .task {
@@ -296,30 +300,32 @@ struct NXOnboardingScreen: View {
     // MARK: - Поля и действия
 
     private func field(_ title: String, text: Binding<String>, hint: String, isEmail: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(p.textSecondary)
+        let target: Field = isEmail ? .email : .username
+        let active = formFocus == target
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(p.textSecondary)
             TextField(hint, text: text)
                 .keyboardType(isEmail ? .emailAddress : .asciiCapable)
-                .disabled(working)
-                .textFieldStyle(.plain)
-                .font(.system(size: 15))
-                .foregroundStyle(p.text)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .padding(.horizontal, 14)
-                .frame(height: 48)
-                .background(p.card, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .disabled(working).textFieldStyle(.plain)
+                .font(.system(size: 16)).foregroundStyle(p.text)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .submitLabel(isEmail ? .continue : .next)
+                .focused($formFocus, equals: target)
+                .onSubmit {
+                    if isEmail { submit() } else { formFocus = .email }
+                }
+                .padding(.horizontal, 15).frame(height: 52)
+                .background(p.field, in: RoundedRectangle(cornerRadius: 14))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .stroke(p.hairline, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(active ? p.accent.opacity(0.55) : p.hairline, lineWidth: active ? 1.5 : 1)
                 }
         }
     }
 
     private func submit() {
         guard canRequestCode else { return }
+        formFocus = nil
         working = true
         note = nil
         Task {

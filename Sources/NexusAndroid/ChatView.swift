@@ -842,19 +842,22 @@ struct ChatView: View {
     var composerArea: some View {
         VStack(spacing: 0) {
             if let target = session.replyTarget {
-                contextBar(icon: "chevron.left",
+                contextBar(icon: "arrowshape.turn.up.left",
                            title: "Ответ · \(session.senderName(for: target))",
                            text: target.previewText) {
                     session.cancelReply()
                 }
             }
             if let editing = session.editing {
-                contextBar(icon: "square.and.pencil", title: "Правка", text: editing.text) {
+                contextBar(icon: "square.and.pencil", title: "Редактирование", text: editing.text) {
                     session.cancelEdit()
                 }
             }
             if showEmoji && !recorder.isActive {
-                NXEmojiPanel(pick: { emoji in session.updateComposer(session.composer + emoji) },
+                NXEmojiPanel(pick: { emoji in
+                    session.updateComposer(session.composer + emoji)
+                    signal("text")
+                },
                              stickers: { showEmoji = false; showStickers = true },
                              close: { showEmoji = false; composerFocused = true })
             }
@@ -866,7 +869,8 @@ struct ChatView: View {
             }
             composerBar
         }
-        .background(p.card)
+        .background(p.bg.opacity(0.88))
+        .overlay(alignment: .top) { Rectangle().fill(p.hairline).frame(height: 0.6) }
     }
 
     func contextBar(icon: String, title: String, text: String,
@@ -906,80 +910,77 @@ struct ChatView: View {
         }
     }
 
-    var composerBar: some View {
-        HStack(alignment: .bottom, spacing: 2) {
-            if recorder.isActive {
-                AndroidVoiceRecordingBar(recorder: recorder,
-                                         onTake: { take in sendVoiceTake(take) },
-                                         showsSend: false)
-            } else {
+    private var composerTools: some View {
+        HStack(spacing: 1) {
+            Button {
+                composerFocused = false
+                showEmoji = false
+                showAttach.toggle()
+            } label: {
+                Image(systemName: "nx.plus").font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(p.text).frame(width: 36, height: 36)
+                    .background(p.card.opacity(0.94), in: Circle()).frame(width: 44, height: 44)
+            }.buttonStyle(.plain).accessibilityLabel("Прикрепить")
+            Button {
+                composerFocused = false
+                showEmoji = false
+                showAttach = false
+                showStickers = true
+            } label: {
+                Image(systemName: "nx.grid").font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(p.accent).frame(width: 44, height: 44)
+            }.buttonStyle(.plain).accessibilityLabel("Стикеры")
+            if session.composer.isEmpty && session.editing == nil {
                 Button {
                     composerFocused = false
                     showEmoji = false
-                    showAttach.toggle()
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(p.accent)
-                        .frame(width: 44, height: 46)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Прикрепить")
-
-                Button {
-                    composerFocused = false
                     showAttach = false
+                    AndroidInlineVideo.hideAll()
+                    AndroidVideoNotes.record(onFinish: { url, duration in
+                        Task { await session.sendVideoNote(file: url, duration: duration) }
+                    }, onError: { message in session.error = message })
+                } label: {
+                    Image(systemName: "nx.video").font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(p.accent).frame(width: 44, height: 44)
+                }.buttonStyle(.plain).accessibilityLabel("Видеосообщение")
+            }
+        }
+    }
+
+    private var composerField: some View {
+        TextField("Сообщение", text: Binding(
+            get: { session.composer },
+            set: { value in
+                session.updateComposer(value)
+                if !recorder.isActive { signal(value.isEmpty ? nil : "text") }
+            }
+        ), axis: .vertical)
+            .textFieldStyle(.plain).font(p.messageFont).foregroundStyle(p.text)
+            .lineLimit(5).focused($composerFocused)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+    }
+
+    // Keep the mic at a stable position in the view tree throughout the drag.
+    private var composerCapsule: some View {
+        HStack(alignment: .bottom, spacing: 1) {
+            if recorder.isActive {
+                AndroidVoiceRecordingBar(recorder: recorder, onTake: { take in sendVoiceTake(take) },
+                                         showsSend: false)
+            } else {
+                composerField
+                Button {
+                    showAttach = false
+                    composerFocused = showEmoji
                     showEmoji.toggle()
                 } label: {
-                    Image(systemName: showEmoji ? "keyboard" : "face.smiling")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(p.accent)
-                        .frame(width: 44, height: 46)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Эмодзи и стикеры")
-
-                if session.composer.isEmpty && session.editing == nil {
-                    Button {
-                        composerFocused = false
-                        AndroidInlineVideo.hideAll()
-                        AndroidVideoNotes.record(onFinish: { url, duration in
-                            Task { await session.sendVideoNote(file: url, duration: duration) }
-                        }, onError: { message in
-                            session.error = message
-                        })
-                    } label: {
-                        Image(systemName: "video")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(p.accent)
-                            .frame(width: 44, height: 46)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Видеосообщение")
-                }
-
-                TextField("Сообщение", text: Binding(
-                    get: { session.composer },
-                    set: { value in
-                        session.updateComposer(value)
-                        if !recorder.isActive { signal(value.isEmpty ? nil : "text") }
-                    }
-                ), axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(p.messageFont)
-                    .foregroundStyle(p.text)
-                    .padding(.horizontal, 2)
-                    .background(p.field)
-                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    // SkipUI принимает только целое число строк.
-                    .lineLimit(5)
-                    .focused($composerFocused)
+                    Image(systemName: showEmoji ? "keyboard" : "nx.smile")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(showEmoji ? p.accent : p.textSecondary)
+                        .frame(width: 40, height: 44)
+                }.buttonStyle(.plain).accessibilityLabel(Text(showEmoji ? "Клавиатура" : "Эмодзи"))
             }
-
-            // Кнопка микрофона/отправки записи остаётся смонтированной и во
-            // время записи: иначе смена composer-ветки отменит жест удержания.
             if session.isSending && !recorder.isActive {
-                ProgressView().tint(p.accent).frame(width: 46, height: 46)
+                ProgressView().tint(p.accent).frame(width: 44, height: 44)
             } else if recorder.isActive || !canSend {
                 AndroidVoiceMicButton(recorder: recorder,
                                       onTake: { take in sendVoiceTake(take) })
@@ -990,14 +991,24 @@ struct ChatView: View {
                     Image(systemName: session.editing == nil ? "arrow.up" : "checkmark")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(p.accentText)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 34, height: 34)
                         .background(p.accentSolid)
                         .clipShape(Circle())
-                        .frame(width: 48, height: 48)
+                        .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(session.editing == nil ? "Отправить" : "Сохранить правку"))
             }
+        }
+        .frame(maxWidth: .infinity)
+        .background(p.card.opacity(0.94), in: RoundedRectangle(cornerRadius: 21))
+        .overlay { RoundedRectangle(cornerRadius: 21).stroke(p.hairline, lineWidth: 1) }
+    }
+
+    var composerBar: some View {
+        HStack(alignment: .bottom, spacing: 1) {
+            if !recorder.isActive { composerTools }
+            composerCapsule
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
