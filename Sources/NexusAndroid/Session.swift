@@ -218,6 +218,7 @@ public final class Session {
     public var stickerAccountSeed: Data? { accountSeed }
     private var deviceId: String
     private var groupUpdates = AndroidGroupUpdates()
+    private var notesHistory: SavedHistory?
     private var crypto: CryptoBridge?
     var chat: MLSChat?
 
@@ -539,8 +540,9 @@ public final class Session {
             self.accountSeed = seed
             self.groupUpdates = AndroidGroupUpdates()
             self.crypto = bridge
+            self.notesHistory = SavedHistory(seed: seed, owner: result.user.id, primitives: RustPrimitives())
             self.chat = MLSChat(api: self.api, crypto: bridge, userId: result.user.id,
-                savedHistory: SavedHistory(seed: seed, owner: result.user.id, primitives: RustPrimitives()))
+                                savedHistory: self.notesHistory)
             self.appearance.stop()
             self.appearance = AndroidAppearance(owner: result.user.id)
             self.me = result.user
@@ -628,6 +630,7 @@ public final class Session {
         NexusDiagnostics.record(.sessionSignedOut, fields: [.userID: me?.id ?? ""])
         isWorking = false
         accountSeed = nil
+        notesHistory = nil
         crypto = nil
         groupUpdates = AndroidGroupUpdates()
         chat = nil
@@ -1823,22 +1826,45 @@ public final class Session {
         let resolved = await canonicalChatForAction(open)
         guard pendingComposerAction == action else { return }
         pendingComposerAction = nil
-        guard let chat = resolved, openChat?.id == chat.id, phase == .signedIn else { return }
+        guard let chat = resolved, openChat?.id == chat.id, phase == .signedIn, self.chat === chatCore, me?.id != nil else { return }
         if composer == original && editing == nil {
             composer = ""
             draftTexts[chat.id] = nil
             flushDrafts()
         }
         if replyTarget?.id == replyId { replyTarget = nil }
-        let pendingId = "local-\(UUID().uuidString)"
-        messages.append(ChatMessage(id: pendingId,
+        let pendingId = UUID().uuidString.lowercased()
+        let pending = ChatMessage(id: pendingId,
                                     chatId: chat.id,
                                     seq: Int64.max,
                                     senderId: me?.id ?? "",
                                     text: text,
                                     createdAt: Date(),
                                     status: .sending,
-                                    replyTo: replyId))
+                                    replyTo: replyId)
+        messages.append(pending)
+        await transmitText(pending, in: chat, core: chatCore)
+    }
+
+    /// Keep a single bubble and client ID, including on an ambiguous network
+    /// failure. The common send(text:) convenience method generates a fresh ID.
+    @MainActor func retryMessage(_ message: ChatMessage) async {
+        guard let target = openChat, let core = chat, phase == .signedIn,
+              let index = NXMessageActions.retryIndex(message.id, in: messages, chatID: target.id, owner: me?.id)
+        else { return }
+        let current = messages[index]
+        if current.media != nil { await retryMediaMessage(current); return }
+        guard !current.text.isEmpty else { return }
+        messages[index].status = .sending
+        error = nil
+        await transmitText(current, in: target, core: core)
+    }
+
+    @MainActor private func transmitText(_ pending: ChatMessage, in chat: APIChat, core: MLSChat) async {
+        let pendingId = pending.id
+        let text = pending.text
+        let replyId = pending.replyTo
+        let owner = pending.senderId
         NexusDiagnostics.record(.messageSendStarted, fields: [
             .chatID: chat.id,
             .clientMessageID: pendingId,
@@ -1847,19 +1873,36 @@ public final class Session {
         ])
 
         do {
-            let result = try await chatCore.send(text: text, to: chat, replyTo: replyId)
-            let confirmed = ChatMessage(id: result.messageId,
-                                        chatId: chat.id,
-                                        seq: result.chatSeq,
-                                        senderId: me?.id ?? "",
-                                        text: text,
-                                        createdAt: Date(),
-                                        status: .sent,
-                                        replyTo: replyId)
-            if let index = messages.firstIndex(where: { $0.id == pendingId }) {
-                messages[index] = confirmed
+            try await core.ensureGroup(for: chat)
+            guard self.chat === core, phase == .signedIn, me?.id == owner else { return }
+            let payload = NXMessagePayload(text: text, media: nil, forwardedFrom: pending.forwardedFrom,
+                                           forwardedVerified: pending.forwardedVerified)
+            let data = try JSONEncoder().encode(payload)
+            NexusDiagnostics.record(.mlsEncryptStarted, fields: [.chatID: chat.id, .kind: "text"])
+            let bytes: Data?
+            if chat.isSaved {
+                guard chat.createdBy == owner, chat.memberCount == 1, chat.myRole == "owner" else {
+                    throw ChatCryptoError.encryptFailed
+                }
+                bytes = notesHistory?.seal(data, chatID: chat.id)
+            } else {
+                bytes = crypto?.encrypt(groupId: chat.id, plaintext: data)
             }
-            messages.sort { $0.seq < $1.seq }
+            guard let bytes else { throw ChatCryptoError.encryptFailed }
+            NexusDiagnostics.record(.mlsEncryptSuccess, fields: [.chatID: chat.id, .kind: "text",
+                                                               .byteCount: String(bytes.count)])
+            let result = try await api.sendEnvelope(chatId: chat.id, clientMsgId: pendingId,
+                                                    type: "mls_application",
+                                                    payload: CiphertextPayload(ciphertextHex: bytes.hexString),
+                                                    replyTo: replyId)
+            guard self.chat === core, phase == .signedIn, me?.id == owner else { return }
+            var confirmed = pending
+            confirmed.id = result.messageId
+            confirmed.seq = result.chatSeq
+            confirmed.status = .sent
+            if openChat?.id == chat.id {
+                NXMessageActions.confirm(confirmed, replacing: pendingId, in: &messages)
+            }
             // Своё сообщение MLS повторно не расшифрует (ключ израсходован при
             // отправке), поэтому оно должно попасть в кэш истории сразу.
             upsertCached(confirmed, chatId: chat.id)
@@ -1873,19 +1916,11 @@ public final class Session {
                 .kind: "text",
                 .transport: "rest",
             ])
-            if let index = chats.firstIndex(where: { $0.id == chat.id }) {
-                chats[index] = chat
-            }
+            await refreshChatsSilently()
         } catch {
+            guard self.chat === core, me?.id == owner, openChat?.id == chat.id else { return }
             if let index = messages.firstIndex(where: { $0.id == pendingId }) {
-                messages[index] = ChatMessage(id: pendingId,
-                                              chatId: chat.id,
-                                              seq: Int64.max,
-                                              senderId: me?.id ?? "",
-                                              text: text,
-                                              createdAt: Date(),
-                                              status: .failed,
-                                              replyTo: replyId)
+                messages[index].status = .failed
             }
             self.error = Session.describe(error)
             NexusDiagnostics.error(.messageSendFailed, result: "failed", fields: [
@@ -1956,28 +1991,39 @@ public final class Session {
         }
     }
 
-    /// Удаление убирает строку сразу, а ошибку откатывает снимком списка.
-    /// Так пропавшая сеть не оставляет «полуудалённое» сообщение на экране.
-    public func delete(_ message: ChatMessage) async {
-        guard let chat = openChat else { return }
+    private var deletingMessages = Set<String>()
+
+    /// Await the server instead of rolling back an obsolete snapshot. Messages
+    /// received during the request must survive both success and failure.
+    @MainActor public func delete(_ message: ChatMessage) async {
+        guard let target = openChat, let core = chat, let owner = me?.id,
+              let current = messages.first(where: { $0.id == message.id }),
+              NXMessageActions.canDelete(current, chatID: target.id, owner: owner),
+              deletingMessages.insert(current.id).inserted else { return }
+        defer { deletingMessages.remove(current.id) }
         actionTarget = nil
-        let snapshot = messages
-        messages.removeAll { $0.id == message.id }
-        if editing?.id == message.id { cancelEdit() }
-        if replyTarget?.id == message.id { replyTarget = nil }
+        if current.status == .failed {
+            if let media = current.media {
+                AndroidMediaStore.shared.removeOutbox(media.localPath)
+                AndroidMediaStore.shared.removeOutbox(media.cipherPath)
+            }
+            messages.removeAll { $0.id == current.id }
+            if replyTarget?.id == current.id { replyTarget = nil }
+            return
+        }
         do {
-            try await api.deleteMessage(chatId: chat.id, messageId: message.id)
-            removeCached(messageId: message.id, chatId: chat.id)
+            try await api.deleteMessage(chatId: target.id, messageId: current.id)
+            guard chat === core, me?.id == owner else { return }
+            await applyDeletion(chatId: target.id, messageId: current.id)
         } catch {
-            messages = snapshot
-            self.error = Session.describe(error)
+            if chat === core, openChat?.id == target.id { self.error = Session.describe(error) }
         }
     }
 
     /// Одна реакция на человека: повторный выбор того же эмодзи снимает её.
     /// Список берём из ответа сервера — он уже посчитал и `count`, и `me`.
-    public func react(_ message: ChatMessage, emoji: String) async {
-        guard let chat = openChat else { return }
+    @MainActor public func react(_ message: ChatMessage, emoji: String) async {
+        guard let chat = openChat, message.chatId == chat.id, !message.isDeleted, message.status == .sent else { return }
         actionTarget = nil
         let mine = message.chips.first(where: { $0.me })?.emoji
         let removing = mine == emoji
@@ -2509,6 +2555,7 @@ public final class Session {
     private func rollbackUnfinishedSignIn(attempt: UInt64) {
         guard authEpoch.isCurrent(attempt) else { return }
         accountSeed = nil
+        notesHistory = nil
         crypto = nil
         groupUpdates = AndroidGroupUpdates()
         chat = nil

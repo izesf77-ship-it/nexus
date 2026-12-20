@@ -171,12 +171,12 @@ extension Session {
     /// Retries a failed media message with the same client message id, media
     /// key and local outbox file. The bubble becomes "sending" again instead of
     /// creating a second message.
-    public func retryMediaMessage(_ message: ChatMessage) async {
+    @MainActor public func retryMediaMessage(_ message: ChatMessage) async {
         guard phase == .signedIn, message.status == .failed, let media = message.media,
               let open = openChat else { return }
         guard let target = await canonicalChatForAction(open), let core = chat else { return }
-        guard let index = messages.firstIndex(where: { $0.id == message.id }) else { return }
-        uploadTasks[message.id]?.cancel()
+        guard openChat?.id == target.id, uploadTasks[message.id] == nil,
+              let index = NXMessageActions.retryIndex(message.id, in: messages, chatID: target.id, owner: me?.id) else { return }
         messages[index].status = .sending
         messages[index].uploadProgress = 0
         error = nil
