@@ -292,9 +292,9 @@ struct ChatView: View {
                     jumpID = id
                 }
             }
-            .sheet(isPresented: $showPhoto) {
+            .fullScreenCover(isPresented: $showPhoto) {
                 if let media = photoTarget {
-                    NXPhotoViewer(session: session, media: media) { showPhoto = false }
+                    NXPhotoViewer(source: .chat(session, media)) { showPhoto = false }
                 }
             }
             .sheet(isPresented: $showStickers) {

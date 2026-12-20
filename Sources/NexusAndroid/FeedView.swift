@@ -12,6 +12,7 @@
 //    * нет Menu — меню публикации открывается панелью снизу, как действия с
 //      сообщением в ChatView: долгое нажатие на Android ведёт себя иначе, а
 //      панель одинаково работает пальцем и мышью;
+import Foundation
 import SwiftUI
 import NexusCore
 
@@ -58,10 +59,9 @@ struct FeedView: View {
                         onDelete: { Task { await store.delete(post) } }
                     )
                 }
-
-                if let photo {
-                    FeedPhotoViewer(photo: photo) { self.photo = nil }
-                }
+            }
+            .fullScreenCover(item: $photo) { selection in
+                NXPhotoViewer(source: .feed(selection)) { photo = nil }
             }
             .toolbar(.hidden, for: .navigationBar)
             .task {
@@ -250,7 +250,7 @@ struct FeedView: View {
                             onMenu: { actionPost = post },
                             onOpenMedia: { index in
                                 guard index < post.media.count else { return }
-                                photo = FeedPhoto(media: post.media[index])
+                                photo = FeedPhoto(media: post.media, selected: index)
                             }
                         )
                         .onAppear {
@@ -514,11 +514,24 @@ struct FeedQuoteCard: View {
 
 struct FeedPhoto: Identifiable {
     let id: String
-    let url: String
+    let urls: [URL]
+    let start: Int
 
-    init(media: FeedMedia) {
-        self.id = media.id
-        self.url = media.url
+    init?(media: [FeedMedia], selected: Int) {
+        let base = NexusConfig.apiURL
+        var valid: [URL] = []
+        var position: Int?
+        for (i, item) in media.enumerated() {
+            guard !item.isVideo, let url = FeedMediaURL.url(item.url),
+                  url.scheme?.lowercased() == "https", url.host?.lowercased() == base.host?.lowercased(),
+                  url.port == base.port, url.user == nil, url.password == nil else { continue }
+            if i == selected { position = valid.count }
+            valid.append(url)
+        }
+        guard let position else { return nil }
+        start = position
+        id = media[selected].id
+        urls = valid
     }
 }
 
@@ -629,35 +642,6 @@ struct FeedMediaGrid: View {
             .foregroundStyle(Color.white)
             .padding(9)
             .background(Color.black.opacity(0.42), in: Circle())
-    }
-}
-
-struct FeedPhotoViewer: View {
-    let photo: FeedPhoto
-    var onClose: () -> Void
-
-    var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Color.black.ignoresSafeArea()
-
-            AsyncImage(url: FeedMediaURL.url(photo.url)) { phase in
-                if let image = phase.image {
-                    image.resizable().scaledToFit()
-                } else {
-                    ProgressView().tint(Color.white)
-                }
-            }
-
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color.white)
-                    .frame(width: 36, height: 36)
-                    .background(Color.black.opacity(0.45), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .padding(16)
-        }
     }
 }
 
