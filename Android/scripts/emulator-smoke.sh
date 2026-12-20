@@ -141,7 +141,7 @@ PY
 }
 
 set -e
-for step in {0..4}; do
+for step in 0 1 2 3 8 4; do
     for attempt in {1..100}; do
         adb logcat -d -v brief > "$OUT/simulator.log"
         if grep -Fq "fixture.step=$step" "$OUT/simulator.log"; then break; fi
@@ -225,4 +225,5 @@ grep -q 'Встреча в субботу' "$OUT/3.xml" || fail "No prefill"
 grep -q 'Подпись будет' "$OUT/6.xml" || fail "No gallery review"
 grep -q 'Встреча.mp4' "$OUT/7.xml" || fail "No video preview"
 
+grep -q 'Вложения из этой переписки' "$OUT/8.xml" || fail "No media library"
 grep -q NEXUS "$OUT/saved.txt" || fail "Photo not saved"

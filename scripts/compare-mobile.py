@@ -54,6 +54,7 @@ if sys.argv[1]=='android':
             case 1: FeedComposer(store: FeedStore(), session: session, onClose: {})
             case 2: NXBackgroundPicker(session: session, chatID: "chat", fallback: session.appearance.wallpaper, style: AndroidChatStyle(outgoingHex: 0x4F46E5, incomingHex: 0xE7EDF6, outgoingHexEnd: 0x0B72CC), onClose: { _ in })
             case 3: NXPhotoViewer(source: .chat(session, QAFixture.photo), onClose: {})
+            case 8: NXChatLibrary(session: session, chat: QAFixture.chats[1], close: {}, jump: { _ in })
             case 4: ChatView(session: session, chat: QAFixture.chats[1])
             default: Color.clear
             }
@@ -65,7 +66,12 @@ if sys.argv[1]=='android':
             session.messages = QAFixture.messages
             session.openChat = QAFixture.chats[1]
             session.composer = "Встреча в субботу"
-            for index in 0...4 {
+            for index in [0, 1, 2, 3, 8, 4] {
+                if index == 8 {
+                    session.messages = QAFixture.library
+                } else if index == 4 {
+                    session.messages = QAFixture.messages
+                }
                 scene = index
                 logger.info("fixture.step=\\(index)")
                 do { try await Task.sleep(nanoseconds: 16_000_000_000) } catch { return }
@@ -76,6 +82,20 @@ if sys.argv[1]=='android':
 '''+s[s.index('    var tabs: some View'):]
  p.write_text(s+sample+'''
 extension QAFixture {
+    static var library: [ChatMessage] {
+        let mediaTypes: [NXMediaKind] = [.photo, .photo, .photo, .video, .videoNote, .document, .audio, .voice]
+        let media = batch.drafts
+        return mediaTypes.enumerated().map { pair -> ChatMessage in
+            var item = photo
+            item.mediaId = "lib" + String(pair.offset)
+            item.kind = pair.element
+            item.thumbnail = media[pair.offset % 2].thumbnail
+            if pair.offset > 2 { item.duration = 40 }
+            if item.kind == .document { item.name = "Маршрут встречи.txt"; item.duration = nil }
+            if item.kind == .audio { item.name = "Демо.mp3" }
+            return ChatMessage(id:item.mediaId, chatId:"chat", seq:1, senderId:"local", text:"https://example.org", createdAt:Date(), status:.sent, media:item)
+        }
+    }
     static var photo: NXMedia {
         let item = batch.drafts[0]
         return NXMedia(mediaId:"sample", kind:.photo, name:item.name, mime:item.mime,
