@@ -17,9 +17,10 @@ struct NXPanel<Content: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(title).font(.system(size: 21, weight: .bold)).foregroundStyle(p.text)
-                Spacer()
-                Button("Закрыть", action: close).foregroundStyle(p.accent).frame(height: 48)
+                NXCircleAction(symbol: "chevron.left", label: "Закрыть", action: close)
+                Text(title).font(p.font(17, weight: .semibold)).foregroundStyle(p.text)
+                    .lineLimit(1).minimumScaleFactor(0.75).frame(maxWidth: .infinity)
+                Color.clear.frame(width: 44, height: 44)
             }
             .padding(.horizontal, 18)
             .padding(.top, 8)
@@ -140,24 +141,30 @@ struct NXEmailScreen: View {
     @State private var confirmed = false
     @State private var remaining = 0
     @State private var deadline: Date?
-    private var address: String { email.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var address: String { email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+    private var canStart: Bool {
+        !busy && NXEmailAddress.valid(address) && address != status?.email.lowercased()
+    }
 
     var body: some View {
-        NXPanel("Почта", close: onClose) {
+        NXPanel("Email", close: onClose) {
             if let status {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(status.email.isEmpty ? "Почта не привязана" : status.email)
                         .font(.system(size: 16, weight: .semibold))
                     if !status.email.isEmpty {
-                        Text(status.verified ? "Подтверждена" : "Не подтверждена").foregroundStyle(p.textSecondary)
+                        Text(status.verified ? "Подтверждён" : "Не подтверждён").foregroundStyle(p.textSecondary)
                     }
                 }.accountCard(p)
+                Text("Email нужен, чтобы подтвердить адрес и вернуть доступ. Собеседники его не видят — только username.")
+                    .font(.caption).foregroundStyle(p.textSecondary)
             }
             if let problem { Text(problem).foregroundStyle(p.danger) }
             if confirmed { Text("Адрес подтверждён").foregroundStyle(p.accent) }
             if busy { ProgressView().tint(p.accent) }
             if let id = pendingID {
-                Text("Введите код из письма на \(masked).")
+                Text("Подтверждение").font(.headline)
+                Text("Код отправлен на \(masked).")
                 TextField("Шесть цифр", text: $code)
                     .keyboardType(.numberPad)
                     .onChange(of: code) { _, value in
@@ -165,22 +172,26 @@ struct NXEmailScreen: View {
                         if cleaned != value { code = cleaned }
                     }
                     .accountCard(p)
-                Button("Подтвердить адрес") { Task { await perform(.confirm(id)) } }
-                    .foregroundStyle(p.accent).disabled(busy || code.count != 6)
+                NXAuthButton(title: "Подтвердить", enabled: !busy && code.count == 6) {
+                    Task { await perform(.confirm(id)) }
+                }
                 Button(remaining > 0 ? "Повторить через \(remaining) с" : "Отправить код ещё раз") {
                     Task { await perform(.resend(id)) }
                 }.disabled(busy || remaining > 0)
-                Button("Другой адрес") {
+                Button("Отмена") {
                     pendingID = nil
                     code = ""
                     problem = nil
                 }.disabled(busy)
             } else if status != nil {
-                TextField("Новый адрес почты", text: $email)
+                Text("Новый адрес").font(.headline)
+                TextField("you@example.com", text: $email)
                     .textInputAutocapitalization(.never).autocorrectionDisabled(true)
                     .keyboardType(.emailAddress).accountCard(p)
-                Button("Получить код") { Task { await perform(.start) } }
-                    .foregroundStyle(p.accent).disabled(busy || !address.contains("@") || address == status?.email)
+                    .disabled(busy)
+                NXAuthButton(title: "Отправить код", enabled: canStart) {
+                    Task { await perform(.start) }
+                }
             }
             if !busy && (status == nil || problem != nil) {
                 Button("Обновить статус") { Task { await perform(.refresh) } }.foregroundStyle(p.accent)
