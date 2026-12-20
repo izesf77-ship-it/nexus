@@ -183,24 +183,7 @@ struct ChatsView: View {
 
     private var searchBar: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(p.textSecondary)
-                TextField(unreadOnly ? "В непрочитанных" : "Имя или @username", text: $query)
-                    .textFieldStyle(.plain)
-                    .foregroundStyle(p.text)
-                    .autocorrectionDisabled(true)
-                    .textInputAutocapitalization(.never)
-                if !query.isEmpty {
-                    Button { query = "" } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(p.textSecondary)
-                            .frame(width: 40, height: 44)
-                    }
-                    .accessibilityLabel("Очистить поиск")
-                }
-            }
-            .padding(.leading, 14)
-            .frame(height: 44)
-            .background(p.field, in: RoundedRectangle(cornerRadius: 13))
+            NXSheetSearch(query: $query, placeholder: unreadOnly ? "В непрочитанных" : "Имя или @username")
             Button { AndroidBridge.tapFeedback(); unreadOnly.toggle() } label: {
                 Image(systemName: "nx.filter")
                     .font(.system(size: 22))

@@ -407,7 +407,7 @@ struct NXSettingsScreen: View {
     }
 
     private var emailText: String {
-        guard let email else { return "—" }
+        guard let email else { return "Проверить" }
         if email.email.isEmpty { return "не привязана" }
         return email.verified ? email.email : "\(email.email) · не подтверждена"
     }
