@@ -35,6 +35,16 @@ final class AndroidAppearance {
     var custom: [NXTheme] { state.custom }
     var pending: Bool { state.pending }
 
+    /// "Создать тему" never edits the current theme, including custom ones.
+    func newDraft() -> NXTheme {
+        var copy = active
+        copy.id = UUID().uuidString.lowercased()
+        copy.name = "Моя тема"
+        copy.author = "Вы"
+        copy.summary = ""
+        return copy
+    }
+
     private func persist() {
         if let bytes = try? JSONEncoder().encode(state) { UserDefaults.standard.set(bytes, forKey: key) }
     }
