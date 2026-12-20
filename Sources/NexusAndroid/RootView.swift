@@ -165,11 +165,11 @@ struct NXTabBar: View {
                         if index == 1 && unread > 0 {
                             Text(unread > 99 ? "99+" : String(unread))
                                 .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(p.accentText)
+                                .foregroundStyle(Color.white)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
-                                .background(p.accentSolid, in: Capsule())
-                                .offset(x: 15, y: -5)
+                                .background(p.danger, in: Capsule())
+                                .offset(x: 13, y: -5)
                         }
                     }
                 Text(items[index])

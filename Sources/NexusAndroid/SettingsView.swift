@@ -196,7 +196,7 @@ struct NXSettingsScreen: View {
                     securityDestination { showLimits = true }
                 }
                 divider
-                navRow("Сквозное шифрование", detail: "MLS, ключи на устройстве", icon: "lock") {
+                navRow("Сквозное шифрование", detail: "MLS, ключи только на устройстве", icon: "lock") {
                     securityDestination { showEncryption = true }
                 }
             }
@@ -242,7 +242,7 @@ struct NXSettingsScreen: View {
 
     private var settingsContent: some View {
         ZStack {
-            p.bg.ignoresSafeArea()
+            NXScreenBackground()
 
             ScrollView {
                 VStack(spacing: 14) {
@@ -271,12 +271,17 @@ struct NXSettingsScreen: View {
 
                     section("Внешний вид")
                     card {
-                        navRow("Темы и оформление", detail: session.appearance.active.name, icon: "paintbrush") {
+                        navRow("Темы и оформление", detail: session.appearance.active.name, icon: "paintpalette") {
                             showStyle = true
                         }
                         divider
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("Размер текста").font(p.messageFont).foregroundStyle(p.text)
+                            HStack {
+                                Text("Размер текста").font(.system(size: 15.5)).foregroundStyle(p.text)
+                                Spacer()
+                                Text(scale < 0.95 ? "меньше" : (scale < 1.05 ? "стандарт" : "больше"))
+                                    .font(.caption).foregroundStyle(p.textTertiary)
+                            }
                             HStack(spacing: 5) {
                                 sizeChoice("Меньше", 0.9)
                                 sizeChoice("Стандарт", 1.0)
@@ -303,28 +308,27 @@ struct NXSettingsScreen: View {
                             showSecurity = true
                         }
                         divider
+                        navRow("Устройства", detail: "Активные входы", icon: "iphone") { showDevices = true }
+                        divider
                         recoveryRow
                         divider
                         navRow("Перевыпустить ключ", detail: "Старый ключ перестанет работать", icon: "arrow.clockwise") {
                             confirmRotation = true
                         }.disabled(session.recoveryOperation != nil)
                         divider
-                        navRow("Сквозное шифрование", detail: "MLS, ключи на устройстве", icon: "lock") {
+                        navRow("Сквозное шифрование", detail: "MLS, ключи только на устройстве", icon: "lock") {
                             showEncryption = true
                         }
                         divider
-                        navRow("Приватность", detail: nil, icon: "lock") { showPrivacy = true }
-                        divider
-                        navRow("Устройства", detail: "Управление входами и отзыв", icon: "iphone") {
-                            showDevices = true
-                        }
+                        navRow("Конфиденциальность", detail: "Активность, статус «в сети», данные", icon: "lock") { showPrivacy = true }
+
                     }
 
                     section("Данные и поддержка")
                     card {
-                        navRow("Память устройства", detail: nil, icon: "folder") { showStorage = true }
+                        navRow("Локальные данные", detail: "Вложения на этом устройстве", icon: "folder") { showStorage = true }
                         divider
-                        navRow("Центр поддержки", detail: nil, icon: "questionmark.circle") { showSupport = true }
+                        navRow("Центр поддержки", detail: "Обращения, апелляции, справка", icon: "questionmark.circle") { showSupport = true }
                     }
                     section("О приложении")
                     card {
@@ -369,7 +373,7 @@ struct NXSettingsScreen: View {
 
     private var recoveryScreen: some View {
         ZStack {
-            p.bg.ignoresSafeArea()
+            NXScreenBackground()
             ScrollView {
                 VStack(spacing: 18) {
                     Text(renewed ? "Сохраните ключ" : "Ваш ключ восстановления")
@@ -434,21 +438,23 @@ struct NXSettingsScreen: View {
     }
 
     private func section(_ title: String) -> some View {
-        Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(p.textSecondary)
+        Text(title.uppercased()).font(.system(size: 12.5, weight: .semibold)).tracking(0.7)
+            .foregroundStyle(p.textTertiary).padding(.horizontal, 4)
             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
     }
 
     private func sizeChoice(_ title: String, _ value: Double) -> some View {
-        Button { scale = value } label: {
-            Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1).minimumScaleFactor(0.78)
-                .foregroundStyle(scale == value ? p.accentText : p.text)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(scale == value ? p.accentSolid : p.field, in: Capsule())
+        Button { scale = value; AndroidBridge.tapFeedback() } label: {
+            Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(scale == value ? p.accent : p.textSecondary)
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .background(scale == value ? p.accentSoft : p.field, in: RoundedRectangle(cornerRadius: 9))
+                .frame(minHeight: 44)
         }.buttonStyle(.plain)
     }
 
     private var divider: some View {
-        Divider().overlay(p.hairline)
+        Rectangle().fill(p.hairline).frame(height: 0.6).padding(.leading, 44)
     }
 
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -554,7 +560,7 @@ struct NXProfileEditScreen: View {
 
     var body: some View {
         ZStack {
-            p.bg.ignoresSafeArea()
+            NXScreenBackground()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -771,7 +777,7 @@ struct NXContactsScreen: View {
 
     var body: some View {
         ZStack {
-            p.bg.ignoresSafeArea()
+            NXScreenBackground()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
@@ -796,7 +802,7 @@ struct NXContactsScreen: View {
                         .background(p.field, in: RoundedRectangle(cornerRadius: 13))
 
                     if !people.isEmpty {
-                        Text("Люди в диалогах").font(.caption).foregroundStyle(p.textSecondary)
+                        Text("Люди в диалогах").font(.caption).foregroundStyle(p.textSecondary).padding(.leading, 14)
                         contactList(people)
                     }
                     if searching { ProgressView() }

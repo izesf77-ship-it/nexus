@@ -10,6 +10,7 @@
 import SwiftUI
 import Foundation
 import NexusCore
+import NexusCallCore
 
 struct ChatsView: View {
     let session: Session
@@ -21,6 +22,7 @@ struct ChatsView: View {
 
     @Binding var query: String
     @Binding var unreadOnly: Bool
+    @State private var profileChat: APIChat?
     @State private var actionChat: APIChat?
     @State private var showActions = false
     @State private var found: [APIUser] = []
@@ -81,7 +83,7 @@ struct ChatsView: View {
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottomTrailing) {
-                p.bg.ignoresSafeArea()
+                NXScreenBackground()
 
                 VStack(spacing: 0) {
                     header
@@ -108,7 +110,7 @@ struct ChatsView: View {
                         .padding(.vertical, 10)
                     }
                     if filter.searchesPeople && completedQuery != filter.query {
-                        ProgressView().padding(8)
+                        ProgressView("Ищем людей…").padding(8)
                     } else if searchFailed && filter.searchesPeople {
                         Button("Повторить поиск людей") { retry += 1 }.foregroundStyle(p.accent)
                     }
@@ -133,7 +135,8 @@ struct ChatsView: View {
             }
             .sheet(isPresented: $showActions) {
                 if let actionChat {
-                    NXListActions(session: session, chat: actionChat) { showActions = false }
+                    NXListActions(session: session, chat: actionChat, onClose: { showActions = false },
+                                  onProfile: { showActions = false; profileChat = actionChat })
                 }
             }
             .confirmationDialog("Создать", isPresented: $showCreateMenu, titleVisibility: .visible) {
@@ -142,6 +145,19 @@ struct ChatsView: View {
                 Button("Отмена", role: .cancel) {}
             }
             .sheet(isPresented: $showNewGroup) { NewGroupView(session: session) }
+            .sheet(item: $profileChat) { target in
+                if target.type == "group" {
+                    NXGroupRoster(session: session, chat: target) { profileChat = nil }
+                } else if let peer = target.peer {
+                    NXChatPeer(session: session, peer: peer, status: "", close: { profileChat = nil },
+                               library: nil, call: { kind in
+                        profileChat = nil
+                        guard session.chats.contains(where: { $0.id == target.id }),
+                              AndroidCallCenter.shared.canStartCalls else { return }
+                        NXCallService.shared.startCall(chat: target, kind: kind)
+                    }, message: { profileChat = nil; Task { await session.open(target) } })
+                }
+            }
             .sheet(isPresented: $showNewChat) {
                 NewChatView(session: session, query: query)
             }
@@ -160,16 +176,9 @@ struct ChatsView: View {
                     .font(.system(size: 13)).foregroundStyle(p.textSecondary)
             }
             Spacer(minLength: 2)
-            headerButton("person.2", "Контакты") { showContacts = true }
-            headerButton("square.and.pencil", "Создать чат или группу") { showCreateMenu = true }
+            NXCircleAction(symbol: "person.2", label: "Контакты") { showContacts = true }
+            NXCircleAction(symbol: "square.and.pencil", label: "Создать чат или группу") { showCreateMenu = true }
         }.padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 14)
-    }
-
-    private func headerButton(_ icon: String, _ label: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).foregroundStyle(icon == "person.2" ? p.textSecondary : p.accent)
-                .frame(width: 44, height: 44).background(p.card, in: Circle())
-        }.buttonStyle(.plain).accessibilityLabel(Text(label))
     }
 
     private var searchBar: some View {
@@ -192,11 +201,11 @@ struct ChatsView: View {
             .padding(.leading, 14)
             .frame(minHeight: 56)
             .background(p.field, in: RoundedRectangle(cornerRadius: 13))
-            Button { unreadOnly.toggle() } label: {
+            Button { AndroidBridge.tapFeedback(); unreadOnly.toggle() } label: {
                 Image(systemName: "line.3.horizontal.decrease.circle")
                     .font(.system(size: 22))
                     .foregroundStyle(unreadOnly ? p.accentText : p.accent)
-                    .frame(width: 50, height: 56)
+                    .frame(width: 44, height: 44)
                     .background(unreadOnly ? p.accentSolid : p.field, in: RoundedRectangle(cornerRadius: 13))
             }
             .buttonStyle(.plain)
@@ -266,10 +275,6 @@ struct ChatsView: View {
             }
             row(chat)
                 .background(p.card)
-                .onTapGesture {
-                    if revealed != nil { revealed = nil }
-                    else { Task { await session.open(chat) } }
-                }
                 .onLongPressGesture(minimumDuration: 0.45) {
                     revealed = nil
                     actionChat = chat
@@ -295,14 +300,29 @@ struct ChatsView: View {
             .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 12))
     }
 
+    private func openRow(_ chat: APIChat) {
+        if revealed != nil { revealed = nil; return }
+        AndroidBridge.tapFeedback()
+        Task { await session.open(chat) }
+    }
+
     func row(_ chat: APIChat) -> some View {
         HStack(spacing: 12) {
-            if chat.isSaved {
-                Image(systemName: "bookmark.fill").font(.title2).foregroundStyle(.white)
-                    .frame(width: 52, height: 52).background(p.accent, in: Circle())
-            } else {
-                NXAvatar(name: chat.displayTitle, size: 52, url: chat.peer?.avatarURL)
-            }
+            Button {
+                if revealed != nil { revealed = nil; return }
+                if chat.isSaved || (chat.peer == nil && chat.type != "group") { openRow(chat) }
+                else { AndroidBridge.tapFeedback(); profileChat = chat }
+            } label: {
+                if chat.isSaved {
+                    Image(systemName: "bookmark.fill").font(.title2).foregroundStyle(.white)
+                        .frame(width: 50, height: 50)
+                        .background(LinearGradient(colors: [Color(hex: 0x8987FF), Color(hex: 0x5552E5)],
+                                                   startPoint: .top, endPoint: .bottom), in: Circle())
+                } else {
+                    NXAvatar(name: chat.displayTitle, size: 50, url: chat.peer?.avatarURL)
+                }
+            }.buttonStyle(.plain)
+                .accessibilityLabel(Text(chat.isSaved ? "Открыть Избранное" : "Профиль " + chat.displayTitle))
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     HStack(spacing: 4) {
@@ -347,6 +367,9 @@ struct ChatsView: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+            .background(p.card)
+            .onTapGesture { openRow(chat) }
         }
         .padding(.vertical, 6)
     }
@@ -361,19 +384,21 @@ struct ChatsView: View {
             Text(emptyTitle)
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(p.text)
-            Text(unreadOnly ? "Включён фильтр непрочитанных чатов." : "Чтобы начать новый диалог, найдите собеседника по @username.")
+            Text(emptyMessage)
                 .font(.system(size: 15))
                 .foregroundStyle(p.textSecondary)
                 .multilineTextAlignment(.center)
             Button {
-                if unreadOnly {
+                if session.chatListFailed {
+                    Task { await session.reloadChats() }
+                } else if unreadOnly {
                     query = ""
                     unreadOnly = false
                 } else {
                     showNewChat = true
                 }
             } label: {
-                Text(unreadOnly ? "Показать все чаты" : (filter.query.isEmpty ? "Начать диалог" : "Найти людей"))
+                Text(session.chatListFailed ? "Повторить" : (unreadOnly ? "Показать все чаты" : (filter.query.isEmpty ? "Начать диалог" : "Найти людей")))
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(p.accentText)
                     .padding(.horizontal, 20)
@@ -385,10 +410,18 @@ struct ChatsView: View {
         .padding(.horizontal, 24)
     }
 
+    private var emptyMessage: String {
+        if session.chatListFailed { return "Проверьте подключение и попробуйте ещё раз." }
+        if unreadOnly { return "Включён фильтр непрочитанных чатов." }
+        if filter.query.isEmpty { return "Чтобы начать новый диалог, найдите собеседника по @username." }
+        if !filter.searchesPeople { return "Введите хотя бы три символа имени пользователя." }
+        return "Проверьте название чата или начало @username."
+    }
+
     private var emptyTitle: String {
-        if session.chatListFailed { return "Список не обновлён" }
-        if !filter.query.isEmpty { return "Совпадений в чатах нет" }
-        return unreadOnly ? "Всё прочитано" : "Пока нет чатов"
+        if session.chatListFailed { return "Нет связи" }
+        if !filter.query.isEmpty { return "Совпадений нет" }
+        return unreadOnly ? "Всё прочитано" : "Пока тихо"
     }
 
     private func preview(_ chat: APIChat) -> String {
@@ -404,6 +437,7 @@ struct NXListActions: View {
     let session: Session
     let chat: APIChat
     let onClose: () -> Void
+    let onProfile: () -> Void
     @Environment(\.nx) private var p
     @State private var busy = false
     @State private var failed = false
@@ -426,12 +460,22 @@ struct NXListActions: View {
                 onClose()
                 Task { await session.open(chat) }
             }.foregroundStyle(p.accent).accountCard(p)
+            if let peer = chat.peer, !chat.isSaved, !chat.isOfficial {
+                Button("Профиль", action: onProfile).foregroundStyle(p.text).accountCard(p)
+                if !peer.username.isEmpty {
+                    Button("Скопировать @" + peer.username) {
+                        UIPasteboard.general.string = "@" + peer.username
+                        AndroidBridge.tapFeedback()
+                        onClose()
+                    }.foregroundStyle(p.text).accountCard(p)
+                }
+            }
             Button("Скопировать имя") {
                 UIPasteboard.general.string = chat.displayTitle
                 onClose()
             }.foregroundStyle(p.text).accountCard(p)
             action(chat.pinned == true ? "Открепить" : "Закрепить", pin: true)
-            action(chat.isMuted ? "Включить уведомления" : "Без звука на 8 часов", pin: false)
+            action(chat.isMuted ? "Включить звук" : "Без звука на 8 часов", pin: false)
             if chat.unreadCount > 0 { action("Отметить прочитанным", pin: nil) }
             if !chat.isSaved && !chat.isOfficial && chat.type != "system" {
                 NXLeaveAction(session: session, chat: chat, onClose: onClose).disabled(busy)
@@ -473,11 +517,10 @@ struct NXCachedPreview: View {
         let messages = session.previewMessages(chat.id)
         return VStack(spacing: 0) {
             HStack {
-                Button("Закрыть", action: close).foregroundStyle(p.accent)
-                Spacer()
-                Text(chat.displayTitle).font(.headline).foregroundStyle(p.text).lineLimit(1)
-                Spacer()
-            }.padding(14).background(p.card)
+                Button(action: close) { NXToolbarLabel(title: "Закрыть") }.buttonStyle(.plain)
+                Text(chat.displayTitle).font(.system(size: 16, weight: .semibold)).foregroundStyle(p.text)
+                    .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(.horizontal, 14).padding(.vertical, 10).background(p.bg)
             if messages.isEmpty {
                 VStack(spacing: 8) {
                     Text("Пока нет сообщений").font(.headline).foregroundStyle(p.text)
@@ -502,7 +545,10 @@ struct NXCachedPreview: View {
                     close()
                     Task { await session.open(chat) }
                 } label: {
-                    Text("Открыть чат").font(.system(size: 14, weight: .semibold))
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.up").rotationEffect(.degrees(45))
+                        Text("Открыть чат")
+                    }.font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(p.accentText).padding(.horizontal, 16).frame(height: 44)
                         .background(p.accentSolid, in: Capsule())
                 }.buttonStyle(.plain)
