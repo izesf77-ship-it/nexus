@@ -56,38 +56,42 @@ struct NXChatLibrary: View {
         return NXPanel("Медиа и файлы", close: close) {
             TextField("Поиск по тексту и имени файла", text: $query)
                 .textFieldStyle(.roundedBorder).autocorrectionDisabled()
-            if let failure { Text(failure).font(.caption).foregroundStyle(p.danger) }
-            if links.isEmpty && !groups.keys.contains(where: { $0 != .sticker }) {
-                Text(term.isEmpty ? "Пока нет вложений в загруженной истории" : "Ничего не найдено")
-                    .foregroundStyle(p.textSecondary).frame(maxWidth: .infinity).padding(.vertical, 28)
-            } else {
-                Text("Вложения из этой переписки").font(.caption).foregroundStyle(p.textTertiary)
-                section("Фото", groups[.photo], gridWidth: width)
-                section("Видео", groups[.video], gridWidth: width)
-                section("Видеосообщения", groups[.videoNote], gridWidth: width)
-                section("Файлы", groups[.document])
-                section("Аудио", groups[.audio])
-                section("Голосовые", groups[.voice])
-                if !links.isEmpty {
-                    header("Ссылки", links.count)
-                    ForEach(links) { link in
-                        HStack(spacing: 4) {
-                            Link(destination: link.url) {
-                                row("link", link.url.absoluteString, NXDate.listStamp(link.date))
-                            }
-                            jumpButton(link.messageID)
-                        }.accountCard(p)
+            // Skip disables the enclosing ScrollView when it finds a lazy
+            // column. A single column must own all sections and the footer.
+            LazyVStack(alignment: .leading, spacing: 8) {
+                if let failure { Text(failure).font(.caption).foregroundStyle(p.danger) }
+                if links.isEmpty && !groups.keys.contains(where: { $0 != .sticker }) {
+                    Text(term.isEmpty ? "Пока нет вложений в загруженной истории" : "Ничего не найдено")
+                        .foregroundStyle(p.textSecondary).frame(maxWidth: .infinity).padding(.vertical, 28)
+                } else {
+                    Text("Вложения из этой переписки").font(.caption).foregroundStyle(p.textTertiary)
+                    section("Фото", groups[.photo], gridWidth: width)
+                    section("Видео", groups[.video], gridWidth: width)
+                    section("Видеосообщения", groups[.videoNote], gridWidth: width)
+                    section("Файлы", groups[.document])
+                    section("Аудио", groups[.audio])
+                    section("Голосовые", groups[.voice])
+                    if !links.isEmpty {
+                        header("Ссылки", links.count)
+                        ForEach(links) { link in
+                            HStack(spacing: 4) {
+                                Link(destination: link.url) {
+                                    row("link", link.url.absoluteString, NXDate.listStamp(link.date))
+                                }
+                                jumpButton(link.messageID)
+                            }.accountCard(p)
+                        }
                     }
                 }
-            }
-            if let detail = session.earlierFailure {
-                Text(detail).font(.caption).foregroundStyle(p.danger)
-            }
-            if session.earlierCursor != nil {
-                Button(session.loadingEarlier ? "Загрузка…" : "Загрузить более раннее") {
-                    Task { await session.loadEarlier(chat, maxPages: 8) }
-                }.disabled(session.loadingEarlier).foregroundStyle(p.accent)
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                if let detail = session.earlierFailure {
+                    Text(detail).font(.caption).foregroundStyle(p.danger)
+                }
+                if session.earlierCursor != nil {
+                    Button(session.loadingEarlier ? "Загрузка…" : "Загрузить более раннее") {
+                        Task { await session.loadEarlier(chat, maxPages: 8) }
+                    }.disabled(session.loadingEarlier).foregroundStyle(p.accent)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
             }
         }
         .task(id: session.isLoadingMessages) {
@@ -113,16 +117,17 @@ struct NXChatLibrary: View {
             if let gridWidth {
                 let spacing: CGFloat = items.first?.media?.kind == .videoNote ? 8 : 3
                 let side = max(1, ((gridWidth - 2 * spacing) / 3).rounded(.down))
-                LazyVStack(spacing: spacing) {
-                    ForEach(0..<((items.count + 2) / 3), id: \.self) { i in
-                        HStack(spacing: spacing) {
-                            ForEach(0..<3, id: \.self) { column in
-                                let index = i * 3 + column
-                                if index < items.count, let media = items[index].media {
-                                    tile(items[index].id, media, side: side)
-                                } else {
-                                    Color.clear.frame(width: side, height: side)
-                                }
+                let rows = stride(from: 0, to: items.count, by: 3).map {
+                    NXLibraryGridRow(id: items[$0].id, start: $0)
+                }
+                ForEach(rows) { row in
+                    HStack(spacing: spacing) {
+                        ForEach(0..<3, id: \.self) { column in
+                            let index = row.start + column
+                            if index < items.count, let media = items[index].media {
+                                tile(items[index].id, media, side: side)
+                            } else {
+                                Color.clear.frame(width: side, height: side)
                             }
                         }
                     }
@@ -219,6 +224,11 @@ struct NXChatLibrary: View {
             }
         }
     }
+}
+
+struct NXLibraryGridRow: Identifiable {
+    let id: String
+    let start: Int
 }
 
 struct NXLibraryThumbnail: View {
