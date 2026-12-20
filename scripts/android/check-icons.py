@@ -2,6 +2,7 @@
 from pathlib import Path
 from xml.etree import ElementTree
 import json
+import re
 import sys
 import zipfile
 
@@ -14,6 +15,9 @@ line.3.horizontal.decrease.circle mic.fill paintbrush person.2 photo
 qrcode questionmark.circle shield square.and.pencil video
 arrow.up arrow.down.circle photo.on.rectangle link pause.fill
 """.split())
+# Skip resolves these custom symbols at runtime, including indirect mode/tab choices.
+for swift in root.parent.glob("*.swift"):
+    required.update(re.findall(r'"(nx\.[a-z0-9.]+)"', swift.read_text()))
 icons = {item.stem: item for item in assets.glob("*.symbolset")}
 if missing := required - icons.keys():
     raise SystemExit(f"Missing Android symbol sets: {sorted(missing)}")
@@ -36,4 +40,4 @@ if len(sys.argv) > 1:
             if apk.read(dest) != path.read_bytes():
                 raise SystemExit(f"Unexpected APK asset: {dest}")
     print(f"PASS: {len(files)} packaged files match the source, including the license")
-print(f"PASS: {len(icons)} Android vector icons, all {len(required)} previously missing screen icons covered")
+print(f"PASS: {len(icons)} Android vector icons, all {len(required)} required screen icons covered")

@@ -126,6 +126,9 @@ SWIFT
 "${SWIFT_FRONTEND:-swift-frontend}" -interpret "$work/main.swift"
 cat > "$work/form.swift" <<'SWIFT'
 import Foundation
+SWIFT
+sed -n '/^enum NXEmailAddress {/,/^}/p' Sources/NexusAndroid/Onboarding.swift >> "$work/form.swift"
+cat >> "$work/form.swift" <<'SWIFT'
 struct Form {
     var email: String, username: String
     var working = false
@@ -142,7 +145,7 @@ for invalid in ["12345", "имяимя", "abcd", "_name", "a bc1", String(repeat
 }
 form.username = String(repeating: "a", count: 32)
 precondition(form.valid)
-for invalid in ["a@@example.org", "a@b", "a @b.org", "@example.org", "a@.example", "a@example."] {
+for invalid in ["a@@example.org", "a@b", "a @b.org", "@example.org", "a@.example", "a@example.", "a@b..org", String(repeating: "t", count: 250) + "@b.org"] {
     form.email = invalid
     precondition(!form.valid)
 }
