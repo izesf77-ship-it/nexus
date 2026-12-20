@@ -167,6 +167,8 @@ android {
 // H.264/AAC без ручной возни с Camera2 и ориентацией.
 dependencies {
     implementation("com.google.firebase:firebase-messaging:24.1.2")
+    // Full-size QR codes for themes exceed the shared profile encoder's limit.
+    implementation("com.google.zxing:core:3.5.3")
     val cameraX = "1.4.2"
     implementation("androidx.camera:camera-core:$cameraX")
     implementation("androidx.camera:camera-camera2:$cameraX")

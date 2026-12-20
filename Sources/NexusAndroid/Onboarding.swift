@@ -246,6 +246,7 @@ struct NXOnboardingScreen: View {
                 .foregroundStyle(p.textSecondary)
                 .lineSpacing(2)
 
+            NXRecoveryExportButton(username: session.verifiedRegistration?.username ?? username.lowercased(), keyText: recoveryKey)
             Text(RecoveryKey.parse(recoveryKey)?.grouped ?? recoveryKey)
                 .font(.system(size: 17, weight: .semibold, design: .monospaced))
                 .foregroundStyle(p.text)
