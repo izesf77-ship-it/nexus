@@ -18,6 +18,7 @@ struct LoginView: View {
     @State var username = ""
     @State var key = ""
     @State private var invalidClipboard = false
+    @AppStorage("nexus.animations") private var animations = true
     @State var showSignUp = false
     @State private var entering = false
     @FocusState var focus: Field?
@@ -46,30 +47,30 @@ struct LoginView: View {
                 NXWelcomeScreen(register: { showSignUp = true }, login: { entering = true })
             }
         }
+        .animation(animations ? .spring(response: 0.45, dampingFraction: 0.88) : nil, value: entering)
+        .animation(animations ? .spring(response: 0.45, dampingFraction: 0.88) : nil, value: showSignUp)
     }
 
     private var login: some View {
-        NXOnboardingPage {
-            VStack(alignment: .leading, spacing: 22) {
+        NXOnboardingPage(top: 18) {
+            VStack(alignment: .leading, spacing: 0) {
                 if !session.storedSessionAvailable {
-                    Button {
+                    NXAuthBack {
                         focus = nil
                         key = ""
                         invalidClipboard = false
                         session.error = nil
                         entering = false
-                    } label: {
-                        Label("Назад", systemImage: "chevron.left").foregroundStyle(p.accent)
                     }.disabled(session.isWorking)
                 }
-                header
-                fields
+                header.padding(.top, 8)
+                fields.padding(.top, 22)
                 if !key.isEmpty && RecoveryKey.parse(key) == nil {
                     Text("Проверьте ключ. Нужно 32 символа, пробелы между группами можно оставить.")
                         .font(.footnote).foregroundStyle(p.textSecondary)
                 }
                 if let error = session.error {
-                    errorBox(error)
+                    errorBox(error).padding(.top, 14)
                 }
                 if session.storedSessionAvailable && !session.isWorking {
                     Button {
@@ -84,21 +85,27 @@ struct LoginView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                submitButton
-                signUpButton
-                footer
+                NXAuthButton(title: "Войти", enabled: canSubmit, busy: session.isWorking, action: submit)
+                    .padding(.top, 22)
+                Text("Ключ проверяется на устройстве. Сервер получит только доказательство владения ключом, а не сам ключ.")
+                    .font(.system(size: 11.5)).foregroundStyle(p.textTertiary)
+                    .lineSpacing(2).padding(.top, 14)
+                if session.storedSessionAvailable {
+                    NXAuthButton(title: "Создать аккаунт", primary: false, enabled: !session.isWorking) {
+                        focus = nil
+                        key = ""
+                        session.error = nil
+                        showSignUp = true
+                    }.padding(.top, 14)
+                }
             }
         }
     }
 
     var header: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ZStack {
-                Circle().stroke(p.accent, lineWidth: 3).frame(width: 14, height: 14).offset(x: -9)
-                Capsule().fill(p.accent).frame(width: 20, height: 3).offset(x: 7)
-                Capsule().fill(p.accent).frame(width: 3, height: 8).offset(x: 15, y: 3)
-                Capsule().fill(p.accent).frame(width: 3, height: 6).offset(x: 9, y: 2)
-            }.frame(width: 62, height: 62)
+            Image(systemName: "nx.key").font(.system(size: 28, weight: .medium))
+                .foregroundStyle(p.accent).frame(width: 62, height: 62)
                 .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 18))
                 .accessibilityHidden(true)
 
@@ -108,9 +115,9 @@ struct LoginView: View {
                 .padding(.top, 6)
 
             Text("Введите username и recovery key, который вы сохранили при регистрации. Ключ расшифрует копию ключа аккаунта на этом устройстве.")
-                .font(.system(size: 13.5))
+                .font(.system(size: 13))
                 .foregroundStyle(p.textSecondary)
-                .lineSpacing(2)
+                .lineSpacing(3)
         }
     }
 
@@ -118,7 +125,7 @@ struct LoginView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Username").font(.system(size: 13, weight: .medium)).foregroundStyle(p.textSecondary)
             fieldBox(active: focus == .username) {
-                TextField("anna_01", text: $username)
+                TextField("anna", text: $username)
                     .textInputAutocapitalization(.never).keyboardType(.asciiCapable)
                     .autocorrectionDisabled().focused($focus, equals: .username)
                     .submitLabel(.next).onSubmit { focus = .key }
@@ -132,6 +139,7 @@ struct LoginView: View {
                         return
                     }
                     invalidClipboard = false
+                    AndroidBridge.tapFeedback()
                     key = parsed.grouped
                     focus = nil
                 } label: {
@@ -157,7 +165,7 @@ struct LoginView: View {
                                           @ViewBuilder _ content: () -> Content) -> some View {
         content()
             .textFieldStyle(.plain).font(.system(size: 16)).foregroundStyle(p.text)
-            .padding(.horizontal, 14).padding(.vertical, 8)
+            .padding(.horizontal, 15)
             .frame(maxWidth: .infinity, minHeight: height)
             .background(p.field, in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14)
@@ -172,68 +180,6 @@ struct LoginView: View {
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(p.danger.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-
-    var submitButton: some View {
-        Button {
-            submit()
-        } label: {
-            HStack(spacing: 8) {
-                if session.isWorking {
-                    ProgressView().tint(.white)
-                }
-                Text(session.isWorking ? "Проверяем ключ…" : "Войти")
-                    .font(.system(size: 16, weight: .semibold))
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .frame(height: 52)
-            .background(canSubmit ? p.accentSolid : p.textTertiary.opacity(0.4),
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(!canSubmit)
-    }
-
-    var signUpButton: some View {
-        Button {
-            focus = nil
-            key = ""
-            session.error = nil
-            invalidClipboard = false
-            showSignUp = true
-        } label: {
-            Text("Создать аккаунт")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(p.accent)
-                .frame(maxWidth: .infinity)
-                .frame(height: 50)
-                .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(session.isWorking)
-    }
-
-    var footer: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let note = session.serverNote {
-                Text(note)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(note.hasPrefix("Сервер доступен") ? p.online : p.textTertiary)
-            }
-            Button {
-                Task { await session.probeServer() }
-            } label: {
-                Text("Проверить сервер")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(p.accent)
-            }
-            .buttonStyle(.plain)
-            Text("Ключ проверяется на устройстве. Сервер получает только доказательство владения ключом.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(p.textTertiary)
-                .lineSpacing(2)
-        }
     }
 
     private func submit() {
@@ -290,23 +236,23 @@ struct NXWelcomeScreen: View {
                 Spacer(minLength: 18)
                 NXBrandMark(size: 84).padding(.bottom, 22)
                 Text("NEXUS").font(.system(size: 36, weight: .bold)).tracking(2).foregroundStyle(p.text)
-                Text("Приватный мессенджер.\nЛичные сообщения зашифрованы.")
+                Text("Приватный мессенджер.\nСервер видит только шифротекст.")
                     .font(.system(size: 15.5)).multilineTextAlignment(.center)
                     .foregroundStyle(p.textSecondary).lineSpacing(4).padding(.top, 10)
                 VStack(spacing: 0) {
-                    feature("lock", "Сквозное шифрование", "MLS, ключи создаются на устройстве")
-                    Divider().overlay(p.hairline).padding(.leading, 60)
-                    feature("envelope", "Email вместо пароля", "Код подтверждает адрес, пароль не нужен")
-                    Divider().overlay(p.hairline).padding(.leading, 60)
-                    feature("bolt", "Быстро и офлайн", "История читается без сети")
+                    feature("nx.shield.lock", "Сквозное шифрование", "MLS, ключи создаются на устройстве")
+                    Rectangle().fill(p.hairline).frame(height: 0.6).padding(.leading, 56)
+                    feature("nx.mail.badge", "Email вместо пароля", "Код подтверждает адрес, пароль не нужен")
+                    Rectangle().fill(p.hairline).frame(height: 0.6).padding(.leading, 56)
+                    feature("nx.quick", "Быстро и офлайн", "История читается без сети")
                 }
                 .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .padding(.top, 26)
                 Spacer(minLength: 26)
-                welcomeButton("Создать аккаунт", primary: true, action: register)
-                welcomeButton("У меня есть recovery key", primary: false, action: login).padding(.top, 10)
+                NXAuthButton(title: "Создать аккаунт", action: register)
+                NXAuthButton(title: "У меня есть recovery key", primary: false, action: login).padding(.top, 10)
                 Text("Продолжая, вы соглашаетесь с правилами сервиса и политикой конфиденциальности.")
-                    .font(.system(size: 11.5)).foregroundStyle(p.textSecondary)
+                    .font(.system(size: 11.5)).foregroundStyle(p.textTertiary)
                     .multilineTextAlignment(.center).lineSpacing(2).padding(.top, 16)
             }
         }
@@ -314,35 +260,14 @@ struct NXWelcomeScreen: View {
 
     private func feature(_ symbol: String, _ title: String, _ detail: String) -> some View {
         HStack(spacing: 12) {
-            ZStack {
-                if symbol == "bolt" {
-                    // Skip's Android icon set falls back to a warning for "bolt".
-                    Capsule().fill(p.accent).frame(width: 12, height: 2)
-                        .rotationEffect(.degrees(-52)).offset(x: -1.7, y: -4)
-                    Capsule().fill(p.accent).frame(width: 12, height: 2)
-                        .rotationEffect(.degrees(-12))
-                    Capsule().fill(p.accent).frame(width: 12, height: 2)
-                        .rotationEffect(.degrees(-52)).offset(x: 1.7, y: 4)
-                } else {
-                    Image(systemName: symbol).font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(p.accent)
-                }
-            }.frame(width: 34, height: 34)
+            Image(systemName: symbol).font(.system(size: 16, weight: .medium))
+                .foregroundStyle(p.accent).frame(width: 34, height: 34)
                 .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 10))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(p.text)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(p.text)
                 Text(detail).font(.system(size: 12.5)).foregroundStyle(p.textSecondary)
             }
             Spacer(minLength: 0)
-        }.padding(.horizontal, 14).padding(.vertical, 12)
-    }
-
-    private func welcomeButton(_ title: String, primary: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(primary ? p.accentText : p.accent)
-                .frame(maxWidth: .infinity, minHeight: 52)
-                .background(primary ? p.accentSolid : p.accentSoft, in: RoundedRectangle(cornerRadius: 15))
-        }.buttonStyle(.plain)
+        }.padding(.horizontal, 14).frame(minHeight: 62)
     }
 }

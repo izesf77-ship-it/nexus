@@ -153,12 +153,15 @@ struct NXTabBar: View {
             }
         }
         .padding(5)
-        .background(p.card, in: Capsule())
-        .overlay { Capsule().stroke(p.hairline, lineWidth: 1) }
+        .background(p.card.opacity(0.76), in: Capsule())
+        .overlay {
+            Capsule().stroke(LinearGradient(colors: [Color.white.opacity(0.45), Color.white.opacity(0.06)],
+                                            startPoint: .top, endPoint: .bottom), lineWidth: 1)
+        }
         .shadow(color: Color(hex: 0x0B1020).opacity(0.14), radius: 20, x: 0, y: 8)
         .padding(.horizontal, 18)
         .padding(.bottom, 4)
-        .background(p.bg)
+        .background(p.bg.opacity(0.72))
     }
 
     func item(_ index: Int) -> some View {
@@ -168,28 +171,29 @@ struct NXTabBar: View {
             // смены вкладки, поэтому работает и на уже выбранной вкладке;
             // обычный одиночный тап ведёт себя как раньше.
             if index == 1, diagnosticsTaps.registerTap() {
+                AndroidBridge.tapFeedback()
                 onOpenDiagnostics()
                 return
             }
+            guard selection != index else { return }
             AndroidBridge.tapFeedback()
-            withAnimation(animations ? .easeOut(duration: 0.18) : nil) { selection = index }
+            withAnimation(animations ? .spring(response: 0.32, dampingFraction: 0.86) : nil) { selection = index }
         } label: {
             VStack(spacing: 2) {
                 NXTabSymbol(index: index, selected: active)
-                    .font(.system(size: 19, weight: active ? .semibold : .regular))
                     .overlay(alignment: .topTrailing) {
                         if index == 1 && unread > 0 {
                             Text(unread > 99 ? "99+" : String(unread))
-                                .font(.system(size: 10, weight: .bold))
+                                .font(.system(size: 8.5, weight: .bold))
                                 .foregroundStyle(Color.white)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
+                                .padding(.horizontal, 4)
+                                .frame(minWidth: 14, minHeight: 14)
                                 .background(p.danger, in: Capsule())
-                                .offset(x: 13, y: -5)
+                                .offset(x: 9, y: -5)
                         }
                     }
                 Text(items[index])
-                    .font(.system(size: 11, weight: active ? .semibold : .regular)).lineLimit(1).minimumScaleFactor(0.76)
+                    .font(.system(size: 9.5, weight: active ? .semibold : .medium)).lineLimit(1).minimumScaleFactor(0.8)
             }
             .foregroundStyle(active ? p.accent : p.textSecondary)
             .frame(maxWidth: .infinity)
@@ -208,50 +212,21 @@ enum NexusConfig {
     static let apiURL = URL(string: "https://nexus.valhalla.zoomix-one.ru")!
 }
 
-/// Draw the two SF Symbols missing in SkipUI from basic shapes.
 struct NXTabSymbol: View {
     let index: Int
     let selected: Bool
-    @Environment(\.nx) private var p
-    private var ink: Color { selected ? p.accent : p.textSecondary }
+
+    private var symbol: String {
+        switch index {
+        case 0: return selected ? "nx.news.fill" : "nx.news"
+        case 1: return selected ? "nx.chats.fill" : "nx.chats"
+        case 2: return selected ? "nx.gear.fill" : "nx.gear"
+        default: return selected ? "nx.profile.fill" : "nx.profile"
+        }
+    }
 
     var body: some View {
-        ZStack {
-            switch index {
-            case 0:
-                RoundedRectangle(cornerRadius: 3).stroke(ink, lineWidth: 1.7)
-                    .frame(width: 19, height: 16)
-                VStack(spacing: 2) {
-                    HStack(spacing: 2) {
-                        RoundedRectangle(cornerRadius: 1).fill(ink).frame(width: 6, height: 6)
-                        VStack(spacing: 2) {
-                            Capsule().fill(ink).frame(width: 5, height: 1.5)
-                            Capsule().fill(ink).frame(width: 5, height: 1.5)
-                        }
-                    }
-                    Capsule().fill(ink).frame(width: 13, height: 1.5)
-                }
-            case 1:
-                RoundedRectangle(cornerRadius: 5).stroke(ink, lineWidth: 1.6)
-                    .frame(width: 15, height: 12).offset(x: 3, y: 2)
-                Capsule().fill(ink).frame(width: 2, height: 5).rotationEffect(.degrees(-32)).offset(x: 8, y: 8)
-                RoundedRectangle(cornerRadius: 6).fill(selected ? ink : p.card)
-                    .frame(width: 16, height: 13)
-                    .overlay { RoundedRectangle(cornerRadius: 6).stroke(ink, lineWidth: 1.6) }
-                    .offset(x: -3, y: -2)
-                Capsule().fill(ink).frame(width: 2, height: 5).rotationEffect(.degrees(32)).offset(x: -8, y: 5)
-            case 2:
-                ForEach(0..<4, id: \.self) { i in
-                    RoundedRectangle(cornerRadius: 1).fill(ink).frame(width: 4, height: 20)
-                        .rotationEffect(.degrees(Double(i) * 45))
-                }
-                Circle().fill(ink).frame(width: 16, height: 16)
-                Circle().fill(p.card).frame(width: 7, height: 7)
-            default:
-                Circle().stroke(ink, lineWidth: 1.7).frame(width: 19, height: 19)
-                Circle().fill(ink).frame(width: 6, height: 6).offset(y: -3)
-                Capsule().fill(ink).frame(width: 12, height: 5).offset(y: 4)
-            }
-        }.frame(width: 24, height: 22)
+        Image(systemName: symbol).font(.system(size: 17.5, weight: selected ? .semibold : .regular))
+            .frame(width: 26, height: 21)
     }
 }

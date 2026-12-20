@@ -23,7 +23,7 @@ struct NXCircleAction: View {
             AndroidBridge.tapFeedback()
             action()
         } label: {
-            Image(systemName: symbol).font(.system(size: 15.5, weight: .semibold))
+            Image(systemName: symbol == "ellipsis" ? "nx.more" : (symbol == "video" ? "nx.video" : symbol)).font(.system(size: 15.5, weight: .semibold))
                 .foregroundStyle(symbol == "person.2" ? p.textSecondary : p.text)
                 .frame(width: 38, height: 38)
                 .background(p.field.opacity(0.78), in: Circle())
@@ -43,5 +43,45 @@ struct NXToolbarLabel: View {
             .background(p.card.opacity(0.94), in: Capsule())
             .overlay { Capsule().stroke(p.hairline, lineWidth: 0.6) }
             .shadow(color: Color.black.opacity(0.06), radius: 7, y: 3)
+    }
+}
+
+struct NXAuthBack: View {
+    let action: () -> Void
+    @Environment(\.nx) private var p
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold))
+                Text("Назад").font(.system(size: 14, weight: .medium))
+            }.foregroundStyle(p.textSecondary).frame(minWidth: 68, minHeight: 44, alignment: .leading)
+        }.buttonStyle(.plain)
+    }
+}
+
+struct NXAuthButton: View {
+    let title: String
+    var primary = true
+    var enabled = true
+    var busy = false
+    let action: () -> Void
+    @Environment(\.nx) private var p
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                if busy { ProgressView().tint(p.accentText) }
+                else {
+                    Text(title).font(.system(size: primary ? 17 : 16.5, weight: .semibold))
+                        .foregroundStyle(primary ? p.accentText : p.text)
+                }
+            }
+            .frame(maxWidth: .infinity).frame(height: 52)
+            .background(primary ? p.accentSolid.opacity(enabled || busy ? 1 : 0.32) : p.card,
+                        in: RoundedRectangle(cornerRadius: 15))
+            .overlay {
+                if !primary { RoundedRectangle(cornerRadius: 15).stroke(p.hairline, lineWidth: 1) }
+            }
+            .shadow(color: p.accent.opacity(primary && enabled ? 0.22 : 0), radius: 14, y: 7)
+        }.buttonStyle(.plain).disabled(!enabled || busy)
     }
 }

@@ -50,7 +50,15 @@ struct NXPalette {
     var bubbleOutEnd: Color
     let bubbleRadius: CGFloat
     let bubbleOpacity: Double
-    let messageFont: Font
+    private let typeface: Font.Design
+    private let textScale: CGFloat
+
+    /// iOS NXFont uses the chosen scale and typeface outside chat bubbles as well.
+    func font(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        .system(size: size * textScale, weight: weight, design: typeface)
+    }
+
+    var messageFont: Font { font(16.5) }
 
     init(dark: Bool, theme: NXTheme = .nexus, scale: Double = 1) {
         isDark = dark
@@ -59,16 +67,16 @@ struct NXPalette {
         card = Color(hex: tone.surface)
         field = Color(hex: NXColorMath.mix(tone.surface, dark ? 0xFFFFFF : tone.text, dark ? 0.07 : 0.06))
         text = Color(hex: tone.text)
-        textSecondary = Color(hex: NXColorMath.mix(tone.text, tone.background, 0.38))
-        textTertiary = Color(hex: NXColorMath.mix(tone.text, tone.background, 0.48))
+        textSecondary = Color(hex: NXColorMath.mix(tone.text, tone.background, 0.42))
+        textTertiary = Color(hex: NXColorMath.mix(tone.text, tone.background, 0.64))
         accent = Color(hex: tone.accent)
         accentSolid = Color(hex: tone.accent)
         accentText = Color(hex: NXColorMath.readableTextStrict(on: tone.accent))
-        danger = Color(hex: dark ? 0xFF7075 : 0xBE2335)
-        online = Color(hex: dark ? 0x35D07F : 0x087C56)
+        danger = Color(hex: dark ? 0xFF6369 : 0xDC3A40)
+        online = Color(hex: dark ? 0x35D07F : 0x14A06A)
         verified = Color(hex: 0x3390EC)
-        hairline = Color(hex: tone.text).opacity(0.08)
-        accentSoft = Color(hex: tone.accent).opacity(0.13)
+        hairline = Color(hex: tone.text).opacity(0.06)
+        accentSoft = Color(hex: tone.accent).opacity(0.11)
         bubbleIn = Color(hex: tone.bubbleIn)
         bubbleOut = Color(hex: tone.bubbleOut)
         let end = theme.bubble.gradient ? tone.bubbleOutEnd : tone.bubbleOut
@@ -77,10 +85,11 @@ struct NXPalette {
         bubbleOutText = Color(hex: NXColorMath.readableTextStrict(on: NXColorMath.mix(tone.bubbleOut, end, 0.5)))
         bubbleRadius = CGFloat(theme.bubble.radius)
         bubbleOpacity = theme.bubble.glass ? min(0.88, theme.bubble.opacity) : theme.bubble.opacity
+        textScale = CGFloat(scale)
         switch theme.typeface {
-        case .system: messageFont = .system(size: 16 * CGFloat(scale))
-        case .rounded: messageFont = .system(size: 16 * CGFloat(scale), design: .rounded)
-        case .serif: messageFont = .system(size: 16 * CGFloat(scale), design: .serif)
+        case .system: typeface = .default
+        case .rounded: typeface = .rounded
+        case .serif: typeface = .serif
         }
     }
 

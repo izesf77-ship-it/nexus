@@ -386,7 +386,7 @@ final class AndroidVoiceRecorder {
 struct AndroidVoiceMicButton: View {
     let recorder: AndroidVoiceRecorder
     let onTake: (AndroidVoiceTake) -> Void
-    var diameter: CGFloat = 38
+    var diameter: CGFloat = 34
 
     @Environment(\.nx) var p
     @State var tracking = false
@@ -402,12 +402,13 @@ struct AndroidVoiceMicButton: View {
     var body: some View {
         ZStack {
             Circle()
-                .fill(isSendMode ? p.accentSolid : p.field)
+                .fill(isSendMode ? p.accentSolid : Color.clear)
             Image(systemName: isSendMode ? "arrow.up" : "mic.fill")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(isSendMode ? Color.white : p.accent)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(isSendMode ? p.accentText : p.text)
         }
         .frame(width: diameter, height: diameter)
+        .frame(width: 44, height: 44).contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { value in

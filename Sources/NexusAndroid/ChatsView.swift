@@ -168,14 +168,14 @@ struct ChatsView: View {
     }
 
     private var header: some View {
-        return HStack(spacing: 8) {
+        return HStack(spacing: 12) {
             NXBrandMark(size: 30)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Чаты").font(.system(size: 32, weight: .bold)).tracking(-0.4).foregroundStyle(p.text)
+                Text("Чаты").font(p.font(32, weight: .bold)).tracking(-0.4).foregroundStyle(p.text)
                 Text(subtitle).lineLimit(1).minimumScaleFactor(0.75)
-                    .font(.system(size: 13)).foregroundStyle(p.textSecondary)
+                    .font(.system(size: 12.5)).foregroundStyle(p.textSecondary)
             }
-            Spacer(minLength: 2)
+            Spacer(minLength: 4)
             NXCircleAction(symbol: "person.2", label: "Контакты") { showContacts = true }
             NXCircleAction(symbol: "square.and.pencil", label: "Создать чат или группу") { showCreateMenu = true }
         }.padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 14)
@@ -199,10 +199,10 @@ struct ChatsView: View {
                 }
             }
             .padding(.leading, 14)
-            .frame(minHeight: 56)
+            .frame(height: 44)
             .background(p.field, in: RoundedRectangle(cornerRadius: 13))
             Button { AndroidBridge.tapFeedback(); unreadOnly.toggle() } label: {
-                Image(systemName: "line.3.horizontal.decrease.circle")
+                Image(systemName: "nx.filter")
                     .font(.system(size: 22))
                     .foregroundStyle(unreadOnly ? p.accentText : p.accent)
                     .frame(width: 44, height: 44)
@@ -328,7 +328,7 @@ struct ChatsView: View {
                 else { AndroidBridge.tapFeedback(); profileChat = chat }
             } label: {
                 if chat.isSaved {
-                    Image(systemName: "bookmark.fill").font(.title2).foregroundStyle(.white)
+                    Image(systemName: "nx.bookmark").font(.title2).foregroundStyle(.white)
                         .frame(width: 50, height: 50)
                         .background(LinearGradient(colors: [Color(hex: 0x8987FF), Color(hex: 0x5552E5)],
                                                    startPoint: .top, endPoint: .bottom), in: Circle())
@@ -341,7 +341,7 @@ struct ChatsView: View {
                 HStack(spacing: 6) {
                     HStack(spacing: 4) {
                         Text(chat.displayTitle)
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(p.font(16.5, weight: .semibold))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
                         if chat.isOfficial || (chat.peer?.verified ?? false) {
@@ -350,17 +350,17 @@ struct ChatsView: View {
                     }
                     Spacer(minLength: 4)
                     if chat.pinned == true {
-                        Image(systemName: "pin.fill").foregroundStyle(p.textSecondary)
-                            .font(.system(size: 12)).accessibilityLabel("Закреплён")
+                        Image(systemName: "pin.fill").foregroundStyle(p.textTertiary)
+                            .font(.system(size: 10, weight: .semibold)).rotationEffect(.degrees(45)).accessibilityLabel("Закреплён")
                     }
                     if chat.isMuted {
-                        Image(systemName: "bell.slash").foregroundStyle(p.textSecondary)
-                            .font(.system(size: 12)).accessibilityLabel("Без звука")
+                        Image(systemName: "bell.slash").foregroundStyle(p.textTertiary)
+                            .font(.system(size: 10, weight: .semibold)).accessibilityLabel("Без звука")
                     }
                     if let stamp = chat.lastMessage?.createdAt, let date = DateParsing.date(from: stamp) {
                         Text(NXDate.listStamp(date))
-                            .font(.system(size: 12))
-                            .foregroundStyle(chat.unreadCount > 0 && !chat.isMuted ? p.accent : p.textSecondary)
+                            .font(.system(size: 11.5, weight: chat.unreadCount > 0 ? .semibold : .regular))
+                            .foregroundStyle(chat.unreadCount > 0 ? p.accent : p.textTertiary)
                     }
                 }
                 HStack(spacing: 6) {
@@ -368,16 +368,16 @@ struct ChatsView: View {
                         Text("Черновик").font(.system(size: 13, weight: .medium)).foregroundStyle(p.danger)
                         Text(draft).font(.system(size: 14)).foregroundStyle(p.textSecondary).lineLimit(1)
                     } else {
-                        Text(preview(chat)).font(.system(size: 14)).foregroundStyle(p.textSecondary).lineLimit(2)
+                        Text(preview(chat)).font(p.font(14.5))
+                            .foregroundStyle(chat.unreadCount > 0 ? p.textSecondary : p.textTertiary)
+                            .lineLimit(1)
                     }
                     Spacer(minLength: 4)
                     if chat.unreadCount > 0 {
-                        Text("\(chat.unreadCount)")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(chat.isMuted ? p.text : p.accentText)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(chat.isMuted ? p.field : p.accentSolid, in: Capsule())
+                        Text(chat.unreadCount > 99 ? "99+" : String(chat.unreadCount))
+                            .font(p.font(12.5, weight: .semibold)).foregroundStyle(p.accentText)
+                            .padding(.horizontal, 6.5).frame(minWidth: 21, minHeight: 21)
+                            .background(p.accentSolid, in: Capsule())
                     }
                 }
             }
