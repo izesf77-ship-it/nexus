@@ -532,9 +532,8 @@ struct NXDocumentBubbleView: View {
                 missing = true
                 return
             }
-            if !AndroidBridge.openFile(url.path, mime: media.mime) {
-                // Нет приложения под этот тип — честно сказать, а не молчать.
-                session.error = "Нет приложения, которое открывает \(media.fileExtension.uppercased())"
+            if await !AndroidBridge.openFile(url.path, mime: media.mime, name: media.name) {
+                session.error = "Не удалось открыть файл. Проверьте свободное место и наличие приложения для этого формата."
             }
         }
     }
