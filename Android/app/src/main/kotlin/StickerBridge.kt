@@ -20,22 +20,25 @@ package nexus.android
  *
  * Анимированных стикеров (Lottie/TGS/WebP) нет: только статичный PNG.
  */
-object StickerBridge {
-    /**
-     * Рисует PNG 512×512 (или side из допустимого диапазона): однотонный фон
-     * `backgroundHex` (RRGGBB) и эмодзи по центру. true — файл записан.
-     * Вызывается со Swift-стороны через AnyDynamicObject.
-     */
-    @JvmStatic
-    fun renderEmojiTile(path: String, emoji: String, backgroundHex: String, side: Int): Boolean =
-        StickerRenderer.renderEmojiTile(path, emoji, backgroundHex, side)
+class StickerBridge private constructor() {
+    // Skip Reflector uses companionObjectInstance for Swift static calls.
+    companion object {
+        /**
+         * Рисует PNG 512×512 (или side из допустимого диапазона): однотонный фон
+         * `backgroundHex` (RRGGBB) и эмодзи по центру. true — файл записан.
+         * Вызывается со Swift-стороны через AnyDynamicObject.
+         */
+        @JvmStatic
+        fun renderEmojiTile(path: String, emoji: String, backgroundHex: String, side: Int): Boolean =
+            StickerRenderer.renderEmojiTile(path, emoji, backgroundHex, side)
 
-    /** Честная проверка, что классы рендера доступны (диагностика/тесты). */
-    @JvmStatic
-    fun isAvailable(): Boolean = try {
-        Class.forName("android.graphics.Bitmap")
-        true
-    } catch (t: Throwable) {
-        false
+        /** Честная проверка, что классы рендера доступны (диагностика/тесты). */
+        @JvmStatic
+        fun isAvailable(): Boolean = try {
+            Class.forName("android.graphics.Bitmap")
+            true
+        } catch (t: Throwable) {
+            false
+        }
     }
 }

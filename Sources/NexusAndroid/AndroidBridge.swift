@@ -30,8 +30,8 @@ struct AndroidMediaEvent {
 
 enum AndroidBridge {
     #if os(Android)
-    /// Статические методы `object MediaBridge`. Создаётся один раз: сам объект
-    /// в JVM всё равно один, а лишние обёртки только мусорят.
+    /// Skip ищет статические функции Kotlin в companion object.
+    /// На стороне Android это один экземпляр на весь процесс.
     private static let media: AnyDynamicObject? =
         try? AnyDynamicObject(forStaticsOfClassName: "nexus.android.MediaBridge")
     #endif
