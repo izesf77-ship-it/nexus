@@ -22,6 +22,8 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import java.util.Locale
+import java.io.File
+import android.widget.Toast
 import kotlin.math.max
 import kotlin.math.min
 
@@ -173,6 +175,47 @@ class VideoNotePlayerActivity : AppCompatActivity() {
             topMargin = dp(20)
             leftMargin = dp(16)
         })
+
+        // Remote feed previews never pass through the private chat export path.
+        path?.let { File(it) }?.takeIf { it.isAbsolute && it.isFile }?.let { file ->
+            val actions = LinearLayout(this).apply {
+                gravity = Gravity.CENTER
+                background = roundedBackground(0x66000000, 22)
+            }
+            for (save in listOf(true, false)) {
+                val action = TextView(this).apply {
+                    text = if (save) "Сохранить" else "Поделиться"
+                    textSize = 14f
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(12), 0, dp(12), 0)
+                    gravity = Gravity.CENTER
+                    setOnClickListener {
+                        if (actions.alpha < 1f) return@setOnClickListener
+                        actions.alpha = 0.5f
+                        Thread {
+                            val result = runCatching { MediaExport.video(applicationContext, file, save) }.getOrDefault("failed")
+                            runOnUiThread {
+                                if (isDestroyed || isFinishing) return@runOnUiThread
+                                actions.alpha = 1f
+                                val message = when (result) {
+                                    "saved" -> "Видео сохранено в галерею"
+                                    "started" -> return@runOnUiThread
+                                    else -> if (save) "Не удалось сохранить видео" else "Не удалось поделиться видео"
+                                }
+                                Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+                            }
+                        }.start()
+                    }
+                }
+                actions.addView(action, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)))
+            }
+            root.addView(actions, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = dp(18)
+                rightMargin = dp(16)
+            })
+        }
 
         controls = LinearLayout(this)
         controls.orientation = LinearLayout.VERTICAL

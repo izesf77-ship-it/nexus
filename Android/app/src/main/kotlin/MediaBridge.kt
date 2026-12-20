@@ -509,28 +509,16 @@ object MediaBridge {
     @JvmStatic
     fun exportPhoto(path: String, save: Boolean): String {
         val ctx = context ?: return "failed"
-        return runCatching { PhotoExport.export(ctx, File(path), save) }.getOrDefault("failed")
+        return runCatching { MediaExport.photo(ctx, File(path), save) }.getOrDefault("failed")
     }
 
     /** Открывает полученный файл во внешнем приложении. Свой просмотрщик
      *  здесь не нужен: PDF, архивы и таблицы читает то приложение, которое
      *  человек уже поставил. */
     @JvmStatic
-    fun openFile(path: String, mime: String): Boolean {
+    fun openFile(path: String, mime: String, name: String): Boolean {
         val ctx = context ?: return false
-        val file = File(path)
-        if (!file.exists()) return false
-        return try {
-            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, mime.ifBlank { "*/*" })
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            ctx.startActivity(intent)
-            true
-        } catch (e: Exception) {
-            false
-        }
+        return runCatching { MediaExport.openDocument(ctx, File(path), mime, name) }.getOrDefault(false)
     }
 
     // ---------------------------------------------------------------- events
