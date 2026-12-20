@@ -141,7 +141,22 @@ PY
 }
 
 set -e
-for step in 0 1 2 3 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 4; do
+tap_text() {
+    local point
+    point=$(python3 - "$OUT/$1.xml" "$2" <<'PY'
+import re,sys,xml.etree.ElementTree as ET
+for n in ET.parse(sys.argv[1]).iter("node"):
+    if sys.argv[2] in [n.get('text'),n.get('content-desc')]:
+        a,b,c,d=map(int,re.findall(r'\d+',n.get("bounds","")))
+        print((a+c)//2,(b+d)//2)
+        break
+else: sys.exit(1)
+PY
+)
+    adb shell input tap $point
+}
+
+for step in 0 1 2 3 8 9 10 11 12 13 14 15 16 17 18 19 20 21 23 24 25 26 22 4; do
     for attempt in {1..100}; do
         adb logcat -d -v brief > "$OUT/simulator.log"
         if grep -Fq "fixture.step=$step" "$OUT/simulator.log"; then break; fi
@@ -155,6 +170,20 @@ for step in 0 1 2 3 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 4; do
     wait_for_launcher "$OUT/$step.xml" "$step"
     adb exec-out screencap -p > "$OUT/$step.png"
     adb shell pidof "$PKG" || fail "Process stopped"
+    if [[ "$step" == 21 ]]; then
+        tap_text 21 "Действия с темами"
+        sleep 1
+        adb exec-out screencap -p > "$OUT/theme-menu.png"
+        adb shell uiautomator dump /sdcard/page.xml >/dev/null || true
+        adb pull /sdcard/page.xml "$OUT/theme-menu.xml" >/dev/null || true
+        if grep -Fq 'Создать тему' "$OUT/theme-menu.xml"; then
+            tap_text theme-menu "Создать тему"
+            sleep 2
+            adb exec-out screencap -p > "$OUT/draft.png"
+            adb shell uiautomator dump /sdcard/page.xml >/dev/null || true
+            adb pull /sdcard/page.xml "$OUT/draft.xml" >/dev/null || true
+        fi
+    fi
     if [[ "$step" == 8 ]]; then
         adb shell input swipe 500 1700 500 440 500
         sleep 1
@@ -186,20 +215,6 @@ if grep -q 'Unable to find system image named:' "$OUT/simulator.log"; then
     grep 'Unable to find system image named:' "$OUT/simulator.log" | sort -u
     fail "Missing vector icons"
 fi
-tap_text() {
-    local point
-    point=$(python3 - "$OUT/$1.xml" "$2" <<'PY'
-import re,sys,xml.etree.ElementTree as ET
-for n in ET.parse(sys.argv[1]).iter("node"):
-    if sys.argv[2] in [n.get('text'),n.get('content-desc')]:
-        a,b,c,d=map(int,re.findall(r'\d+',n.get("bounds","")))
-        print((a+c)//2,(b+d)//2)
-        break
-else: sys.exit(1)
-PY
-)
-    adb shell input tap $point
-}
 snap() {
     sleep 4
     adb exec-out screencap -p > "$OUT/$1.png"
@@ -258,3 +273,9 @@ for label in 'Стикеры' 'Видеосообщение' 'Голосовое
 done
 grep -Fq 'Код отправлен на' "$OUT/22.xml" || fail "No OTP address"
 grep -Fq 'Эмодзи' "$OUT/panel.xml" || fail "No emoji shortcut"
+
+grep -Fq 'Моя тема' "$OUT/draft.xml" || fail "No new draft"
+grep -Fq 'Ответить' "$OUT/23.xml" || fail "No incoming call actions"
+grep -Fq 'Завершить' "$OUT/24.xml" || fail "No active call actions"
+grep -Fq 'Отправить код' "$OUT/25.xml" || fail "No email form"
+grep -Fq 'Новый аккаунт' "$OUT/26.xml" || fail "No account status"

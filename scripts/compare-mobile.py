@@ -43,10 +43,25 @@ extension QAFixture {
 }
 '''.replace("PIC1",pictures[0]).replace("PIC2",pictures[1])
 if sys.argv[1]=='android':
+ p=Path("Sources/NexusAndroid/AndroidCallCenter.swift")
+ p.write_text(p.read_text()+"""
+extension AndroidCallCenter {
+    func previewAudio(_ state: NXCallPhase) {
+        var call = NXCallSession(chatID:"chat",kind:.audio,peer:NXCallPeer(userID:"person",name:"Александра Крылова",username:"alexandra",verified:true),isCaller:false)
+        call.ringExpiresAt = Date().addingTimeInterval(30)
+        session = state == .idle ? nil : call
+        elapsed = state == .active ? 92 : 0
+        phase = state
+    }
+}
+""")
+ edit("Sources/NexusAndroid/AccountScreens.swift","let fresh = try await session.api.emailStatus()", 'let fresh = APIEmailStatus(email:"test@example.org",emailMasked:"t***@example.org",verified:true,verifiedAt:nil,pendingChange:nil)')
+ edit("Sources/NexusAndroid/PrivacyScreens.swift","do { info = try await session.api.restrictions() }", """do { info = try JSONDecoder().decode(APIRestrictions.self, from: Data(#"{"level":"new","limits":{"messages_per_minute":30,"new_chats_per_day":15,"contacts_per_day":40,"reports_per_day":10},"appealable":false}"#.utf8)) }""")
  p=Path('Sources/NexusAndroid/RootView.swift')
  s=p.read_text().replace('import SwiftUI','import SwiftUI\nimport Foundation',1).replace('Session(baseURL: NexusConfig.apiURL)','Session(baseURL: URL(string: "https://127.0.0.1:1")!)')
  s=s[:s.index('    var body: some View')]+'''    @State private var scene = -1
     @State private var mode = "system"
+    @State private var emailStatus: APIEmailStatus?
     var body: some View {
         ZStack {
             switch scene {
@@ -65,6 +80,9 @@ if sys.argv[1]=='android':
             case 20: NewGroupView(session: session)
             case 21: NXAppearance(session: session, mode: $mode, onClose: {})
             case 22: NXOnboardingScreen(session: session, onClose: {})
+            case 23, 24: NXCallScreen()
+            case 25: NXEmailScreen(session: session, status: $emailStatus, onClose: {})
+            case 26: NXLimitsScreen(session: session, onClose: {})
             case 4: ChatView(session: session, chat: QAFixture.chats[1])
                 .onAppear { session.actionTarget = nil }
             default: Color.clear
@@ -77,7 +95,7 @@ if sys.argv[1]=='android':
             session.messages = QAFixture.messages
             session.openChat = QAFixture.chats[1]
             session.composer = "Встреча в субботу"
-            for index in [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 4] {
+            for index in [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 22, 4] {
                 session.actionTarget = nil
                 session.messages = QAFixture.messages
                 session.openChat = QAFixture.chats[1]
@@ -90,6 +108,9 @@ if sys.argv[1]=='android':
                 case 13: session.messages[1].status = .failed
                 case 14: session.messages = []
                 case 17: session.composer = ""
+                case 23: AndroidCallCenter.shared.previewAudio(.incoming)
+                case 24: AndroidCallCenter.shared.previewAudio(.active)
+                case 25: AndroidCallCenter.shared.previewAudio(.idle)
                 case 22:
                     session.pendingRegistration = Session.PendingRegistration(
                         intentId: "offline", email: "test@example.org", emailMasked: "t***@example.org",
@@ -102,7 +123,7 @@ if sys.argv[1]=='android':
                 }
                 scene = index
                 logger.info("fixture.step=\\(index)")
-                do { try await Task.sleep(nanoseconds: 16_000_000_000) } catch { return }
+                do { try await Task.sleep(nanoseconds: index == 21 ? 27_000_000_000 : 16_000_000_000) } catch { return }
             }
         }
     }
