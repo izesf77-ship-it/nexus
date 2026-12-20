@@ -55,7 +55,10 @@ if sys.argv[1]=='android':
             case 2: NXBackgroundPicker(session: session, chatID: "chat", fallback: session.appearance.wallpaper, style: AndroidChatStyle(outgoingHex: 0x4F46E5, incomingHex: 0xE7EDF6, outgoingHexEnd: 0x0B72CC), onClose: { _ in })
             case 3: NXPhotoViewer(source: .chat(session, QAFixture.photo), onClose: {})
             case 8: NXChatLibrary(session: session, chat: QAFixture.chats[1], close: {}, jump: { _ in })
+            case 9, 10, 11: tabs
+            case 12, 13, 14: ChatView(session: session, chat: QAFixture.chats[1]).id(scene)
             case 4: ChatView(session: session, chat: QAFixture.chats[1])
+                .onAppear { session.actionTarget = nil }
             default: Color.clear
             }
         }
@@ -66,11 +69,19 @@ if sys.argv[1]=='android':
             session.messages = QAFixture.messages
             session.openChat = QAFixture.chats[1]
             session.composer = "Встреча в субботу"
-            for index in [0, 1, 2, 3, 8, 4] {
-                if index == 8 {
-                    session.messages = QAFixture.library
-                } else if index == 4 {
-                    session.messages = QAFixture.messages
+            for index in [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 4] {
+                session.actionTarget = nil
+                session.messages = QAFixture.messages
+                session.openChat = QAFixture.chats[1]
+                switch index {
+                case 8: session.messages = QAFixture.library
+                case 9, 10, 11:
+                    session.openChat = nil
+                    tab = index - 8
+                case 12: session.actionTarget = QAFixture.messages[1]
+                case 13: session.messages[1].status = .failed
+                case 14: session.messages = []
+                default: break
                 }
                 scene = index
                 logger.info("fixture.step=\\(index)")
@@ -181,8 +192,7 @@ if sys.argv[1] == "ios":
  edit("ios/Nexus/Features/Chat.swift", "@State private var showAttachments = false", '@State private var showAttachments = ProcessInfo.processInfo.environment["QA_PAGE"] == "panel"')
 else:
  edit("Sources/NexusAndroid/Session.swift",'private var decodedHistory: [String: [ChatMessage]] = [:]','private var decodedHistory: [String: [ChatMessage]] = ["chat": QAFixture.messages]')
- edit("Sources/NexusAndroid/ChatView.swift",'@State var showAttach = false','@State var showAttach = true')
- edit("Sources/NexusAndroid/ChatView.swift",'.task(id: presenceID) { await observePresence(presenceID) }','')
+ edit("Sources/NexusAndroid/ChatView.swift",'.task(id: presenceID) { await observePresence(presenceID) }','.onAppear { showAttach = session.actionTarget == nil && session.messages.last?.status == .sent }')
  # Supply app-owned files at the result boundary. The release app never includes this test data.
  p=Path('Android/app/src/main/kotlin/DocumentPickActivity.kt')
  t=p.read_text()

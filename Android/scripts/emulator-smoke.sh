@@ -141,7 +141,7 @@ PY
 }
 
 set -e
-for step in 0 1 2 3 8 4; do
+for step in 0 1 2 3 8 9 10 11 12 13 14 4; do
     for attempt in {1..100}; do
         adb logcat -d -v brief > "$OUT/simulator.log"
         if grep -Fq "fixture.step=$step" "$OUT/simulator.log"; then break; fi
@@ -245,3 +245,7 @@ for label in ["Маршрут встречи.txt","Демо.mp3","Голосов
     print("Library", label, bounds)
     assert bounds[3] - bounds[1] > 22, label
 PY2
+grep -q 'Избранное' "$OUT/9.xml" || fail "No saved chat"
+grep -q 'Ответить' "$OUT/12.xml" || fail "No message actions"
+grep -q 'Повторить' "$OUT/13.xml" || fail "No retry"
+grep -q 'Начните разговор' "$OUT/14.xml" || fail "No empty conversation"
