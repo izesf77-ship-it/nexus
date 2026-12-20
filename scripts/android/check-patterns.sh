@@ -2,6 +2,10 @@
 # Compare drawing operations from both mobile clients without a graphics runtime.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+if grep -q '^import Foundation' Sources/NexusAndroid/ChatPattern.swift; then
+    echo "Use only SwiftUI geometry types for Android wallpaper paths" >&2
+    exit 1
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cat > "$work/patterns.swift" <<'SWIFT'
@@ -23,7 +27,7 @@ struct Sample {
     let pattern: NXPattern
     var preset: Self { self }
 SWIFT
-sed -n '/^    private func patternPath(/,/^    }/p' Sources/NexusAndroid/ChatBackground.swift >> "$work/patterns.swift"
+sed -n '/^    private func patternPath(/,/^    }/p' Sources/NexusAndroid/ChatPattern.swift >> "$work/patterns.swift"
 cat >> "$work/patterns.swift" <<'SWIFT'
     func reference(_ canvas: CGSize) -> [Command] {
         var commands: [Command] = []
