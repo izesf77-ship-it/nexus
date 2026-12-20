@@ -970,6 +970,7 @@ struct FeedComposer: View {
                 p.bg.ignoresSafeArea()
 
                 VStack(alignment: .leading, spacing: 12) {
+                    composeBar
                     HStack(spacing: 9) {
                         NXAvatar(name: session.me?.displayName ?? "Вы", size: 36, url: session.me?.avatarURL)
                         Text("Новая публикация")
@@ -1092,27 +1093,22 @@ struct FeedComposer: View {
                 .padding(.horizontal, 18)
                 .padding(.top, 8)
             }
-            .navigationTitle("Публикация")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена") { onClose() }
-                        .foregroundStyle(p.textSecondary)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        Task { await publish() }
-                    } label: {
-                        if posting {
-                            ProgressView().tint(p.accent)
-                        } else {
-                            Text("Опубликовать").font(.system(size: 15, weight: .semibold))
-                        }
-                    }
-                    .disabled(posting || picking || (video == nil && images.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
         }
+    }
+
+    private var composeBar: some View {
+        let disabled = posting || picking || (video == nil && images.isEmpty &&
+                                             text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        return HStack(spacing: 8) {
+            Button(action: onClose) { NXToolbarLabel(title: "Отмена") }.disabled(posting)
+            Text("Публикация").font(.system(size: 16, weight: .semibold)).foregroundStyle(p.text)
+                .lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: .infinity)
+            Button { Task { await publish() } } label: {
+                if posting { ProgressView().tint(p.accent) }
+                else { NXToolbarLabel(title: "Опубликовать").opacity(disabled ? 0.52 : 1) }
+            }.disabled(disabled)
+        }.buttonStyle(.plain)
     }
 
     private func publish() async {

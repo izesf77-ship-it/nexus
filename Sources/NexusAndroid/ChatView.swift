@@ -6,12 +6,7 @@
 //  ошибка у неотправленного — всё рисуется по состоянию Session, а текст
 //  приходит уже расшифрованным: MLS живёт в общем слое.
 //
-//  Действия с сообщением открываются тапом по пузырю: на Android нет
-//  контекстного меню по долгому нажатию в том виде, к которому привыкли на
-//  iOS, а панель снизу одинаково работает и мышью, и пальцем. Ответ, реакция,
-//  правка и удаление уходят теми же запросами, что и на iOS: сервер видит
-//  только новый MLS-конверт.
-//
+//  Меню сообщения открывается долгим нажатием, как на iOS.
 
 import Foundation
 import SwiftUI
@@ -38,6 +33,7 @@ struct ChatView: View {
     @State private var changing = false
     @State private var preferenceError: String?
     @State private var showMembers = false
+    @State private var deleteTarget: ChatMessage?
     @State private var reportID = ""
     @State private var showReport = false
     @State var showBackground = false
@@ -131,6 +127,7 @@ struct ChatView: View {
                     preset: NXBackgroundStore.shared.preset(for: chat.id, fallback: session.appearance.wallpaper))
 
                 VStack(spacing: 0) {
+                    chatHeader
                     if searching { searchBar }
                     messageList
                     if !isSystem {
@@ -143,85 +140,7 @@ struct ChatView: View {
                     actionOverlay(target)
             }
         }
-        .navigationTitle(chat.displayTitle)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigation) {
-                    Button {
-                        session.closeChat()
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(p.accent)
-                    }
-                }
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 7) {
-                        if chat.isSaved {
-                            Image(systemName: "bookmark.fill").foregroundStyle(p.accentText)
-                                .frame(width: 34, height: 34).background(p.accentSolid, in: Circle())
-                        } else {
-                            NXAvatar(name: chat.displayTitle, size: 34, url: chat.peer?.avatarURL)
-                        }
-                        VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 4) {
-                            Text(chat.displayTitle).lineLimit(1)
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(p.text)
-                            if chat.isOfficial || (chat.peer?.verified ?? false) {
-                                NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 16))
-                            }
-                        }
-                        Text(subtitle).lineLimit(1)
-                            .font(.system(size: 12))
-                            .foregroundStyle(p.textSecondary)
-                        }
-                    }.onTapGesture {
-                        if chat.isSaved { showLibrary = true }
-                        else if chat.type == "group" { showMembers = true }
-                        else if chat.peer != nil && !chat.isOfficial { showPeer = true }
-                    }
-                }
-                if canCall {
-                    // Звонок — только через общий NXCallService: он проверяет
-                    // членство/блокировки на сервере, владеет фазой и E2EE.
-                    // Кнопки не активны, пока идёт другой звонок.
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            startCall(.audio)
-                        } label: {
-                            Image(systemName: "phone")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(p.accent)
-                        }
-                        .accessibilityLabel("Аудиозвонок")
-                        .disabled(AndroidCallCenter.shared.canStartCalls == false)
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            startCall(.video)
-                        } label: {
-                            Image(systemName: "video")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(p.accent)
-                        }
-                        .accessibilityLabel("Видеозвонок")
-                        .disabled(AndroidCallCenter.shared.canStartCalls == false)
-                    }
-                }
-                if !isSystem {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            preferenceError = nil
-                            showMenu = true
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(p.accent)
-                        }
-                    }
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
             .onDisappear {
                 signal(nil)
                 recorder.cancel()
@@ -275,6 +194,18 @@ struct ChatView: View {
             }
             .sheet(isPresented: $showReport) {
                 NXReportSheet(session: session, messageID: reportID) { showReport = false }
+            }
+            .confirmationDialog("Удалить сообщение?", isPresented: Binding(
+                get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
+                titleVisibility: .visible) {
+                Button(deleteTarget?.status == .failed ? "Удалить с устройства" : "Удалить у всех", role: .destructive) {
+                    if let target = deleteTarget { Task { await session.delete(target) } }
+                    deleteTarget = nil
+                }
+                Button("Отмена", role: .cancel) { deleteTarget = nil }
+            } message: {
+                Text(deleteTarget?.status == .failed ? "Будет удалена локальная копия сообщения." :
+                        "Сообщение исчезнет у вас и у собеседника.")
             }
             .sheet(isPresented: $showMenu) {
                 chatMenu
@@ -457,11 +388,54 @@ struct ChatView: View {
     /// Звонить можно только в личном диалоге с известным собеседником:
     /// групповые звонки и официальный канал сервер не поддерживает.
     var canCall: Bool {
-        !isSystem && chat.type != "group" && chat.peer != nil
+        !isSystem && !chat.isSaved && chat.type != "group" && chat.peer != nil
     }
 
-    /// Исходящий звонок — единственный путь: старт через общий NXCallService,
-    /// без прямой работы с Kotlin-мостом из UI.
+    private var chatHeader: some View {
+        HStack(spacing: 2) {
+            NXCircleAction(symbol: "chevron.left", label: "Назад") { session.closeChat() }
+            Button {
+                if chat.isSaved { showLibrary = true }
+                else if chat.type == "group" { showMembers = true }
+                else if chat.peer != nil && !chat.isOfficial { showPeer = true }
+            } label: {
+                HStack(spacing: 7) {
+                    if chat.isSaved {
+                        Image(systemName: "bookmark.fill").foregroundStyle(p.accentText)
+                            .frame(width: 34, height: 34).background(p.accentSolid, in: Circle())
+                    } else {
+                        NXAvatar(name: chat.displayTitle, size: 34, url: chat.peer?.avatarURL)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 3) {
+                            Text(chat.displayTitle).lineLimit(1).font(.system(size: 15.5, weight: .semibold))
+                                .foregroundStyle(p.text)
+                            if chat.isOfficial || chat.peer?.verified == true {
+                                NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 15.5))
+                            }
+                        }
+                        Text(subtitle).lineLimit(1).font(.system(size: 11.5)).foregroundStyle(p.textSecondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }.buttonStyle(.plain).frame(maxWidth: .infinity, alignment: .leading)
+            if canCall {
+                NXCircleAction(symbol: "phone", label: "Аудиозвонок") { startCall(.audio) }
+                    .disabled(!AndroidCallCenter.shared.canStartCalls)
+                NXCircleAction(symbol: "video", label: "Видеозвонок") { startCall(.video) }
+                    .disabled(!AndroidCallCenter.shared.canStartCalls)
+            }
+            if !isSystem {
+                NXCircleAction(symbol: "ellipsis", label: "Действия с чатом") {
+                    preferenceError = nil
+                    showMenu = true
+                }
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .background(p.bg.opacity(0.78))
+    }
+
     func startCall(_ kind: APICallKind) {
         guard canCall else { return }
         // Звонок — первое реальное действие: для черновика он сначала создаёт
@@ -473,6 +447,18 @@ struct ChatView: View {
     }
 
     // MARK: - Лента
+
+    private var emptyChat: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "lock").font(.system(size: 27, weight: .light))
+                .foregroundStyle(p.accent).frame(width: 78, height: 78)
+                .background(p.accentSoft, in: Circle())
+            Text("Начните разговор").font(.system(size: 18, weight: .semibold)).foregroundStyle(p.text)
+            Text("Сообщения шифруются на устройстве. Сервер сохраняет только шифротекст.")
+                .font(.caption).foregroundStyle(p.textSecondary)
+                .multilineTextAlignment(.center).frame(maxWidth: 280).lineSpacing(2)
+        }.frame(maxWidth: .infinity).padding(.top, 70).padding(.bottom, 20)
+    }
 
     var messageList: some View {
         let items = session.messages
@@ -486,6 +472,9 @@ struct ChatView: View {
                             ProgressView()
                                 .tint(p.accent)
                                 .padding(.top, 24)
+                        }
+                        if items.isEmpty && !session.isLoadingMessages && !isSystem {
+                            emptyChat
                         }
                         if let detail = session.earlierFailure {
                             Text(detail).font(.caption).foregroundStyle(p.danger)
@@ -676,6 +665,15 @@ struct ChatView: View {
                         }
                     }
                 }
+                if message.status == .failed && mine {
+                    Button { Task { await session.retryMessage(message) } } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.clockwise")
+                            Text("Повторить")
+                        }.font(.system(size: 11, weight: .medium)).foregroundStyle(p.danger)
+                            .padding(.vertical, 4)
+                    }.buttonStyle(.plain)
+                }
                 if !message.chips.isEmpty {
                     chips(message, mine: mine)
                         .padding(.top, 2)
@@ -694,11 +692,11 @@ struct ChatView: View {
                 guard !isSystem else { return }
                 // A failed upload is retried from the bubble; a pending one
                 // must not try to open its still-missing file.
-                if message.status == .failed, message.media != nil {
-                    Task { await session.retryMediaMessage(message) }
+                if message.status == .failed, mine {
+                    Task { await session.retryMessage(message) }
                     return
                 }
-                if message.status == .sending, message.media != nil { return }
+                if message.status == .sending || message.isDeleted { return }
                 // Видеокружок проигрывается inline: тап по нему обрабатывает
                 // сам плеер, а не меню действий с сообщением.
                 if isVideoNote { return }
@@ -718,10 +716,11 @@ struct ChatView: View {
                     stickerPackRef = ref
                     return
                 }
-                session.actionTarget = message
+                // Text actions are on long press. A short tap dismisses the keyboard.
             }
             .onLongPressGesture(minimumDuration: 0.45) {
-                guard !isSystem else { return }
+                guard !isSystem && !message.isDeleted else { return }
+                AndroidBridge.tapFeedback()
                 composerFocused = false
                 session.actionTarget = message
             }
@@ -1127,54 +1126,71 @@ struct ChatView: View {
                 .ignoresSafeArea()
                 .onTapGesture { session.actionTarget = nil }
 
-            actionPanel(message)
+            if message.status == .sent {
+                ScrollView { actionPanel(message) }
+                    .frame(height: min(460, actionHeight(message)))
+            } else {
+                actionPanel(message)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func actionHeight(_ message: ChatMessage) -> CGFloat {
+        var count = 3 // extra reaction, reply, forward
+        if !message.text.isEmpty { count += 1 }
+        if message.senderId == session.me?.id {
+            count += message.media == nil ? 2 : 1
+        } else { count += 1 }
+        return CGFloat(126 + 46 * count)
     }
 
     func actionPanel(_ message: ChatMessage) -> some View {
         let mine = message.senderId == session.me?.id
         return VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                ForEach(Self.reactions, id: \.self) { emoji in
-                    Button {
-                        Task { AndroidBridge.tapFeedback(); await session.react(message, emoji: emoji) }
-                    } label: {
-                        Text(emoji)
-                            .font(.system(size: 21))
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 42)
-                            .background(isMine(message, emoji) ? p.accentSoft : p.field)
-                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            if message.status == .sent {
+                HStack(spacing: 6) {
+                    ForEach(Self.reactions, id: \.self) { emoji in
+                        Button {
+                            Task { AndroidBridge.tapFeedback(); await session.react(message, emoji: emoji) }
+                        } label: {
+                            Text(emoji)
+                                .font(.system(size: 21))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 42)
+                                .background(isMine(message, emoji) ? p.accentSoft : p.field)
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 12)
+                .padding(.top, 12)
+                .padding(.bottom, 10)
+
+                Divider().overlay(p.hairline)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
-
-            Divider().overlay(p.hairline)
-
             if message.status == .sending, message.media != nil {
                 actionRow("Отменить загрузку", true) {
                     session.actionTarget = nil
                     Task { await session.cancelMediaMessage(message) }
                 }
             }
-            if message.status == .failed, message.media != nil {
-                actionRow("Повторить отправку", false) {
+            if message.status == .failed, mine {
+                actionRow("Отправить ещё раз", false) {
                     session.actionTarget = nil
-                    Task { await session.retryMediaMessage(message) }
+                    Task { await session.retryMessage(message) }
                 }
             }
-            actionRow("Другая реакция", false) {
-                session.actionTarget = nil
-                extraReaction = message
-            }
-            actionRow("Ответить", false) {
-                session.beginReply(message)
-                composerFocused = true
+            if message.status == .sent {
+                actionRow("Другая реакция", false) {
+                    session.actionTarget = nil
+                    extraReaction = message
+                }
+                actionRow("Ответить", false) {
+                    session.beginReply(message)
+                    composerFocused = true
+                }
             }
             if !message.text.isEmpty {
                 actionRow("Копировать", false) {
@@ -1190,22 +1206,23 @@ struct ChatView: View {
                     showForward = true
                 }
             }
-            if !mine && !message.isDeleted && !isSystem {
+            if !mine && !message.isDeleted && !isSystem && message.seq > 0 {
                 actionRow("Пожаловаться", true) {
                     session.actionTarget = nil
                     reportID = message.id
                     showReport = true
                 }
             }
-            if mine, message.media == nil, !message.isDeleted {
+            if mine, message.status == .sent, message.media == nil, !message.isDeleted {
                 actionRow("Изменить", false) {
                     session.beginEdit(message)
                     composerFocused = true
                 }
             }
-            if mine {
+            if NXMessageActions.canDelete(message, chatID: chat.id, owner: session.me?.id) {
                 actionRow("Удалить", true) {
-                    Task { await session.delete(message) }
+                    session.actionTarget = nil
+                    deleteTarget = message
                 }
             }
 
@@ -1232,8 +1249,20 @@ struct ChatView: View {
         message.chips.contains { $0.me && $0.emoji == emoji }
     }
 
-    /// Строки панели без иконок: набор SF Symbols на Android отображается
-    /// неполно, а пустая колонка слева выглядит как сломанная вёрстка.
+    private func actionSymbol(_ title: String) -> String {
+        switch title {
+        case "Ответить": return "arrowshape.turn.up.left"
+        case "Копировать": return "doc.on.doc"
+        case "Изменить": return "pencil"
+        case "Переслать": return "arrowshape.turn.up.right"
+        case "Пожаловаться": return "exclamationmark.circle"
+        case "Удалить": return "trash"
+        case "Отменить загрузку": return "xmark.circle.fill"
+        case "Отправить ещё раз": return "arrow.clockwise"
+        default: return "face.smiling"
+        }
+    }
+
     func actionRow(_ title: String, _ destructive: Bool,
                    _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -1242,6 +1271,8 @@ struct ChatView: View {
                     .font(.system(size: 15))
                     .foregroundStyle(destructive ? p.danger : p.text)
                 Spacer(minLength: 0)
+                Image(systemName: actionSymbol(title)).font(.system(size: 16))
+                    .foregroundStyle(destructive ? p.danger : p.text)
             }
             .padding(.horizontal, 18)
             .frame(maxWidth: .infinity)
@@ -1419,8 +1450,9 @@ struct NXChatPeer: View {
     let peer: APIUser
     let status: String
     let close: () -> Void
-    let library: () -> Void
+    let library: (() -> Void)?
     let call: (APICallKind) -> Void
+    var message: (() -> Void)? = nil
     @Environment(\.nx) private var p
     @State private var latest: APIUser?
     @State private var busy = false
@@ -1438,9 +1470,9 @@ struct NXChatPeer: View {
     var body: some View {
         NXPanel("Профиль", close: close) {
             VStack(spacing: 8) {
-                ProfileGallery(api: session.api, user: user, accent: p.accent, size: 86).id(user.id)
+                ProfileGallery(api: session.api, user: user, accent: p.accent, size: 96).id(user.id)
                 HStack(spacing: 5) {
-                    Text(name).font(.title2.bold())
+                    Text(name).font(.system(size: 25, weight: .bold)).lineLimit(1)
                     if user.verified == true {
                         Button { verification.toggle() } label: {
                             NXVerifiedBadge(size: 19).frame(width: 44, height: 44)
@@ -1461,21 +1493,27 @@ struct NXChatPeer: View {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.caption)
                     }.foregroundStyle(p.accent).frame(minHeight: 44)
                 }.buttonStyle(.plain)
-                Text(blocked ? "Заблокирован" : status).font(.caption).foregroundStyle(p.textSecondary)
+                if blocked || !status.isEmpty { Text(blocked ? "Заблокирован" : status).font(.caption).foregroundStyle(p.textSecondary) }
                 if let bio = user.bio, !bio.isEmpty { Text(bio).multilineTextAlignment(.center) }
-            }.frame(maxWidth: .infinity).accountCard(p)
-            HStack(spacing: 8) {
-                peerAction("Написать", "message", close)
-                peerAction("Звонок", "phone") { call(.audio) }.disabled(!AndroidCallCenter.shared.canStartCalls)
-                peerAction("Видео", "video") { call(.video) }.disabled(!AndroidCallCenter.shared.canStartCalls)
-            }.disabled(blocked || busy || peer.blocked == true && latest == nil)
-            Button(action: library) {
-                HStack {
-                    Label("Медиа и файлы", systemImage: "photo")
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption)
-                }.foregroundStyle(p.accent).accountCard(p)
-            }.buttonStyle(.plain)
+            }.frame(maxWidth: .infinity)
+            Button(action: message ?? close) {
+                Label("Написать сообщение", systemImage: "bubble.left.and.bubble.right")
+                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(p.accentText)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(p.accentSolid, in: RoundedRectangle(cornerRadius: 14))
+            }.buttonStyle(.plain).disabled(blocked || busy || (peer.blocked == true && latest == nil))
+            if let library {
+                Button(action: library) {
+                    Label("Медиа и файлы", systemImage: "photo.on.rectangle.angled")
+                        .font(.system(size: 14.5, weight: .semibold)).foregroundStyle(p.accent)
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                        .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 14))
+                }.buttonStyle(.plain)
+            }
+            HStack(spacing: 10) {
+                peerAction("Аудиозвонок", "phone") { call(.audio) }
+                peerAction("Видеозвонок", "video") { call(.video) }
+            }.disabled(!AndroidCallCenter.shared.canStartCalls || blocked || busy || (peer.blocked == true && latest == nil))
             if let raw = user.createdAt, let date = DateParsing.date(from: raw) {
                 HStack {
                     Text("С нами с").foregroundStyle(p.textSecondary)

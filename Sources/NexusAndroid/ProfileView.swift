@@ -27,7 +27,7 @@ struct ProfileView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                p.bg.ignoresSafeArea()
+                NXScreenBackground()
 
                 ScrollView {
                     VStack(spacing: 18) {
@@ -330,7 +330,7 @@ struct ProfileQRSheet: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                p.bg.ignoresSafeArea()
+                NXScreenBackground()
 
                 ScrollView {
                     VStack(spacing: 16) {
