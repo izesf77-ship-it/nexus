@@ -1051,7 +1051,7 @@ struct FeedComposer: View {
                             if !photos.isEmpty { images = photos }
                         }
                     } label: {
-                        Text("Фото")
+                        Label("Фото", systemImage: "photo")
                             .font(.system(size: 13.5, weight: .medium))
                             .foregroundStyle(p.accent)
                             .padding(.horizontal, 12)
