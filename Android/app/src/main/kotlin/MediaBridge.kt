@@ -506,6 +506,12 @@ object MediaBridge {
         } catch (_: Exception) { false }
     }
 
+    @JvmStatic
+    fun exportPhoto(path: String, save: Boolean): String {
+        val ctx = context ?: return "failed"
+        return runCatching { PhotoExport.export(ctx, File(path), save) }.getOrDefault("failed")
+    }
+
     /** Открывает полученный файл во внешнем приложении. Свой просмотрщик
      *  здесь не нужен: PDF, архивы и таблицы читает то приложение, которое
      *  человек уже поставил. */

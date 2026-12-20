@@ -72,7 +72,7 @@ struct FeedPostDetailContent: View {
                         onRepost: { repost() },
                         onOpenMedia: { index in
                             guard index < current.media.count else { return }
-                            photo = FeedPhoto(media: current.media[index])
+                            photo = FeedPhoto(media: current.media, selected: index)
                         }
                     )
 
@@ -105,10 +105,9 @@ struct FeedPostDetailContent: View {
                 .padding(.bottom, 20)
             }
             .scrollIndicators(.hidden)
-
-            if let photo {
-                FeedPhotoViewer(photo: photo) { self.photo = nil }
-            }
+        }
+        .fullScreenCover(item: $photo) { selection in
+            NXPhotoViewer(source: .feed(selection)) { photo = nil }
         }
         .safeAreaInset(edge: .bottom) { replyBar }
         .navigationTitle("Публикация")

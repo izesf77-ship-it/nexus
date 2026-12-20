@@ -382,6 +382,16 @@ enum AndroidBridge {
         #endif
     }
 
+    static func exportPhoto(_ path: String, save: Bool) -> String {
+        #if os(Android)
+        guard let media else { return "failed" }
+        let result: String? = try? media.exportPhoto(path, save)
+        return result ?? "failed"
+        #else
+        return "failed"
+        #endif
+    }
+
     static func openFile(_ path: String, mime: String) -> Bool {
         #if os(Android)
         guard let media else { return false }

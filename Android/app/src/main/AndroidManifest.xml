@@ -103,6 +103,9 @@
             android:exported="false"
             android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
 
+        <activity android:name=".SavePhotoActivity" android:exported="false"
+            android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
+
         <!-- Съёмка фото системной камерой: TakePicture пишет сразу в файл,
              поэтому через границу идёт путь, а не Bitmap. -->
         <activity
