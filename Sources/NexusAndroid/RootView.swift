@@ -20,6 +20,8 @@ struct RootView: View {
     @State var tab = 0
     @State private var chatQuery = ""
     @State private var unreadOnly = false
+    @State private var offeredTheme: NXTheme?
+    @State private var invalidThemeLink = false
     @State private var displayedPhase: Session.Phase = .launching
     /// Скрытый экран «Диагностика»: только тройной тап по вкладке «Чаты».
     @State var showDiagnostics = false
@@ -61,7 +63,8 @@ struct RootView: View {
             guard scenePhase == .active, !Task.isCancelled else { return }
             await session.replenishKeyPackages()
         }
-        .onChange(of: displayedPhase) { _, phase in
+        .onChange(of: displayedPhase) { previous, phase in
+            if previous == .signedIn && phase != .signedIn { offeredTheme = nil }
             if phase == .signedIn {
                 let preferences = session.appearance
                 Task { await preferences.synchronize(session.api) }
@@ -77,8 +80,21 @@ struct RootView: View {
         .sheet(isPresented: $showDiagnostics) {
             DiagnosticsScreen(onClose: { showDiagnostics = false })
         }
+        .sheet(item: Binding(get: { displayedPhase == .signedIn ? offeredTheme : nil },
+                             set: { offeredTheme = $0 })) { theme in
+            NXThemeImportView(session: session, theme: theme) { if offeredTheme?.id == theme.id { offeredTheme = nil } }
+                .id(theme.id)
+        }
+        .alert("Не удалось открыть тему", isPresented: $invalidThemeLink) {
+            Button("Закрыть", role: .cancel) {}
+        } message: { Text("Проверьте ссылку или попросите отправить тему файлом.") }
         .onOpenURL { url in
-            Task { await session.handleInvite(url) }
+            if url.scheme?.lowercased() == "nexus", url.host?.lowercased() == "theme" {
+                offeredTheme = NXAndroidThemeLink.decode(url)
+                invalidThemeLink = offeredTheme == nil
+            } else {
+                Task { await session.handleInvite(url) }
+            }
         }
         .task {
             // Bind the current Activity before starting asynchronous keystore work.

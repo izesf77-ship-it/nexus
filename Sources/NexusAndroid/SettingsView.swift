@@ -386,6 +386,7 @@ struct NXSettingsScreen: View {
                             .foregroundStyle(p.text).padding(18)
                             .frame(maxWidth: .infinity)
                             .background(p.card, in: RoundedRectangle(cornerRadius: 16))
+                        NXRecoveryExportButton(username: me?.username ?? "", keyText: key.text)
                         Button(copied ? "Скопировано" : "Скопировать ключ") {
                             UIPasteboard.general.string = key.text
                             copied = true

@@ -47,15 +47,58 @@ class MediaBridge private constructor() {
         private val events = java.util.Collections.synchronizedList(mutableListOf<String>())
         private var host = java.lang.ref.WeakReference<android.app.Activity>(null)
 
+        // A foreground call has its own Activity. Do not vibrate in the
+        // background or override the phone's touch feedback setting.
+        private var callHost = java.lang.ref.WeakReference<android.app.Activity>(null)
+        fun callVisible(activity: android.app.Activity, visible: Boolean) {
+            if (visible) callHost = java.lang.ref.WeakReference(activity)
+            else if (callHost.get() === activity) callHost.clear()
+        }
+
         @JvmStatic
-        fun tapFeedback(): Boolean {
-            val activity = host.get() ?: return false
-            activity.runOnUiThread {
-                if (activity.hasWindowFocus()) {
-                    activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+        fun feedback(kind: String): Boolean {
+            val main = host.get() ?: return false
+            main.runOnUiThread {
+                val activity = callHost.get()?.takeIf { it.hasWindowFocus() } ?: main
+                if (activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed) {
+                    val effect = if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        when (kind) {
+                            "success" -> android.view.HapticFeedbackConstants.CONFIRM
+                            "error" -> android.view.HapticFeedbackConstants.REJECT
+                            else -> android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                        }
+                    } else if (kind == "error") android.view.HapticFeedbackConstants.LONG_PRESS
+                    else android.view.HapticFeedbackConstants.VIRTUAL_KEY
+                    activity.window.decorView.performHapticFeedback(effect)
                 }
             }
             return true
+        }
+
+        @JvmStatic
+        fun themeQR(link: String): String {
+            // The input is ASCII. Version 40-L in byte mode holds 2953 bytes.
+            if (link.length > 2953 || !link.startsWith("nexus://theme/")) return ""
+            return try {
+                val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(
+                    link, com.google.zxing.BarcodeFormat.QR_CODE, 900, 900
+                )
+                val bitmap = Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.RGB_565)
+                try {
+                    val row = IntArray(matrix.width)
+                    for (y in 0 until matrix.height) {
+                        for (x in row.indices) {
+                            row[x] = if (matrix.get(x, y)) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+                        }
+                        bitmap.setPixels(row, 0, row.size, 0, y, row.size, 1)
+                    }
+                    val stream = java.io.ByteArrayOutputStream()
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                    android.util.Base64.encodeToString(stream.toByteArray(), android.util.Base64.NO_WRAP)
+                } finally {
+                    bitmap.recycle()
+                }
+            } catch (_: Exception) { "" }
         }
 
         /** Вызывается из MainActivity.onCreate: без контекста не запустить ни
@@ -392,6 +435,20 @@ class MediaBridge private constructor() {
             return start(intent, "galleryError")
         }
 
+
+        @JvmStatic
+        fun saveRecoveryDocument(document: String): Boolean {
+            val main = host.get() as? MainActivity ?: return false
+            main.runOnUiThread { main.recoveryExport.start(document) }
+            return true
+        }
+
+        @JvmStatic
+        fun cancelRecoveryDocument(): Boolean {
+            val main = host.get() as? MainActivity ?: return false
+            main.runOnUiThread { main.recoveryExport.clear() }
+            return true
+        }
 
         @JvmStatic
         fun confirmRecovery(request: String, rotate: Boolean): Boolean {

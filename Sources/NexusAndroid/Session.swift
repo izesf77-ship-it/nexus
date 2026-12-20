@@ -618,6 +618,7 @@ public final class Session {
     /// прийти и примениться к уже signedOut-сессии.
     @MainActor
     public func signOut() {
+        AndroidBridge.cancelRecoveryDocument()
         publishingPackages = nil
         presenceEvents.stop()
         recoveryOperation = nil

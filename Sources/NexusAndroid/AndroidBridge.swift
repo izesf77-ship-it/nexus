@@ -357,11 +357,41 @@ enum AndroidBridge {
         #endif
     }
 
-    static func tapFeedback() {
+    static func saveRecoveryDocument(_ document: String) -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let started: Bool? = try? media.saveRecoveryDocument(document)
+        return started == true
+        #else
+        return false
+        #endif
+    }
+
+    static func cancelRecoveryDocument() {
+        #if os(Android)
+        guard let media else { return }
+        let _: Bool? = try? media.cancelRecoveryDocument()
+        #endif
+    }
+
+    static func themeQR(_ link: String) -> Data? {
+        #if os(Android)
+        guard let media else { return nil }
+        let value: String? = try? media.themeQR(link)
+        guard let value, !value.isEmpty else { return nil }
+        return Data(base64Encoded: value)
+        #else
+        return nil
+        #endif
+    }
+
+    static func tapFeedback() { feedback("tap") }
+
+    static func feedback(_ kind: String) {
         #if os(Android)
         guard UserDefaults.standard.object(forKey: "nexus.haptics") == nil ||
                 UserDefaults.standard.bool(forKey: "nexus.haptics"), let media else { return }
-        let _: Bool? = try? media.tapFeedback()
+        let _: Bool? = try? media.feedback(kind)
         #endif
     }
 

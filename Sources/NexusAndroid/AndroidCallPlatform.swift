@@ -15,8 +15,8 @@
 //      звонок идёт внутри приложения. Активный звонок уже держит foreground-
 //      сервис `LiveKitCallService` из Kotlin Activity. Lifecycle observer —
 //      единственная живая часть: возврат из фона перепроверяет звонок по REST);
-//    * NXCallPlatformHaptics        ← no-op (вибрация звонка не реализована и
-//      не выдумывается);
+//    * NXCallPlatformHaptics        ← AndroidCallHaptics, с учётом настроек
+//      приложения и системы;
 //    * callKeySender                ← `Session.sendCallKeyEnvelope`: NXEK-конверт
 //      MLS-ключа уходит собеседнику MLS-сообщением в чат звонка (ключ на сервере
 //      не появляется; см. docs/calls/E2EE.md §5.1/§7.4). Статические хуки
@@ -142,8 +142,8 @@ final class AndroidCallNotifications: NXCallPlatformNotifications {
     func syncMuted(callID: String, muted: Bool) {}
     func reset() {}
 
-    // Push (FCM) на Android ещё не подключён: серверный push-пакет есть, но
-    // клиентского получателя нет — метод честно ничего не делает.
+    // Session.maintainPush manages FCM for the entire account.
+    // Avoid registering a second token when the call service attaches.
     func startPushNotifications(api: APIClient) {}
     func stopPushNotifications() {}
 
@@ -218,6 +218,13 @@ enum AndroidCallPlatform {
             },
             audio: audio,
             notifications: AndroidCallNotifications.shared,
-            haptics: NXCallPlatformHapticsNoop())
+            haptics: AndroidCallHaptics())
     }
+}
+
+@MainActor
+final class AndroidCallHaptics: NXCallPlatformHaptics {
+    func tap() { AndroidBridge.tapFeedback() }
+    func success() { AndroidBridge.feedback("success") }
+    func error() { AndroidBridge.feedback("error") }
 }
