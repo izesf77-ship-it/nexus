@@ -12,6 +12,7 @@ required = set("""
 arrow.clockwise camera doc.on.doc doc.text eye folder iphone
 line.3.horizontal.decrease.circle mic.fill paintbrush person.2 photo
 qrcode questionmark.circle shield square.and.pencil video
+arrow.up arrow.down.circle photo.on.rectangle link pause.fill
 """.split())
 icons = {item.stem: item for item in assets.glob("*.symbolset")}
 if missing := required - icons.keys():
