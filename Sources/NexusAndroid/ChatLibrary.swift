@@ -158,13 +158,13 @@ struct NXChatLibrary: View {
                 Text(detail).font(.caption).foregroundStyle(p.textSecondary).lineLimit(1)
             }
             Spacer(minLength: 0)
-        }.contentShape(Rectangle())
+        }.background(Color.clear)
     }
 
     private func jumpButton(_ id: String) -> some View {
         Button { loadingID = nil; jump(id) } label: {
             Image(systemName: "arrow.up").font(.caption).rotationEffect(.degrees(45)).foregroundStyle(p.accent)
-                .frame(width: 44, height: 44).contentShape(Rectangle())
+                .frame(width: 44, height: 44).background(Color.clear)
         }.buttonStyle(.plain).accessibilityLabel("К сообщению")
     }
 
@@ -176,7 +176,7 @@ struct NXChatLibrary: View {
             Button { loadingID = nil; jump(id) } label: {
                 Image(systemName: "arrow.up").font(.caption).rotationEffect(.degrees(45)).foregroundStyle(.white)
                     .frame(width: 24, height: 24).background(Color.black.opacity(0.45), in: Circle())
-                    .frame(width: 40, height: 40).contentShape(Rectangle())
+                    .frame(width: 40, height: 40).background(Color.clear)
             }.buttonStyle(.plain).accessibilityLabel("К сообщению")
         }
     }
