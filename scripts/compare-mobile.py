@@ -50,9 +50,9 @@ if sys.argv[1]=='android':
     var body: some View {
         ZStack {
             switch scene {
-            case 0: NXAttachmentReview(batch: QAFixture.batch, recipient: "Избранное", initialCaption: "Наш новый значок", accent: Color.blue, cancel: {}, send: { _,_ in })
+            case 0: NXCachedPreview(session: session, chat: QAFixture.chats[1], close: {})
             case 1: FeedComposer(store: FeedStore(), session: session, onClose: {})
-            case 2: NXAttachmentReview(batch: QAFixture.document, recipient: "Избранное", initialCaption: "", accent: Color.blue, cancel: {}, send: { _,_ in })
+            case 2: ChatView(session: session, chat: QAFixture.chats[1])
             default: Color.clear
             }
         }
@@ -61,6 +61,8 @@ if sys.argv[1]=='android':
             session.me = QAFixture.me
             session.chats = QAFixture.chats
             session.messages = QAFixture.messages
+            session.openChat = QAFixture.chats[1]
+            session.composer = "Встреча в субботу"
             for index in 0...2 {
                 scene = index
                 logger.info("fixture.step=\\(index)")
@@ -91,13 +93,15 @@ else:
  s=s[:s.index('                .onChange(of: scenePhase)')]+'\n        }\n    }\n\n'+s[s.index('    private var preferredScheme:'):]
  p.write_text(s+sample+'''
 struct QAPlatformRoot: View {
+    @EnvironmentObject private var session: AppSession
     var body: some View {
         switch ProcessInfo.processInfo.environment["QA_PAGE"] {
         case "media": NXAttachmentReview(batch: QAFixture.batch, recipient: "Избранное", initialCaption: "Наш новый значок", accent: Color.blue, cancel: {}, send: { _,_ in })
         case "feed", "clip": FeedComposer(store: FeedStore())
         case "file": NXAttachmentReview(batch: QAFixture.document, recipient: "Избранное", initialCaption: "", accent: Color.blue, cancel: {}, send: { _,_ in })
         case "fileflow": NavigationStack { ChatView(chat: QAFixture.chats[0]) }
-        case "dialog": NavigationStack { ChatView(chat: QAFixture.chats[1]) }
+        case "preview": ChatPreviewSheet(item: session.chats[1], onOpen: {})
+        case "panel", "dialog": NavigationStack { ChatView(chat: QAFixture.chats[1]) }
         case "group": NewGroupView { _ in }
         case "otp": OnboardingView()
         case "themes": NavigationStack { ThemesView() }
@@ -142,3 +146,32 @@ struct QAPlatformRoot: View {
         try! Data(base64Encoded: "AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAAAhmcmVlAAAAxW1kYXQAAAGzABAHAAABthMCjBUNsDwC2Ntv422/jbb+Ntv422/jbb+Ntv422/jbb+Ntv422/QAAmCRgqG2B4BbG238bbfxtt/G238bbfgAApCRgqG2B4BbG238bbfxtt/G238bbfxtt/G238bbfxtt/G238bbfvAAC8JGCobYHgFsbbfxtt/G238bbfxtt+AAABtleBH/9/AACYJ+8AAKQn/78AALwn7wAAAbZbAR//fwAAmCfvAACkJ/+/AAC8J+8AAANgbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAot0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAA+gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAGAAAABgAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAPoAAAAAAABAAAAAAIDbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAwAAAAMABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABrm1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAW5zdGJsAAAA6nN0c2QAAAAAAAAAAQAAANptcDR2AAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAGAAYABIAAAASAAAAAAAAAABE0xhdmM2MS4xOS4xMDEgbXBlZzQAAAAAAAAAAAAAAAAAGP//AAAAYGVzZHMAAAAAA4CAgE8AAQAEgICAQSARAAAAAAMNQAAABegFgICALwAAAbABAAABtYkTAAABAAAAASAAxI2IAB0DBAwUQwAAAbJMYXZjNjEuMTkuMTAxBoCAgAECAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAADDUAAAAXoAAAAGHN0dHMAAAAAAAAAAQAAAAMAABAAAAAAFHN0c3MAAAAAAAAAAQAAAAEAAAAcc3RzYwAAAAAAAAABAAAAAQAAAAMAAAABAAAAIHN0c3oAAAAAAAAAAAAAAAMAAACLAAAAGQAAABkAAAAUc3RjbwAAAAAAAAABAAAALAAAAGF1ZHRhAAAAWW1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAAAAAAAAAAAAAALGlsc3QAAAAkqXRvbwAAABxkYXRhAAAAAQAAAABMYXZmNjEuNy4xMDM=")!.write(to: url)
         return try! FeedVideoDraft(temporaryFile: url)
     }()''')
+
+if sys.argv[1] == "ios":
+ edit("ios/Nexus/Features/Chat.swift", "@State private var showAttachments = false", '@State private var showAttachments = ProcessInfo.processInfo.environment["QA_PAGE"] == "panel"')
+else:
+ edit("Sources/NexusAndroid/Session.swift",'private var decodedHistory: [String: [ChatMessage]] = [:]','private var decodedHistory: [String: [ChatMessage]] = ["chat": QAFixture.messages]')
+ edit("Sources/NexusAndroid/ChatView.swift",'@State var showAttach = false','@State var showAttach = true')
+ edit("Sources/NexusAndroid/ChatView.swift",'.task(id: presenceID) { await observePresence(presenceID) }','')
+ # Supply app-owned files at the result boundary. The release app never includes this test data.
+ p=Path('Android/app/src/main/kotlin/DocumentPickActivity.kt')
+ t=p.read_text()
+ a=t.index('        try {')
+ b=t.index('    private fun copySelection',a)
+ t=t[:a]+'''        val gallery = intent.getStringExtra("source") == "gallery"
+        val folder = File(cacheDir, "qa").apply { mkdirs() }
+        val picks = if (gallery) {
+            val photo = File(folder, "Nexus.png").apply { writeBytes(android.util.Base64.decode("QA_IMAGE",0)) }
+            val clip = File(folder, "Встреча.mp4").apply { writeBytes(android.util.Base64.decode("QA_CLIP",0)) }
+            listOf(Uri.fromFile(photo), Uri.fromFile(clip))
+        } else {
+            val note = File(folder, "Маршрут встречи.txt").apply { writeText("Привет") }
+            val map = File(folder, "Карта.txt").apply { writeText("В парке") }
+            listOf(Uri.fromFile(note), Uri.fromFile(map))
+        }
+        copySelection(picks, gallery)
+    }
+
+'''+t[b:]
+ t=t.replace('.ifBlank { "Файл" }','.ifBlank { uri.lastPathSegment ?: "Файл" }')
+ p.write_text(t.replace("QA_CLIP",Path("scripts/qa-movie.txt").read_text().strip()).replace("QA_IMAGE",pictures[-1]))

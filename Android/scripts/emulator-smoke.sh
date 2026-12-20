@@ -161,6 +161,46 @@ if grep -q 'Unable to find system image named:' "$OUT/simulator.log"; then
     grep 'Unable to find system image named:' "$OUT/simulator.log" | sort -u
     fail "Missing vector icons"
 fi
-grep -q 'Наш новый значок' "$OUT/0.xml" || fail "No caption field"
-grep -q 'Видео' "$OUT/1.xml" || fail "No feed video button"
-grep -q 'Маршрут встречи.txt' "$OUT/2.xml" || fail "No document preview"
+tap_text() {
+    local point
+    point=$(python3 - "$OUT/$1.xml" "$2" <<'PY'
+import re,sys,xml.etree.ElementTree as ET
+for n in ET.parse(sys.argv[1]).iter("node"):
+    if sys.argv[2] in [n.get('text'),n.get('content-desc')]:
+        a,b,c,d=map(int,re.findall(r'\d+',n.get("bounds","")))
+        print((a+c)//2,(b+d)//2)
+        break
+else: sys.exit(1)
+PY
+)
+    adb shell input tap $point
+}
+snap() {
+    sleep 4
+    adb exec-out screencap -p > "$OUT/$1.png"
+    adb shell uiautomator dump /sdcard/page.xml >/dev/null || true
+    adb pull /sdcard/page.xml "$OUT/$1.xml" >/dev/null || true
+    adb logcat -d -v brief > "$OUT/simulator.log"
+}
+tap_text 2 Файл
+snap 3
+if ! grep -q 'Маршрут встречи.txt' "$OUT/3.xml"; then snap 3; fi
+adb shell input keyevent KEYCODE_BACK
+snap 4
+if ! grep -q 'Стикеры' "$OUT/4.xml"; then
+    tap_text 4 Прикрепить
+    snap 5
+    tap_text 5 Фото
+else
+    tap_text 4 Фото
+fi
+snap 6
+if ! grep -q 'Подпись будет' "$OUT/6.xml"; then snap 6; fi
+adb shell input swipe 800 950 200 950 400
+snap 7
+grep -q 'Открыть чат' "$OUT/0.xml" || fail "No preview"
+grep -q 'Видео' "$OUT/1.xml" || fail "No video button"
+grep -q 'Маршрут встречи.txt' "$OUT/3.xml" || fail "No document review"
+grep -q 'Встреча в субботу' "$OUT/3.xml" || fail "No prefill"
+grep -q 'Подпись будет' "$OUT/6.xml" || fail "No gallery review"
+grep -q 'Встреча.mp4' "$OUT/7.xml" || fail "No video preview"

@@ -351,7 +351,7 @@ jobs:
           BUNDLE=$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")
           xcrun simctl install "$SIMULATOR_ID" "$APP"
           mkdir -p ../comparison
-          for screen in media feed fileflow dialog clip; do
+          for screen in panel preview feed; do
             SIMCTL_CHILD_QA_PAGE="$screen" xcrun simctl launch --terminate-running-process "$SIMULATOR_ID" "$BUNDLE" -AppleLanguages "(ru)" -AppleLocale ru_RU
             sleep 20
             xcrun simctl io "$SIMULATOR_ID" screenshot "../comparison/$screen.png"
