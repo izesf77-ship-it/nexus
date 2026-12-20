@@ -44,7 +44,7 @@ struct ChatView: View {
     @State var photoTarget: NXMedia?
     @State var showPhoto = false
     @State private var review: NXAttachmentBatch?
-    @State private var preparingPhotos = false
+    @State private var preparingAttachments = false
     @State var recorder = AndroidVoiceRecorder()
     @State var showStickers = false
     @State private var showEmoji = false
@@ -245,13 +245,10 @@ struct ChatView: View {
                 }
             }
             .overlay {
-                if preparingPhotos {
-                    ProgressView("Подготовка фото…").padding(20)
+                if preparingAttachments {
+                    ProgressView("Подготовка вложений…").padding(20)
                         .background(p.card, in: RoundedRectangle(cornerRadius: 16))
                 }
-            }
-            .sheet(isPresented: $showAttach) {
-                attachSheet
             }
             .sheet(isPresented: $showPeer) {
                 if let peer = chat.peer {
@@ -324,7 +321,7 @@ struct ChatView: View {
         .background(p.bg.ignoresSafeArea())
         .simultaneousGesture(backSwipeGesture)
         .onChange(of: composerFocused) { _, focused in
-            if focused { showEmoji = false } else if !recorder.isActive { signal(nil) }
+            if focused { showEmoji = false; showAttach = false } else if !recorder.isActive { signal(nil) }
             AndroidInlineVideo.hideAll()
         }
         .onChange(of: session.actionTarget?.id) { _, _ in AndroidInlineVideo.hideAll() }
@@ -377,22 +374,33 @@ struct ChatView: View {
         }
     }
 
-    private func preparePhotos(_ data: [Data]) {
-        guard !data.isEmpty, !preparingPhotos, session.openChat?.id == chat.id else { return }
-        preparingPhotos = true
+    private func pickAttachments(_ source: AndroidFilePicker.Source) {
+        showAttach = false
         composerFocused = false
-        Task { @MainActor in
-            defer { preparingPhotos = false }
-            let batch = await Task.detached(priority: .userInitiated) {
-                NXAttachmentBatch(data.compactMap { NXMediaDrafts.photo(data: $0) })
-            }.value
-            guard session.openChat?.id == chat.id else { return }
-            guard batch.drafts.count == data.count else {
-                session.error = "Не удалось подготовить все фотографии. Выберите их ещё раз."
+        AndroidInlineVideo.hideAll()
+        let owner = session.me?.id
+        AndroidFilePicker.pick(source, onPicked: { items in
+            guard owner == session.me?.id, session.openChat?.id == chat.id,
+                  review == nil, !preparingAttachments else {
+                for item in items { try? FileManager.default.removeItem(at: item.url) }
                 return
             }
-            review = batch
-        }
+            preparingAttachments = true
+            Task { @MainActor in
+                defer { preparingAttachments = false }
+                let batch = await Task.detached(priority: .userInitiated) {
+                    AndroidFilePicker.prepare(items)
+                }.value
+                guard owner == session.me?.id, session.openChat?.id == chat.id else { return }
+                guard let batch else {
+                    session.error = "Не удалось подготовить все вложения. Проверьте файлы и свободное место."
+                    return
+                }
+                review = batch
+            }
+        }, onError: { problem in
+            if session.openChat?.id == chat.id && session.me?.id == owner { session.error = problem }
+        })
     }
 
     private func sendReviewed(_ batch: NXAttachmentBatch, order: [Int], caption: String) {
@@ -407,10 +415,9 @@ struct ChatView: View {
                 return
             }
             let target = session.canonicalChatID(for: chat.id)
-            if !chat.isSaved && !chat.isOfficial && !isSystem {
-                session.presenceEvents.update(chat: target, kind: "photo")
-            }
-            defer { session.presenceEvents.endPhoto(chat: target) }
+            let photo = !chat.isSaved && !chat.isOfficial && !isSystem && items.contains { $0.kind == .photo }
+            if photo { session.presenceEvents.update(chat: target, kind: "photo") }
+            defer { if photo { session.presenceEvents.endPhoto(chat: target) } }
             await session.sendMedia(items, caption: caption, onQueued: {
                 if session.composer == original && session.editing == nil {
                     session.updateComposer("")
@@ -498,6 +505,8 @@ struct ChatView: View {
                     // Тап по свободной области ленты прячет клавиатуру. Тап по
                     // самому полю ввода остаётся в composer и снова её поднимает.
                     composerFocused = false
+                    showAttach = false
+                    showEmoji = false
                     AndroidInlineVideo.hideAll()
                 })
                 .simultaneousGesture(
@@ -821,6 +830,12 @@ struct ChatView: View {
                              stickers: { showEmoji = false; showStickers = true },
                              close: { showEmoji = false; composerFocused = true })
             }
+            if showAttach && !recorder.isActive {
+                NXAttachmentPanel(p: p, pick: pickAttachments, stickers: {
+                    showAttach = false
+                    showStickers = true
+                })
+            }
             composerBar
         }
         .background(p.card)
@@ -872,7 +887,8 @@ struct ChatView: View {
             } else {
                 Button {
                     composerFocused = false
-                    showAttach = true
+                    showEmoji = false
+                    showAttach.toggle()
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 17, weight: .semibold))
@@ -964,6 +980,8 @@ struct ChatView: View {
         .onChange(of: recorder.isActive) { _, active in
             signal(active ? "voice" : nil)
             if active {
+                showAttach = false
+                showEmoji = false
                 composerFocused = false
                 AndroidInlineVideo.hideAll()
             }
@@ -1037,65 +1055,6 @@ struct ChatView: View {
             }
 
             Button("Закрыть") { showMenu = false }
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(p.textSecondary)
-                .buttonStyle(.plain)
-                .padding(.top, 6)
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity)
-        .background(p.bg)
-    }
-
-    var attachSheet: some View {
-        VStack(spacing: 12) {
-            Text("Прикрепить")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(p.text)
-                .padding(.bottom, 4)
-
-            attachRow(title: "Фото", icon: "photo") {
-                showAttach = false
-                AndroidPhotoPicker.pickFeedImages(maximum: 10) { photos, problem in
-                    if let problem { session.error = problem }
-                    else { preparePhotos(photos) }
-                }
-            }
-            attachRow(title: "Камера", icon: "camera") {
-                showAttach = false
-                AndroidFilePicker.capturePhoto(onCaptured: { data in
-                    preparePhotos([data])
-                }, onError: { message in
-                    session.error = message
-                })
-            }
-            attachRow(title: "Файл", icon: "doc") {
-                showAttach = false
-                AndroidFilePicker.pickDocument(onPicked: { picked in
-                    Task {
-                        guard session.openChat?.id == chat.id else {
-                            try? FileManager.default.removeItem(at: picked.url)
-                            return
-                        }
-                        await session.sendDocument(file: picked.url,
-                                                   name: picked.name,
-                                                   mime: picked.mime)
-                    }
-                }, onError: { message in
-                    session.error = message
-                })
-            }
-            attachRow(title: "Стикер", icon: "face.smiling") {
-                showAttach = false
-                AndroidPhotoPicker.pickImage(onError: { session.error = $0 }) { data in
-                    Task { await session.sendSticker(data: data) }
-                }
-            }
-            attachRow(title: "Голосовое", icon: "waveform") {
-                showAttach = false
-                Task { await recorder.start() }
-            }
-            Button("Закрыть") { showAttach = false }
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(p.textSecondary)
                 .buttonStyle(.plain)
@@ -1718,5 +1677,39 @@ private enum NXMessageMarkdown {
         let range = NSRange(text.startIndex..., in: text)
         return regex.stringByReplacingMatches(
             in: text, options: [], range: range, withTemplate: "<$1>")
+    }
+}
+
+/// Same placement, order, dimensions and colors as iOS AttachmentPanel.
+struct NXAttachmentPanel: View {
+    let p: NXPalette
+    let pick: (AndroidFilePicker.Source) -> Void
+    let stickers: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            item("Фото", "photo.on.rectangle", 0x3E9BFF) { pick(.gallery) }
+            item("Камера", "camera", 0x34C759) { pick(.camera) }
+            item("Файл", "doc", 0xFF9F0A) { pick(.documents) }
+            item("Стикеры", "face.smiling", 0xAF52DE, stickers)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .background(p.card)
+        .overlay(alignment: .top) {
+            Rectangle().fill(p.hairline).frame(height: 0.6)
+        }
+    }
+
+    private func item(_ title: String, _ icon: String, _ color: UInt32,
+                      _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 21, weight: .semibold)).foregroundStyle(Color.white)
+                    .frame(width: 52, height: 52).background(Color(hex: color), in: Circle())
+                Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(p.text).lineLimit(1)
+            }.frame(maxWidth: .infinity)
+        }.buttonStyle(.plain)
     }
 }

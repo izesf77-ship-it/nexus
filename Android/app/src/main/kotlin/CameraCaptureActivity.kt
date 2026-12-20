@@ -1,72 +1,93 @@
 package nexus.android
 
 import android.Manifest
+import android.content.ClipData
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Bundle
+import android.provider.MediaStore
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
+import org.json.JSONArray
 
-/**
- * Съёмка фото системной камерой.
- *
- * Своя Activity, потому что `ACTION_IMAGE_CAPTURE` — это отдельное
- * приложение, а не экран внутри SwiftUI. Снимок пишется сразу в файл: так
- * не приходится тащить через границу мегабайты Bitmap, а EXIF и ориентация
- * остаются в файле, как их записала камера.
- *
- * Разрешение CAMERA спрашивается здесь же. Приложение объявляет его ради
- * кружков, а Android в этом случае требует выданное разрешение и для
- * системной камеры — иначе `TakePicture` молча возвращает false.
- */
+/** Normal camera attachments. Round video notes use VideoNoteRecordActivity. */
 class CameraCaptureActivity : AppCompatActivity() {
+    private val request get() = intent.getStringExtra("request").orEmpty()
     private var target: File? = null
+    private var video = false
+    private var waiting = false
 
-    private val capture = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok: Boolean ->
+    private val capture = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         val file = target
-        if (ok && file != null && file.length() > 0) {
-            MediaBridge.postPhoto(file.absolutePath)
-        } else if (!ok) {
-            MediaBridge.postPickerError("photoError", "Съёмка отменена")
+        when {
+            it.resultCode != RESULT_OK -> cancel()
+            file == null || file.length() == 0L -> fail("Не удалось сохранить запись")
+            file.length() > DocumentPickActivity.MAX_CLEAR_BYTES -> fail("Файл слишком большой")
+            else -> {
+                val item = if (video) DocumentPickActivity.attachment(file, "video", "Видео.mp4", "video/mp4")
+                           else DocumentPickActivity.attachment(file, "photo", "Фото.jpg", "image/jpeg")
+                MediaBridge.postSelection(request, JSONArray().put(item))
+                finish()
+            }
         }
-        finish()
     }
 
-    private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted: Boolean ->
-        if (granted) {
-            launchCamera()
-        } else {
-            MediaBridge.postPickerError("photoError", "Нет разрешения на камеру")
-            finish()
-        }
+    private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) launchCamera() else fail("Нет разрешения на камеру")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState != null) {
-            // Активность пересоздали во время съёмки: результат уже потерян,
-            // честнее закрыться, чем показать пустой экран.
-            finish()
+        if (savedInstanceState?.getBoolean("waiting") == true) {
+            waiting = true
+            video = savedInstanceState.getBoolean("video")
+            target = savedInstanceState.getString("path")?.let { File(it) }
             return
         }
-        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
-        if (granted) launchCamera() else permission.launch(Manifest.permission.CAMERA)
+        AlertDialog.Builder(this).setTitle("Камера").setItems(arrayOf("Фото", "Видео")) { _, choice ->
+            video = choice == 1
+            waiting = true
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                launchCamera()
+            } else permission.launch(Manifest.permission.CAMERA)
+        }.setNegativeButton("Отмена") { _, _ -> cancel() }.setOnCancelListener { cancel() }.show()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("waiting", waiting)
+        outState.putBoolean("video", video)
+        outState.putString("path", target?.absolutePath)
+        super.onSaveInstanceState(outState)
     }
 
     private fun launchCamera() {
-        val directory = File(cacheDir, "camera").apply { mkdirs() }
-        val file = File(directory, "shot-${System.currentTimeMillis()}.jpg")
-        target = file
-        val uri: Uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
         try {
-            capture.launch(uri)
-        } catch (e: Exception) {
-            MediaBridge.postPickerError("photoError", "Камера недоступна: ${e.message}")
-            finish()
-        }
+            val dir = File(cacheDir, "camera").apply { mkdirs() }
+            val file = File.createTempFile("shot-", if (video) ".mp4" else ".jpg", dir)
+            target = file
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            capture.launch(Intent(if (video) MediaStore.ACTION_VIDEO_CAPTURE else MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                clipData = ClipData.newRawUri("capture", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                if (video) putExtra(MediaStore.EXTRA_DURATION_LIMIT, 60)
+            })
+        } catch (_: Exception) { fail("Камера недоступна") }
+    }
+
+    private fun cancel() {
+        target?.delete()
+        MediaBridge.postSelection(request, JSONArray())
+        finish()
+    }
+
+    private fun fail(message: String) {
+        target?.delete()
+        MediaBridge.postPickerError(request, message)
+        finish()
     }
 }
