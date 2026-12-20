@@ -386,8 +386,11 @@ function inspectCanStartCalls() {
     f.requiresBound = /\bbound\b/.test(prop.body);
     f.evidence = prop.body.replace(/\s+/g, ' ').trim().slice(0, 220);
   }
-  f.uiChatButtons = (SRC.chatView.match(/\.disabled\(\s*AndroidCallCenter\.shared\.canStartCalls\s*==\s*false\s*\)/g) || []).length;
-  f.uiProfileButtons = (SRC.profileView.match(/\.disabled\(\s*AndroidCallCenter\.shared\.canStartCalls\s*==\s*false\s*\)/g) || []).length;
+  // Swift expresses this guard both as !ready and ready == false.
+  // Match the entire disabled condition so unrelated references do not count.
+  const callGuard = /\.disabled\(\s*(?:!\s*AndroidCallCenter\.shared\.canStartCalls|AndroidCallCenter\.shared\.canStartCalls\s*==\s*false)\s*\)/g;
+  f.uiChatButtons = (SRC.chatView.match(callGuard) || []).length;
+  f.uiProfileButtons = (SRC.profileView.match(callGuard) || []).length;
   f.readyFromService = /isCallServiceReady\s*=\s*service\.isAttached\b/.test(SRC.callCenter);
   f.ok = f.found && f.requiresAttached && f.requiresSignedIn && f.requiresBound
     && f.uiChatButtons >= 2 && f.uiProfileButtons >= 1 && f.readyFromService;
