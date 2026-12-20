@@ -103,7 +103,7 @@
             android:exported="false"
             android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
 
-        <activity android:name=".SavePhotoActivity" android:exported="false"
+        <activity android:name=".SaveMediaActivity" android:exported="false"
             android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
 
         <!-- Съёмка фото системной камерой: TakePicture пишет сразу в файл,

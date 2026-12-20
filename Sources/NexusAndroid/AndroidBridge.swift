@@ -392,10 +392,16 @@ enum AndroidBridge {
         #endif
     }
 
-    static func openFile(_ path: String, mime: String) -> Bool {
+    static func openFile(_ path: String, mime: String, name: String) async -> Bool {
+        await Task.detached(priority: .userInitiated) {
+            openDocument(path, mime: mime, name: name)
+        }.value
+    }
+
+    private static func openDocument(_ path: String, mime: String, name: String) -> Bool {
         #if os(Android)
         guard let media else { return false }
-        let ok: Bool? = try? media.openFile(path, mime)
+        let ok: Bool? = try? media.openFile(path, mime, name)
         return ok ?? false
         #else
         return false
