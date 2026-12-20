@@ -39,6 +39,12 @@ struct NXChatLibrary: View {
     @State private var failure: String?
 
     var body: some View {
+        GeometryReader { geo in
+            panel(width: max(0, geo.size.width - 36))
+        }
+    }
+
+    private func panel(width: CGFloat) -> some View {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let messages = session.messages.filter { message in
             guard message.chatId == chat.id, !message.isDeleted else { return false }
@@ -56,9 +62,9 @@ struct NXChatLibrary: View {
                     .foregroundStyle(p.textSecondary).frame(maxWidth: .infinity).padding(.vertical, 28)
             } else {
                 Text("Вложения из этой переписки").font(.caption).foregroundStyle(p.textTertiary)
-                section("Фото", groups[.photo], visual: true)
-                section("Видео", groups[.video], visual: true)
-                section("Видеосообщения", groups[.videoNote], visual: true)
+                section("Фото", groups[.photo], gridWidth: width)
+                section("Видео", groups[.video], gridWidth: width)
+                section("Видеосообщения", groups[.videoNote], gridWidth: width)
                 section("Файлы", groups[.document])
                 section("Аудио", groups[.audio])
                 section("Голосовые", groups[.voice])
@@ -101,20 +107,21 @@ struct NXChatLibrary: View {
         }
     }
 
-    @ViewBuilder private func section(_ title: String, _ items: [ChatMessage]?, visual: Bool = false) -> some View {
+    @ViewBuilder private func section(_ title: String, _ items: [ChatMessage]?, gridWidth: CGFloat? = nil) -> some View {
         if let items, !items.isEmpty {
             header(title, items.count)
-            if visual {
+            if let gridWidth {
                 let spacing: CGFloat = items.first?.media?.kind == .videoNote ? 8 : 3
+                let side = max(1, ((gridWidth - 2 * spacing) / 3).rounded(.down))
                 LazyVStack(spacing: spacing) {
                     ForEach(0..<((items.count + 2) / 3), id: \.self) { i in
                         HStack(spacing: spacing) {
                             ForEach(0..<3, id: \.self) { column in
                                 let index = i * 3 + column
                                 if index < items.count, let media = items[index].media {
-                                    tile(items[index].id, media)
+                                    tile(items[index].id, media, side: side)
                                 } else {
-                                    Color.clear.aspectRatio(1, contentMode: .fit)
+                                    Color.clear.frame(width: side, height: side)
                                 }
                             }
                         }
@@ -168,10 +175,10 @@ struct NXChatLibrary: View {
         }.buttonStyle(.plain).accessibilityLabel("К сообщению")
     }
 
-    private func tile(_ id: String, _ media: NXMedia) -> some View {
+    private func tile(_ id: String, _ media: NXMedia, side: CGFloat) -> some View {
         ZStack(alignment: .topTrailing) {
             Button { open(id, media) } label: {
-                NXLibraryThumbnail(media: media, loading: loadingID == id)
+                NXLibraryThumbnail(media: media, loading: loadingID == id, side: side)
             }.buttonStyle(.plain).accessibilityLabel(Text(media.kind.title))
             Button { loadingID = nil; jump(id) } label: {
                 Image(systemName: "arrow.up").font(.caption).rotationEffect(.degrees(45)).foregroundStyle(.white)
@@ -217,11 +224,12 @@ struct NXChatLibrary: View {
 struct NXLibraryThumbnail: View {
     let media: NXMedia
     let loading: Bool
+    let side: CGFloat
     @Environment(\.nx) private var p
     @State private var thumbnail: Image?
 
     var body: some View {
-        p.field.aspectRatio(1, contentMode: .fit)
+        p.field.frame(width: side, height: side)
             .overlay {
                 GeometryReader { geo in
                     ZStack {
@@ -246,7 +254,7 @@ struct NXLibraryThumbnail: View {
                         .background(Color.black.opacity(0.46), in: Capsule()).padding(5)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: media.kind == .videoNote ? 1000 : 6))
+            .clipShape(RoundedRectangle(cornerRadius: media.kind == .videoNote ? side / 2 : 6))
             .task(id: media.mediaId) { thumbnail = media.thumbnail.flatMap(NXImageTools.image) }
     }
 }
