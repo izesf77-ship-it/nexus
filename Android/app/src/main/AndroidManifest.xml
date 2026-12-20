@@ -99,6 +99,7 @@
              провайдера и едут в событии вместе с путём. -->
         <activity
             android:name=".DocumentPickActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false"
             android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
 

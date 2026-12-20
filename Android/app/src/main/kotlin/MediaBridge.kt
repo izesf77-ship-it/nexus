@@ -430,25 +430,16 @@ object MediaBridge {
         events.add("{\"kind\":${quote(request)},\"path\":${quote(payload)}}")
     }
 
-    /** Системный выбор файла любого типа. Событие kind=document несёт имя и
-     *  MIME: без них пузырь показывал бы «файл.bin». */
     @JvmStatic
-    fun pickDocument(): Boolean {
+    fun pickAttachments(request: String, source: String): Boolean {
         val intent = Intent().apply {
-            setClassName(packageName(), "nexus.android.DocumentPickActivity")
+            val screen = if (source == "camera") "CameraCaptureActivity" else "DocumentPickActivity"
+            setClassName(packageName(), "nexus.android.$screen")
+            putExtra("request", request)
+            putExtra("source", source)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return start(intent, "documentError")
-    }
-
-    /** Системная камера. Снимок ложится в cache/camera, событие kind=photo. */
-    @JvmStatic
-    fun takePhoto(): Boolean {
-        val intent = Intent().apply {
-            setClassName(packageName(), "nexus.android.CameraCaptureActivity")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        return start(intent, "photoError")
+        return start(intent, null)
     }
 
     /** Версия сборки для экрана настроек: versionName (build) из манифеста. */
@@ -553,16 +544,10 @@ object MediaBridge {
         events.add("{\"kind\":\"picked\",\"path\":${quote(path)}}")
     }
 
-    /** Выбранный документ: путь, отображаемое имя и MIME от провайдера. */
-    @JvmStatic
-    fun postDocument(path: String, name: String, mime: String) {
-        events.add("{\"kind\":\"document\",\"path\":${quote(path)},\"name\":${quote(name)},\"mime\":${quote(mime)}}")
-    }
-
-    /** Снимок камеры. Ориентацию поправит Swift, читая файл как изображение. */
-    @JvmStatic
-    fun postPhoto(path: String) {
-        events.add("{\"kind\":\"photo\",\"path\":${quote(path)}}")
+    // One event for the entire selection. The router cannot split a batch
+    // across polls or deliver an old result to a different picker.
+    fun postSelection(request: String, items: org.json.JSONArray) {
+        events.add(org.json.JSONObject().put("kind", request).put("selection", items.toString()).toString())
     }
 
     @JvmStatic

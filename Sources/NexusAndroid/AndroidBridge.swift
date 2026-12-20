@@ -25,10 +25,7 @@ struct AndroidMediaEvent {
     let path: String?
     let duration: Double?
     let message: String?
-    /// Документ: имя от провайдера («договор.pdf») и MIME. Нужны пузырю и
-    /// внешнему приложению, которое откроет файл по тапу.
-    var name: String?
-    var mime: String?
+    var selection: String?
 }
 
 enum AndroidBridge {
@@ -350,17 +347,13 @@ enum AndroidBridge {
 
     // MARK: - Файлы и камера
 
-    static func pickDocument() {
+    static func pickAttachments(_ request: String, source: String) -> Bool {
         #if os(Android)
-        guard let media else { return }
-        let _: Bool? = try? media.pickDocument()
-        #endif
-    }
-
-    static func takePhoto() {
-        #if os(Android)
-        guard let media else { return }
-        let _: Bool? = try? media.takePhoto()
+        guard let media else { return false }
+        let started: Bool? = try? media.pickAttachments(request, source)
+        return started ?? false
+        #else
+        return false
         #endif
     }
 
@@ -436,8 +429,7 @@ enum AndroidBridge {
                 path: item["path"] as? String,
                 duration: item["duration"] as? Double,
                 message: item["message"] as? String,
-                name: item["name"] as? String,
-                mime: item["mime"] as? String
+                selection: item["selection"] as? String
             )
         }
         #else

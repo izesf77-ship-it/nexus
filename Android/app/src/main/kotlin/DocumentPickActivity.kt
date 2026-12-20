@@ -1,81 +1,116 @@
 package nexus.android
 
-import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import android.widget.ProgressBar
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import java.io.File
-import java.io.FileOutputStream
+import org.json.JSONArray
+import org.json.JSONObject
 
-/**
- * Системный выбор одного файла любого типа.
- *
- * `OpenDocument` вместо `GetContent`: он отдаёт стабильный URI и умеет
- * открывать «Недавние», «Загрузки» и облачные провайдеры, а не только
- * локальную память. Право на файл живёт до перезапуска, поэтому содержимое
- * сразу копируется в кэш приложения — дальше с ним работает Swift.
- *
- * Имя и MIME берутся у провайдера: по ним строится пузырь в переписке
- * (иконка, расширение, размер), поэтому «file.bin» вместо «договор.pdf»
- * выглядел бы как ошибка.
- */
+/** The system grants access only to the selection. Never pass a provider URL
+ * or use a provider-supplied filename as a path in private storage. */
 class DocumentPickActivity : AppCompatActivity() {
-    private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri == null) {
-            finish()
-            return@registerForActivityResult
-        }
-        val meta = describe(uri)
-        val path = copyToCache(uri, meta.suffix)
-        if (path != null) {
-            MediaBridge.postDocument(path, meta.name, meta.mime)
-        } else {
-            MediaBridge.postPickerError("documentError", "Не удалось прочитать файл")
-        }
-        finish()
+    private val request get() = intent.getStringExtra("request").orEmpty()
+    private val photos = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) {
+        copySelection(it, visual = true)
+    }
+    private val documents = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+        copySelection(it, visual = false)
+    }
+    private val theme = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
+        copySelection(listOfNotNull(it), visual = false)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) {
-            picker.launch(arrayOf("*/*"))
-        }
-    }
-
-    private data class Meta(val name: String, val suffix: String, val mime: String)
-
-    private fun describe(uri: Uri): Meta {
-        var name = "Файл"
-        var size = 0L
+        if (savedInstanceState != null) return
         try {
-            contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIndex >= 0) cursor.getString(nameIndex)?.let { name = it }
-                    if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) size = cursor.getLong(sizeIndex)
-                }
+            when (intent.getStringExtra("source")) {
+                "gallery" -> photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                "theme" -> theme.launch(arrayOf("*/*"))
+                else -> documents.launch(arrayOf("*/*"))
             }
-        } catch (e: Exception) {
-            // Провайдер вправе не отвечать на запрос метаданных — имя тогда
-            // соберём из последнего сегмента пути.
-            uri.lastPathSegment?.let { name = it }
+        } catch (_: Exception) {
+            MediaBridge.postPickerError(request, "Не удалось открыть выбор файлов")
+            finish()
         }
-        val suffix = name.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }.take(8)
-        val mime = contentResolver.getType(uri) ?: "application/octet-stream"
-        return Meta(name.ifBlank { "Файл" }, suffix, mime)
     }
 
-    private fun copyToCache(uri: Uri, suffix: String): String? = try {
-        val tail = if (suffix.isEmpty()) "bin" else suffix
-        val file = File(cacheDir, "doc-${System.currentTimeMillis()}.$tail")
-        contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(file).use { output -> input.copyTo(output) }
-        } ?: return null
-        file.absolutePath
-    } catch (e: Exception) {
-        null
+    private fun copySelection(uris: List<Uri>, visual: Boolean) {
+        if (uris.isEmpty() || (visual && uris.size > 10)) {
+            if (uris.isEmpty()) MediaBridge.postSelection(request, JSONArray())
+            else MediaBridge.postPickerError(request, "Можно выбрать не больше 10 фото и видео")
+            finish()
+            return
+        }
+        setContentView(ProgressBar(this))
+        Thread {
+            val copies = mutableListOf<File>()
+            val files = JSONArray()
+            var failure = "Не удалось прочитать файл"
+            try {
+                for (uri in uris) {
+                    check(!isFinishing && !isDestroyed)
+                    val name = runCatching {
+                        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                    }.getOrNull().orEmpty().substringAfterLast('/').substringAfterLast('\\')
+                        .filterNot { it.isISOControl() }.trim().ifBlank { "Файл" }
+                    failure = "Не удалось открыть «$name»"
+                    val mime = contentResolver.getType(uri)
+                        ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+                        ?: "application/octet-stream"
+                    val kind = when {
+                        !visual -> "document"
+                        mime.startsWith("video/") -> "video"
+                        mime.startsWith("image/") -> "photo"
+                        else -> error("Not visual media")
+                    }
+                    val copy = File.createTempFile("attachment-", ".bin", cacheDir)
+                    copies.add(copy)
+                    checkNotNull(contentResolver.openInputStream(uri)).use { input ->
+                        copy.outputStream().use { output ->
+                            val buffer = ByteArray(65536)
+                            var bytes = 0L
+                            while (true) {
+                                check(!isFinishing && !isDestroyed)
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                bytes += count
+                                if (bytes > MAX_CLEAR_BYTES) {
+                                    failure = "Файл «$name» слишком большой. Лимит с учётом шифрования — 2 ГБ."
+                                    error("Too large")
+                                }
+                                output.write(buffer, 0, count)
+                            }
+                            if (bytes == 0L) {
+                                failure = "Файл «$name» пуст."
+                                error("Empty")
+                            }
+                        }
+                    }
+                    files.put(attachment(copy, kind, name, mime))
+                }
+                check(!isFinishing && !isDestroyed)
+                MediaBridge.postSelection(request, files)
+            } catch (_: Exception) {
+                copies.forEach { it.delete() }
+                if (isFinishing || isDestroyed) MediaBridge.postSelection(request, JSONArray())
+                else MediaBridge.postPickerError(request, failure)
+            } finally {
+                runOnUiThread { finish() }
+            }
+        }.start()
+    }
+
+    companion object {
+        const val MAX_CLEAR_BYTES = 2147483648L - 13 - 32 * 2048
+        fun attachment(file: File, kind: String, name: String, mime: String): JSONObject =
+            JSONObject().put("path", file.absolutePath).put("kind", kind).put("name", name).put("mime", mime)
     }
 }

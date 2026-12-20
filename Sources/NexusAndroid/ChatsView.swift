@@ -416,14 +416,18 @@ struct NXListActions: View {
     @State private var preview = false
 
     var body: some View {
+        if preview {
+            NXCachedPreview(session: session, chat: chat, close: onClose)
+        } else {
+            actions
+        }
+    }
+
+    private var actions: some View {
         NXPanel(chat.displayTitle, close: onClose) {
             if busy { ProgressView() }
             if failed { Text("Не удалось обновить чат").foregroundStyle(p.danger) }
-            Button(preview ? "Скрыть предпросмотр" : "Предпросмотр") { preview.toggle() }
-                .foregroundStyle(p.accent).accountCard(p)
-            if preview {
-                NXCachedPreview(session: session, chat: chat)
-            }
+            Button("Предпросмотр") { preview = true }.foregroundStyle(p.accent).accountCard(p)
             Button("Открыть") {
                 onClose()
                 Task { await session.open(chat) }
@@ -466,29 +470,66 @@ struct NXListActions: View {
 struct NXCachedPreview: View {
     let session: Session
     let chat: APIChat
-    @Environment(\.nx) private var p
+    let close: () -> Void
+    @Environment(\.nx) private var palette
+    @State private var style = AndroidChatStyle()
+    private var p: NXPalette { palette.chatColors(style.colors) }
 
     var body: some View {
         let messages = session.previewMessages(chat.id)
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("Без отметки о прочтении").font(.caption).foregroundStyle(p.textSecondary)
+        return VStack(spacing: 0) {
+            HStack {
+                Button("Закрыть", action: close).foregroundStyle(p.accent)
+                Spacer()
+                Text(chat.displayTitle).font(.headline).foregroundStyle(p.text).lineLimit(1)
+                Spacer()
+            }.padding(14).background(p.card)
             if messages.isEmpty {
-                Text("На этом устройстве пока нет сохранённых сообщений.").font(.subheadline)
+                VStack(spacing: 8) {
+                    Text("Пока нет сообщений").font(.headline).foregroundStyle(p.text)
+                    Text("Откройте чат, чтобы начать переписку.").font(.subheadline).foregroundStyle(p.textSecondary)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    VStack(spacing: 6) {
+                        ForEach(messages) { message in
+                            previewBubble(message, mine: message.senderId == session.me?.id)
+                        }
+                    }.padding(14)
+                }.frame(maxHeight: .infinity)
             }
-            ForEach(messages) { message in
-                let mine = message.senderId == session.me?.id
-                HStack {
-                    if mine { Spacer(minLength: 32) }
-                    Text(message.isDeleted ? "Сообщение удалено" : message.previewText)
-                        .font(p.messageFont).lineLimit(4)
-                        .foregroundStyle(mine ? p.bubbleOutText : p.bubbleInText)
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(p.bubbleFill(mine: mine), in: RoundedRectangle(cornerRadius: p.bubbleRadius))
-                    if !mine { Spacer(minLength: 32) }
+            HStack(spacing: 10) {
+                if chat.unreadCount > 0 {
+                    Text(String(chat.unreadCount) + " непрочитанных")
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(p.textSecondary)
                 }
+                Spacer()
+                Button {
+                    close()
+                    Task { await session.open(chat) }
+                } label: {
+                    Text("Открыть чат").font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(p.accentText).padding(.horizontal, 16).frame(height: 44)
+                        .background(p.accentSolid, in: Capsule())
+                }.buttonStyle(.plain)
+            }.padding(14).background(p.card)
+        }.background(p.bg)
+        .task(id: chat.id) { style = session.style(for: chat.id) }
+    }
+
+    private func previewBubble(_ message: ChatMessage, mine: Bool) -> some View {
+        HStack {
+            if mine { Spacer(minLength: 40) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(message.isDeleted ? "Сообщение удалено" : message.previewText)
+                    .font(.system(size: 14)).foregroundStyle(mine ? p.bubbleOutText : p.bubbleInText)
+                Text(ChatView.time(message.createdAt)).font(.system(size: 9.5))
+                    .foregroundStyle(mine ? p.bubbleOutText.opacity(0.76) : p.textTertiary)
             }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(p.bubbleFill(mine: mine), in: RoundedRectangle(cornerRadius: 13))
+            if !mine { Spacer(minLength: 40) }
         }
-        .padding(12).background(p.field, in: RoundedRectangle(cornerRadius: 18))
     }
 }
 
