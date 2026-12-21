@@ -31,7 +31,7 @@ struct SettingsTab: View {
                 VStack(spacing: NXMetric.sectionGap) {
                     header
                     if let user = session.me {
-                        ProfileGallery(api: session.api, user: user, accent: NXColor.accent, size: 76, update: session.applyProfilePhoto)
+                        ProfileGallery(api: session.api, user: user, accent: NXColor.accent, size: 88, update: session.applyProfilePhoto)
                             .id(user.id)
                     }
                     profileCard
@@ -49,7 +49,7 @@ struct SettingsTab: View {
                 .padding(.bottom, 120)
             }
             .scrollIndicators(.hidden)
-            .background(NXScreenBackground())
+            .background(NXAccountBackdrop(base: NXColor.bg, accent: NXColor.accent))
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showDefaultBackground) {
                 DefaultBackgroundSheet()
@@ -97,14 +97,10 @@ struct SettingsTab: View {
     }
 
     private var header: some View {
-        HStack {
-            Text("Настройки")
-                .font(NXFont.largeTitle)
-                .tracking(-0.4)
-                .foregroundStyle(NXColor.text)
-            Spacer()
-        }
-        .padding(.horizontal, 2)
+        Text("Настройки")
+            .font(.system(size: 21, weight: .bold))
+            .foregroundStyle(NXColor.text)
+            .frame(maxWidth: .infinity, minHeight: 36)
     }
 
     // MARK: Профиль
@@ -113,39 +109,9 @@ struct SettingsTab: View {
         NavigationLink {
             ProfileView()
         } label: {
-            HStack(spacing: 13) {
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(session.myName)
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(NXColor.text)
-                            .lineLimit(1)
-                        if session.me?.verified == true {
-                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 17))
-                        }
-                    }
-                    Text("@\(session.me?.username ?? "")")
-                        .font(NXFont.caption)
-                        .foregroundStyle(NXColor.textSecondary)
-                    Text((session.me?.bio?.isEmpty == false) ? (session.me?.bio ?? "") : "Профиль и безопасность")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(NXColor.textTertiary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 6)
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(NXColor.textTertiary)
-            }
-            .padding(14)
-            .background(NXColor.card, in: RoundedRectangle(cornerRadius: NXMetric.cardRadius, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: NXMetric.cardRadius, style: .continuous)
-                    .stroke(NXColor.hairline, lineWidth: 1)
-            }
+            NXAccountIdentity(name: session.myName, username: session.me?.username ?? "",
+                              bio: session.me?.bio, verified: session.me?.verified == true,
+                              text: NXColor.text, secondary: NXColor.textSecondary, accent: NXColor.accent)
         }
         .buttonStyle(.plain)
     }

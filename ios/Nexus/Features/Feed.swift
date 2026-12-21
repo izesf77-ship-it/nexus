@@ -72,16 +72,12 @@ struct FeedTab: View {
     // MARK: Header
 
     private var header: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: -2) {
-                Text("NEXUS")
-                    .font(.system(size: 27, weight: .heavy, design: .rounded))
-                    .foregroundStyle(NXColor.text)
-                Text("FEED")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .tracking(3.2)
-                    .foregroundStyle(NXColor.accent)
-            }
+        HStack(spacing: 6) {
+            Text("Новости")
+                .font(.system(size: 24, weight: .bold))
+                .foregroundStyle(NXColor.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             Spacer()
             iconButton("magnifyingglass") { showSearch = true }
             iconButton("bookmark") { showBookmarks = true }
@@ -90,10 +86,11 @@ struct FeedTab: View {
                 showComposer = true
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(NXColor.accentText)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 38, height: 38)
                     .background(NXColor.accentSolid, in: Circle())
+                    .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Новая публикация")
@@ -109,12 +106,14 @@ struct FeedTab: View {
             action()
         } label: {
             Image(systemName: name)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(NXColor.textSecondary)
-                .frame(width: 36, height: 36)
-                .background(NXColor.field, in: Circle())
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(NXColor.accent)
+                .frame(width: 38, height: 38)
+                .background(NXColor.card, in: Circle())
+                .frame(width: 44, height: 44)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Text(name == "bookmark" ? "Закладки" : "Поиск"))
     }
 
     // MARK: Mode
@@ -132,23 +131,19 @@ struct FeedTab: View {
                 } label: {
                     Text(item.title)
                         .font(.system(size: 14, weight: store.mode == item ? .semibold : .medium))
-                        .foregroundStyle(store.mode == item ? NXColor.text : NXColor.textSecondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background {
-                            if store.mode == item {
-                                Capsule(style: .continuous)
-                                    .fill(NXColor.card)
-                                    .shadow(color: NXColor.bubbleShadow, radius: 6, y: 2)
-                                    .matchedGeometryEffect(id: "feed-mode", in: modeNS)
-                            }
+                        .foregroundStyle(store.mode == item ? NXColor.accent : NXColor.textSecondary)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .overlay(alignment: .bottom) {
+                            Capsule()
+                                .fill(NXColor.accent)
+                                .frame(width: 42, height: 3)
+                                .opacity(store.mode == item ? 1 : 0)
                         }
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(4)
-        .background(Capsule(style: .continuous).fill(NXColor.field))
+        .background(NXColor.card, in: RoundedRectangle(cornerRadius: 16))
         .padding(.horizontal, NXMetric.screenPadding)
         .padding(.bottom, 8)
     }
@@ -262,9 +257,11 @@ struct FeedTab: View {
     private var emptyState: some View {
         VStack(spacing: 12) {
             Image(systemName: store.mode == .forYou ? "sparkles" : "person.2")
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(NXColor.textTertiary)
-            Text(store.mode == .forYou ? "Пока пусто" : "Вы ни на кого не подписаны")
+                .font(.system(size: 34, weight: .medium))
+                .foregroundStyle(NXColor.accent)
+                .frame(width: 88, height: 88)
+                .background(NXColor.accentSoft, in: Circle())
+            Text(store.mode == .forYou ? "Соберите свою ленту" : "Вы ни на кого не подписаны")
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(NXColor.text)
             Text(store.mode == .forYou
@@ -281,7 +278,7 @@ struct FeedTab: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(NXColor.accentText)
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 9)
+                    .frame(minHeight: 44)
                     .background(NXColor.accentSolid, in: Capsule())
             }
             .buttonStyle(.plain)
@@ -317,21 +314,21 @@ struct FeedPostCard: View {
     private var verified: Bool { post.channel?.verified ?? post.author.verified }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
                 Button(action: onAuthor) {
-                    AvatarView(name: displayName, size: 42, url: post.author.avatarURL)
+                    AvatarView(name: displayName, size: 46, url: post.author.avatarURL)
                 }
                 .buttonStyle(.plain)
 
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
                         Text(displayName)
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(NXColor.text)
                             .lineLimit(1)
                         if verified {
-                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 15))
+                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 16))
                         }
                         Spacer(minLength: 4)
                         Text(FeedTime.short(post.createdAt))
@@ -354,9 +351,9 @@ struct FeedPostCard: View {
 
             if !post.body.isEmpty {
                 Text(post.body)
-                    .font(.system(size: 15.5))
+                    .font(.system(size: 16))
                     .foregroundStyle(NXColor.text)
-                    .lineSpacing(2.4)
+                    .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .onTapGesture(perform: onOpen)
@@ -377,9 +374,12 @@ struct FeedPostCard: View {
                     .foregroundStyle(NXColor.textTertiary)
             }
 
-            actionRow
+            Rectangle().fill(NXColor.hairline).frame(height: 0.6)
+            actionRow.padding(.top, -8)
         }
-        .padding(13)
+        .padding(.horizontal, 15)
+        .padding(.top, 15)
+        .padding(.bottom, 6)
         .background(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .fill(NXColor.card)
@@ -403,9 +403,9 @@ struct FeedPostCard: View {
             Spacer(minLength: 0)
             ShareLink(item: shareText) {
                 Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(NXColor.textSecondary)
-                    .frame(width: 32, height: 28)
+                    .frame(width: 36, height: 44)
             }
             .buttonStyle(.plain)
         }
@@ -420,7 +420,7 @@ struct FeedPostCard: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.system(size: 16, weight: .medium))
                 if count > 0 {
                     Text(FeedCount.short(count))
                         .font(.system(size: 12, weight: .medium))
@@ -428,8 +428,8 @@ struct FeedPostCard: View {
                 }
             }
             .foregroundStyle(tint)
-            .frame(height: 28)
-            .padding(.trailing, 14)
+            .frame(height: 44)
+            .padding(.trailing, 10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

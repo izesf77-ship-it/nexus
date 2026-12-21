@@ -12,6 +12,12 @@ struct ProfileGallery: View {
     var size: CGFloat = 92
     var update: ((APIUser) -> Void)? = nil
 
+    #if canImport(NexusCore)
+    @AppStorage("nexus.animations") private var animations = true
+    #else
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var animations: Bool { NXSettings.animations && !reduceMotion }
+    #endif
     @State private var ids: [String] = []
     @State private var selected = 0
     @State private var expanded = false
@@ -55,6 +61,7 @@ struct ProfileGallery: View {
                 .aspectRatio(0.92, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .simultaneousGesture(verticalSwipe)
+                .transition(.opacity)
             } else {
                 VStack(spacing: 6) {
                     ZStack(alignment: .bottomTrailing) {
@@ -65,6 +72,8 @@ struct ProfileGallery: View {
                             AvatarView(name: name, size: size, url: photoURL)
                             #endif
                         }
+                        .overlay { Circle().stroke(Color.white.opacity(0.86), lineWidth: 3) }
+                        .shadow(color: accent.opacity(0.18), radius: 12, y: 5)
                         .onTapGesture {
                             if !ids.isEmpty { expanded = true }
                             else if canAdd { pick() }
@@ -93,6 +102,7 @@ struct ProfileGallery: View {
                 if !busy { Button("Повторить загрузку списка") { Task { await reload() } }.foregroundStyle(accent) }
             }
         }
+        .animation(animations ? .easeInOut(duration: 0.24) : nil, value: expanded)
         .task(id: user.id) { await reload() }
         .onChange(of: user.avatarURL) { _, _ in
             if !busy { Task { await reload() } }
