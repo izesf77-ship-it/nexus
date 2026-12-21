@@ -2,8 +2,6 @@ import Foundation
 import SwiftUI
 #if canImport(NexusCore)
 import NexusCore
-#else
-import UIKit
 #endif
 
 /// Shared with the iOS app via XcodeGen. Index zero is always the account avatar.
@@ -22,7 +20,7 @@ struct ProfileGallery: View {
         #if canImport(NexusCore)
         return androidAnimations ? .easeInOut(duration: 0.24) : nil
         #else
-        return UIAccessibility.isReduceMotionEnabled ? nil : NXMotion.enabled(.easeInOut(duration: 0.24))
+        return NXMotion.gallery
         #endif
     }
 
