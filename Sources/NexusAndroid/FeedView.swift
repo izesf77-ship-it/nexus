@@ -543,9 +543,6 @@ struct FeedMediaImage: View {
 
     var body: some View {
         if media.isVideo {
-            // Кадра на сервере нет: постер рисуется на месте, файл не
-            // скачивается, пока видео не откроют. Четыре плеера в списке —
-            // это лента, которая теряет кадры.
             FeedVideoPoster(media: media)
         } else {
             AsyncImage(url: FeedMediaURL.url(media.url)) { phase in
@@ -568,14 +565,29 @@ struct FeedMediaImage: View {
 
 struct FeedVideoPoster: View {
     let media: FeedMedia
+    @State private var frameData: Data?
+    @State private var ready = false
 
     var body: some View {
         ZStack {
             LinearGradient(colors: [Color(hex: 0x232B3D), Color(hex: 0x0E1421)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
-            Image(systemName: "play.circle.fill")
-                .font(.system(size: 40, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.94))
+            if let frameData, let still = UIImage(data: frameData) {
+                GeometryReader { proxy in
+                    Image(uiImage: still).resizable().scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .clipped()
+                }
+            }
+            if ready {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 21, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .frame(width: 50, height: 50)
+                    .background(Color.black.opacity(0.48), in: Circle())
+            } else {
+                ProgressView().tint(Color.white)
+            }
             if let duration = media.durationLabel {
                 VStack {
                     Spacer()
@@ -593,6 +605,25 @@ struct FeedVideoPoster: View {
             }
         }
         .clipped()
+        .accessibilityLabel("Воспроизвести видео")
+        .task(id: media.url) {
+            frameData = nil
+            ready = false
+            guard let url = FeedClipCache.source(media.url, base: NexusConfig.apiURL) else { ready = true; return }
+            let data = await FeedClipCache.shared.frame(url) { file in
+                await Task.detached(priority: .utility) { () -> Data? in
+                    let thumbnail = file.deletingLastPathComponent()
+                        .appendingPathComponent(UUID().uuidString + ".jpg")
+                    defer { try? FileManager.default.removeItem(at: thumbnail) }
+                    guard AndroidBridge.videoThumbnail(file.path, thumbnail.path, maxDimension: 960, square: false)
+                    else { return nil }
+                    return try? Data(contentsOf: thumbnail)
+                }.value
+            }
+            guard !Task.isCancelled else { return }
+            frameData = data
+            ready = true
+        }
     }
 }
 
@@ -605,7 +636,6 @@ struct FeedMediaGrid: View {
             ZStack {
                 FeedMediaImage(media: first)
                     .aspectRatio(first.aspectRatio, contentMode: .fit)
-                if first.isVideo { videoBadge }
             }
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .onTapGesture {
@@ -618,7 +648,6 @@ struct FeedMediaGrid: View {
                     ZStack {
                         FeedMediaImage(media: pair.element)
                             .aspectRatio(1, contentMode: .fill)
-                        if pair.element.isVideo { videoBadge }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .onTapGesture {
@@ -631,19 +660,13 @@ struct FeedMediaGrid: View {
 
     private func open(_ item: FeedMedia, index: Int) {
         guard item.isVideo else { onOpenMedia?(index); return }
-        guard let url = FeedMediaURL.url(item.url), url.scheme?.lowercased() == "https",
-              url.host?.lowercased() == NexusConfig.apiURL.host?.lowercased(),
-              url.user == nil, url.password == nil, url.port == NexusConfig.apiURL.port else { return }
-        AndroidBridge.openVideoPlayer(url.absoluteString, round: false)
+        guard let url = FeedClipCache.source(item.url, base: NexusConfig.apiURL) else { return }
+        Task { @MainActor in
+            let local = await FeedClipCache.shared.cached(url)
+            AndroidBridge.openVideoPlayer(local?.url.path ?? url.absoluteString, round: false)
+        }
     }
 
-    private var videoBadge: some View {
-        Image(systemName: "play.fill")
-            .font(.system(size: 14, weight: .bold))
-            .foregroundStyle(Color.white)
-            .padding(9)
-            .background(Color.black.opacity(0.42), in: Circle())
-    }
 }
 
 // MARK: - Скелетон
