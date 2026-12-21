@@ -121,8 +121,8 @@ struct NXStat: View {
     var body: some View {
         VStack(spacing: 3) {
             Text(value)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(NXColor.text)
+                .font(.system(size: 18, weight: .bold))
+                .foregroundStyle(NXColor.accent)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             Text(title)

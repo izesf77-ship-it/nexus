@@ -27,13 +27,13 @@ struct ProfileView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                NXScreenBackground()
+                NXAccountBackdrop(base: p.bg, accent: p.accent)
 
                 ScrollView {
                     VStack(spacing: 18) {
-                        Text("Профиль").font(p.font(32, weight: .bold)).foregroundStyle(p.text)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
-                        header.padding(.top, -14)
+                        Text("Профиль").font(p.font(21, weight: .bold)).foregroundStyle(p.text)
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                        header
                         actions
                         stats
                         NXSettingsScreen(session: session, profileShortcuts: true) {}
@@ -73,14 +73,14 @@ struct ProfileView: View {
     var header: some View {
         VStack(spacing: 12) {
             if let me = session.me {
-                ProfileGallery(api: session.api, user: me, accent: p.accent, update: session.applyProfilePhoto)
+                ProfileGallery(api: session.api, user: me, accent: p.accent, size: 106, update: session.applyProfilePhoto)
                     .id(me.id)
             }
 
             VStack(spacing: 5) {
                 HStack(spacing: 5) {
                     Text(name)
-                        .font(.system(size: 25, weight: .bold))
+                        .font(.system(size: 26, weight: .bold))
                         .foregroundStyle(p.text)
                         .multilineTextAlignment(.center)
                         .lineLimit(1)
@@ -88,7 +88,7 @@ struct ProfileView: View {
                         Button {
                             showVerification = true
                         } label: {
-                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 25))
+                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 26))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Подтверждённый аккаунт. Подробнее")
@@ -109,8 +109,8 @@ struct ProfileView: View {
                         }
                         .foregroundStyle(p.accent)
                         .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(p.accentSoft, in: Capsule())
+                        .padding(.vertical, 7)
+                        .background(p.card, in: Capsule())
                     }
                     .buttonStyle(.plain)
 
@@ -120,15 +120,15 @@ struct ProfileView: View {
                         Image(systemName: "qrcode")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(p.accent)
-                            .frame(width: 28, height: 25)
-                            .background(p.accentSoft, in: Capsule())
+                            .frame(width: 38, height: 34)
+                            .background(p.card, in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Показать QR-код профиля")
                 }
 
                 if let bio = session.me?.bio, !bio.isEmpty {
-                    Text(bio).font(.system(size: 13)).foregroundStyle(p.textSecondary)
+                    Text(bio).font(.system(size: 14)).foregroundStyle(p.textSecondary)
                         .multilineTextAlignment(.center).lineSpacing(2).padding(.top, 2).padding(.horizontal, 12)
                 } else {
                     Text("Добавьте короткое описание — его увидят собеседники.")
@@ -147,12 +147,12 @@ struct ProfileView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(p.accentText)
                     .frame(maxWidth: .infinity).frame(height: 48)
-                    .background(p.accentSolid, in: RoundedRectangle(cornerRadius: 14))
+                    .background(p.accentSolid, in: Capsule())
             }.buttonStyle(.plain)
             Button { AndroidBridge.tapFeedback(); showPublicPreview = true } label: {
                 Image(systemName: "eye").font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(p.accent).frame(width: 48, height: 48)
-                    .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 14))
+                    .background(p.card, in: Capsule())
             }.buttonStyle(.plain).accessibilityLabel("Как вас видят другие")
         }
     }
@@ -171,7 +171,7 @@ struct ProfileView: View {
 
     private func stat(_ value: String, _ title: String) -> some View {
         VStack(spacing: 3) {
-            Text(value).font(.system(size: 17, weight: .semibold)).foregroundStyle(p.text)
+            Text(value).font(.system(size: 18, weight: .bold)).foregroundStyle(p.accent)
             Text(title).font(.system(size: 11)).foregroundStyle(p.textSecondary)
                 .lineLimit(1).minimumScaleFactor(0.75)
         }
