@@ -931,15 +931,15 @@ struct ChatView: View {
     }
 
     private var composerTools: some View {
-        HStack(spacing: 1) {
+        HStack(spacing: 0) {
             Button {
                 composerFocused = false
                 showEmoji = false
                 showAttach.toggle()
             } label: {
-                Image(systemName: "nx.plus").font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(p.text).frame(width: 36, height: 36)
-                    .background(p.card.opacity(0.94), in: Circle()).frame(width: 44, height: 44)
+                Image(systemName: "nx.plus").font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(p.accent).frame(width: 44, height: 44)
+                    .rotationEffect(.degrees(showAttach ? 45 : 0))
             }.buttonStyle(.plain).accessibilityLabel("Прикрепить")
             Button {
                 composerFocused = false
@@ -965,6 +965,8 @@ struct ChatView: View {
                 }.buttonStyle(.plain).accessibilityLabel("Видеосообщение")
             }
         }
+        .background(p.card.opacity(0.94), in: Capsule())
+        .overlay { Capsule().stroke(p.hairline, lineWidth: 1) }
     }
 
     private var composerField: some View {
@@ -1026,7 +1028,7 @@ struct ChatView: View {
     }
 
     var composerBar: some View {
-        HStack(alignment: .bottom, spacing: 1) {
+        HStack(alignment: .bottom, spacing: 7) {
             if !recorder.isActive { composerTools }
             composerCapsule
         }

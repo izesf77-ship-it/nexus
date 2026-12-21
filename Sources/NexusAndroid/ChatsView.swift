@@ -83,7 +83,7 @@ struct ChatsView: View {
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottomTrailing) {
-                NXScreenBackground()
+                p.card.ignoresSafeArea()
 
                 VStack(spacing: 0) {
                     header
@@ -121,8 +121,6 @@ struct ChatsView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         list
-                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                            .padding(.horizontal, 16)
                     }
                 }
             }
@@ -168,17 +166,43 @@ struct ChatsView: View {
     }
 
     private var header: some View {
-        return HStack(spacing: 12) {
-            NXBrandMark(size: 30)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Чаты").font(p.font(32, weight: .bold)).tracking(-0.4).foregroundStyle(p.text)
-                Text(subtitle).lineLimit(1).minimumScaleFactor(0.75)
-                    .font(.system(size: 12.5)).foregroundStyle(p.textSecondary)
+        HStack {
+            Button {
+                AndroidBridge.tapFeedback()
+                showContacts = true
+            } label: {
+                Image(systemName: "person.2")
+                    .font(.system(size: 21, weight: .medium))
+                    .foregroundStyle(p.accent)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            Spacer(minLength: 4)
-            NXCircleAction(symbol: "person.2", label: "Контакты") { showContacts = true }
-            NXCircleAction(symbol: "square.and.pencil", label: "Создать чат или группу") { showCreateMenu = true }
-        }.padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 14)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Контакты")
+            Spacer()
+            Text("Чаты")
+                .font(p.font(21, weight: .bold))
+                .foregroundStyle(p.text)
+                .accessibilityLabel(Text("Чаты, " + subtitle))
+            Spacer()
+            Button {
+                AndroidBridge.tapFeedback()
+                showCreateMenu = true
+            } label: {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(p.accentText)
+                    .frame(width: 38, height: 38)
+                    .background(p.accentSolid, in: Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Создать чат или группу")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
     }
 
     private var searchBar: some View {
@@ -189,13 +213,13 @@ struct ChatsView: View {
                     .font(.system(size: 22))
                     .foregroundStyle(unreadOnly ? p.accentText : p.accent)
                     .frame(width: 44, height: 44)
-                    .background(unreadOnly ? p.accentSolid : p.field, in: RoundedRectangle(cornerRadius: 13))
+                    .background(unreadOnly ? p.accentSolid : p.field, in: Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text(unreadOnly ? "Показать все чаты" : "Только непрочитанные"))
         }
-        .padding(.horizontal, 18)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
     }
 
     var list: some View {
@@ -204,7 +228,7 @@ struct ChatsView: View {
             ForEach(items) { chat in
                 swipeRow(chat)
                     .listRowSeparator(.hidden)
-                    .listRowBackground(rowBackground(first: chat.id == items.first?.id, last: chat.id == items.last?.id))
+                    .listRowBackground(rowBackground(last: chat.id == items.last?.id))
             }
             if !people.isEmpty {
                 Text("Люди").font(.headline).foregroundStyle(p.textSecondary).listRowBackground(p.bg)
@@ -213,7 +237,7 @@ struct ChatsView: View {
                         Task { await session.startChat(with: user) }
                     } label: {
                         HStack(spacing: 12) {
-                            NXAvatar(name: user.displayName, size: 50, url: user.avatarURL)
+                            NXAvatar(name: user.displayName, size: 56, url: user.avatarURL)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(user.displayName.isEmpty ? user.username : user.displayName)
                                     .font(.headline).foregroundStyle(p.text).lineLimit(1)
@@ -231,14 +255,10 @@ struct ChatsView: View {
         .scrollContentBackground(.hidden)
     }
 
-    private func rowBackground(first: Bool, last: Bool) -> some View {
-        UnevenRoundedRectangle(topLeadingRadius: first ? 20 : 0,
-                               bottomLeadingRadius: last ? 20 : 0,
-                               bottomTrailingRadius: last ? 20 : 0,
-                               topTrailingRadius: first ? 20 : 0)
-            .fill(p.card)
+    private func rowBackground(last: Bool) -> some View {
+        p.card
             .overlay(alignment: .bottom) {
-                if !last { Rectangle().fill(p.hairline).frame(height: 0.6).padding(.leading, 78) }
+                if !last { Rectangle().fill(p.hairline).frame(height: 0.6).padding(.leading, 84) }
             }
     }
 
@@ -312,11 +332,11 @@ struct ChatsView: View {
             } label: {
                 if chat.isSaved {
                     Image(systemName: "nx.bookmark").font(.title2).foregroundStyle(.white)
-                        .frame(width: 50, height: 50)
-                        .background(LinearGradient(colors: [Color(hex: 0x8987FF), Color(hex: 0x5552E5)],
+                        .frame(width: 56, height: 56)
+                        .background(LinearGradient(colors: [Color(hex: 0x55C6FA), Color(hex: 0x2965E9)],
                                                    startPoint: .top, endPoint: .bottom), in: Circle())
                 } else {
-                    NXAvatar(name: chat.displayTitle, size: 50, url: chat.peer?.avatarURL)
+                    NXAvatar(name: chat.displayTitle, size: 56, url: chat.peer?.avatarURL)
                 }
             }.buttonStyle(.plain)
                 .accessibilityLabel(Text(chat.isSaved ? "Открыть Избранное" : "Профиль " + chat.displayTitle))
@@ -324,7 +344,7 @@ struct ChatsView: View {
                 HStack(spacing: 6) {
                     HStack(spacing: 4) {
                         Text(chat.displayTitle)
-                            .font(p.font(16.5, weight: .semibold))
+                            .font(p.font(17, weight: .semibold))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
                         if chat.isOfficial || (chat.peer?.verified ?? false) {
@@ -342,7 +362,7 @@ struct ChatsView: View {
                     }
                     if let stamp = chat.lastMessage?.createdAt, let date = DateParsing.date(from: stamp) {
                         Text(NXDate.listStamp(date))
-                            .font(.system(size: 11.5, weight: chat.unreadCount > 0 ? .semibold : .regular))
+                            .font(.system(size: 12, weight: chat.unreadCount > 0 ? .semibold : .regular))
                             .foregroundStyle(chat.unreadCount > 0 ? p.accent : p.textTertiary)
                     }
                 }
@@ -351,8 +371,8 @@ struct ChatsView: View {
                         Text("Черновик").font(.system(size: 13, weight: .medium)).foregroundStyle(p.danger)
                         Text(draft).font(.system(size: 14)).foregroundStyle(p.textSecondary).lineLimit(1)
                     } else {
-                        Text(preview(chat)).font(p.font(14.5))
-                            .foregroundStyle(chat.unreadCount > 0 ? p.textSecondary : p.textTertiary)
+                        Text(preview(chat)).font(p.font(15))
+                            .foregroundStyle(chat.unreadCount > 0 ? p.text : p.textSecondary)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 4)
@@ -360,7 +380,7 @@ struct ChatsView: View {
                         Text(chat.unreadCount > 99 ? "99+" : String(chat.unreadCount))
                             .font(p.font(12.5, weight: .semibold)).foregroundStyle(p.accentText)
                             .padding(.horizontal, 6.5).frame(minWidth: 21, minHeight: 21)
-                            .background(p.accentSolid, in: Capsule())
+                            .background(chat.isMuted ? p.textSecondary : p.accentSolid, in: Capsule())
                     }
                 }
             }
@@ -400,7 +420,7 @@ struct ChatsView: View {
                     .foregroundStyle(p.accentText)
                     .padding(.horizontal, 20)
                     .frame(height: 48)
-                    .background(p.accentSolid, in: Capsule())
+                    .background(chat.isMuted ? p.textSecondary : p.accentSolid, in: Capsule())
             }
             .buttonStyle(.plain)
         }
@@ -547,7 +567,7 @@ struct NXCachedPreview: View {
                         Text("Открыть чат")
                     }.font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(p.accentText).padding(.horizontal, 16).frame(height: 44)
-                        .background(p.accentSolid, in: Capsule())
+                        .background(chat.isMuted ? p.textSecondary : p.accentSolid, in: Capsule())
                 }.buttonStyle(.plain)
             }.padding(14).background(p.card)
         }.background(p.bg)

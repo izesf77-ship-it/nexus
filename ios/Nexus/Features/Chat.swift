@@ -810,65 +810,68 @@ struct DialogueView: View {
     }
 
     private var normalComposer: some View {
-        HStack(alignment: .bottom, spacing: 1) {
-            Button {
-                inputFocused = false
-                withAnimation(NXMotion.enabled(NXMotion.quick)) {
-                    showEmoji = false
-                    showAttachments.toggle()
+        HStack(alignment: .bottom, spacing: 7) {
+            HStack(spacing: 0) {
+                Button {
+                    inputFocused = false
+                    withAnimation(NXMotion.enabled(NXMotion.quick)) {
+                        showEmoji = false
+                        showAttachments.toggle()
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(NXColor.accent)
+                        .frame(width: 36, height: 36)
+                        .rotationEffect(.degrees(showAttachments ? 45 : 0))
                 }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(NXColor.text)
-                    .frame(width: 36, height: 36)
-                    .background(NXColor.card.opacity(0.94), in: Circle())
-                    .overlay { Circle().stroke(NXColor.hairline, lineWidth: 1) }
-            }
-            .buttonStyle(.plain)
-            .padding(4)
-            .contentShape(Rectangle())
-            .accessibilityLabel("Прикрепить")
+                .buttonStyle(.plain)
+                .padding(4)
+                .contentShape(Rectangle())
+                .accessibilityLabel("Прикрепить")
 
-            // Стикеры и видеокружок — отдельные кнопки рядом с полем ввода,
-            // а не только внутри меню «+».
-            Button {
-                inputFocused = false
-                withAnimation(NXMotion.enabled(NXMotion.quick)) {
-                    showEmoji = false
-                    showAttachments = false
-                    showStickers = true
-                }
-            } label: {
-                Image(systemName: "square.grid.2x2")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(NXColor.accent)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Стикеры")
-
-            if draft.isEmpty && editingMessage == nil {
+                // Стикеры и видеокружок — отдельные кнопки рядом с полем ввода,
+                // а не только внутри меню «+».
                 Button {
                     inputFocused = false
                     withAnimation(NXMotion.enabled(NXMotion.quick)) {
                         showEmoji = false
                         showAttachments = false
-                        showStickers = false
+                        showStickers = true
                     }
-                    NXInlineVideoNoteController.pauseActive()
-                    showVideoNote = true
                 } label: {
-                    Image(systemName: "video")
+                    Image(systemName: "square.grid.2x2")
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(NXColor.accent)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Видеосообщение")
+                .accessibilityLabel("Стикеры")
+
+                if draft.isEmpty && editingMessage == nil {
+                    Button {
+                        inputFocused = false
+                        withAnimation(NXMotion.enabled(NXMotion.quick)) {
+                            showEmoji = false
+                            showAttachments = false
+                            showStickers = false
+                        }
+                        NXInlineVideoNoteController.pauseActive()
+                        showVideoNote = true
+                    } label: {
+                        Image(systemName: "video")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(NXColor.accent)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Видеосообщение")
+                }
             }
+            .background(NXColor.card.opacity(0.94), in: Capsule())
+            .overlay { Capsule().stroke(NXColor.hairline, lineWidth: 1) }
 
             HStack(alignment: .bottom, spacing: 1) {
                 TextField("Сообщение", text: $draft, axis: .vertical)
