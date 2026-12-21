@@ -418,7 +418,7 @@ struct ChatsView: View {
                     .foregroundStyle(p.accentText)
                     .padding(.horizontal, 20)
                     .frame(height: 48)
-                    .background(chat.isMuted ? p.textSecondary : p.accentSolid, in: Capsule())
+                    .background(p.accentSolid, in: Capsule())
             }
             .buttonStyle(.plain)
         }
@@ -565,7 +565,7 @@ struct NXCachedPreview: View {
                         Text("Открыть чат")
                     }.font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(p.accentText).padding(.horizontal, 16).frame(height: 44)
-                        .background(chat.isMuted ? p.textSecondary : p.accentSolid, in: Capsule())
+                        .background(p.accentSolid, in: Capsule())
                 }.buttonStyle(.plain)
             }.padding(14).background(p.card)
         }.background(p.bg)
