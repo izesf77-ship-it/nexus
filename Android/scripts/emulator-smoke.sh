@@ -164,6 +164,7 @@ for step in 0 1 2 3 8 9 10 11 12 13 14 15 16 17 18 19 20 21 23 24 25 26 27 22 4;
     done
     grep -F "fixture.step=$step" "$OUT/simulator.log" || fail "No screen $step"
     sleep 2
+    if [[ "$step" == 27 ]]; then sleep 2; fi
     adb exec-out screencap -p > "$OUT/pre$step.png"
     adb shell uiautomator dump /sdcard/page.xml >/dev/null || true
     adb pull /sdcard/page.xml "$OUT/$step.xml" >/dev/null || true
@@ -171,11 +172,11 @@ for step in 0 1 2 3 8 9 10 11 12 13 14 15 16 17 18 19 20 21 23 24 25 26 27 22 4;
     adb exec-out screencap -p > "$OUT/$step.png"
     adb shell pidof "$PKG" || fail "Process stopped"
     if [[ "$step" == 27 ]]; then
-        if tap_text 27 "Воспроизвести видео"; then
-            sleep 3
-            adb exec-out screencap -p > "$OUT/movie.png"
-            adb shell input keyevent 4
-        fi
+        tap_text 27 "Воспроизвести видео" || fail "No feed video"
+        sleep 3
+        adb exec-out screencap -p > "$OUT/movie.png"
+        adb shell dumpsys activity activities | grep -q VideoNotePlayerActivity || fail "Player did not open"
+        adb shell input keyevent 4
     fi
     if [[ "$step" == 21 ]]; then
         tap_text 21 "Действия с темами"

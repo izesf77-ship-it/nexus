@@ -112,6 +112,7 @@ extension AndroidCallCenter {
                 case 8: session.messages = QAFixture.library
                 case 9, 10, 11, 27:
                     session.openChat = nil
+                    if index == 27 { await feed.bootstrap() }
                     tab = index == 27 ? 0 : index - 8
                 case 12: session.actionTarget = QAFixture.messages[1]
                 case 13: session.messages[1].status = .failed
@@ -132,7 +133,7 @@ extension AndroidCallCenter {
                 }
                 scene = index
                 logger.info("fixture.step=\\(index)")
-                do { try await Task.sleep(nanoseconds: index == 21 ? 27_000_000_000 : 16_000_000_000) } catch { return }
+                do { try await Task.sleep(nanoseconds: (index == 21 || index == 27) ? 27_000_000_000 : 16_000_000_000) } catch { return }
             }
         }
     }
