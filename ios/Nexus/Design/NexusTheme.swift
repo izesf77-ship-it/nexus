@@ -277,6 +277,10 @@ enum NXMetric {
 // MARK: - Движение
 
 enum NXMotion {
+    static var gallery: Animation? {
+        UIAccessibility.isReduceMotionEnabled ? nil : enabled(.easeInOut(duration: 0.24))
+    }
+
     static let quick = Animation.easeOut(duration: 0.16)
     static let smooth = Animation.spring(response: 0.34, dampingFraction: 0.88)
     static let gentle = Animation.easeInOut(duration: 0.22)
