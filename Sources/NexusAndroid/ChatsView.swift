@@ -175,7 +175,6 @@ struct ChatsView: View {
                     .font(.system(size: 21, weight: .medium))
                     .foregroundStyle(p.accent)
                     .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Контакты")
@@ -195,7 +194,6 @@ struct ChatsView: View {
                     .frame(width: 38, height: 38)
                     .background(p.accentSolid, in: Circle())
                     .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Создать чат или группу")
