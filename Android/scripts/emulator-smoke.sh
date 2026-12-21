@@ -156,7 +156,7 @@ PY
     adb shell input tap $point
 }
 
-for step in 0 1 2 3 8 9 10 11 12 13 14 15 16 17 18 19 20 21 23 24 25 26 22 4; do
+for step in 0 1 2 3 8 9 10 11 12 13 14 15 16 17 18 19 20 21 23 24 25 26 27 22 4; do
     for attempt in {1..100}; do
         adb logcat -d -v brief > "$OUT/simulator.log"
         if grep -Fq "fixture.step=$step" "$OUT/simulator.log"; then break; fi

@@ -351,7 +351,7 @@ jobs:
           BUNDLE=$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")
           xcrun simctl install "$SIMULATOR_ID" "$APP"
           mkdir -p ../comparison
-          for screen in chats dialog panel preview settings profile dark-chats dark-dialog; do
+          for screen in settings profile news dark-settings dark-profile dark-news; do
             if [[ "$screen" == dark-* ]]; then xcrun simctl ui "$SIMULATOR_ID" appearance dark; fi
             SIMCTL_CHILD_QA_PAGE="${screen#dark-}" xcrun simctl launch --terminate-running-process "$SIMULATOR_ID" "$BUNDLE" -AppleLanguages "(ru)" -AppleLocale ru_RU
             sleep 20

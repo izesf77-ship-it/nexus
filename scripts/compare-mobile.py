@@ -79,7 +79,7 @@ extension AndroidCallCenter {
             case 2: NXBackgroundPicker(session: session, chatID: "chat", fallback: session.appearance.wallpaper, style: AndroidChatStyle(outgoingHex: 0x4F46E5, incomingHex: 0xE7EDF6, outgoingHexEnd: 0x0B72CC), onClose: { _ in })
             case 3: NXPhotoViewer(source: .chat(session, QAFixture.photo), onClose: {})
             case 8: NXChatLibrary(session: session, chat: QAFixture.chats[1], close: {}, jump: { _ in })
-            case 9, 10, 11: tabs
+            case 9, 10, 11, 27: tabs
             case 12, 13, 14: ChatView(session: session, chat: QAFixture.chats[1]).id(scene)
             case 15: NXThemeImportView(session: session, theme: QAFixture.importedTheme, close: {})
             case 16: NXShareThemeLink(link: QAFixture.themeURL, title: QAFixture.importedTheme.name, close: {})
@@ -104,15 +104,15 @@ extension AndroidCallCenter {
             session.messages = QAFixture.messages
             session.openChat = QAFixture.chats[1]
             session.composer = "Встреча в субботу"
-            for index in [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 22, 4] {
+            for index in [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 22, 4] {
                 session.actionTarget = nil
                 session.messages = QAFixture.messages
                 session.openChat = QAFixture.chats[1]
                 switch index {
                 case 8: session.messages = QAFixture.library
-                case 9, 10, 11:
+                case 9, 10, 11, 27:
                     session.openChat = nil
-                    tab = index - 8
+                    tab = index == 27 ? 0 : index - 8
                 case 12: session.actionTarget = QAFixture.messages[1]
                 case 13: session.messages[1].status = .failed
                 case 14: session.messages = []
@@ -203,7 +203,7 @@ struct QAPlatformRoot: View {
     }
 }
 ''')
- edit('ios/Nexus/Features/Shell.swift','@State private var tab: NXTab = .news','@State private var tab: NXTab = ProcessInfo.processInfo.environment["QA_PAGE"] == "profile" ? .profile : (ProcessInfo.processInfo.environment["QA_PAGE"] == "settings" ? .settings : .chats)')
+ edit('ios/Nexus/Features/Shell.swift','@State private var tab: NXTab = .news','@State private var tab: NXTab = ProcessInfo.processInfo.environment["QA_PAGE"] == "profile" ? .profile : (ProcessInfo.processInfo.environment["QA_PAGE"] == "settings" ? .settings : (ProcessInfo.processInfo.environment["QA_PAGE"] == "news" ? .news : .chats))')
  edit('ios/Nexus/Features/Onboarding.swift','@State private var step: Step = .welcome','@State private var step: Step = ProcessInfo.processInfo.environment["QA_PAGE"] == "registration" ? .register : (ProcessInfo.processInfo.environment["QA_PAGE"] == "login" ? .login : .welcome)')
  edit('ios/Nexus/Features/Chat.swift','await session.loadMessages(for: chat)','// Local sample messages are already in memory.')
  edit('ios/Nexus/Features/Chat.swift','// Local sample messages are already in memory.', '''if ProcessInfo.processInfo.environment["QA_PAGE"] == "fileflow", isLoading {
@@ -279,3 +279,14 @@ if sys.argv[1] == "android":
  edit("Sources/NexusAndroid/AndroidBridge.swift", "        let result: String? = try? media.exportPhoto(path, save)", '''        let result: String?
         do { result = try media.exportPhoto(path, save) }
         catch { logger.info("fixture.save=\\(String(describing: error))"); return "failed" }''')
+
+# Offline posts in the simulator checkout only.
+import json
+posts = []
+for number,(name,handle,message) in enumerate([
+ ("Александра Крылова","alexandra","В субботу идём на фотопрогулку по набережной. Собираемся в 11 у входа в парк. Кто с нами? 📷"),
+ ("Роман Волков","roman","Нашёл тихое кафе с винилом и окнами во двор. Вечером там играют джаз."),
+ ("Лиза Соколова","liza","Выбираю следующий маршрут. Какое место в городе вы бы показали гостям?")]):
+ posts.append(dict(id=str(number),kind="post",body=message,author=dict(id=str(number),username=handle,display_name=name,verified=number==0),media=[],created_at="2026-12-20T12:15:00Z",like_count=48+number,reply_count=6,repost_count=3,bookmark_count=9,liked=number==0,bookmarked=number==1,reposted=False,pinned=False,depth=0))
+for path in ['Sources/NexusAndroid/FeedModel.swift','ios/Nexus/Core/FeedStore.swift']:
+ edit(path,'func bootstrap() async {','func bootstrap() async {\n        posts = try! JSONDecoder().decode([FeedPost].self, from: Data(#"'+json.dumps(posts,ensure_ascii=False)+'"#.utf8))\n    }\n\n    private func unusedNetworkBootstrap() async {')
