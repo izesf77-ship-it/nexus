@@ -272,7 +272,9 @@ struct FeedView: View {
         .task {
             // Тихий опрос, а не игровой автомат: он только зажигает пилюлю.
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                do { try await Task.sleep(nanoseconds: 60_000_000_000) }
+                catch { return }
+                guard !Task.isCancelled else { return }
                 await store.checkForNew()
             }
         }
