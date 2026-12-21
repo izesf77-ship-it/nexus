@@ -2,6 +2,8 @@ import Foundation
 import SwiftUI
 #if canImport(NexusCore)
 import NexusCore
+#else
+import UIKit
 #endif
 
 /// Shared with the iOS app via XcodeGen. Index zero is always the account avatar.
@@ -12,12 +14,18 @@ struct ProfileGallery: View {
     var size: CGFloat = 92
     var update: ((APIUser) -> Void)? = nil
 
-    #if canImport(NexusCore)
-    @AppStorage("nexus.animations") private var animations = true
-    #else
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var animations: Bool { NXSettings.animations && !reduceMotion }
-    #endif
+    // Skip inspects dynamic properties even inside inactive compilation branches.
+    // Keep platform-specific environment wrappers out of this shared view.
+    @AppStorage("nexus.animations") private var androidAnimations = true
+
+    private var galleryAnimation: Animation? {
+        #if canImport(NexusCore)
+        return androidAnimations ? .easeInOut(duration: 0.24) : nil
+        #else
+        return UIAccessibility.isReduceMotionEnabled ? nil : NXMotion.enabled(.easeInOut(duration: 0.24))
+        #endif
+    }
+
     @State private var ids: [String] = []
     @State private var selected = 0
     @State private var expanded = false
@@ -102,7 +110,7 @@ struct ProfileGallery: View {
                 if !busy { Button("Повторить загрузку списка") { Task { await reload() } }.foregroundStyle(accent) }
             }
         }
-        .animation(animations ? .easeInOut(duration: 0.24) : nil, value: expanded)
+        .animation(galleryAnimation, value: expanded)
         .task(id: user.id) { await reload() }
         .onChange(of: user.avatarURL) { _, _ in
             if !busy { Task { await reload() } }
