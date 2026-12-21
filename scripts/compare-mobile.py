@@ -8,6 +8,14 @@ sample='''
 enum QAFixture {
     static let person = APIUser(id: "person", username: "alexandra", displayName: "Александра Крылова", bio: "Фотограф · Казань", avatarURL: nil, official: false, blocked: false, createdAt: nil)
     static let me = APIUser(id: "local", username: "artem", displayName: "Артём Соколов", bio: "Санкт-Петербург", avatarURL: nil, official: false, blocked: false, createdAt: nil)
+    static func snippet(_ id: String) -> String {
+        switch id {
+        case "notes": return "Список мест для поездки"
+        case "chat": return "Давай у входа в парк. Возьму фотоаппарат 📷"
+        case "team": return "Маша: Обновила макеты"
+        default: return "Спасибо, до встречи!"
+        }
+    }
     static var chats: [APIChat] {
         let data = #"[{"id":"notes","type":"direct","saved":true,"title":"Избранное","created_by":"local","last_seq":0,"unread_count":0},{"id":"chat","type":"direct","last_seq":2,"unread_count":2,"peer":{"id":"person","username":"alexandra","display_name":"Александра Крылова","verified":true}},{"id":"team","type":"group","title":"Команда разработки","last_seq":0,"unread_count":0,"member_count":7},{"id":"second","type":"direct","last_seq":0,"unread_count":0,"peer":{"id":"p2","username":"roman","display_name":"Роман Волков"}}]"#
         return try! JSONDecoder().decode([APIChat].self, from: Data(data.utf8))
@@ -18,6 +26,7 @@ enum QAFixture {
     }
 }
 '''
+edit("Sources/NexusAndroid/ChatsView.swift","Text(preview(chat))","Text(QAFixture.snippet(chat.id))")
 edit('Sources/NexusAndroid/ProfileGallery.swift','let photos = try await api.profilePhotos(userID: user.id)','let photos: [String] = []')
 import base64
 pictures = [base64.b64encode(Path("Android/app/src/main/res/mipmap-"+scale+"/ic_launcher.png").read_bytes()).decode() for scale in ["xxxhdpi","xhdpi"]]
@@ -165,7 +174,7 @@ else:
         }
         for model in QAFixture.chats {
             chatModels[model.id] = model
-            chats.append(ChatItem(id:model.id,title:model.displayTitle,preview:"Нет сообщений",date:nil,unread:model.unreadCount,peerId:model.peer?.id,peerUsername:model.peer?.username,peerAvatar:nil,verified:model.peer?.verified == true))
+            chats.append(ChatItem(id:model.id,title:model.displayTitle,preview:QAFixture.snippet(model.id),date:nil,unread:model.unreadCount,peerId:model.peer?.id,peerUsername:model.peer?.username,peerAvatar:nil,verified:model.peer?.verified == true))
         }
         messages["chat"] = QAFixture.messages
     }''',1)
