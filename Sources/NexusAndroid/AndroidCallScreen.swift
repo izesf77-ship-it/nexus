@@ -40,12 +40,12 @@ struct NXCallScreen: View {
     var body: some View {
         if calls.isPresenting {
             ZStack {
-                LinearGradient(colors: [Color(hex: p.isDark ? 0x070A12 : 0xEEF1F8),
-                                        Color(hex: p.isDark ? 0x111827 : 0xDCE2EE)],
+                LinearGradient(colors: [Color(hex: p.isDark ? 0x0B182B : 0xE2EEFF),
+                                        Color(hex: p.isDark ? 0x191932 : 0xE7E6FA)],
                                startPoint: .top, endPoint: .bottom)
                     .ignoresSafeArea().onTapGesture {}
-                RadialGradient(colors: [p.accent.opacity(0.20), .clear],
-                               center: .top, startRadius: 10, endRadius: 520).ignoresSafeArea()
+                RadialGradient(colors: [p.accent.opacity(0.24), .clear],
+                               center: .topLeading, startRadius: 10, endRadius: 520).ignoresSafeArea()
                 GeometryReader { geometry in
                     ScrollView {
                         content.padding(.horizontal, 18).padding(.vertical, 16)
@@ -339,6 +339,8 @@ struct AndroidCallAvatar: View {
 
     var body: some View {
         NXAvatar(name: calls.peerName, size: size, url: calls.peerAvatarURL)
+            .overlay { Circle().stroke(Color.white.opacity(0.64), lineWidth: 3) }
+            .shadow(color: Color.black.opacity(0.14), radius: 20, y: 10)
     }
 }
 
@@ -383,6 +385,7 @@ struct AndroidCallAction: View {
                     .foregroundStyle(.white)
                     .frame(width: 64, height: 64)
                     .background(tint, in: Circle())
+                    .shadow(color: Color.black.opacity(0.09), radius: 8, y: 4)
             }
             .buttonStyle(.plain).accessibilityLabel(Text(title))
             Text(title)
@@ -408,6 +411,7 @@ struct AndroidCallToggle: View {
                     .foregroundStyle(active ? p.callText : p.callSecondary)
                     .frame(width: 56, height: 56)
                     .background(active ? p.callControl : p.callText.opacity(0.08), in: Circle())
+                    .shadow(color: Color.black.opacity(active ? 0.09 : 0), radius: 8, y: 4)
             }
             .buttonStyle(.plain).accessibilityLabel(Text(title))
             Text(title)

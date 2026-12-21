@@ -127,16 +127,16 @@ struct ProfileTab: View {
                 .toolbar(.hidden, for: .navigationBar)
                 .safeAreaInset(edge: .top, spacing: 0) {
                     HStack(alignment: .center, spacing: 12) {
+                        Spacer(minLength: 0)
                         Text("Профиль")
-                            .font(NXFont.largeTitle)
-                            .tracking(-0.4)
+                            .font(.system(size: 21, weight: .bold))
                             .foregroundStyle(NXColor.text)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, NXMetric.screenPadding)
                     .padding(.top, 8)
                     .padding(.bottom, 6)
-                    .background(NXColor.bg)
+                    .background(.ultraThinMaterial)
                 }
         }
     }

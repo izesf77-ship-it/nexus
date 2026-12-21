@@ -729,8 +729,8 @@ struct NXSectionHeader: View {
     var body: some View {
         Text(title.uppercased())
             .font(NXFont.sectionTitle)
-            .tracking(0.7)
-            .foregroundStyle(NXColor.textTertiary)
+            .tracking(0.5)
+            .foregroundStyle(NXColor.textSecondary)
             .padding(.horizontal, 4)
             .padding(.bottom, 1)
     }
@@ -779,7 +779,7 @@ struct NXRow<Trailing: View>: View {
     var body: some View {
         HStack(spacing: 12) {
             if let icon {
-                NXIconTile(systemName: icon, tint: destructive ? NXColor.danger : tint, size: 32)
+                NXAccountIcon(symbol: icon, fallback: destructive ? NXColor.danger : tint)
             }
 
             VStack(alignment: .leading, spacing: 2) {
