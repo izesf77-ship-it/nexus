@@ -290,3 +290,31 @@ for number,(name,handle,message) in enumerate([
  posts.append(dict(id=str(number),kind="post",body=message,author=dict(id=str(number),username=handle,display_name=name,verified=number==0),media=[],created_at="2026-12-20T12:15:00Z",like_count=48+number,reply_count=6,repost_count=3,bookmark_count=9,liked=number==0,bookmarked=number==1,reposted=False,pinned=False,depth=0))
 for path in ['Sources/NexusAndroid/FeedModel.swift','ios/Nexus/Core/FeedStore.swift']:
  edit(path,'func bootstrap() async {','func bootstrap() async {\n        posts = try! JSONDecoder().decode([FeedPost].self, from: Data(#"'+json.dumps(posts,ensure_ascii=False)+'"#.utf8))\n    }\n\n    private func unusedNetworkBootstrap() async {')
+
+# Bundle a short H.264 + AAC test card in the isolated QA checkout only.
+import base64
+clip = dict(id="qa-clip", kind="video", url="/v1/feed/media/qa-clip",width=640,height=360,duration_ms=12000)
+posts[0]["body"]="Проверка видео со звуком"
+posts[0]["media"]=[clip]
+for path in ['Sources/NexusAndroid/FeedModel.swift','ios/Nexus/Core/FeedStore.swift']:
+ p=Path(path)
+ s=p.read_text()
+ start=s.index('posts = try! JSONDecoder().decode([FeedPost].self, from: Data(#"')+len('posts = try! JSONDecoder().decode([FeedPost].self, from: Data(#"')
+ p.write_text(s[:start]+json.dumps(posts,ensure_ascii=False)+s[s.index('"#.utf8))',start):])
+edit('Sources/NexusAndroid/FeedClipCache.swift','        var request = URLRequest(url: url)','''        if url.lastPathComponent == "qa-clip" {
+            let video = FileManager.default.temporaryDirectory.appendingPathComponent("nx-feed-qa.mp4")
+            try Data(base64Encoded: "'''+base64.b64encode(Path("scripts/preview-audio.mp4").read_bytes()).decode()+'''")!.write(to: video)
+            return FeedClipFile(video)
+        }
+        var request = URLRequest(url: url)''')
+if sys.argv[1]=='ios':
+ edit('ios/Nexus/Features/Feed.swift','            frameData = data','''            frameData = data
+            if data != nil { try? Data("ready".utf8).write(to: FileManager.default.temporaryDirectory.appendingPathComponent("poster.txt")) }''')
+ edit('ios/Nexus/Features/Feed.swift','                created.play()','''                created.play()
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+                let tracks = try await AVURLAsset(url: clip.url).loadTracks(withMediaType: .audio)
+                let audio = AVAudioSession.sharedInstance()
+                if created.currentTime().seconds > 0 && !created.isMuted && created.volume > 0 && !tracks.isEmpty && audio.category == .playback && audio.mode == .moviePlayback {
+                    try Data("playing".utf8).write(to: FileManager.default.temporaryDirectory.appendingPathComponent("audio.txt"))
+                }''')
+ edit('ios/Nexus/App/NexusApp.swift','        case "media": NXAttachmentReview','        case "movie": FeedVideoSheet(media: try! JSONDecoder().decode(FeedMedia.self, from: Data(#"'+json.dumps(clip)+'"#.utf8)))\n        case "media": NXAttachmentReview')

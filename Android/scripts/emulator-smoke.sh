@@ -170,6 +170,13 @@ for step in 0 1 2 3 8 9 10 11 12 13 14 15 16 17 18 19 20 21 23 24 25 26 27 22 4;
     wait_for_launcher "$OUT/$step.xml" "$step"
     adb exec-out screencap -p > "$OUT/$step.png"
     adb shell pidof "$PKG" || fail "Process stopped"
+    if [[ "$step" == 27 ]]; then
+        if tap_text 27 "Воспроизвести видео"; then
+            sleep 3
+            adb exec-out screencap -p > "$OUT/movie.png"
+            adb shell input keyevent 4
+        fi
+    fi
     if [[ "$step" == 21 ]]; then
         tap_text 21 "Действия с темами"
         sleep 1

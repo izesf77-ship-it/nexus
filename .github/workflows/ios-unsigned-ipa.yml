@@ -351,11 +351,13 @@ jobs:
           BUNDLE=$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")
           xcrun simctl install "$SIMULATOR_ID" "$APP"
           mkdir -p ../comparison
-          for screen in settings profile news dark-settings dark-profile dark-news; do
+          for screen in news dark-news movie; do
             if [[ "$screen" == dark-* ]]; then xcrun simctl ui "$SIMULATOR_ID" appearance dark; fi
             SIMCTL_CHILD_QA_PAGE="${screen#dark-}" xcrun simctl launch --terminate-running-process "$SIMULATOR_ID" "$BUNDLE" -AppleLanguages "(ru)" -AppleLocale ru_RU
-            sleep 20
+            sleep 15
             xcrun simctl io "$SIMULATOR_ID" screenshot "../comparison/$screen.png"
+            DATA=$(xcrun simctl get_app_container "$SIMULATOR_ID" "$BUNDLE" data)
+            if [[ "$screen" == movie ]]; then grep -q playing "$DATA/tmp/audio.txt"; else grep -q ready "$DATA/tmp/poster.txt"; fi
           done
       - uses: actions/upload-artifact@v4
         if: always()
