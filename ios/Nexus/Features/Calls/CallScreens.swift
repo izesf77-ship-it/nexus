@@ -21,8 +21,8 @@ import SwiftUI
 // MARK: - Палитра
 
 private enum CallPalette {
-    static let bgTop = Color.nx(light: 0xEEF1F8, dark: 0x070A12)
-    static let bgBottom = Color.nx(light: 0xDCE2EE, dark: 0x111827)
+    static let bgTop = Color.nx(light: 0xE2EEFF, dark: 0x0B182B)
+    static let bgBottom = Color.nx(light: 0xE7E6FA, dark: 0x191932)
     static let text = Color.nx(light: 0x0E1220, dark: 0xF4F6FB)
     static let textSecondary = Color.nx(light: 0x5B6478, dark: 0x9AA4B8)
     static let control = Color.nx(light: 0xFFFFFF, dark: 0x1B2433)
@@ -106,8 +106,8 @@ private struct CallBackdrop: View {
                 LinearGradient(colors: [CallPalette.bgTop, CallPalette.bgBottom],
                                startPoint: .top,
                                endPoint: .bottom)
-                RadialGradient(colors: [NXColor.accent.opacity(0.20), .clear],
-                               center: .top,
+                RadialGradient(colors: [NXColor.accent.opacity(0.24), .clear],
+                               center: .topLeading,
                                startRadius: 10,
                                endRadius: 520)
             }
@@ -154,6 +154,7 @@ private struct CallCircleControl: View {
                         .foregroundStyle(foreground)
                 }
                 .frame(width: size, height: size)
+                .shadow(color: Color.black.opacity(0.09), radius: 8, y: 4)
                 .opacity(enabled ? 1 : 0.55)
 
                 Text(title)
@@ -217,11 +218,12 @@ private struct CallAvatar: View {
     let size: CGFloat
     var pulsing: Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var animate = false
 
     var body: some View {
         ZStack {
-            if pulsing {
+            if pulsing && NXSettings.animations && !reduceMotion {
                 Circle()
                     .fill(NXColor.accent.opacity(0.16))
                     .frame(width: size * 1.18, height: size * 1.18)
@@ -236,7 +238,8 @@ private struct CallAvatar: View {
             AvatarView(name: peer.isKnownName ? peer.displayName : "",
                        size: size,
                        url: peer.isKnownName ? peer.avatarURL : nil)
-                .shadow(color: Color.black.opacity(0.18), radius: 24, x: 0, y: 12)
+                .overlay { Circle().stroke(Color.white.opacity(0.64), lineWidth: 3) }
+                .shadow(color: NXColor.accent.opacity(0.24), radius: 20, y: 10)
         }
         .onAppear { animate = true }
     }
@@ -656,7 +659,7 @@ private struct CallActiveVideoScreen: View {
 
     private var placeholder: some View {
         ZStack {
-            LinearGradient(colors: [Color(hex: 0x111827), Color(hex: 0x0B1220)],
+            LinearGradient(colors: [Color(hex: 0x191932), Color(hex: 0x0B1220)],
                            startPoint: .topLeading,
                            endPoint: .bottomTrailing)
             VStack(spacing: 16) {

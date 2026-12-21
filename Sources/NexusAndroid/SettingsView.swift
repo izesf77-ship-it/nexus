@@ -242,17 +242,17 @@ struct NXSettingsScreen: View {
 
     private var settingsContent: some View {
         ZStack {
-            NXScreenBackground()
+            NXAccountBackdrop(base: p.bg, accent: p.accent)
 
             ScrollView {
                 VStack(spacing: 14) {
                     HStack {
-                        Text("Настройки").font(p.font(32, weight: .bold)).tracking(-0.4).foregroundStyle(p.text)
-                        Spacer()
+                        Text("Настройки").font(p.font(21, weight: .bold)).foregroundStyle(p.text)
+                            .frame(maxWidth: .infinity, minHeight: 36)
                         if !embedded { Button("Готово", action: onClose).foregroundStyle(p.accent).frame(height: 44) }
                     }
                     if let me {
-                        ProfileGallery(api: session.api, user: me, accent: p.accent, size: 76, update: session.applyProfilePhoto)
+                        ProfileGallery(api: session.api, user: me, accent: p.accent, size: 88, update: session.applyProfilePhoto)
                             .id(me.id)
                     }
                     Button {
@@ -413,34 +413,14 @@ struct NXSettingsScreen: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 4) {
-                    Text(me?.displayName ?? "Вы")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
-                    if me?.verified == true {
-                        NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 18))
-                    }
-                }
-                Text("@" + (me?.username ?? ""))
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(p.textSecondary)
-                Text(me?.bio?.isEmpty == false ? (me?.bio ?? "") : "Профиль и безопасность")
-                    .font(.caption).lineLimit(1).foregroundStyle(p.textTertiary)
-            }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(p.textTertiary)
-        }
-        .accountCard(p)
+        NXAccountIdentity(name: me?.displayName ?? "Вы", username: me?.username ?? "",
+                          bio: me?.bio, verified: me?.verified == true,
+                          text: p.text, secondary: p.textSecondary, accent: p.accent)
     }
 
     private func section(_ title: String) -> some View {
-        Text(title.uppercased()).font(.system(size: 12.5, weight: .semibold)).tracking(0.7)
-            .foregroundStyle(p.textTertiary).padding(.horizontal, 4)
+        Text(title.uppercased()).font(.system(size: 12.5, weight: .semibold)).tracking(0.5)
+            .foregroundStyle(p.textSecondary).padding(.horizontal, 4)
             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
     }
 
@@ -468,11 +448,7 @@ struct NXSettingsScreen: View {
     private func navRow(_ title: String, detail: String?, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 15))
-                    .foregroundStyle(p.accent)
-                    .frame(width: 32, height: 32)
-                    .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 10))
+                NXAccountIcon(symbol: icon, fallback: p.accent)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(p.font(16)).foregroundStyle(p.text)
                     if let detail, !detail.isEmpty {

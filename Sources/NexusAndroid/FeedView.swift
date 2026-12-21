@@ -98,17 +98,12 @@ struct FeedView: View {
     // MARK: - Шапка
 
     private var header: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: -2) {
-                Text("NEXUS")
-                    .font(.system(size: 27, weight: .heavy, design: .rounded))
-                    .foregroundStyle(p.text)
-                Text("FEED")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .tracking(3.2)
-                    .foregroundStyle(p.accent)
-            }
-
+        HStack(spacing: 6) {
+            Text("Новости")
+                .font(.system(size: 24, weight: .bold))
+                .foregroundStyle(p.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             Spacer()
 
             iconButton("magnifyingglass") { showSearch = true }
@@ -118,12 +113,14 @@ struct FeedView: View {
                 showComposer = true
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(p.accentText)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 38, height: 38)
                     .background(p.accentSolid, in: Circle())
+                    .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Новая публикация")
         }
         .padding(.horizontal, 18)
         .padding(.top, 6)
@@ -133,12 +130,14 @@ struct FeedView: View {
     private func iconButton(_ name: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: name)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(p.textSecondary)
-                .frame(width: 36, height: 36)
-                .background(p.field, in: Circle())
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(p.accent)
+                .frame(width: 38, height: 38)
+                .background(p.card, in: Circle())
+                .frame(width: 44, height: 44)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Text(name == "bookmark" ? "Закладки" : "Поиск"))
     }
 
     // MARK: - Режим
@@ -156,22 +155,19 @@ struct FeedView: View {
                 } label: {
                     Text(item.title)
                         .font(.system(size: 14, weight: store.mode == item ? .semibold : .medium))
-                        .foregroundStyle(store.mode == item ? p.text : p.textSecondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background {
-                            if store.mode == item {
-                                Capsule(style: .continuous)
-                                    .fill(p.card)
-                                    .shadow(color: p.bubbleShadow, radius: 6, y: 2)
-                            }
+                        .foregroundStyle(store.mode == item ? p.accent : p.textSecondary)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .overlay(alignment: .bottom) {
+                            Capsule()
+                                .fill(p.accent)
+                                .frame(width: 42, height: 3)
+                                .opacity(store.mode == item ? 1 : 0)
                         }
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(4)
-        .background(Capsule(style: .continuous).fill(p.field))
+        .background(p.card, in: RoundedRectangle(cornerRadius: 16))
         .padding(.horizontal, 18)
         .padding(.bottom, 8)
     }
@@ -285,9 +281,11 @@ struct FeedView: View {
     private var emptyState: some View {
         VStack(spacing: 12) {
             Image(systemName: store.mode == .forYou ? "sparkles" : "person.2")
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(p.textTertiary)
-            Text(store.mode == .forYou ? "Пока пусто" : "Вы ни на кого не подписаны")
+                .font(.system(size: 34, weight: .medium))
+                .foregroundStyle(p.accent)
+                .frame(width: 88, height: 88)
+                .background(p.accentSoft, in: Circle())
+            Text(store.mode == .forYou ? "Соберите свою ленту" : "Вы ни на кого не подписаны")
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(p.text)
             Text(store.mode == .forYou
@@ -304,7 +302,7 @@ struct FeedView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(p.accentText)
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 9)
+                    .frame(minHeight: 44)
                     .background(p.accentSolid, in: Capsule())
             }
             .buttonStyle(.plain)
@@ -340,21 +338,21 @@ struct FeedPostCard: View {
     private var verified: Bool { post.channel?.verified ?? post.author.verified }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
                 Button(action: onAuthor) {
-                    NXAvatar(name: displayName, size: 42, url: post.author.avatarURL)
+                    NXAvatar(name: displayName, size: 46, url: post.author.avatarURL)
                 }
                 .buttonStyle(.plain)
 
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
                         Text(displayName)
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
                         if verified {
-                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 15))
+                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 16))
                         }
                         Spacer(minLength: 4)
                         Text(FeedTime.short(post.createdAt))
@@ -381,9 +379,9 @@ struct FeedPostCard: View {
 
             if !post.body.isEmpty {
                 Text(post.body)
-                    .font(.system(size: 15.5))
+                    .font(.system(size: 16))
                     .foregroundStyle(p.text)
-                    .lineSpacing(2.4)
+                    .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .onTapGesture(perform: onOpen)
             }
@@ -403,9 +401,12 @@ struct FeedPostCard: View {
                     .foregroundStyle(p.textTertiary)
             }
 
-            actionRow
+            Rectangle().fill(p.hairline).frame(height: 0.6)
+            actionRow.padding(.top, -8)
         }
-        .padding(13)
+        .padding(.horizontal, 15)
+        .padding(.top, 15)
+        .padding(.bottom, 6)
         .background(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .fill(p.card)
@@ -430,9 +431,9 @@ struct FeedPostCard: View {
                 AndroidBridge.shareFeedText("\(displayName) в NEXUS FEED:\n\(post.body)")
             } label: {
                 Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(p.textSecondary)
-                    .frame(width: 32, height: 28)
+                    .frame(width: 36, height: 44)
             }.buttonStyle(.plain)
         }
         .padding(.top, 2)
@@ -443,15 +444,15 @@ struct FeedPostCard: View {
         Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.system(size: 16, weight: .medium))
                 if count > 0 {
                     Text(FeedCount.short(count))
                         .font(.system(size: 12, weight: .medium))
                 }
             }
             .foregroundStyle(tint)
-            .frame(height: 28)
-            .padding(.trailing, 14)
+            .frame(height: 44)
+            .padding(.trailing, 10)
         }
         .buttonStyle(.plain)
     }

@@ -36,7 +36,7 @@ struct ProfileView: View {
             .padding(.bottom, 30)
         }
         .scrollIndicators(.hidden)
-        .background(NXScreenBackground())
+        .background(NXAccountBackdrop(base: NXColor.bg, accent: NXColor.accent))
         .navigationTitle("Профиль")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showEdit) {
@@ -66,14 +66,14 @@ struct ProfileView: View {
     private var header: some View {
         VStack(spacing: 12) {
             if let user {
-                ProfileGallery(api: session.api, user: user, accent: NXColor.accent, update: session.applyProfilePhoto)
+                ProfileGallery(api: session.api, user: user, accent: NXColor.accent, size: 106, update: session.applyProfilePhoto)
                     .id(user.id)
             }
 
             VStack(spacing: 5) {
                 HStack(spacing: 5) {
                     Text(session.myName)
-                        .font(.system(size: 25, weight: .bold))
+                        .font(.system(size: 26, weight: .bold))
                         .foregroundStyle(NXColor.text)
                         .multilineTextAlignment(.center)
                         .lineLimit(1)
@@ -82,7 +82,7 @@ struct ProfileView: View {
                         Button {
                             showVerification = true
                         } label: {
-                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 25))
+                            NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 26))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Подтверждённый аккаунт. Подробнее")
@@ -101,8 +101,8 @@ struct ProfileView: View {
                         }
                         .foregroundStyle(NXColor.accent)
                         .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(NXColor.accentSoft, in: Capsule())
+                        .padding(.vertical, 7)
+                        .background(NXColor.card, in: Capsule())
                     }
                     .buttonStyle(.plain)
 
@@ -115,8 +115,8 @@ struct ProfileView: View {
                         Image(systemName: "qrcode")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(NXColor.accent)
-                            .frame(width: 28, height: 25)
-                            .background(NXColor.accentSoft, in: Capsule())
+                            .frame(width: 38, height: 34)
+                            .background(NXColor.card, in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Показать QR-код профиля")
@@ -153,7 +153,7 @@ struct ProfileView: View {
                     .foregroundStyle(NXColor.accentText)
                     .frame(maxWidth: .infinity)
                     .frame(height: 48)
-                    .background(NXColor.accentSolid, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(NXColor.accentSolid, in: Capsule())
             }
             .buttonStyle(.plain)
 
@@ -165,7 +165,7 @@ struct ProfileView: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(NXColor.accent)
                     .frame(width: 48, height: 48)
-                    .background(NXColor.accentSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(NXColor.card, in: Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Как вас видят другие")
