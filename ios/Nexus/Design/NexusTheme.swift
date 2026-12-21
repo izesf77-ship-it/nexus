@@ -240,9 +240,9 @@ enum NXFont {
     static var title: Font { scaled(23, weight: .semibold, textStyle: .title2) }
     static var headline: Font { scaled(18, weight: .semibold, textStyle: .headline) }
     static var sectionTitle: Font { scaled(12.5, weight: .semibold, textStyle: .footnote) }
-    static var chatName: Font { scaled(16.5, weight: .semibold, textStyle: .body) }
+    static var chatName: Font { scaled(17, weight: .semibold, textStyle: .body) }
     static var message: Font { scaled(16.5, weight: .regular, textStyle: .body) }
-    static var preview: Font { scaled(14.5, weight: .regular, textStyle: .subheadline) }
+    static var preview: Font { scaled(15, weight: .regular, textStyle: .subheadline) }
     static var body: Font { scaled(16, weight: .regular, textStyle: .body) }
     static var bodyMedium: Font { scaled(16, weight: .medium, textStyle: .body) }
     static var caption: Font { scaled(13, weight: .regular, textStyle: .footnote) }
@@ -1056,6 +1056,7 @@ struct NXVerifiedBadge: View {
 
 struct NXBadge: View {
     let count: Int
+    var muted = false
 
     var body: some View {
         Text(count > 99 ? "99+" : "\(count)")
@@ -1063,7 +1064,7 @@ struct NXBadge: View {
             .foregroundStyle(NXColor.accentText)
             .padding(.horizontal, 6.5)
             .frame(minWidth: 21, minHeight: 21)
-            .background(NXColor.accentSolid, in: Capsule())
+            .background(muted ? NXColor.textSecondary : NXColor.accentSolid, in: Capsule())
     }
 }
 
