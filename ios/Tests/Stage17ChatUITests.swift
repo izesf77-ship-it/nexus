@@ -322,8 +322,8 @@ final class NXChatFilterTests: XCTestCase {
 
     func testAvatarPalette() {
         let pair = NXAvatarPalette.colors(for: "А")
-        XCTAssertEqual(pair.0, 0xB45432)
-        XCTAssertEqual(pair.1, 0x983B32)
+        XCTAssertEqual(pair.0, 0xF98954)
+        XCTAssertEqual(pair.1, 0xD64358)
     }
 }
 

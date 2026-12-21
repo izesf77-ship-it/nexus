@@ -53,7 +53,7 @@ struct ChatsTab: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                NXScreenBackground()
+                NXColor.card.ignoresSafeArea()
 
                 VStack(spacing: 0) {
                     header
@@ -178,37 +178,41 @@ struct ChatsTab: View {
     // MARK: Шапка
 
     private var header: some View {
-        VStack(spacing: 14) {
-            HStack(alignment: .center, spacing: 12) {
-                NexusMark(size: 30)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Чаты")
-                        .font(NXFont.largeTitle)
-                        .tracking(-0.4)
-                        .foregroundStyle(NXColor.text)
-                    Text(subtitle)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(NXColor.textSecondary)
+        VStack(spacing: 8) {
+            HStack {
+                Button {
+                    Haptics.tap()
+                    showContacts = true
+                } label: {
+                    Image(systemName: "person.2")
+                        .font(.system(size: 21, weight: .medium))
+                        .foregroundStyle(NXColor.accent)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-
-                Spacer(minLength: 4)
-
-                HStack(spacing: 8) {
-                    NXGlassButton(systemName: "person.2", tint: NXColor.textSecondary) {
-                        Haptics.tap()
-                        showContacts = true
-                    }
-                    .accessibilityLabel("Контакты")
-
-                    NXGlassButton(systemName: "square.and.pencil") {
-                        Haptics.tap()
-                        showCreateMenu = true
-                    }
-                    .accessibilityLabel("Создать чат или группу")
+                .buttonStyle(.plain)
+                .accessibilityLabel("Контакты")
+                Spacer()
+                Text("Чаты")
+                    .font(.system(size: 21, weight: .bold))
+                    .foregroundStyle(NXColor.text)
+                    .accessibilityValue(Text(subtitle))
+                Spacer()
+                Button {
+                    Haptics.tap()
+                    showCreateMenu = true
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(NXColor.accentText)
+                        .frame(width: 38, height: 38)
+                        .background(NXColor.accentSolid, in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Создать чат или группу")
             }
-
             HStack(spacing: 8) {
                 NXSearchField(text: $query, placeholder: unreadOnly ? "В непрочитанных" : "Имя или @username")
                 Button {
@@ -219,14 +223,14 @@ struct ChatsTab: View {
                         .font(.system(size: 23, weight: .medium))
                         .foregroundStyle(unreadOnly ? NXColor.accentText : NXColor.accent)
                         .frame(width: 44, height: 44)
-                        .background(unreadOnly ? NXColor.accentSolid : NXColor.field, in: RoundedRectangle(cornerRadius: 13))
+                        .background(unreadOnly ? NXColor.accentSolid : NXColor.field, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(unreadOnly ? "Показать все чаты" : "Только непрочитанные")
             }
         }
-        .padding(.horizontal, NXMetric.screenPadding)
-        .padding(.top, 8)
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
         .padding(.bottom, 10)
     }
 
@@ -341,7 +345,7 @@ struct ChatsTab: View {
                     ChatRow(item: item, saved: session.chatModels[item.id]?.isSaved == true,
                             onOpen: { open(item) },
                             onProfile: { profileItem = item })
-                    .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                     .listRowBackground(NXColor.card)
                     .listRowSeparatorTint(NXColor.hairline)
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
@@ -428,7 +432,7 @@ struct ChatsTab: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
@@ -501,11 +505,11 @@ struct ChatRow: View {
                 Group {
                     if saved {
                         Image(systemName: "bookmark.fill").font(.title2).foregroundStyle(.white)
-                            .frame(width: 50, height: 50).background(Color.indigo.gradient, in: Circle())
+                            .frame(width: 56, height: 56).background(LinearGradient(colors: [Color(hex: 0x55C6FA), Color(hex: 0x2965E9)], startPoint: .top, endPoint: .bottom), in: Circle())
                     } else if item.official {
-                        NXOfficialAvatar(size: 50)
+                        NXOfficialAvatar(size: 56)
                     } else {
-                        AvatarView(name: item.title, size: 50, url: item.peerAvatar)
+                        AvatarView(name: item.title, size: 56, url: item.peerAvatar)
                     }
                 }
                 .contentShape(Circle())
@@ -543,7 +547,7 @@ struct ChatRow: View {
 
                         if let date = item.date {
                             Text(NXDate.listStamp(date))
-                                .font(.system(size: 11.5, weight: hasUnread ? .semibold : .regular))
+                                .font(.system(size: 12, weight: hasUnread ? .semibold : .regular))
                                 .foregroundStyle(hasUnread ? NXColor.accent : NXColor.textTertiary)
                         }
                     }
@@ -551,13 +555,13 @@ struct ChatRow: View {
                     HStack(spacing: 8) {
                         Text(item.preview)
                             .font(NXFont.preview)
-                            .foregroundStyle(hasUnread ? NXColor.textSecondary : NXColor.textTertiary)
+                            .foregroundStyle(hasUnread ? NXColor.text : NXColor.textSecondary)
                             .lineLimit(1)
 
                         Spacer(minLength: 6)
 
                         if hasUnread {
-                            NXBadge(count: item.unread)
+                            NXBadge(count: item.unread, muted: item.muted)
                         }
                     }
                 }
@@ -567,7 +571,7 @@ struct ChatRow: View {
             .buttonStyle(.plain)
             .accessibilityLabel(accessibilityTitle)
         }
-        .padding(.vertical, 11)
+        .padding(.vertical, 10)
         .contentShape(Rectangle())
     }
 }
