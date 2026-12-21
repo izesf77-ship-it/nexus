@@ -532,10 +532,6 @@ struct FeedMediaImage: View {
     var body: some View {
         Group {
             if media.isVideo {
-                // A video has no still frame on the server: the poster is drawn
-                // locally and the file is only fetched when someone taps it.
-                // Four AVPlayers inside a scrolling list is how a feed starts
-                // dropping frames.
                 FeedVideoPoster(media: media)
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -567,19 +563,31 @@ struct FeedMediaImage: View {
     }
 }
 
-/// Placeholder for a video: dark card, play glyph, duration. No frame grab —
-/// that would mean downloading the file to show a thumbnail of it.
 struct FeedVideoPoster: View {
     let media: FeedMedia
+    @State private var frameData: Data?
+    @State private var ready = false
 
     var body: some View {
         ZStack {
             LinearGradient(colors: [Color(hex: 0x232B3D), Color(hex: 0x0E1421)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
-            Image(systemName: "play.circle.fill")
-                .font(.system(size: 40, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.94))
-                .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
+            if let frameData, let still = UIImage(data: frameData) {
+                GeometryReader { proxy in
+                    Image(uiImage: still).resizable().scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .clipped()
+                }
+            }
+            if ready {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 21, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .frame(width: 50, height: 50)
+                    .background(Color.black.opacity(0.48), in: Circle())
+            } else {
+                ProgressView().tint(Color.white)
+            }
             if let duration = media.durationLabel {
                 VStack {
                     Spacer()
@@ -598,6 +606,25 @@ struct FeedVideoPoster: View {
             }
         }
         .clipped()
+        .accessibilityLabel("Воспроизвести видео")
+        .task(id: media.url) {
+            frameData = nil
+            ready = false
+            guard let base = URL(string: BuildStamp.apiURL),
+                  let url = FeedClipCache.source(media.url, base: base) else { ready = true; return }
+            let data = await FeedClipCache.shared.frame(url) { file in
+                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file))
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width: 960, height: 960)
+                generator.requestedTimeToleranceBefore = .zero
+                generator.requestedTimeToleranceAfter = CMTime(seconds: 0.1, preferredTimescale: 600)
+                guard let (cg, _) = try? await generator.image(at: .zero) else { return nil }
+                return UIImage(cgImage: cg).jpegData(compressionQuality: 0.84)
+            }
+            guard !Task.isCancelled else { return }
+            frameData = data
+            ready = true
+        }
     }
 }
 
@@ -606,7 +633,8 @@ struct FeedVideoSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer?
-    @State private var local: URL?
+    @State private var local: FeedClipFile?
+    @State private var activatedAudio = false
     @State private var failed = false
     @State private var retry = 0
 
@@ -638,22 +666,22 @@ struct FeedVideoSheet: View {
         }
         .task(id: retry) {
             failed = false
-            // The public feed endpoint currently serves whole files without
-            // byte ranges. Play a local copy to make seeking reliable.
-            guard let url = FeedMediaURL.url(media.url) else { failed = true; return }
+            guard let base = URL(string: BuildStamp.apiURL),
+                  let url = FeedClipCache.source(media.url, base: base) else { failed = true; return }
             do {
-                let (temp, response) = try await URLSession.shared.download(from: url)
-                defer { try? FileManager.default.removeItem(at: temp) }
+                let clip = try await FeedClipCache.shared.file(url)
                 try Task.checkCancellation()
-                guard (response as? HTTPURLResponse)?.statusCode == 200,
-                      response.expectedContentLength <= FeedVideoDraft.maximum else {
-                    throw URLError(.badServerResponse)
+                local = clip
+                let created = AVPlayer(url: clip.url)
+                // Never reconfigure the route owned by an ongoing call.
+                if !NXCallAudioSession.shared.isMediaAudioReady {
+                    let audio = AVAudioSession.sharedInstance()
+                    try audio.setCategory(.playback, mode: .moviePlayback)
+                    try audio.setActive(true)
+                    activatedAudio = true
                 }
-                let destination = FileManager.default.temporaryDirectory
-                    .appendingPathComponent(UUID().uuidString).appendingPathExtension("mp4")
-                try FileManager.default.moveItem(at: temp, to: destination)
-                local = destination
-                let created = AVPlayer(url: destination)
+                created.isMuted = false
+                created.volume = 1
                 player = created
                 created.play()
             } catch {
@@ -662,9 +690,15 @@ struct FeedVideoSheet: View {
         }
         .onDisappear {
             player?.pause()
+            player?.replaceCurrentItem(with: nil)
             player = nil
-            if let local { try? FileManager.default.removeItem(at: local) }
             local = nil
+            let audio = AVAudioSession.sharedInstance()
+            if activatedAudio && !NXCallAudioSession.shared.isMediaAudioReady &&
+                audio.category == .playback && audio.mode == .moviePlayback {
+                try? audio.setActive(false, options: .notifyOthersOnDeactivation)
+            }
+            activatedAudio = false
         }
     }
 }
@@ -679,7 +713,6 @@ struct FeedMediaGrid: View {
                 ZStack {
                     FeedMediaImage(media: first)
                         .aspectRatio(first.aspectRatio, contentMode: .fit)
-                    if first.isVideo { videoBadge }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .contentShape(Rectangle())
@@ -693,7 +726,6 @@ struct FeedMediaGrid: View {
                         ZStack {
                             FeedMediaImage(media: pair.element)
                                 .aspectRatio(1, contentMode: .fill)
-                            if pair.element.isVideo { videoBadge }
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .contentShape(Rectangle())
@@ -706,13 +738,6 @@ struct FeedMediaGrid: View {
         }
     }
 
-    private var videoBadge: some View {
-        Image(systemName: "play.fill")
-            .font(.system(size: 14, weight: .bold))
-            .foregroundStyle(.white)
-            .padding(9)
-            .background(.black.opacity(0.42), in: Circle())
-    }
 }
 
 // MARK: - Time and counts

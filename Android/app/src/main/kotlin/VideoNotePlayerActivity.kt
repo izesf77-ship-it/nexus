@@ -6,6 +6,7 @@ import android.graphics.Outline
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.ColorDrawable
 import android.media.MediaPlayer
+import android.media.AudioAttributes
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -177,7 +178,7 @@ class VideoNotePlayerActivity : AppCompatActivity() {
         })
 
         // Remote feed previews never pass through the private chat export path.
-        path?.let { File(it) }?.takeIf { it.isAbsolute && it.isFile }?.let { file ->
+        path?.let { File(it) }?.takeIf { it.isAbsolute && it.isFile && !it.name.startsWith("nx-feed-") }?.let { file ->
             val actions = LinearLayout(this).apply {
                 gravity = Gravity.CENTER
                 background = roundedBackground(0x66000000, 22)
@@ -259,6 +260,12 @@ class VideoNotePlayerActivity : AppCompatActivity() {
         val source = path ?: return
         val media = MediaPlayer()
         try {
+            if (!round) {
+                media.setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
+                media.setVolume(1f, 1f)
+            }
             media.setDataSource(source)
             media.setSurface(Surface(surfaceTexture))
             media.isLooping = round
