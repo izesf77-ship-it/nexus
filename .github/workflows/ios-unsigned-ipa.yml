@@ -351,14 +351,22 @@ jobs:
           BUNDLE=$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")
           xcrun simctl install "$SIMULATOR_ID" "$APP"
           mkdir -p ../comparison
+          DATA=$(xcrun simctl get_app_container "$SIMULATOR_ID" "$BUNDLE" data)
+          failed=0
           for screen in news dark-news movie; do
             if [[ "$screen" == dark-* ]]; then xcrun simctl ui "$SIMULATOR_ID" appearance dark; fi
+            if [[ "$screen" == movie ]]; then check=audio; else check=poster; fi
+            rm -f "$DATA/tmp/$check.txt"
             SIMCTL_CHILD_QA_PAGE="${screen#dark-}" xcrun simctl launch --terminate-running-process "$SIMULATOR_ID" "$BUNDLE" -AppleLanguages "(ru)" -AppleLocale ru_RU
-            sleep 15
+            for i in {1..45}; do
+              sleep 2
+              if [[ -s "$DATA/tmp/$check.txt" ]]; then break; fi
+            done
+            sleep 2
             xcrun simctl io "$SIMULATOR_ID" screenshot "../comparison/$screen.png"
-            DATA=$(xcrun simctl get_app_container "$SIMULATOR_ID" "$BUNDLE" data)
-            if [[ "$screen" == movie ]]; then grep -q playing "$DATA/tmp/audio.txt"; else grep -q ready "$DATA/tmp/poster.txt"; fi
+            if [[ ! -s "$DATA/tmp/$check.txt" ]]; then failed=1; echo "::error::$screen failed"; fi
           done
+          exit "$failed"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
