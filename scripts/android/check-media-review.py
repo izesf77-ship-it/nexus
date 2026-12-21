@@ -25,6 +25,13 @@ class LocalUpload(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        downloads.append(self.path)
+        self.send_response(404 if self.path.endswith('/missing') else 200)
+        self.send_header('Content-Type', 'video/mp4')
+        self.end_headers()
+        self.wfile.write(b'clip')
+
     def do_POST(self):
         assert self.path == '/v1/feed/media'
         assert self.headers['X-Device-Id'] == 'test-device'
@@ -54,6 +61,7 @@ swift += block(media, 'struct NXMediaDraft')
 swift += block(review, 'final class NXAttachmentBatch')
 swift += block(feed, 'struct FeedMediaUpload')
 swift += block(feed, 'final class FeedVideoDraft')
+swift += (root / 'Sources/NexusAndroid/FeedClipCache.swift').read_text()
 swift += '''
 struct SessionExpiredError: Error {}
 actor APIClient {
@@ -114,10 +122,37 @@ func testUpload() async throws {
     clip = nil
     precondition(!exists(url))
 }
+func testVideoCache() async throws {
+    let base = URL(string: "https://feed.example")!
+    precondition(FeedClipCache.source("/v1/feed/media/one", base:base)?.host == base.host)
+    for invalid in ["https://other.example/v1/feed/media/one", "/v1/private", "http://feed.example/v1/feed/media/one"] {
+        precondition(FeedClipCache.source(invalid, base:base) == nil)
+    }
+    let cache = FeedClipCache()
+    let clip = URL(string: "http://127.0.0.1:PORT/v1/feed/media/one")!
+    let poster = await cache.frame(clip) { try? Data(contentsOf: $0) }
+    precondition(poster == Data("clip".utf8))
+    let playing = try await cache.file(clip)
+    let other = clip.deletingLastPathComponent().appendingPathComponent("two")
+    async let a = cache.file(other)
+    async let b = cache.file(other)
+    let copies = try await (a,b)
+    precondition(copies.0.url == copies.1.url)
+    _ = try await cache.file(other.appendingPathComponent("three"))
+    let evicted = await cache.cached(clip)
+    precondition(evicted == nil && exists(playing.url))
+    let saved = await cache.frame(clip) { _ in fatalError("decoded a cached poster twice") }
+    precondition(saved == poster)
+    let missing = try? await cache.file(clip.appendingPathComponent("missing"))
+    precondition(missing == nil)
+    print("PASS: shared download, poster reuse, active playback during eviction, invalid URL and missing clip")
+}
+try await testVideoCache()
 try testSelection()
 try await testUpload()
 print("PASS: ordered picks, duplicate send guard, cancellation cleanup, video type and size, streamed multipart, refresh and replay")
 '''
+downloads = []
 calls = []
 with HTTPServer(('127.0.0.1', 0), LocalUpload) as server, tempfile.TemporaryDirectory() as work:
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -126,6 +161,7 @@ with HTTPServer(('127.0.0.1', 0), LocalUpload) as server, tempfile.TemporaryDire
         path.write_text(swift.replace(':PORT', ':' + str(server.server_port)))
         subprocess.run([os.environ.get('SWIFT_FRONTEND', 'swift-frontend'), '-interpret', str(path)],
                        cwd=work, timeout=60, check=True)
+        assert len(downloads) == 4, downloads
         assert calls == ['Bearer first', 'Bearer second']
     finally:
         server.shutdown()
