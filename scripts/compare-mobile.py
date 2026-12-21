@@ -312,10 +312,18 @@ if sys.argv[1]=='ios':
  edit('ios/Nexus/Features/Feed.swift','            frameData = data','''            frameData = data
             if data != nil { try? Data("ready".utf8).write(to: FileManager.default.temporaryDirectory.appendingPathComponent("poster.txt")) }''')
  edit('ios/Nexus/Features/Feed.swift','                created.play()','''                created.play()
-                try await Task.sleep(nanoseconds: 3_000_000_000)
                 let tracks = try await AVURLAsset(url: clip.url).loadTracks(withMediaType: .audio)
                 let audio = AVAudioSession.sharedInstance()
-                if created.currentTime().seconds > 0 && !created.isMuted && created.volume > 0 && !tracks.isEmpty && audio.category == .playback && audio.mode == .moviePlayback {
-                    try Data("playing".utf8).write(to: FileManager.default.temporaryDirectory.appendingPathComponent("audio.txt"))
+                let qa = FileManager.default.temporaryDirectory
+                for _ in 0..<45 {
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                    let now = created.currentTime().seconds
+                    let enabled = created.currentItem?.tracks.contains { $0.assetTrack?.mediaType == .audio && $0.isEnabled } == true
+                    let state = "t=\\(now) muted=\\(created.isMuted) vol=\\(created.volume) tracks=\\(tracks.count) enabled=\\(enabled) category=\\(audio.category.rawValue) mode=\\(audio.mode.rawValue)"
+                    try Data(state.utf8).write(to: qa.appendingPathComponent("audio-state.txt"))
+                    if now > 0 && !created.isMuted && created.volume > 0 && !tracks.isEmpty && enabled && audio.category == .playback && audio.mode == .moviePlayback {
+                        try Data("playing".utf8).write(to: qa.appendingPathComponent("audio.txt"))
+                        break
+                    }
                 }''')
  edit('ios/Nexus/App/NexusApp.swift','        case "media": NXAttachmentReview','        case "movie": FeedVideoSheet(media: try! JSONDecoder().decode(FeedMedia.self, from: Data(#"'+json.dumps(clip)+'"#.utf8)))\n        case "media": NXAttachmentReview')
