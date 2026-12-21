@@ -180,15 +180,15 @@ struct NXTheme: Codable, Identifiable, Hashable {
     static let nexus = NXTheme(
         id: "nexus",
         name: "NEXUS",
-        summary: "Фирменная тема: нейтральные поверхности и индиго-акцент.",
+        summary: "Фирменная тема: нейтральные поверхности и синий акцент.",
         category: .minimal,
-        light: NXThemeTone(background: 0xF6F6F9, surface: 0xFFFFFF, accent: 0x4E5AF2,
-                           bubbleIn: 0xFFFFFF, bubbleOut: 0xE1FFC7, bubbleOutEnd: 0xE1FFC7,
-                           text: 0x0C0E13),
-        dark: NXThemeTone(background: 0x090B0F, surface: 0x14171E, accent: 0x8E96FF,
-                          bubbleIn: 0x212121, bubbleOut: 0x766AC8, bubbleOutEnd: 0x766AC8,
+        light: NXThemeTone(background: 0xF1F4F9, surface: 0xFFFFFF, accent: 0x126AE5,
+                           bubbleIn: 0xFFFFFF, bubbleOut: 0xD6EEFF, bubbleOutEnd: 0xBDDFFF,
+                           text: 0x101A2D),
+        dark: NXThemeTone(background: 0x0C131F, surface: 0x131E2E, accent: 0x68B7FF,
+                          bubbleIn: 0x1B2A40, bubbleOut: 0x165DB9, bubbleOutEnd: 0x214B9B,
                           text: 0xF5F6F9),
-        bubble: NXThemeBubble(radius: 15, gradient: false, glass: false, opacity: 1),
+        bubble: NXThemeBubble(radius: 18, gradient: true, glass: false, opacity: 1),
         typeface: .system,
         wallpaper: "nexus"
     )

@@ -215,13 +215,13 @@ final class NexusTests: XCTestCase {
         // Светлая тема — продуктовая: почти нейтральный фон, белые карточки,
         // один акцент. Тест падает, если кто-то поменяет токены, не обновив
         // этот список: тогда «О приложении» и скриншоты разойдутся с кодом.
-        assertColor(NXColor.bg, light: 0xF6F6F9, dark: 0x090B0F)
-        assertColor(NXColor.card, light: 0xFFFFFF, dark: 0x14171E)
-        assertColor(NXColor.bubbleOut, light: 0xE1FFC7, dark: 0x766AC8)
-        assertColor(NXColor.bubbleIn, light: 0xFFFFFF, dark: 0x212121)
-        assertColor(NXColor.accent, light: 0x4E5AF2, dark: 0x8E96FF)
-        assertColor(NXColor.text, light: 0x0C0E13, dark: 0xF5F6F9)
-        XCTAssertEqual(NXMetric.bubbleRadius, 15, accuracy: 0.01)
+        assertColor(NXColor.bg, light: 0xF1F4F9, dark: 0x0C131F)
+        assertColor(NXColor.card, light: 0xFFFFFF, dark: 0x131E2E)
+        assertColor(NXColor.bubbleOut, light: 0xD6EEFF, dark: 0x165DB9)
+        assertColor(NXColor.bubbleIn, light: 0xFFFFFF, dark: 0x1B2A40)
+        assertColor(NXColor.accent, light: 0x126AE5, dark: 0x68B7FF)
+        assertColor(NXColor.text, light: 0x101A2D, dark: 0xF5F6F9)
+        XCTAssertEqual(NXMetric.bubbleRadius, 18, accuracy: 0.01)
     }
 
     // MARK: - Темы

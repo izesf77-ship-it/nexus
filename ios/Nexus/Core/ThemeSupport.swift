@@ -108,8 +108,8 @@ struct NXChatBackgroundPreset: Identifiable, Hashable {
     let isDark: Bool
 
     static let all: [NXChatBackgroundPreset] = [
-        .init(id: "nexus", title: "NEXUS", light: [0xF3F4FB, 0xE8EBFA, 0xF7F1FB],
-              dark: [0x0B0E14, 0x121724, 0x0D1018], pattern: .contours, isDark: false),
+        .init(id: "nexus", title: "NEXUS", light: [0xDAEAFC, 0xE6F3F4, 0xDCE6F9],
+              dark: [0x0B1321, 0x0F2032, 0x0C1726], pattern: .contours, isDark: false),
         .init(id: "rose", title: "Роза", light: [0xFDF1F4, 0xFBE4EC, 0xF7EDF7],
               dark: [0x170E12, 0x1F1119, 0x150D11], pattern: .none, isDark: false),
         .init(id: "sky", title: "Небо", light: [0xEEF6FF, 0xE3F0FF, 0xF0F8FF],
