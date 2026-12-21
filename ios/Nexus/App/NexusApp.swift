@@ -1540,6 +1540,13 @@ final class AppSession: ObservableObject {
 
     // MARK: - Сообщения
 
+    /// Read only the current account's local history. Opening the preview
+    /// must never run the chat loader or advance read receipts.
+    func previewMessages(for chatID: String) -> [ChatMessage] {
+        ChatPreviewHistory.latest(chatID: chatID, live: messages[chatID],
+                                  cached: cache.cachedMessages(for: chatID))
+    }
+
     func loadMessages(for chat: APIChat) async {
         // Черновик — не серверный чат: ни REST-истории, ни MLS-группы, ни
         // read receipt. Он существует только на экране до первого действия.

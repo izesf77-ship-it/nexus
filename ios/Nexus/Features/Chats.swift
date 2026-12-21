@@ -341,25 +341,6 @@ struct ChatsTab: View {
                     ChatRow(item: item, saved: session.chatModels[item.id]?.isSaved == true,
                             onOpen: { open(item) },
                             onProfile: { profileItem = item })
-                    .contextMenu {
-                        Button {
-                            previewItem = item
-                        } label: {
-                            Label("Предпросмотр", systemImage: "eye")
-                        }
-                        Button {
-                            open(item)
-                        } label: {
-                            Label("Открыть", systemImage: "bubble.left")
-                        }
-                        if item.peerId != nil && !item.official {
-                            Button {
-                                profileItem = item
-                            } label: {
-                                Label("Профиль", systemImage: "person.crop.circle")
-                            }
-                        }
-                    }
                     .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
                     .listRowBackground(NXColor.card)
                     .listRowSeparatorTint(NXColor.hairline)
@@ -385,6 +366,18 @@ struct ChatsTab: View {
                         }
                     }
                     .contextMenu {
+                        Button {
+                            previewItem = item
+                        } label: {
+                            Label("Предпросмотр", systemImage: "eye")
+                        }
+                        if item.peerId != nil && !item.official && session.chatModels[item.id]?.isSaved != true {
+                            Button {
+                                profileItem = item
+                            } label: {
+                                Label("Профиль", systemImage: "person.crop.circle")
+                            }
+                        }
                         Button {
                             open(item)
                         } label: {
@@ -426,6 +419,11 @@ struct ChatsTab: View {
                                 Label("Удалить чат", systemImage: "trash")
                             }
                         }
+                    } preview: {
+                        ChatPeekCard(item: item, session: session)
+                    }
+                    .accessibilityAction(named: Text("Предпросмотр")) {
+                        previewItem = item
                     }
                 }
             }
