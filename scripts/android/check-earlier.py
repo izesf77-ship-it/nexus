@@ -49,7 +49,7 @@ final class TestSession {
     var historyCache:Cache? = Cache()
     func start(_ n:Int64) { resetEarlier(n) }
 """
-swift += session[session.index('    private(set) var earlierCursor:'):session.index('    public func open(_ chat: APIChat)')]
+swift += session[session.index('    private(set) var earlierCursor:'):session.index('    @MainActor\n    public func open(_ chat: APIChat)')]
 for name in ['private static func oldestSeq(', 'private func cacheDecoded(']:
     start = session.index(name)
     swift += session[start:session.index('\n    }',start)+6]+'\n'

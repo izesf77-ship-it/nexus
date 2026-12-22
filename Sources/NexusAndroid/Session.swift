@@ -130,7 +130,14 @@ public final class Session {
     /// Открытый чат и его сообщения. Пустой `openChat` означает список чатов.
     public var openChat: APIChat?
     public var messages: [ChatMessage] = []
-    public var isLoadingMessages = false
+    private var historyRequest: UUID?
+    public var isLoadingMessages: Bool { historyRequest != nil }
+    private(set) var historyFailed = false
+
+    private func resetHistoryRequest() {
+        historyRequest = nil
+        historyFailed = false
+    }
     private var pendingComposerAction: UUID?
     public var isSending: Bool { pendingComposerAction != nil }
     public var composer = ""
@@ -669,6 +676,7 @@ public final class Session {
         flushDrafts()
         draftTexts = [:]
         historyCache = nil
+        resetHistoryRequest()
         openChat = nil
         composer = ""
         channel = nil
@@ -835,7 +843,9 @@ public final class Session {
         }
     }
 
+    @MainActor
     public func open(_ chat: APIChat) async {
+        resetHistoryRequest()
         resetEarlier()
         pendingComposerAction = nil
         openChat = chat
@@ -850,6 +860,7 @@ public final class Session {
         memberNames = [:]
         verifiedMembers = []
         await loadMessages(for: chat)
+        guard openChat?.id == chat.id else { return }
         await loadMemberNames(for: chat)
     }
 
@@ -863,6 +874,7 @@ public final class Session {
             clearDraft(chatID: chat.id)
         }
         pendingComposerAction = nil
+        resetHistoryRequest()
         openChat = nil
         messages = []
         composer = restoredText()
@@ -890,22 +902,32 @@ public final class Session {
         verifiedMembers = verified
     }
 
-    public func loadMessages(for chat: APIChat) async {
+    @MainActor public func loadMessages(for chat: APIChat) async {
         // Черновик не серверный чат: ни REST-истории, ни MLS-группы, ни
         // read receipt, ни unread.
         guard !isDraftChat(chat.id) else { return }
-        guard let chatCore = self.chat else { return }
-        isLoadingMessages = true
-        defer { isLoadingMessages = false }
+        guard openChat?.id == chat.id, let chatCore = self.chat else { return }
+        let request = UUID()
+        historyRequest = request
+        historyFailed = false
+        // A -> B -> A can reuse the same chat id while the first request is in flight.
+        func current() -> Bool {
+            historyRequest == request && openChat?.id == chat.id && self.chat === chatCore && !Task.isCancelled
+        }
+        defer { if historyRequest == request { historyRequest = nil } }
         do {
             // Официальный канал пишет сервер: сообщения не зашифрованы MLS и
             // приходят карточками system_event. Расшифровывать там нечего.
             if chat.type == "system" {
                 let page = try await api.messages(chatId: chat.id, limit: 50)
+                guard current() else { return }
                 messages = page.messages.compactMap(Self.systemMessage(chatId: chat.id))
+                if chat.unreadCount > 0, let last = messages.map(\.seq).max() {
+                    await markRead(chat, displayedMaxSeq: last, unresolvedMinSeq: nil, handledMaxSeq: last)
+                }
             } else {
                 let loaded = try await loadHistory(for: chat, core: chatCore)
-                guard openChat?.id == chat.id, self.chat === chatCore else { return }
+                guard current() else { return }
                 resetEarlier(loaded.earlier)
                 if chat.isSaved {
                     let known = Set(loaded.messages.map(\.id))
@@ -935,7 +957,8 @@ public final class Session {
                                handledMaxSeq: loaded.handledMaxSeq)
             }
         } catch {
-            self.error = Session.describe(error)
+            guard current(), !(error is CancellationError) else { return }
+            historyFailed = true
         }
     }
 
