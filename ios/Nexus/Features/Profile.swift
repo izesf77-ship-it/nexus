@@ -174,9 +174,9 @@ struct ProfileView: View {
 
     private var stats: some View {
         HStack(spacing: 0) {
-            NXStat(value: "\(session.chats.count)", title: "диалогов")
+            NXStat(value: "\(session.inbox.count)", title: "диалогов")
             Rectangle().fill(NXColor.hairline).frame(width: 0.6, height: 30)
-            NXStat(value: "\(session.chats.reduce(0) { $0 + $1.unread })", title: "непрочитанных")
+            NXStat(value: "\(session.inbox.reduce(0) { $0 + $1.unread })", title: "непрочитанных")
             Rectangle().fill(NXColor.hairline).frame(width: 0.6, height: 30)
             NXStat(value: "E2EE", title: "шифрование")
         }
