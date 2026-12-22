@@ -128,7 +128,10 @@ public final class Session {
     public var devices: [APIDevice] = []
 
     /// Открытый чат и его сообщения. Пустой `openChat` означает список чатов.
-    public var openChat: APIChat?
+    @ObservationIgnored var chatChanged: ((APIChat?) -> Void)?
+    public var openChat: APIChat? {
+        didSet { chatChanged?(openChat) }
+    }
     public var messages: [ChatMessage] = []
     private var historyRequest: UUID?
     public var isLoadingMessages: Bool { historyRequest != nil }
