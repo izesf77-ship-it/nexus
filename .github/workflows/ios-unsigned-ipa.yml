@@ -203,6 +203,30 @@ jobs:
 
           python3 scripts/compare-mobile.py ios
           cd ios
+          python3 - <<'PYUI'
+          from pathlib import Path
+          p=Path("project.yml")
+          p.write_text(p.read_text().replace("schemes:\n", """  PeekUITests:
+              type: bundle.ui-testing
+              platform: iOS
+              sources: [PeekUITests]
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: com.nexus.peek.uitests
+                  GENERATE_INFOPLIST_FILE: YES
+                  TEST_TARGET_NAME: Nexus
+              dependencies:
+                - target: Nexus
+          schemes:
+            ChatPeek:
+              build:
+                targets:
+                  Nexus: all
+                  PeekUITests: [test]
+              test:
+                targets: [PeekUITests]
+          """,1))
+          PYUI
           xcodegen generate
 
       - name: Build simulator app for screenshot comparison
@@ -347,19 +371,19 @@ jobs:
             exit 1
           fi
 
-          APP=$(find ../build/DerivedDataTests/Build/Products/Debug-iphonesimulator -maxdepth 1 -name '*.app' | head -1)
-          BUNDLE=$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")
-          xcrun simctl install "$SIMULATOR_ID" "$APP"
           mkdir -p ../comparison
-          for screen in chats dialog profile dark-chats dark-dialog; do
-            if [[ "$screen" == dark-* ]]; then xcrun simctl ui "$SIMULATOR_ID" appearance dark; fi
-            SIMCTL_CHILD_QA_PAGE="${screen#dark-}" xcrun simctl launch --terminate-running-process "$SIMULATOR_ID" "$BUNDLE" -AppleLanguages "(ru)" -AppleLocale ru_RU
-            sleep 20
-            xcrun simctl io "$SIMULATOR_ID" screenshot "../comparison/$screen.png"
-          done
+          rc=0
+          xcodebuild test -configuration Debug -project Nexus.xcodeproj -scheme ChatPeek -only-testing:PeekUITests/ChatSwipeTests \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -parallel-testing-enabled NO \
+            -derivedDataPath ../build/DerivedDataTests -resultBundlePath ../Peek.xcresult \
+            > ../peek.log 2>&1 || rc=$?
+          grep -m20 ": error: " ../peek.log || true
+          tail -45 ../peek.log
+          xcrun xcresulttool export attachments --path ../Peek.xcresult --output-path ../comparison || true
+          exit "$rc"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ios-screens
-          path: comparison/*.png
+          path: comparison/
           if-no-files-found: error
