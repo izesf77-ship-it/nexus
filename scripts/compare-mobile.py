@@ -81,7 +81,7 @@ extension AndroidCallCenter {
             case 3: NXPhotoViewer(source: .chat(session, QAFixture.photo), onClose: {})
             case 8: NXChatLibrary(session: session, chat: QAFixture.chats[1], close: {}, jump: { _ in })
             case 9, 10, 11, 27: tabs
-            case 12, 13, 14: ChatView(session: session, chat: QAFixture.chats[1]).id(scene)
+            case 12, 13, 14, 28: ChatView(session: session, chat: QAFixture.chats[1]).id(scene)
             case 15: NXThemeImportView(session: session, theme: QAFixture.importedTheme, close: {})
             case 16: NXShareThemeLink(link: QAFixture.themeURL, title: QAFixture.importedTheme.name, close: {})
             case 17: ChatView(session: session, chat: QAFixture.chats[1]).id(scene)
@@ -105,7 +105,7 @@ extension AndroidCallCenter {
             session.messages = QAFixture.messages
             session.openChat = QAFixture.chats[1]
             session.composer = "Встреча в субботу"
-            for index in [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 22, 4] {
+            for index in [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28, 22, 4] {
                 session.actionTarget = nil
                 session.messages = QAFixture.messages
                 session.openChat = QAFixture.chats[1]
@@ -117,7 +117,8 @@ extension AndroidCallCenter {
                     tab = index == 27 ? 0 : index - 8
                 case 12: session.actionTarget = QAFixture.messages[1]
                 case 13: session.messages[1].status = .failed
-                case 14: session.messages = []
+                case 14: session.messages = []; session.composer = ""
+                case 28: session.composer = "Завтра в двенадцать встречаемся у входа в парк. Возьму фотоаппарат и термос с чаем."
                 case 17: session.composer = ""
                 case 23: AndroidCallCenter.shared.previewAudio(.incoming)
                 case 24: AndroidCallCenter.shared.previewAudio(.active)
