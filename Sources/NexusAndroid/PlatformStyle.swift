@@ -86,6 +86,19 @@ struct NXAuthButton: View {
     }
 }
 
+extension View {
+    /// Material defaults to 56 dp even inside a plain field. Set the inner
+    /// insets instead of clipping the editor so wrapped text can still grow.
+    func nxCompactInput(leading: Double = 4) -> some View {
+        #if os(Android)
+        return self.textFieldContentPadding(top: 10, leading: leading, bottom: 10, trailing: 4)
+            .frame(minHeight: 44)
+        #else
+        return self
+        #endif
+    }
+}
+
 /// Shared search chrome for sheets with scrollable results.
 struct NXSheetSearch: View {
     @Binding var query: String
@@ -100,6 +113,7 @@ struct NXSheetSearch: View {
                 .textFieldStyle(.plain).font(p.font(16)).foregroundStyle(p.text)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .submitLabel(.search).onSubmit { submit() }
+                .nxCompactInput()
             if !query.isEmpty {
                 Button { query = "" } label: {
                     Image(systemName: "xmark").font(.system(size: 12, weight: .semibold))

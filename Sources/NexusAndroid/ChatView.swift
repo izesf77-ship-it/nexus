@@ -61,6 +61,7 @@ struct ChatView: View {
         return HStack(spacing: 6) {
             TextField("В загруженных сообщениях", text: $searchText)
                 .textFieldStyle(.plain).autocorrectionDisabled().font(.subheadline)
+                .nxCompactInput()
                 .onChange(of: searchText) { _, _ in hit = 0 }
             Text(count == 0 ? "0" : String(min(count, hit + 1)) + "/" + String(count))
                 .font(.caption).foregroundStyle(p.textSecondary)
@@ -1022,6 +1023,7 @@ struct ChatView: View {
         ), axis: .vertical)
             .textFieldStyle(.plain).font(p.messageFont).foregroundStyle(p.text)
             .lineLimit(5).focused($composerFocused)
+            .nxCompactInput(leading: 12)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
     }
 

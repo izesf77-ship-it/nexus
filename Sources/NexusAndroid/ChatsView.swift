@@ -252,7 +252,7 @@ struct ChatsView: View {
     }
 
     private func rowBackground(pinned: Bool, last: Bool) -> some View {
-        (pinned ? p.accentSoft : p.card)
+        p.card.overlay { if pinned { p.accentSoft } }
             .overlay(alignment: .bottom) {
                 if !last { Rectangle().fill(p.hairline).frame(height: 0.6).padding(.leading, 84) }
             }
@@ -287,7 +287,6 @@ struct ChatsView: View {
                 }.buttonStyle(.plain)
             }
             row(chat)
-                .background(chat.pinned == true ? p.accentSoft : p.card)
                 .onLongPressGesture(minimumDuration: 0.45) {
                     revealed = nil
                     actionChat = chat
@@ -331,11 +330,18 @@ struct ChatsView: View {
                         .frame(width: 56, height: 56)
                         .background(LinearGradient(colors: [Color(hex: 0x55C6FA), Color(hex: 0x2965E9)],
                                                    startPoint: .top, endPoint: .bottom), in: Circle())
+                } else if chat.isOfficial {
+                    ZStack(alignment: .bottomTrailing) {
+                        NXBrandMark(size: 56)
+                        NXVerifiedBadge(size: 14.5)
+                            .padding(1.5).background(p.bg, in: Circle())
+                            .offset(x: 3, y: 3)
+                    }
                 } else {
                     NXAvatar(name: chat.displayTitle, size: 56, url: chat.peer?.avatarURL)
                 }
             }.buttonStyle(.plain)
-                .accessibilityLabel(Text(chat.isSaved ? "Открыть Избранное" : "Профиль " + chat.displayTitle))
+                .accessibilityLabel(Text(chat.isSaved ? "Открыть Избранное" : chat.isOfficial ? "Открыть NEXUS" : "Профиль " + chat.displayTitle))
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     HStack(spacing: 4) {
@@ -381,7 +387,7 @@ struct ChatsView: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-            .background(chat.pinned == true ? p.accentSoft : p.card)
+            .background(Color.clear)
             .onTapGesture { openRow(chat) }
         }
         .padding(.vertical, 2)
