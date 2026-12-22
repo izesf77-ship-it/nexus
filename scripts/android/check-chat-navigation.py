@@ -1,0 +1,75 @@
+"""Run the real history publish path with deliberately reordered server replies."""
+from pathlib import Path
+import tempfile, os, subprocess
+
+source = (Path(__file__).resolve().parents[2] / "Sources/NexusAndroid/Session.swift").read_text()
+state = source[source.index("    private var historyRequest:"):source.index("\n    }", source.index("    private func resetHistoryRequest")) + 6]
+method = source[source.index("    @MainActor public func loadMessages"):source.index("    /// Итог сборки")]
+swift = """
+import Foundation
+struct APIChat { let id: String; let type = "system"; let unreadCount = 1; let isSaved = false }
+struct Message { let id: String; let seq: Int64; let isPending = false }
+struct Page {
+    let messages: [Message]
+    let earlier: Int64? = nil
+    let unresolvedMinSeq: Int64? = nil
+    let handledMaxSeq: Int64 = 0
+}
+final class Core {}
+@MainActor final class Harness {
+    var chat: Core? = Core()
+    var openChat: APIChat?
+    var messages: [Message] = []
+    var reads = [Int64]()
+    var api: Harness { self }
+    var unresolvedMinBarrier = [String:Int64]()
+    var handledMaxSeqByChat = [String:Int64]()
+    var pending = [CheckedContinuation<Page, Error>]()
+    func messages(chatId: String, limit: Int) async throws -> Page {
+        try await withCheckedThrowingContinuation { pending.append($0) }
+    }
+    func resetEarlier(_ cursor: Int64?) {}
+    func loadHistory(for chat: APIChat, core: Core) async throws -> Page { fatalError() }
+    func isDraftChat(_ id: String) -> Bool { false }
+    static func systemMessage(chatId: String) -> (Message) -> Message? { { $0 } }
+    func markRead(_ chat: APIChat, displayedMaxSeq: Int64?, unresolvedMinSeq: Int64?, handledMaxSeq: Int64) async {
+        reads.append(handledMaxSeq)
+    }
+""" + state + "\n" + method + """
+    func begin(_ id: String) async -> Task<Void, Never> {
+        resetHistoryRequest()
+        let item = APIChat(id: id)
+        openChat = item
+        let count = pending.count
+        let job = Task { await self.loadMessages(for: item) }
+        while pending.count == count { await Task.yield() }
+        return job
+    }
+}
+let h = Harness()
+let first = await h.begin("A")
+let second = await h.begin("B")
+h.pending.removeFirst().resume(returning: Page(messages:[Message(id:"stale",seq:1)]))
+await first.value
+precondition(h.messages.isEmpty && h.isLoadingMessages && h.reads.isEmpty)
+let third = await h.begin("A")
+h.pending.removeFirst().resume(throwing: URLError(.timedOut))
+await second.value
+precondition(!h.historyFailed && h.isLoadingMessages)
+let fourth = await h.begin("A")
+h.pending.removeFirst().resume(returning: Page(messages:[Message(id:"older",seq:2)]))
+await third.value
+precondition(h.messages.isEmpty && h.isLoadingMessages)
+h.pending.removeFirst().resume(throwing: URLError(.notConnectedToInternet))
+await fourth.value
+precondition(h.historyFailed && !h.isLoadingMessages)
+let retry = await h.begin("A")
+h.pending.removeFirst().resume(returning: Page(messages:[Message(id:"latest",seq:3)]))
+await retry.value
+precondition(!h.historyFailed && !h.isLoadingMessages && h.reads == [3] && h.messages.first?.id == "latest")
+print("PASS: delayed reply, stale error, same chat reopened, retry, read isolation")
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / 'main.swift'
+    path.write_text(swift)
+    subprocess.run([os.environ.get("SWIFT_FRONTEND", "swift-frontend"), "-interpret", str(path)], check=True, timeout=30)
