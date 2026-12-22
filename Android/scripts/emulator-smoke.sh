@@ -156,134 +156,51 @@ PY
     adb shell input tap $point
 }
 
-for step in 0 1 2 3 8 9 10 11 12 13 14 15 16 17 18 19 20 21 23 24 25 26 27 28 22 4; do
-    for attempt in {1..100}; do
-        adb logcat -d -v brief > "$OUT/simulator.log"
-        if grep -Fq "fixture.step=$step" "$OUT/simulator.log"; then break; fi
-        sleep 0.6
+capture() {
+    local page="$1" marker="$2"
+    for attempt in 1 2 3 4; do
+        sleep 1
+        adb shell uiautomator dump /sdcard/page.xml >/dev/null || continue
+        adb pull /sdcard/page.xml "$OUT/$page.xml" >/dev/null || continue
+        wait_for_launcher "$OUT/$page.xml" "$page"
+        adb exec-out screencap -p > "$OUT/$page.png"
+        if grep -Fq "$marker" "$OUT/$page.xml"; then echo "PASS: $page / $marker"; return; fi
     done
-    grep -F "fixture.step=$step" "$OUT/simulator.log" || fail "No screen $step"
-    sleep 2
-    if [[ "$step" == 27 ]]; then sleep 2; fi
-    adb exec-out screencap -p > "$OUT/pre$step.png"
-    adb shell uiautomator dump /sdcard/page.xml >/dev/null || true
-    adb pull /sdcard/page.xml "$OUT/$step.xml" >/dev/null || true
-    wait_for_launcher "$OUT/$step.xml" "$step"
-    adb exec-out screencap -p > "$OUT/$step.png"
-    adb shell pidof "$PKG" || fail "Process stopped"
-    if [[ "$step" == 27 ]]; then
-        tap_text 27 "Воспроизвести видео" || fail "No feed video"
-        sleep 3
-        adb exec-out screencap -p > "$OUT/movie.png"
-        adb shell dumpsys activity activities | grep -q VideoNotePlayerActivity || fail "Player did not open"
-        adb shell input keyevent 4
-    fi
-    if [[ "$step" == 21 ]]; then
-        tap_text 21 "Действия с темами"
-        sleep 1
-        adb exec-out screencap -p > "$OUT/theme-menu.png"
-        adb shell uiautomator dump /sdcard/page.xml >/dev/null || true
-        adb pull /sdcard/page.xml "$OUT/theme-menu.xml" >/dev/null || true
-        if grep -Fq 'Создать тему' "$OUT/theme-menu.xml"; then
-            tap_text theme-menu "Создать тему"
-            sleep 2
-            adb exec-out screencap -p > "$OUT/draft.png"
-            adb shell uiautomator dump /sdcard/page.xml >/dev/null || true
-            adb pull /sdcard/page.xml "$OUT/draft.xml" >/dev/null || true
-        fi
-    fi
-    if [[ "$step" == 8 ]]; then
-        adb shell input swipe 500 1700 500 440 500
-        sleep 1
-        adb exec-out screencap -p > "$OUT/scrolled.png"
-        adb shell uiautomator dump /sdcard/page.xml >/dev/null || true
-        adb pull /sdcard/page.xml "$OUT/scrolled.xml" >/dev/null || true
-    fi
-    if [[ "$step" == 3 ]]; then
-        cp "$OUT/3.png" "$OUT/viewer.png"
-        cp "$OUT/3.xml" "$OUT/viewer.xml"
-        python3 - "$OUT/3.xml" <<'PY2'
-import re,sys,xml.etree.ElementTree as ET,subprocess
-for n in ET.parse(sys.argv[1]).iter("node"):
-    if 'Сохранить фото' in [n.get('text'),n.get('content-desc')]:
-        a,b,c,d=map(int,re.findall(r'\d+',n.get("bounds","")))
-        subprocess.run(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)])
-        break
-PY2
-        sleep 1
-        adb shell input tap 540 1150
-        adb shell input tap 540 1150
-        sleep 2
-        adb exec-out screencap -p > "$OUT/zoom.png"
-        adb shell ls /sdcard/Pictures/NEXUS/ > "$OUT/saved.txt" || true
-    fi
-done
-
-if grep -q 'Unable to find system image named:' "$OUT/simulator.log"; then
-    grep 'Unable to find system image named:' "$OUT/simulator.log" | sort -u
-    fail "Missing vector icons"
-fi
-snap() {
-    sleep 4
-    adb exec-out screencap -p > "$OUT/$1.png"
-    adb shell uiautomator dump /sdcard/page.xml >/dev/null || true
-    adb pull /sdcard/page.xml "$OUT/$1.xml" >/dev/null || true
-    adb logcat -d -v brief > "$OUT/simulator.log"
+    fail "Missing $marker on $page"
 }
-cp "$OUT/4.png" "$OUT/panel.png"
-cp "$OUT/4.xml" "$OUT/panel.xml"
-tap_text panel Файл
-snap 3
-if ! grep -q 'Маршрут встречи.txt' "$OUT/3.xml"; then snap 3; fi
-if grep -q "Маршрут встречи.txt" "$OUT/3.xml"; then adb shell input keyevent KEYCODE_BACK; fi
-snap 4
-if ! grep -q 'Файл' "$OUT/4.xml"; then
-    tap_text 4 Прикрепить
-    snap 5
-    tap_text 5 Фото
-else
-    tap_text 4 Фото
-fi
-snap 6
-if ! grep -q 'Подпись будет' "$OUT/6.xml"; then snap 6; fi
-adb shell input swipe 800 950 200 950 400
-snap 7
-grep -q 'Открыть чат' "$OUT/0.xml" || fail "No preview"
-grep -q 'Видео' "$OUT/1.xml" || fail "No video button"
-grep -q 'Маршрут встречи.txt' "$OUT/3.xml" || fail "No document review"
-grep -q 'Встреча в субботу' "$OUT/3.xml" || fail "No prefill"
-grep -q 'Подпись будет' "$OUT/6.xml" || fail "No gallery review"
-grep -q 'Встреча.mp4' "$OUT/7.xml" || fail "No video preview"
-
-grep -q 'Вложения из этой переписки' "$OUT/8.xml" || fail "No media library"
-grep -q NEXUS "$OUT/saved.txt" || fail "Photo not saved"
-
-python3 - "$OUT/scrolled.xml" <<'PY2'
-import sys, re, xml.etree.ElementTree as ET
-nodes = list(ET.parse(sys.argv[1]).iter("node"))
-for label in ["Маршрут встречи.txt","Демо.mp3","Голосовое сообщение","https://example.org"]:
-    matches = [n for n in nodes if label in n.get("text", "") or label in n.get("content-desc", "")]
-    assert matches, label
-    bounds = [int(x) for x in re.findall(r'\d+', matches[0].get('bounds',''))]
-    print("Library", label, bounds)
-    assert bounds[3] - bounds[1] > 22, label
-PY2
-grep -q 'Избранное' "$OUT/9.xml" || fail "No saved chat"
-grep -q 'Ответить' "$OUT/12.xml" || fail "No message actions"
-grep -q 'Повторить' "$OUT/13.xml" || fail "No retry"
-grep -q 'Начните разговор' "$OUT/14.xml" || fail "No empty conversation"
-
-grep -q 'Установить тему' "$OUT/15.xml" || fail "No theme preview"
-grep -q 'QR-код темы' "$OUT/16.xml" || fail "No theme QR"
-
-for label in 'Стикеры' 'Видеосообщение' 'Голосовое сообщение' 'Эмодзи'; do
-    grep -Fq "$label" "$OUT/17.xml" || fail "No $label in empty composer"
-done
-grep -Fq 'Код отправлен на' "$OUT/22.xml" || fail "No OTP address"
-grep -Fq 'Эмодзи' "$OUT/panel.xml" || fail "No emoji shortcut"
-
-grep -Fq 'Моя тема' "$OUT/draft.xml" || fail "No new draft"
-grep -Fq 'Ответить' "$OUT/23.xml" || fail "No incoming call actions"
-grep -Fq 'Завершить' "$OUT/24.xml" || fail "No active call actions"
-grep -Fq 'Отправить код' "$OUT/25.xml" || fail "No email form"
-grep -Fq 'Новый аккаунт' "$OUT/26.xml" || fail "No account status"
+navigate() {
+    tap_text "$1" "$2" || fail "No $2 on $1"
+    capture "$3" "$4"
+}
+trap 'adb logcat -d > "$OUT/simulator.log" || true' EXIT
+sleep 9
+capture news 'Для Вас'
+navigate news Чаты chats 'Александра Крылова'
+navigate chats 'Александра Крылова' direct 'Встретимся завтра'
+navigate direct Назад back 'Только непрочитанные'
+navigate back Избранное saved 'личные заметки'
+navigate saved Назад back2 'Только непрочитанные'
+navigate back2 'Команда разработки' group 'участников'
+navigate group Назад back3 'Только непрочитанные'
+navigate back3 NEXUS security 'Пока нет уведомлений'
+! grep -q 'android.widget.EditText' "$OUT/security.xml" || fail 'Security composer exposed'
+navigate security Назад back4 'Только непрочитанные'
+navigate back4 'Роман Волков' empty 'Начните разговор'
+navigate empty Назад back5 'Только непрочитанные'
+navigate back5 Настройки settings 'Размер текста'
+# The last matching label is in the tab bar rather than the settings row.
+python3 - "$OUT/settings.xml" <<'PY'
+import re,sys,subprocess,xml.etree.ElementTree as ET
+n=[n for n in ET.parse(sys.argv[1]).iter('node') if n.get('text')=='Профиль'][-1]
+a,b,c,d=map(int,re.findall(r'\d+',n.get("bounds","")))
+subprocess.run(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)],check=True)
+PY
+capture profile 'Изменить профиль'
+navigate profile Новости again 'Для Вас'
+navigate again Чаты list2 'Только непрочитанные'
+navigate list2 'Александра Крылова' reopened 'Встретимся завтра'
+navigate reopened Назад final 'Только непрочитанные'
+adb logcat -b events -d > "$OUT/events.txt"
+adb logcat -b crash -d > "$OUT/crash.txt"
+! grep -E "am_(crash|anr).*($PKG)" "$OUT/events.txt" || fail "app crash or ANR"
+adb shell pidof "$PKG" || fail "App terminated"

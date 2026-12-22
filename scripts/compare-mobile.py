@@ -332,3 +332,23 @@ if sys.argv[1]=='ios':
 
 edit('Sources/NexusAndroid/ChatCalls.swift','        let page = try await api.callHistory(before: before, limit: 100)', '''        let page = try JSONDecoder().decode(APICallHistoryPage.self, from: Data(#"{"calls":[{"call_id":"qa1","chat_id":"chat","initiator_id":"local","kind":"audio","status":"ended","started_at":"2026-12-20T09:10:00Z","answered_at":"2026-12-20T09:10:04Z","ended_at":"2026-12-20T09:10:40Z"},{"call_id":"qa2","chat_id":"chat","initiator_id":"person","kind":"video","status":"missed","started_at":"2026-12-20T09:00:00Z","ended_at":"2026-12-20T09:00:30Z"}],"has_more":false}"#.utf8))''')
 edit('Sources/NexusAndroid/ChatView.swift','guard scenePhase == .active, !callActive','guard !session.messages.isEmpty, scenePhase == .active, !callActive')
+
+# Exercise actual tab buttons, list taps, Session.open/closeChat and the normal
+# signed-in destination hierarchy. Only identity and network data are fixtures.
+if sys.argv[1] == "android":
+ import subprocess
+ p=Path('Sources/NexusAndroid/RootView.swift')
+ original=subprocess.check_output(['git','show','HEAD:'+str(p)],text=True)
+ s=p.read_text()
+ root=original[original.index('    var body: some View'):original.index('        .task(id: scenePhase')]
+ s=s[:s.index('    @State private var scene')]+root+'''        .task {
+            guard displayedPhase == .launching else { return }
+            session.me = QAFixture.me
+            session.chats = QAFixture.chats
+            displayedPhase = .signedIn
+        }
+    }
+
+'''+s[s.index('    var tabs: some View'):]
+ p.write_text(s)
+ edit("Sources/NexusAndroid/ChatView.swift",'.onAppear { showAttach = session.actionTarget == nil && session.messages.last?.status == .sent }','.task(id: presenceID) { await observePresence(presenceID) }')
