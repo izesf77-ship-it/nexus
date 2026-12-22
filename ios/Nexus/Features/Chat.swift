@@ -69,10 +69,6 @@ struct DialogueView: View {
     @State private var showGroupInfo = false
     @State private var members: [String: APIChatMember] = [:]
     @FocusState private var inputFocused: Bool
-    /// Сдвиг экрана за пальцем при свайпе от левого края. GestureState сам
-    /// возвращает экран на место пружиной, если порог не пройден.
-    @GestureState private var backDrag: CGFloat = 0
-
     /// Ключ чата в состоянии сессии. До первого реального действия это
     /// локальный id черновика, после — id канонического серверного чата.
     private var chatKey: String { session.effectiveChatID(for: chat) }
@@ -147,11 +143,7 @@ struct DialogueView: View {
                 composer
             }
         }
-        // Сдвигаем содержимое, но не фон под ним: при свайпе слева
-        // открывается полоса NXColor.bg, а не чёрная дыра навигации.
-        .offset(x: backDrag)
-        .background(NXColor.bg.ignoresSafeArea())
-        .simultaneousGesture(backSwipeGesture)
+        .background(NXChatPopBridge().allowsHitTesting(false))
         .toolbar(.hidden, for: .navigationBar)
         .preference(key: NXChatOpenKey.self, value: true)
         .sheet(isPresented: $showBackgrounds) {
@@ -291,6 +283,7 @@ struct DialogueView: View {
         .task {
             draft = Drafts.text(for: chat.id)
             await session.loadMessages(for: chat)
+            guard !Task.isCancelled else { return }
             isLoading = false
             // Присутствие — только для диалога: в группе под именем стоит
             // число участников, а не статус одного человека.
@@ -345,30 +338,6 @@ struct DialogueView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { inputFocused = false }
         }
-    }
-
-    // MARK: Свайп «назад»
-
-    /// Возврат к списку чатов свайпом от левого края. Жест одновременный со
-    /// ScrollView, поэтому вертикальная прокрутка и долгие нажатия не
-    /// страдают; срабатывает только у края и только при горизонтальном
-    /// движении вправо.
-    private var backSwipeGesture: some Gesture {
-        DragGesture(minimumDistance: NXEdgeSwipeBack.minimumDistance)
-            .updating($backDrag) { value, state, transaction in
-                guard let offset = NXEdgeSwipeBack.offset(startX: value.startLocation.x,
-                                                          translation: value.translation) else { return }
-                state = offset
-                transaction.animation = NXMotion.enabled(.spring(response: 0.3, dampingFraction: 0.86))
-            }
-            .onEnded { value in
-                guard let offset = NXEdgeSwipeBack.offset(startX: value.startLocation.x,
-                                                          translation: value.translation) else { return }
-                guard NXEdgeSwipeBack.shouldDismiss(offset: offset,
-                                                    containerWidth: UIScreen.main.bounds.width) else { return }
-                inputFocused = false
-                dismiss()
-            }
     }
 
     // MARK: Шапка
@@ -2143,5 +2112,65 @@ struct ChatBackgroundSheet: View {
         config.customFile = name
         config.scale = 1
         config.dim = 0.15
+    }
+}
+
+/// Let UIKit drive both the outgoing chat and the underlying list in a single
+/// interactive pop. A hidden navigation bar normally disables its edge recognizer.
+struct NXChatPopBridge: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.restore()
+    }
+
+    final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        private weak var edge: UIGestureRecognizer?
+        private weak var priorDelegate: UIGestureRecognizerDelegate?
+        private weak var owner: UIViewController?
+        private var previouslyEnabled = false
+
+        override func loadView() {
+            view = UIView(frame: .zero)
+            view.isUserInteractionEnabled = false
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard let nav = navigationController, nav.viewControllers.count > 1,
+                  let top = nav.topViewController,
+                  let gesture = nav.interactivePopGestureRecognizer,
+                  gesture.delegate !== self else { return }
+            // Ignore controllers hosted in sheets or an inactive destination.
+            var ancestor = parent
+            while let node = ancestor, node !== top { ancestor = node.parent }
+            guard ancestor === top else { return }
+            owner = top
+            edge = gesture
+            priorDelegate = gesture.delegate
+            previouslyEnabled = gesture.isEnabled
+            gesture.delegate = self
+            gesture.isEnabled = true
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let nav = navigationController, let owner else { return false }
+            return gestureRecognizer === edge && nav.viewControllers.count > 1
+                && nav.topViewController === owner && nav.transitionCoordinator == nil
+                && nav.presentedViewController == nil
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            restore()
+        }
+
+        func restore() {
+            guard let gesture = edge, gesture.delegate === self else { return }
+            gesture.delegate = priorDelegate
+            gesture.isEnabled = previouslyEnabled
+            edge = nil
+            owner = nil
+        }
     }
 }
