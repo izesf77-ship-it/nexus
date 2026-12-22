@@ -10,6 +10,7 @@ enum QAFixture {
     static let me = APIUser(id: "local", username: "artem", displayName: "Артём Соколов", bio: "Санкт-Петербург", avatarURL: nil, official: false, blocked: false, createdAt: nil)
     static func snippet(_ id: String) -> String {
         switch id {
+        case "security": return "Новый вход в аккаунт"
         case "notes": return "Список мест для поездки"
         case "chat": return "Давай у входа в парк. Возьму фотоаппарат 📷"
         case "team": return "Маша: Обновила макеты"
@@ -17,7 +18,7 @@ enum QAFixture {
         }
     }
     static var chats: [APIChat] {
-        let data = #"[{"id":"notes","type":"direct","saved":true,"title":"Избранное","created_by":"local","last_seq":0,"unread_count":0},{"id":"chat","type":"direct","last_seq":2,"unread_count":2,"peer":{"id":"person","username":"alexandra","display_name":"Александра Крылова","verified":true}},{"id":"team","type":"group","title":"Команда разработки","last_seq":0,"unread_count":0,"member_count":7},{"id":"second","type":"direct","last_seq":0,"unread_count":0,"peer":{"id":"p2","username":"roman","display_name":"Роман Волков"}}]"#
+        let data = #"[{"id":"notes","type":"direct","saved":true,"title":"Избранное","created_by":"local","last_seq":0,"unread_count":0},{"id":"chat","pinned":true,"type":"direct","last_seq":2,"unread_count":2,"peer":{"id":"person","username":"alexandra","display_name":"Александра Крылова","verified":true}},{"id":"team","pinned":true,"type":"group","title":"Команда разработки","last_seq":0,"unread_count":0,"member_count":7},{"id":"second","type":"direct","last_seq":0,"unread_count":0,"peer":{"id":"p2","username":"roman","display_name":"Роман Волков"}},{"id":"security","type":"system","title":"NEXUS","official":true,"last_seq":0,"unread_count":1}]"#
         return try! JSONDecoder().decode([APIChat].self, from: Data(data.utf8))
     }
     static var messages: [ChatMessage] {
@@ -175,7 +176,7 @@ else:
         }
         for model in QAFixture.chats {
             chatModels[model.id] = model
-            chats.append(ChatItem(id:model.id,title:model.displayTitle,preview:QAFixture.snippet(model.id),date:nil,unread:model.unreadCount,peerId:model.peer?.id,peerUsername:model.peer?.username,peerAvatar:nil,verified:model.peer?.verified == true))
+            chats.append(ChatItem(id:model.id,title:model.displayTitle,preview:QAFixture.snippet(model.id),date:nil,unread:model.unreadCount,peerId:model.peer?.id,peerUsername:model.peer?.username,peerAvatar:nil,pinned:model.pinned == true,official:model.isOfficial,verified:model.peer?.verified == true))
         }
         messages["chat"] = QAFixture.messages
     }''',1)
@@ -225,7 +226,7 @@ struct QAPlatformRoot: View {
             }
         }''')
  edit('ios/Nexus/App/NexusApp.swift','messages["chat"] = QAFixture.messages','''messages["chat"] = QAFixture.messages
-        if ProcessInfo.processInfo.environment["QA_PAGE"] == "dialog" {
+        if ProcessInfo.processInfo.environment["QA_PAGE"] == "dialogPhoto" {
             let item = QAFixture.batch.drafts[0]
             let photo = NXMedia(mediaId:"photo", kind:.photo, name:item.name, mime:item.mime,
                                 size:item.size, width:192, height:192, thumbnail:item.thumbnail, localPath:item.localURL.path)
@@ -327,3 +328,6 @@ if sys.argv[1]=='ios':
                     }
                 }''')
  edit('ios/Nexus/App/NexusApp.swift','        case "media": NXAttachmentReview','        case "movie": FeedVideoSheet(media: try! JSONDecoder().decode(FeedMedia.self, from: Data(#"'+json.dumps(clip)+'"#.utf8)))\n        case "media": NXAttachmentReview')
+
+edit('Sources/NexusAndroid/ChatCalls.swift','        let page = try await api.callHistory(before: before, limit: 100)', '''        let page = try JSONDecoder().decode(APICallHistoryPage.self, from: Data(#"{"calls":[{"call_id":"qa1","chat_id":"chat","initiator_id":"local","kind":"audio","status":"ended","started_at":"2026-12-20T09:10:00Z","answered_at":"2026-12-20T09:10:04Z","ended_at":"2026-12-20T09:10:40Z"},{"call_id":"qa2","chat_id":"chat","initiator_id":"person","kind":"video","status":"missed","started_at":"2026-12-20T09:00:00Z","ended_at":"2026-12-20T09:00:30Z"}],"has_more":false}"#.utf8))''')
+edit('Sources/NexusAndroid/ChatView.swift','guard scenePhase == .active, !callActive','guard !session.messages.isEmpty, scenePhase == .active, !callActive')
