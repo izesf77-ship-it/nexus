@@ -20,6 +20,7 @@ struct RootView: View {
     private static let appSession = Session(baseURL: NexusConfig.apiURL)
     @State var session = RootView.appSession
     @Environment(\.scenePhase) private var scenePhase
+    @State private var displayedChat: APIChat?
     @State var tab = 0
     @State private var chatQuery = ""
     @State private var unreadOnly = false
@@ -42,7 +43,7 @@ struct RootView: View {
                 case .signedOut:
                     LoginView(session: session)
                 case .signedIn:
-                    if let chat = session.openChat {
+                    if let chat = displayedChat {
                         ChatView(session: session, chat: chat)
                     } else {
                         tabs
@@ -101,6 +102,9 @@ struct RootView: View {
         }
         .task {
             // Bind the current Activity before starting asynchronous keystore work.
+            // Root navigation needs an explicit state binding across the
+            // native Swift / Compose bridge, just like authentication.
+            bindChatRoute()
             let phaseBinding = $displayedPhase
             session.phaseChanged = { value in phaseBinding.wrappedValue = value }
             displayedPhase = session.phase
@@ -110,6 +114,12 @@ struct RootView: View {
                 Task { @MainActor in await current.start() }
             }
         }
+    }
+
+    private func bindChatRoute() {
+        let route = $displayedChat
+        session.chatChanged = { value in route.wrappedValue = value }
+        displayedChat = session.openChat
     }
 
     var tabs: some View {
