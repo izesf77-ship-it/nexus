@@ -54,8 +54,7 @@ struct NXChatLibrary: View {
         let links = NXLibraryLink.extract(messages)
         let groups = Dictionary(grouping: messages.filter { $0.media != nil }, by: { $0.media?.kind })
         return NXPanel("Медиа и файлы", close: close) {
-            TextField("Поиск по тексту и имени файла", text: $query)
-                .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+            NXSheetSearch(query: $query, placeholder: "Поиск по тексту и имени файла")
             // Skip disables the enclosing ScrollView when it finds a lazy
             // column. A single column must own all sections and the footer.
             LazyVStack(alignment: .leading, spacing: 8) {
