@@ -120,6 +120,9 @@ public final class Session {
 
     public var me: APIUser?
     public var chats: [APIChat] = []
+    var inbox: [APIChat] {
+        NXInbox.ordered(chats.filter { $0.isInboxChat }, pinned: { $0.pinned == true }, saved: { $0.isSaved })
+    }
     private(set) var chatListFailed = false
     /// Устройства аккаунта для экрана настроек.
     public var devices: [APIDevice] = []
@@ -528,7 +531,17 @@ public final class Session {
         // чатов — авторитетный источник unread_count после перезапуска:
         // локальные отметки прочтения не переживают процесс, сервер считает
         // непрочитанное по своему read_state.
-        let fetchedChats = try await api.chats()
+        let initialChats = try await api.chats()
+        try requireCurrentAttempt(attempt)
+        // Older accounts may predate the notifications chat. A transient
+        // failure to provision it must not block a successful sign-in.
+        let fetchedChats: [APIChat]
+        if !initialChats.contains(where: { $0.type == "system" }),
+           (try? await api.systemChat()) != nil, let refreshed = try? await api.chats() {
+            fetchedChats = refreshed
+        } else {
+            fetchedChats = initialChats
+        }
         try requireCurrentAttempt(attempt)
 
         // Коммит состояния — одной операцией на главном акторе. После него UI
@@ -1597,9 +1610,7 @@ public final class Session {
     public func startChat(with user: APIUser) async {
         guard phase == .signedIn else { return }
         if user.official == true || user.id == NXSystemIdentity.userID {
-            // Channels are temporarily hidden from the UI. Keep the system
-            // chat and its server data, but do not open it from search/links.
-            self.error = "Каналы временно недоступны."
+            _ = await openSystemChannelChat()
             return
         }
         if let existing = existingDirectChat(peerID: user.id) {

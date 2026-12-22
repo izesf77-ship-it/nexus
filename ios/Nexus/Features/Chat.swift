@@ -478,17 +478,7 @@ struct DialogueView: View {
     /// Кнопка звонка в шапке. Сервис сам решает, готов ли он (сессия, нет
     /// другого активного звонка) и показывает честную ошибку, если нет.
     private func headerCallButton(icon: String, label: String, kind: APICallKind) -> some View {
-        Button {
-            Haptics.tap()
-            NXInlineVideoNoteController.pauseActive()
-            // Звонок — первое реальное действие: для черновика он создаёт
-            // канонический чат, а затем запускает обычный путь звонка.
-            Task {
-                guard let target = await session.canonicalChatForAction(liveChat) else { return }
-                await session.prepareCallGroup(for: target)
-                NXCallService.shared.startCall(chat: target, kind: kind)
-            }
-        } label: {
+        Button { startCall(kind) } label: {
             Image(systemName: icon)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(NXColor.text)
@@ -546,19 +536,73 @@ struct DialogueView: View {
 
     // MARK: Лента
 
+    @ObservedObject private var callService = NXCallService.shared
+    private var callActive: Bool { callService.phase.isLive }
+    @State private var callHistory = NXChatCallHistory()
+    @State private var historyRequest: UUID?
+    private var callScope: String { (session.userId ?? "") + "/" + chatKey }
+    private var callRefreshKey: String {
+        callScope + (scenePhase == .active && !callActive ? "/ready" : "/paused")
+    }
+
+    @MainActor private func refreshCalls(older: Bool = false) async {
+        let id = chatKey
+        guard scenePhase == .active, !callActive, let owner = session.userId,
+              !chat.isSaved, !chat.isOfficial, chat.type == "direct", !session.isDraftChat(id) else { return }
+        let request = UUID()
+        historyRequest = request
+        defer { if historyRequest == request { historyRequest = nil } }
+        if let page = try? await callHistory.loading(api: session.api, chatID: id, owner: owner, older: older),
+           !Task.isCancelled, historyRequest == request, page.scope == callScope {
+            callHistory = page
+        }
+    }
+
+    private func startCall(_ kind: APICallKind) {
+        Haptics.tap()
+        NXInlineVideoNoteController.pauseActive()
+        // Звонок — первое реальное действие: для черновика он создаёт
+        // канонический чат, а затем запускает обычный путь звонка.
+        Task {
+            guard let target = await session.canonicalChatForAction(liveChat) else { return }
+            await session.prepareCallGroup(for: target)
+            NXCallService.shared.startCall(chat: target, kind: kind)
+        }
+    }
+
     private var transcript: some View {
-        GeometryReader { geo in
+        let lines = NXChatLine.merge(items, calls: callHistory.scope == callScope ? callHistory.entries : [])
+        return GeometryReader { geo in
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        if isLoading && items.isEmpty {
+                        if isLoading && lines.isEmpty {
                             skeleton
-                        } else if items.isEmpty && !isLoading {
+                        } else if lines.isEmpty && !isLoading {
                             emptyChat
                         }
 
-                        ForEach(Array(items.enumerated()), id: \.element.id) { pair in
-                            messageRow(pair.element, at: pair.offset, proxy: proxy)
+                        if callHistory.cursor != nil && callHistory.scope == callScope {
+                            Button("Показать предыдущие звонки") {
+                                Task { await refreshCalls(older: true) }
+                            }
+                            .disabled(historyRequest != nil)
+                        }
+                        ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
+                            let previous = index > 0 ? lines[index - 1] : nil
+                            let next = index + 1 < lines.count ? lines[index + 1] : nil
+                            switch line {
+                            case .call(let call):
+                                NXChatCallCard(call: call, previous: previous?.date,
+                                    fill: call.outgoing ? NXColor.bubbleOut : NXColor.bubbleIn,
+                                    ink: call.outgoing ? NXColor.bubbleOutText : NXColor.text) {
+                                        startCall(call.kind)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .id(call.id)
+                            case .message(let message):
+                                messageRow(message, before: previous, after: next, proxy: proxy)
+                            }
                         }
 
                         Color.clear.frame(height: 1).id("bottom")
@@ -574,6 +618,9 @@ struct DialogueView: View {
                 .simultaneousGesture(TapGesture().onEnded {
                     if inputFocused { inputFocused = false }
                 })
+                .onChange(of: lines.last?.id) { _, _ in
+                    if case .call? = lines.last { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
                 .onChange(of: items.count) { _, _ in
                     withAnimation(NXMotion.enabled(.easeOut(duration: 0.2))) {
                         proxy.scrollTo("bottom", anchor: .bottom)
@@ -593,14 +640,15 @@ struct DialogueView: View {
         }
         // Пузыри, текст, цитаты и реакции читают цвета отсюда: один источник
         // для всего содержимого ленты, без протаскивания конфига в каждый View.
+        .task(id: callRefreshKey) { await refreshCalls() }
         .environment(\.nxBubbleStyle, bubbleStyle)
     }
 
-    private func messageRow(_ message: ChatMessage, at index: Int, proxy: ScrollViewProxy) -> some View {
-        let previous = index > 0 ? items[index - 1] : nil
-        let next = index + 1 < items.count ? items[index + 1] : nil
+    private func messageRow(_ message: ChatMessage, before: NXChatLine?, after: NXChatLine?, proxy: ScrollViewProxy) -> some View {
+        let previous = before?.messageValue
+        let next = after?.messageValue
 
-        let showsDay = previous.map { !Calendar.current.isDate($0.createdAt, inSameDayAs: message.createdAt) } ?? true
+        let showsDay = before.map { !Calendar.current.isDate($0.date, inSameDayAs: message.createdAt) } ?? true
         let sameSenderBefore = previous.map { $0.senderId == message.senderId } ?? false
         let closeBefore = previous.map { message.createdAt.timeIntervalSince($0.createdAt) < 300 } ?? false
         let sameSenderAfter = next.map { $0.senderId == message.senderId } ?? false
@@ -650,7 +698,7 @@ struct DialogueView: View {
             .id(message.id)
             .padding(.top, first ? 7 : 2)
             .onAppear {
-                if index == 0 {
+                if items.first?.id == message.id {
                     Task { await session.loadOlder(for: chat) }
                 }
             }

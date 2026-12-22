@@ -247,6 +247,7 @@ struct ChatView: View {
             }
         }
         .task(id: chat.id) { style = session.style(for: chat.id) }
+        .task(id: callRefreshKey) { await refreshCalls() }
         .task(id: presenceID) { await observePresence(presenceID) }
         .offset(x: backDrag)
         .background(p.bg.ignoresSafeArea())
@@ -460,8 +461,31 @@ struct ChatView: View {
         }.frame(maxWidth: .infinity).padding(.top, 70).padding(.bottom, 20)
     }
 
+    private var callActive: Bool { AndroidCallCenter.shared.isPresenting }
+    private var chatKey: String { session.effectiveChatID(for: chat) }
+    @State private var callHistory = NXChatCallHistory()
+    @State private var historyRequest: UUID?
+    private var callScope: String { (session.me?.id ?? "") + "/" + chatKey }
+    private var callRefreshKey: String {
+        callScope + (scenePhase == .active && !callActive ? "/ready" : "/paused")
+    }
+
+    @MainActor private func refreshCalls(older: Bool = false) async {
+        let id = chatKey
+        guard scenePhase == .active, !callActive, let owner = session.me?.id,
+              !chat.isSaved, !chat.isOfficial, chat.type == "direct", !session.isDraftChat(id) else { return }
+        let request = UUID()
+        historyRequest = request
+        defer { if historyRequest == request { historyRequest = nil } }
+        if let page = try? await callHistory.loading(api: session.api, chatID: id, owner: owner, older: older),
+           !Task.isCancelled, historyRequest == request, page.scope == callScope {
+            callHistory = page
+        }
+    }
+
     var messageList: some View {
         let items = session.messages
+        let lines = NXChatLine.merge(items, calls: callHistory.scope == callScope ? callHistory.entries : [])
         let matches = hits
         let currentID = matches.indices.contains(hit) ? matches[hit] : nil
         return GeometryReader { geo in
@@ -473,7 +497,7 @@ struct ChatView: View {
                                 .tint(p.accent)
                                 .padding(.top, 24)
                         }
-                        if items.isEmpty && !session.isLoadingMessages && !isSystem {
+                        if lines.isEmpty && !session.isLoadingMessages && !isSystem {
                             emptyChat
                         }
                         if let detail = session.earlierFailure {
@@ -484,10 +508,29 @@ struct ChatView: View {
                                 Task { await session.loadEarlier(chat) }
                             }.disabled(session.loadingEarlier)
                         }
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, message in
-                            messageRow(message, position: NXBubblePosition(items, index: index),
-                                       highlighted: currentID == message.id)
-                                .id(message.id)
+                        if callHistory.cursor != nil && callHistory.scope == callScope {
+                            Button("Показать предыдущие звонки") {
+                                Task { await refreshCalls(older: true) }
+                            }
+                            .disabled(historyRequest != nil)
+                        }
+                        ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
+                            let previous = index > 0 ? lines[index - 1] : nil
+                            let next = index + 1 < lines.count ? lines[index + 1] : nil
+                            switch line {
+                            case .call(let call):
+                                NXChatCallCard(call: call, previous: previous?.date,
+                                    fill: call.outgoing ? p.bubbleOut : p.bubbleIn,
+                                    ink: call.outgoing ? p.bubbleOutText : p.bubbleInText) {
+                                        startCall(call.kind)
+                                    }
+                                    .id(call.id)
+                            case .message(let message):
+                                messageRow(message, position: NXBubblePosition(current: message,
+                                    previous: previous?.messageValue, next: next?.messageValue,
+                                    previousDate: previous?.date), highlighted: currentID == message.id)
+                                    .id(message.id)
+                            }
                         }
                     }
                     .padding(.horizontal, NXChatBubbleLayout.listHorizontalPadding)
@@ -514,9 +557,9 @@ struct ChatView: View {
                 .onChange(of: currentID) { _, id in
                     if let id { proxy.scrollTo(id, anchor: .center) }
                 }
-                .onChange(of: session.messages.last?.id) { _, _ in
+                .onChange(of: lines.last?.id) { _, _ in
                     if searching { return }
-                    if let last = session.messages.last {
+                    if let last = lines.last {
                         withAnimation(animations ? .easeOut(duration: 0.18) : nil) {
                             proxy.scrollTo(last.id, anchor: .bottom)
                         }
