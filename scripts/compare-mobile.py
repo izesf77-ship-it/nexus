@@ -343,12 +343,16 @@ if sys.argv[1] == "android":
  root=original[original.index('    var body: some View'):original.index('        .task(id: scenePhase')]
  s=s[:s.index('    @State private var scene')]+root+'''        .task {
             guard displayedPhase == .launching else { return }
+            bindChatRoute()
             session.me = QAFixture.me
             session.chats = QAFixture.chats
             displayedPhase = .signedIn
         }
     }
 
-'''+s[s.index('    var tabs: some View'):]
+'''+original[original.index('    private func bindChatRoute()'):original.index('    var tabs: some View')]+s[s.index('    var tabs: some View'):]
  p.write_text(s)
  edit("Sources/NexusAndroid/ChatView.swift",'.onAppear { showAttach = session.actionTarget == nil && session.messages.last?.status == .sent }','.task(id: presenceID) { await observePresence(presenceID) }')
+
+ edit("Sources/NexusAndroid/ChatsView.swift","    private func openRow(_ chat: APIChat) {",'    private func openRow(_ chat: APIChat) {\n        logger.info("fixture.openRow")')
+ edit("Sources/NexusAndroid/RootView.swift","session.chatChanged = { value in route.wrappedValue = value }",'session.chatChanged = { value in logger.info("fixture.route"); route.wrappedValue = value }')
