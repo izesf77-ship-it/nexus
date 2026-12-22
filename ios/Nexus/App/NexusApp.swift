@@ -80,6 +80,10 @@ final class AppSession: ObservableObject {
     @Published private(set) var phase: Phase = .launching
     @Published private(set) var me: APIUser?
     @Published private(set) var chats: [ChatItem] = []
+    var inbox: [ChatItem] {
+        let visible = chats.filter { chatModels[$0.id]?.isInboxChat ?? !$0.official }
+        return NXInbox.ordered(visible, pinned: { $0.pinned }, saved: { chatModels[$0.id]?.isSaved == true })
+    }
     @Published private(set) var chatModels: [String: APIChat] = [:]
     @Published private(set) var messages: [String: [ChatMessage]] = [:]
     @Published private(set) var isLoadingChats = false
@@ -504,7 +508,8 @@ final class AppSession: ObservableObject {
     /// потому что доставка события создаёт его сама.
     private func openSystemChat() async {
         do {
-            _ = try await api.systemChat()
+            let system = try await api.systemChat()
+            if chatModels[system.chatId] == nil { await refreshChats() }
         } catch {
             NexusLog.error("system chat: \(error.localizedDescription)")
         }
@@ -1346,10 +1351,7 @@ final class AppSession: ObservableObject {
     func startChat(with user: APIUser) async -> APIChat? {
         guard phase == .signedIn else { return nil }
         if user.official == true || user.id == NXSystemIdentity.userID {
-            // Keep the official system chat and its history on the server,
-            // but temporarily hide its UI entry points.
-            self.error = "Каналы временно недоступны."
-            return nil
+            return await systemChatModel()
         }
         if let existing = existingDirectChat(peerID: user.id) { return existing }
         if let fresh = try? await api.chats() {
@@ -1518,10 +1520,6 @@ final class AppSession: ObservableObject {
     func openInvite(username: String) async {
         do {
             let user = try await api.lookup(username: username)
-            if user.official == true {
-                self.error = "Каналы временно недоступны."
-                return
-            }
             if let chat = await startChat(with: user) {
                 pendingChat = chat
             }
@@ -2362,6 +2360,9 @@ final class AppSession: ObservableObject {
         do {
             let updated = try await api.updateChat(chatId: chatID, pinned: pinned)
             chatModels[chatID] = updated
+            if let index = chats.firstIndex(where: { $0.id == chatID }) {
+                chats[index].pinned = updated.pinned ?? pinned
+            }
             await refreshChats()
             Haptics.tap()
         } catch {
@@ -2997,8 +2998,9 @@ final class AppSession: ObservableObject {
         guard let index = chats.firstIndex(where: { $0.id == chatId }) else { return }
         chats[index].preview = text
         chats[index].date = Date()
+        guard !chats[index].pinned else { return }
         let item = chats.remove(at: index)
-        chats.insert(item, at: 0)
+        chats.insert(item, at: chats.firstIndex(where: { !$0.pinned }) ?? chats.endIndex)
     }
 
     /// Готовность группы доказывается фактическим ростером: в ней должны

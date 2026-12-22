@@ -59,7 +59,7 @@ struct ChatsView: View {
     }
 
     private var subtitle: String {
-        let all = session.chats.filter { !$0.isOfficial && $0.type != "system" }
+        let all = session.inbox
         let count = all.count
         guard count > 0 else { return "Личные диалоги" }
         let unread = all.reduce(0) { $0 + $1.unreadCount }
@@ -73,11 +73,9 @@ struct ChatsView: View {
     // The official system channel stays hidden, as in the iOS chat list.
     private var visibleChats: [APIChat] {
         let current = filter
-        let matches = session.chats.filter {
-            $0.type != "system" && !$0.isOfficial &&
-                current.matches(title: $0.displayTitle, username: $0.peer?.username, unread: $0.unreadCount)
+        return session.inbox.filter {
+            current.matches(title: $0.displayTitle, username: $0.peer?.username, unread: $0.unreadCount)
         }
-        return matches.filter { $0.isSaved } + matches.filter { !$0.isSaved }
     }
 
     var body: some View {
@@ -226,7 +224,7 @@ struct ChatsView: View {
             ForEach(items) { chat in
                 swipeRow(chat)
                     .listRowSeparator(.hidden)
-                    .listRowBackground(rowBackground(last: chat.id == items.last?.id))
+                    .listRowBackground(rowBackground(pinned: chat.pinned == true, last: chat.id == items.last?.id))
             }
             if !people.isEmpty {
                 Text("Люди").font(.headline).foregroundStyle(p.textSecondary).listRowBackground(p.bg)
@@ -253,8 +251,8 @@ struct ChatsView: View {
         .scrollContentBackground(.hidden)
     }
 
-    private func rowBackground(last: Bool) -> some View {
-        p.card
+    private func rowBackground(pinned: Bool, last: Bool) -> some View {
+        (pinned ? p.accentSoft : p.card)
             .overlay(alignment: .bottom) {
                 if !last { Rectangle().fill(p.hairline).frame(height: 0.6).padding(.leading, 84) }
             }
@@ -289,7 +287,7 @@ struct ChatsView: View {
                 }.buttonStyle(.plain)
             }
             row(chat)
-                .background(p.card)
+                .background(chat.pinned == true ? p.accentSoft : p.card)
                 .onLongPressGesture(minimumDuration: 0.45) {
                     revealed = nil
                     actionChat = chat
@@ -325,7 +323,7 @@ struct ChatsView: View {
         HStack(spacing: 12) {
             Button {
                 if revealed != nil { revealed = nil; return }
-                if chat.isSaved || (chat.peer == nil && chat.type != "group") { openRow(chat) }
+                if chat.isSaved || chat.isOfficial || (chat.peer == nil && chat.type != "group") { openRow(chat) }
                 else { AndroidBridge.tapFeedback(); profileChat = chat }
             } label: {
                 if chat.isSaved {
@@ -383,7 +381,7 @@ struct ChatsView: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-            .background(p.card)
+            .background(chat.pinned == true ? p.accentSoft : p.card)
             .onTapGesture { openRow(chat) }
         }
         .padding(.vertical, 2)
@@ -440,8 +438,9 @@ struct ChatsView: View {
     }
 
     private func preview(_ chat: APIChat) -> String {
-        guard let message = chat.lastMessage else { return "Нет сообщений" }
+        guard let message = chat.lastMessage else { return chat.isOfficial ? "Уведомления безопасности" : "Нет сообщений" }
         if message.deletedAt != nil { return "Сообщение удалено" }
+        if chat.isOfficial { return message.systemCard?.title ?? "Уведомления безопасности" }
         if let text = message.payload["text"]?.stringValue, !text.isEmpty { return text }
         return session.cachedPreview(for: message) ?? "Новое сообщение"
     }

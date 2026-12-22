@@ -159,9 +159,9 @@ struct ProfileView: View {
 
     private var stats: some View {
         HStack(spacing: 0) {
-            stat(String(session.chats.count), "диалогов")
+            stat(String(session.inbox.count), "диалогов")
             Rectangle().fill(p.hairline).frame(width: 0.6, height: 30)
-            stat(String(session.chats.reduce(0) { $0 + $1.unreadCount }), "непрочитанных")
+            stat(String(session.inbox.reduce(0) { $0 + $1.unreadCount }), "непрочитанных")
             Rectangle().fill(p.hairline).frame(width: 0.6, height: 30)
             stat("E2EE", "шифрование")
         }

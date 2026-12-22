@@ -88,7 +88,13 @@ struct NXBubblePosition {
         let current = messages[index]
         let previous = index > 0 ? messages[index - 1] : nil
         let next = index + 1 < messages.count ? messages[index + 1] : nil
-        showsDay = previous.map { !calendar.isDate($0.createdAt, inSameDayAs: current.createdAt) } ?? true
+        self.init(current: current, previous: previous, next: next,
+                  previousDate: previous?.createdAt, calendar: calendar)
+    }
+
+    init(current: ChatMessage, previous: ChatMessage?, next: ChatMessage?,
+         previousDate: Date?, calendar: Calendar = .current) {
+        showsDay = previousDate.map { !calendar.isDate($0, inSameDayAs: current.createdAt) } ?? true
         first = showsDay || previous?.senderId != current.senderId ||
             (previous.map { current.createdAt.timeIntervalSince($0.createdAt) >= 300 } ?? true)
         last = next.map {

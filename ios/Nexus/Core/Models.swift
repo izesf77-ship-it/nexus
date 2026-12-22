@@ -220,6 +220,25 @@ extension APIChat {
     /// открываться правильным экраном. Выводить это из имени собеседника
     /// нельзя: имя может взять кто угодно, флаг — нет.
     var isOfficial: Bool { official == true || type == "system" }
+
+    // Only the server-owned notifications chat is exempt from the channel filter.
+    var isInboxChat: Bool {
+        type == "system" || (!isOfficial && type != "channel")
+    }
+}
+
+enum NXInbox {
+    /// Keep server order within each section. Saved Messages is always present
+    /// but must never displace a pinned conversation when it is unpinned.
+    static func ordered<T>(_ rows: [T], pinned: (T) -> Bool, saved: (T) -> Bool) -> [T] {
+        var pins: [T] = [], notes: [T] = [], regular: [T] = []
+        for row in rows {
+            if pinned(row) { pins.append(row) }
+            else if saved(row) { notes.append(row) }
+            else { regular.append(row) }
+        }
+        return pins + notes + regular
+    }
 }
 
 /// Согласование существительного с числом: 1 диалог, 2 диалога, 5 диалогов,
