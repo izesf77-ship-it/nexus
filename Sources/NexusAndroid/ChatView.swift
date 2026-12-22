@@ -465,11 +465,11 @@ struct ChatView: View {
 
     private var emptyChat: some View {
         VStack(spacing: 12) {
-            Image(systemName: "lock").font(.system(size: 27, weight: .light))
+            Image(systemName: isSystem ? "bell" : "lock").font(.system(size: 27, weight: .light))
                 .foregroundStyle(p.accent).frame(width: 78, height: 78)
                 .background(p.accentSoft, in: Circle())
-            Text("Начните разговор").font(.system(size: 18, weight: .semibold)).foregroundStyle(p.text)
-            Text("Сообщения шифруются на устройстве. Сервер сохраняет только шифротекст.")
+            Text(isSystem ? "Пока нет уведомлений" : "Начните разговор").font(.system(size: 18, weight: .semibold)).foregroundStyle(p.text)
+            Text(isSystem ? "Здесь появятся сообщения о новых входах и изменениях безопасности." : "Сообщения шифруются на устройстве. Сервер сохраняет только шифротекст.")
                 .font(.caption).foregroundStyle(p.textSecondary)
                 .multilineTextAlignment(.center).frame(maxWidth: 280).lineSpacing(2)
         }.frame(maxWidth: .infinity).padding(.top, 70).padding(.bottom, 20)
@@ -511,7 +511,14 @@ struct ChatView: View {
                                 .tint(p.accent)
                                 .padding(.top, 24)
                         }
-                        if lines.isEmpty && !session.isLoadingMessages && !isSystem {
+                        if session.historyFailed {
+                            VStack(spacing: 10) {
+                                Text("Не удалось загрузить историю").foregroundStyle(p.textSecondary)
+                                Button("Повторить") {
+                                    Task { await session.loadMessages(for: chat) }
+                                }.foregroundStyle(p.accent)
+                            }.padding(.vertical, 16)
+                        } else if lines.isEmpty && !session.isLoadingMessages {
                             emptyChat
                         }
                         if let detail = session.earlierFailure {
