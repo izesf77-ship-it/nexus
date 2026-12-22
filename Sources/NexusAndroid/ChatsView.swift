@@ -286,7 +286,10 @@ struct ChatsView: View {
                     }.accessibilityLabel("Скопировать имя")
                 }.buttonStyle(.plain)
             }
+            // Skip combines tap and hold only on the same view. A separate
+            // parent hold recognizer can consume a quick tap on the title.
             row(chat)
+                .onTapGesture { openRow(chat) }
                 .onLongPressGesture(minimumDuration: 0.45) {
                     revealed = nil
                     actionChat = chat
@@ -388,7 +391,6 @@ struct ChatsView: View {
             }
             .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
             .background(Color.clear)
-            .onTapGesture { openRow(chat) }
         }
         .padding(.vertical, 2)
     }
