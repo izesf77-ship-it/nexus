@@ -15,7 +15,10 @@ import NexusCore
 import NexusCallCore
 
 struct RootView: View {
-    @State var session = Session(baseURL: NexusConfig.apiURL)
+    // The Activity can be recreated while the keystore is being read.
+    // Share one restore operation and one connection across root views.
+    private static let appSession = Session(baseURL: NexusConfig.apiURL)
+    @State var session = RootView.appSession
     @Environment(\.scenePhase) private var scenePhase
     @State var tab = 0
     @State private var chatQuery = ""
@@ -49,7 +52,7 @@ struct RootView: View {
             // Звонок живёт поверх любого экрана: входящий виден и в чате, и в
             // ленте, и в списке чатов. Состояние — из общего NXCallService
             // через AndroidCallCenter, второго call flow в оболочке нет.
-            NXCallScreen()
+            if displayedPhase == .signedIn { NXCallScreen() }
         }
         .nxThemed(theme: session.appearance.active)
         .task(id: scenePhase == .active && session.phase == .signedIn ? session.me?.id : nil) {
@@ -101,8 +104,11 @@ struct RootView: View {
             let phaseBinding = $displayedPhase
             session.phaseChanged = { value in phaseBinding.wrappedValue = value }
             displayedPhase = session.phase
-            await session.start()
-            displayedPhase = session.phase
+            // Restoration belongs to the process, not to this Activity's task.
+            if session.phase == .launching {
+                let current = session
+                Task { @MainActor in await current.start() }
+            }
         }
     }
 

@@ -361,7 +361,7 @@ struct ChatView: View {
 
     var subtitle: String {
         if chat.isSaved { return "личные заметки" }
-        if isSystem { return "официальный канал" }
+        if isSystem { return "уведомления безопасности" }
         if let action = session.presenceEvents.typing[session.effectiveChatID(for: chat)], action.expiresAt > Date() {
             return action.label
         }
@@ -374,7 +374,7 @@ struct ChatView: View {
             if presence.isOnlineNow() { return "в сети" }
             if !presence.online, let label = presence.lastSeenLabel { return label }
         }
-        return chat.peer.map { "@\($0.username)" } ?? "личный чат"
+        return chat.type == "direct" ? "сквозное шифрование" : "группа"
     }
 
     var isSystem: Bool { chat.type == "system" }
@@ -401,12 +401,14 @@ struct ChatView: View {
                 else if chat.type == "group" { showMembers = true }
                 else if chat.peer != nil && !chat.isOfficial { showPeer = true }
             } label: {
-                HStack(spacing: 7) {
+                HStack(spacing: 10) {
                     if chat.isSaved {
                         Image(systemName: "bookmark.fill").foregroundStyle(p.accentText)
-                            .frame(width: 34, height: 34).background(p.accentSolid, in: Circle())
+                            .frame(width: 36, height: 36).background(p.accentSolid, in: Circle())
+                    } else if isSystem {
+                        NXBrandMark(size: 36)
                     } else {
-                        NXAvatar(name: chat.displayTitle, size: 34, url: chat.peer?.avatarURL)
+                        NXAvatar(name: chat.displayTitle, size: 36, url: chat.peer?.avatarURL)
                     }
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 3) {
@@ -416,7 +418,17 @@ struct ChatView: View {
                                 NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 15.5))
                             }
                         }
-                        Text(subtitle).lineLimit(1).font(.system(size: 11.5)).foregroundStyle(p.textSecondary)
+                        let status = subtitle
+                        let encrypted = chat.isSaved || (chat.type == "direct" && status == "сквозное шифрование")
+                        HStack(spacing: 4) {
+                            if encrypted {
+                                Image(systemName: "lock").font(.system(size: 9, weight: .bold))
+                            } else if status == "в сети" {
+                                Circle().fill(Color.green).frame(width: 6, height: 6)
+                            }
+                            Text(status).lineLimit(1).font(.system(size: encrypted ? 10.5 : 11.5))
+                        }
+                        .foregroundStyle(p.textSecondary)
                     }
                     Spacer(minLength: 0)
                 }
@@ -434,8 +446,9 @@ struct ChatView: View {
                 }
             }
         }
-        .padding(.horizontal, 8).padding(.vertical, 5)
+        .padding(.horizontal, 6).padding(.vertical, 3)
         .background(p.bg.opacity(0.78))
+        .overlay(alignment: .bottom) { Rectangle().fill(p.hairline).frame(height: 0.6) }
     }
 
     func startCall(_ kind: APICallKind) {

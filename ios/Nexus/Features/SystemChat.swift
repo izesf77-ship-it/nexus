@@ -80,6 +80,7 @@ struct SystemChatView: View {
                 readOnlyFooter
             }
         }
+        .background(NXChatPopBridge().allowsHitTesting(false))
         .toolbar(.hidden, for: .navigationBar)
         // Канал занимает экран так же, как диалог: плавающая панель вкладок
         // иначе легла бы поверх подвала «ответить нельзя».
