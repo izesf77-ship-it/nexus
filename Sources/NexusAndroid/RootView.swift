@@ -130,7 +130,7 @@ struct RootView: View {
     }
 
     var tabBar: some View {
-        NXTabBar(selection: $tab, unread: session.chats.filter { !$0.isOfficial && $0.type != "system" }.reduce(0) { $0 + $1.unreadCount },
+        NXTabBar(selection: $tab, unread: session.inbox.reduce(0) { $0 + $1.unreadCount },
                  onOpenDiagnostics: { showDiagnostics = true })
     }
 }

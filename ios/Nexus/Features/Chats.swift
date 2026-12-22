@@ -32,11 +32,7 @@ struct ChatsTab: View {
     @State private var profileItem: ChatItem?
     @State private var previewItem: ChatItem?
 
-    /// Channels are temporarily hidden from the UI, including the official
-    /// system channel. Their chats/MLS/server data remain intact.
-    private var visibleChats: [ChatItem] {
-        session.chats.filter { !$0.official }
-    }
+    private var visibleChats: [ChatItem] { session.inbox }
 
     private struct SearchRequest: Equatable {
         let filter: NXChatFilter
@@ -346,7 +342,7 @@ struct ChatsTab: View {
                             onOpen: { open(item) },
                             onProfile: { profileItem = item })
                     .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                    .listRowBackground(NXColor.card)
+                    .listRowBackground(item.pinned ? NXColor.accentSoft : NXColor.card)
                     .listRowSeparatorTint(NXColor.hairline)
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                         if item.unread > 0 {
@@ -461,9 +457,7 @@ struct ChatsTab: View {
     /// поэтому сразу забираем и очищаем — иначе повторный вход в чаты снова
     /// открывал бы тот же диалог.
     private func consumePendingChat() {
-        guard let chat = session.pendingChat, !chat.isOfficial else {
-            // Channels are hidden; drop an official-channel deep link instead
-            // of rendering a channel screen.
+        guard let chat = session.pendingChat, chat.isInboxChat else {
             session.pendingChat = nil
             return
         }
@@ -501,7 +495,7 @@ struct ChatRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Button(action: saved ? onOpen : onProfile) {
+            Button(action: saved || item.official ? onOpen : onProfile) {
                 Group {
                     if saved {
                         Image(systemName: "bookmark.fill").font(.title2).foregroundStyle(.white)
@@ -515,7 +509,7 @@ struct ChatRow: View {
                 .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(saved ? "Открыть Избранное" : item.official ? "Профиль NEXUS" : "Профиль \(item.title)")
+            .accessibilityLabel(saved ? "Открыть Избранное" : item.official ? "Открыть NEXUS" : "Профиль \(item.title)")
 
             Button(action: onOpen) {
                 VStack(alignment: .leading, spacing: 3) {
