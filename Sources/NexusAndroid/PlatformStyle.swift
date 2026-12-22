@@ -25,7 +25,7 @@ struct NXCircleAction: View {
         } label: {
             Image(systemName: symbol == "ellipsis" ? "nx.more" : (symbol == "video" ? "nx.video" : symbol)).font(.system(size: 15.5, weight: .semibold))
                 .foregroundStyle(symbol == "person.2" ? p.textSecondary : p.text)
-                .frame(width: 38, height: 38)
+                .frame(width: 36, height: 36)
                 .background(p.field.opacity(0.78), in: Circle())
                 .overlay { Circle().stroke(p.hairline, lineWidth: 1) }
                 .frame(width: 44, height: 44)

@@ -319,11 +319,9 @@ public final class Session {
         guard phase == .launching, restoration == request else { return }
         restoration = nil
         if let checkpoint { restoreRegistration(checkpoint) }
-        // No automatic session: show the login screen now, check the server
-        // in the background, and let the user retry from there.
+        // Signed-out startup needs no network. Diagnostics probes on demand.
         self.setPhase(.signedOut)
         logger.info("session.phase=signedOut cached=\(cached != nil)")
-        Task { await self.probeServer() }
     }
 
     /// Health check that never blocks the splash/login transition.
