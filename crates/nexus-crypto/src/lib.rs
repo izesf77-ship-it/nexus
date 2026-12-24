@@ -48,6 +48,12 @@ pub enum Error {
     UnexpectedContent(String),
     #[error("decryption failed (stale epoch, replay or wrong group)")]
     Decrypt,
+    #[error("MLS credential does not match the delivery envelope's device")]
+    SenderMismatch,
+    #[error("MLS Welcome group does not match the expected chat")]
+    GroupMismatch,
+    #[error("MLS Welcome contains an unexpected device identity")]
+    WelcomeRosterMismatch,
     #[error("attachment: {0}")]
     Attachment(String),
 }
@@ -285,16 +291,47 @@ impl Client {
 
     /// Joins a group from a Welcome message.
     pub fn join_group(&mut self, group_id: &[u8], welcome: &[u8]) -> Result<u64, Error> {
+        self.join_group_internal(group_id, welcome, None)
+    }
+
+    /// Desktop strict join binds the embedded GroupId, authenticated Welcome
+    /// signer, and every initial MLS leaf to the expected transport chat and
+    /// its current allowed device roster. On mismatch the consumed KeyPackage
+    /// is restored and no group is saved.
+    pub fn join_group_checked(&mut self, group_id: &[u8], welcome: &[u8], expected_sender: &[u8], allowed_members: &[Vec<u8>]) -> Result<u64, Error> {
+        if expected_sender.is_empty() || !allowed_members.iter().any(|d| d == expected_sender) || !allowed_members.contains(&self.identity) {
+            return Err(Error::WelcomeRosterMismatch);
+        }
+        self.join_group_internal(group_id, welcome, Some((expected_sender, allowed_members)))
+    }
+
+    fn join_group_internal(&mut self, group_id: &[u8], welcome: &[u8], checked: Option<(&[u8], &[Vec<u8>])>) -> Result<u64, Error> {
         let message = MlsMessageIn::tls_deserialize(&mut &welcome[..])
             .map_err(|e| Error::Mls(format!("welcome: {e:?}")))?;
         let welcome = match message.extract() {
             MlsMessageBodyIn::Welcome(w) => w,
             _ => return Err(Error::NotAWelcome),
         };
+        if checked.is_some() && self.persist.is_none() {
+            self.snapshot = Some(self.storage_map());
+        }
         self.transaction(group_id, |c| {
             let staged =
                 StagedWelcome::new_from_welcome(&c.provider, &Self::join_config(), welcome, None)
                     .map_err(|e| Error::Mls(format!("staged welcome: {e:?}")))?;
+            if let Some((sender, allowed)) = checked {
+                if staged.group_context().group_id().as_slice() != group_id {
+                    return Err(Error::GroupMismatch);
+                }
+                let author = staged.welcome_sender().map_err(|_| Error::SenderMismatch)?;
+                if author.credential().serialized_content() != sender {
+                    return Err(Error::SenderMismatch);
+                }
+                if staged.own_leaf_node().map(|leaf| leaf.credential().serialized_content()) != Some(c.identity.as_slice()) ||
+                    staged.members().any(|m| !allowed.iter().any(|d| d.as_slice() == m.credential.serialized_content())) {
+                    return Err(Error::WelcomeRosterMismatch);
+                }
+            }
             let group = staged
                 .into_group(&c.provider)
                 .map_err(|e| Error::Mls(format!("join: {e:?}")))?;
@@ -325,18 +362,42 @@ impl Client {
     /// application messages are returned as plaintext. State is persisted before
     /// returning: the caller may only acknowledge the server after `Ok`.
     pub fn process(&mut self, group_id: &[u8], message: &[u8]) -> Result<Processed, Error> {
+        self.process_internal(group_id, message, None)
+    }
+
+    /// Desktop strict variant: authenticate the MLS sender credential against
+    /// the device identity from a validated transport envelope before any
+    /// decrypted content or mutated group state escapes this transaction.
+    /// Existing client callers keep the original `process` API/FFI behavior.
+    pub fn process_from(&mut self, group_id: &[u8], message: &[u8], expected_device: &[u8]) -> Result<Processed, Error> {
+        if expected_device.is_empty() { return Err(Error::SenderMismatch); }
+        self.process_internal(group_id, message, Some(expected_device))
+    }
+
+    fn process_internal(&mut self, group_id: &[u8], message: &[u8], expected_device: Option<&[u8]>) -> Result<Processed, Error> {
         let message_in = MlsMessageIn::tls_deserialize(&mut &message[..])
             .map_err(|_| Error::NotProtocolMessage)?;
         let protocol = message_in
             .try_into_protocol_message()
             .map_err(|_| Error::NotProtocolMessage)?;
 
+        // The persistent desktop path is snapshotted by transaction(). Also
+        // snapshot in-memory strict callers, to preserve their ratchet on a
+        // mismatched authenticated sender.
+        if expected_device.is_some() && self.persist.is_none() {
+            self.snapshot = Some(self.storage_map());
+        }
         self.transaction(group_id, |c| {
             let mut group = c.take_group(group_id)?;
             let result = (|| -> Result<Processed, Error> {
                 let processed = group
                     .process_message(&c.provider, protocol)
                     .map_err(|_| Error::Decrypt)?;
+                if let Some(expected) = expected_device {
+                    if processed.credential().serialized_content() != expected {
+                        return Err(Error::SenderMismatch);
+                    }
+                }
                 match processed.into_content() {
                     ProcessedMessageContent::ApplicationMessage(app) => {
                         Ok(Processed::Application(app.into_bytes()))

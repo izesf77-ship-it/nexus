@@ -1,0 +1,91 @@
+name: Nexus Desktop for Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [nexus-desktop]
+    paths:
+      - 'desktop/**'
+      - 'crates/nexus-crypto/**'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - '.github/workflows/desktop-build.yml'
+permissions:
+  contents: read
+concurrency:
+  group: nexus-desktop-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build native Nexus MLS sidecar
+        run: cargo build --locked --manifest-path desktop/native/Cargo.toml --release
+      - name: Native tests
+        run: cargo test --locked --manifest-path desktop/native/Cargo.toml
+      - name: Existing shared crypto regression tests
+        run: cargo test --locked -p nexus-crypto
+      - name: Core tests and MLS sidecar interoperability
+        shell: pwsh
+        run: |
+          $env:NEXUS_CRYPTO_TEST_BINARY = (Resolve-Path 'desktop/native/target/release/nexus-desktop-crypto.exe').Path
+          node --test desktop/tests/core.test.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install renderer dependencies
+        working-directory: desktop
+        run: npm ci
+      - name: Compile desktop UI and run browser integration tests
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx playwright install chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Windows NSIS installer
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          npm run pack:win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Get-ChildItem release/Nexus-Desktop-Setup-*-x64.exe | Select-Object -First 1
+          if (!$exe) { throw 'NSIS installer not found' }
+          if (!(Test-Path 'release/win-unpacked/resources/native/nexus-desktop-crypto.exe')) { throw 'MLS executable missing from package' }
+          $digest = (Get-FileHash -Algorithm SHA256 $exe.FullName).Hash.ToLower()
+          "$digest  $($exe.Name)" | Set-Content -Encoding ascii "release/$($exe.Name).sha256"
+      - name: Verify packaged Windows client starts (no production login)
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          node tests/packaged-smoke.cjs 'release/win-unpacked/Nexus Desktop.exe'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nexus-Desktop-Windows-x64
+          path: |
+            desktop/release/Nexus-Desktop-Setup-*-x64.exe
+            desktop/release/Nexus-Desktop-Setup-*-x64.exe.sha256
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Nexus-Desktop-test-evidence
+          path: |
+            desktop/evidence/
+            desktop/test-results/
+          if-no-files-found: ignore
+          retention-days: 7

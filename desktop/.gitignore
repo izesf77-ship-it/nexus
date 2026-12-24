@@ -1,0 +1,8 @@
+node_modules/
+dist/
+release/
+native/target/
+evidence/
+test-results/
+playwright-report/
+*.log
