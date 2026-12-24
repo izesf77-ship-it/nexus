@@ -32,7 +32,7 @@ test('privacy strict identity, exception validation and no invented offline labe
  assert.deepEqual(privacyDTO({privacy:'contacts',allow:[peer],never:[third]},me,Error),{privacy:'contacts',allow:[peer],never:[third]});
 });
 test('profile invitation whitelist accepts only expected scheme/host and queues without opening',()=>{
- const links=createProfileLinks();assert.equal(parseProfileLink('nexus://u/Anna_01'),'anna_01');assert.equal(parseProfileLink('https://nexus.valhalla.zoomix-one.ru/u/anna_01'),'anna_01');assert.equal(parseProfileLink('https://evil.test/u/anna_01'),null);assert.equal(parseProfileLink('nexus://u/anna_01?x=3'),null);
+ const links=createProfileLinks();assert.equal(parseProfileLink('nexus://u/Anna_01'),'anna_01');assert.equal(parseProfileLink('https://nexus.valhalla.zoomix-one.ru/u/anna_01'),'anna_01');assert.equal(parseProfileLink('https://evil.test/u/anna_01'),null);assert.equal(parseProfileLink('nexus://u/anna_01?x=3'),null);assert.equal(parseProfileLink('nexus://u/anna_01\n'),null);assert.equal(parseProfileLink('nexus://u/anna%5f01'),null);assert.equal(parseProfileLink('https://nexus.valhalla.zoomix-one.ru.evil.test/u/anna_01'),null);
  links.acceptArgs(['--whatever','nexus://u/anna_01','https://evil.test/u/anna_01']);assert.equal(links.take(),'anna_01');assert.equal(links.take(),null);
 });
 test('real core profile methods authenticate, bind identity, verify booleans, scope public media, and atomically update privacy',async()=>{

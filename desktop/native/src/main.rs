@@ -28,6 +28,10 @@ fn operation(v: &Value) -> Result<Value, &'static str> {
     if op == "keyPackage" {
         return c.key_package().map(|b| json!({"data":hex::encode(b)})).map_err(|_| "keypackage_failed");
     }
+    if op == "callKeyRetire" {
+        c.desktop_call_key_retire(string(v, "call")?.as_bytes()).map_err(|_| "call_key_failed")?;
+        return Ok(json!({"retired":true}));
+    }
     let gid = string(v,"group")?.as_bytes();
     if gid.is_empty() || gid.len()>128 { return Err("invalid_request"); }
     let result = match op {
@@ -45,6 +49,21 @@ fn operation(v: &Value) -> Result<Value, &'static str> {
             let add = c.add_member(gid, &bytes(v,"data")?).map_err(|_| "add_member_failed")?;
             json!({"commit":hex::encode(add.commit),"welcome":hex::encode(add.welcome),"epoch":add.epoch})
         },
+        "replaceDirect" => {
+            let seq=v["seq"].as_u64().ok_or("invalid_request")?;
+            let result=c.replace_direct_group_checked(gid,seq,string(v,"event")?.as_bytes(),
+                string(v,"sender")?.as_bytes(),&bytes(v,"data")?,&bytes(v,"commit")?)
+                .map_err(|e|match e{
+                    Error::GroupMismatch=>"group_mismatch",
+                    Error::SenderMismatch=>"sender_mismatch",
+                    Error::WelcomeRosterMismatch=>"roster_mismatch",
+                    Error::DirectResetConflict=>"direct_reset_conflict",
+                    Error::Storage(_)=>"direct_reset_storage",
+                    _=>"direct_reset_failed",
+                })?;
+            json!({"seq":result.seq,"event":String::from_utf8_lossy(&result.event),"sender":String::from_utf8_lossy(&result.sender),
+                "digest":hex::encode(result.digest),"epoch":result.epoch,"duplicate":result.duplicate})
+        },
         "joinGroup" => {
             let list = v["roster"].as_array().ok_or("invalid_request")?;
             if list.len() > 1024 { return Err("invalid_request"); }
@@ -53,19 +72,22 @@ fn operation(v: &Value) -> Result<Value, &'static str> {
                 .map_err(|e| match e { Error::GroupMismatch=>"group_mismatch", Error::SenderMismatch=>"sender_mismatch", Error::WelcomeRosterMismatch=>"roster_mismatch", _=>"join_failed" })?;
             json!({"epoch":epoch})
         },
-        "callKeyExport" | "callKeyEnvelope" | "callKeyAccept" => {
+        "callKeyExport" | "callKeyEnvelope" | "callKeyAccept" | "callKeyCheck" => {
             let call_id = string(v, "call")?.as_bytes();
-            if call_id.len() != 26 || !call_id.iter().all(|c| c.is_ascii_alphanumeric()) { return Err("invalid_request"); }
+            let lease = string(v, "lease")?;
             let expected = match v.get("epoch") { Some(x) => Some(x.as_u64().ok_or("invalid_request")?), None => None };
-            if op == "callKeyEnvelope" {
-                let b = Zeroizing::new(c.call_key_envelope(gid, call_id, expected).map_err(|_| "call_key_failed")?);
+            if op == "callKeyCheck" {
+                c.desktop_call_key_check(gid, call_id, lease, expected.ok_or("invalid_request")?).map_err(|_| "call_key_failed")?;
+                json!({"valid":true})
+            } else if op == "callKeyEnvelope" {
+                let b = Zeroizing::new(c.desktop_call_key_envelope(gid, call_id, lease, expected).map_err(|_| "call_key_failed")?);
                 json!({"envelope":hex::encode(&*b)})
             } else {
                 let k = if op == "callKeyExport" {
-                    c.export_call_key(gid, call_id, expected)
+                    c.desktop_call_key_export(gid, call_id, lease, expected)
                 } else {
                     let envelope = Zeroizing::new(bytes(v, "data")?);
-                    c.accept_call_key_envelope(gid, call_id, &envelope)
+                    c.desktop_call_key_accept(gid, call_id, lease, &envelope)
                 }.map_err(|_| "call_key_failed")?;
                 json!({"key":hex::encode(k.key_bytes()),"epoch":k.epoch()})
             }

@@ -7,3 +7,11 @@
 #settings-presence h3{margin:12px 0 6px}
 #settings-presence .form-actions{margin-top:12px}
 .chat-subtitle .active-presence{color:var(--accent)}
+
+.profile-photo-batch{max-width:min(660px,92vw);max-height:88vh;overflow:auto}
+.profile-batch-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(115px,1fr));gap:10px;margin:12px 0}
+.profile-batch-item{min-width:0;display:flex;flex-direction:column;gap:4px;padding:8px;border:1px solid var(--border);border-radius:10px}
+.profile-batch-item img{width:100%;height:100px;object-fit:contain;background:var(--surface);border-radius:6px}
+.profile-batch-item .muted{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
+.profile-batch-item>div{display:flex;justify-content:center;gap:3px}
+.profile-batch-item .icon-btn{width:30px;height:30px}

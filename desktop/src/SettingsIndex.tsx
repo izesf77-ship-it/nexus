@@ -37,12 +37,14 @@ export function SettingsIndex({profileName,themeName,wallpaperName,hasEmail,hasR
   {notifications&&<Group title="Уведомления" area="notifications">{notifications}</Group>}
   <Group title="Безопасность" area="security">
    {row('Защита данных','Ключи и сеанс','lock','green','settings-security')}
+   {row('Конфиденциальность','Локальные данные и присутствие','shieldhalf','green','settings-privacy')}
    {row('Устройства','Активные сеансы','device','blue','settings-devices')}
    {hasRecovery&&row('Ключ восстановления','Управление доступом','key','orange','settings-recovery')}
    {notifications&&row('Локальный кэш','Управление историей','archive','gray','settings-cache')}
   </Group>
   <Group title="Приложение" area="about">
    {row('Диагностика','Безопасный локальный снимок','info','gray','settings-diagnostics')}
+   {row('Поддержка','Апелляции и помощь','mail','cyan','settings-support')}
    {row('О Nexus Desktop','Версия и сведения','info','gray','settings-about')}
   </Group>
  </div>;

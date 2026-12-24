@@ -10,3 +10,9 @@
 .feed-quote-card{margin:8px 0;padding:10px 13px;border-left:3px solid var(--accent)}
 .feed-quote-card small{display:block}
 .feed-quote-card p{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}
+.diagnostic-facts{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:8px 12px;font-size:13px;margin:12px 0}
+.diagnostic-facts dt{color:var(--subtle)}
+.diagnostic-facts dd{margin:0;text-align:right;overflow-wrap:anywhere}
+#settings-support details{padding:9px 0;border-top:1px solid var(--line);font-size:13px}
+#settings-support summary{cursor:pointer;font-weight:600}
+#settings-privacy h3{margin:12px 0 4px;font-size:14px}

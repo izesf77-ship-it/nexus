@@ -1,0 +1,29 @@
+.gallery-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.gallery-sections{display:grid;gap:18px;margin:12px 0}
+.gallery-section h3{display:flex;gap:7px;align-items:center;margin:0 0 7px;font-size:14px}
+.gallery-section h3 span{font-size:11px;color:var(--muted);background:var(--field);padding:3px 7px;border-radius:20px}
+.gallery-visual-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.gallery-visual-grid article{min-width:0;display:grid;gap:3px}
+.gallery-visual{display:grid;place-content:center;justify-items:center;gap:8px;aspect-ratio:1;width:100%;min-width:0;overflow:hidden;padding:7px;border:1px solid var(--line);border-radius:11px;background:var(--field);color:var(--text);cursor:pointer}
+.gallery-visual span{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:11px}
+.gallery-visual svg{color:var(--accent)}
+.gallery-list{display:grid;gap:6px}
+.gallery-list article{background:var(--field);padding:9px;border-radius:10px;overflow:hidden;min-width:0}
+.gallery-list article>small,.gallery-visual-grid article>small{font-size:11px;color:var(--muted)}
+.gallery-viewer-backdrop{z-index:90}
+.gallery-viewer{width:min(920px,94vw);max-width:920px;max-height:92vh;overflow:auto;display:grid;gap:10px}
+.gallery-viewer h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gallery-viewer-status{display:grid;place-items:center;min-height:180px;gap:10px}
+.gallery-photo-stage{max-height:67vh;overflow:auto;background:var(--field);border-radius:10px}
+.gallery-photo-stage img{display:block;object-fit:contain;min-height:100px}
+.gallery-full-video{width:100%;max-height:66vh;border-radius:10px;background:#000}
+.gallery-viewer-actions{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center}
+.gallery-viewer-actions label{display:flex;align-items:center;gap:6px}
+.settings-toggle:has(input[type=checkbox]) small{display:block;font-size:11px}
+
+.gallery-link-row{background:transparent;color:inherit;width:100%;border:0;display:flex;align-items:center;text-align:left;gap:8px;cursor:pointer;padding:3px 0}
+.gallery-link-row svg{flex-shrink:0;color:var(--accent)}
+.gallery-link-row span{min-width:0;flex:1;display:grid;gap:3px}
+.gallery-link-row b,.gallery-link-row small{overflow-wrap:anywhere;white-space:normal}
+.gallery-link-row small{color:var(--muted)}
+.settings-toggle:has(input[type=checkbox]){display:flex;gap:8px;align-items:flex-start;padding:8px;border:1px solid var(--line);border-radius:8px;margin:6px 0}

@@ -27,8 +27,13 @@ checks. Per-account separate encrypted storage, raw seed discarded as before,
 derived key retained encrypted by OS; existing sessions must re-login once
 before account sync. Pack capability/key never in renderer DTO; only the
 validated MLS sticker reference and authenticated recipient import use it.
-A forwarded attachment currently does not retain its custom bundle reference;
-send the original from a selected pack to share it. There is no public link
+Forwarded stickers now preserve the validated authenticated source pack reference
+only inside the destination ciphertext when the user explicitly enables the
+separate pack checkbox (off by default); attachment IDs and media keys are
+always new. Unpublished, missing, malformed and unrecognized built-in pack
+references are omitted. No title-only authorization. This
+is an intentional extension over iOS d2e48a66, where forward() re-uploads
+sticker pixels without forwarding the pack reference. There is no public link
 with embedded capability. Max 25 custom packs cached, 100 images/pack,
 512 KiB/image, 5 MiB plaintext image total. Old backend may lack endpoints;
 local features remain, publish and sync report actual error. No server
@@ -41,3 +46,25 @@ desktop/tests/stickers-media.spec.ts verifies actual production renderer,
 no network until bridge consent, markup, gallery, circle controls, built-ins,
 favorites and confirmation before actual media send.
 Real Android/iOS import and production server availability not tested.
+
+## 0.14 gallery and forwards
+
+The gallery overview follows iOS MediaGalleryView's categorized sections:
+three-column photo/video tiles, circles, documents, audio, voice and unique
+HTTP(S) URLs. Stickers remain in chat, as on iOS. The new exact documents/video
+filters and overview are additive, preserving compatibility for older
+all/files/video callers. Photo/video tile click explicitly downloads and
+authenticates one attachment before showing a large local viewer with
+photo zoom, playback and save. No server thumbnail fetch/remote URL loads,
+no replay of consumed MLS history. Cached older history still cannot be
+reconstructed; only available verified local media is counted.
+
+Forwarding copies an eligible authenticated pack reference only with the
+user's separate opt-in (default off), and only when media.kind is sticker.
+Unpublished/missing/invalid refs and unknown built-in catalog entries are
+not forwarded. Only a source reference is eligible, never a renderer-provided
+capability or a lookup of a different local pack. The target gets a fresh
+attachment ID/hash/key/nonce, and its own encrypted application payload.
+Tests include malicious input/account/source/target/blocked/deleted checks,
+explicit UI opt-in and actual native MLS destination test for Windows CI,
+plus the grouped gallery and explicit photo viewer.

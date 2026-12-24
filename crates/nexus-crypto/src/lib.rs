@@ -22,6 +22,8 @@ use thiserror::Error;
 
 pub mod attachment;
 pub mod call;
+pub mod desktop_calls;
+pub mod direct_rekey;
 pub mod ffi;
 pub mod storage;
 
@@ -55,6 +57,8 @@ pub enum Error {
     GroupMismatch,
     #[error("MLS Welcome contains an unexpected device identity")]
     WelcomeRosterMismatch,
+    #[error("direct MLS reset receipt conflict")]
+    DirectResetConflict,
     #[error("attachment: {0}")]
     Attachment(String),
     // -- per-call E2EE media keys (see `call.rs`) --------------------------

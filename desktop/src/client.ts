@@ -1,3 +1,4 @@
+export type LocalDiagnostics={schema:2;client:'Nexus Desktop';version:string|null;packaged:boolean|null;platform:string;architecture:string;runtime:{electron:string|null;chromium:string|null;node:string|null};secureStorage:boolean|null;sidecarPresent:boolean|null;protocolRegistered:boolean|null};
 export type ChatAppearance={presetId:string|null;dim:number;incoming:number|null;outgoing:number|null;outgoingEnd:number|null;photo?:string};
 export type Appearance={theme_id:string;custom_theme?:object|null;default_background:string};
 export type User = {id:string;username:string;displayName?: string;bio?:string;avatarUrl?:string;verified?:boolean;official?:boolean;blocked?:boolean;createdAt?:string;};
@@ -48,7 +49,7 @@ export type NexusClient = CallBridge & {
  setChatAppearance(chatId:string,p:ChatAppearance|null):Promise<ChatAppearance|null>;
  previewChat?(chatId:string):Promise<{messages:Message[]}>;
  openMessageLink?(url:string):Promise<boolean>;
- listSharedMedia(chatId:string,p?:{filter?:'all'|'photo'|'video'|'files'|'voice'|'audio'|'video_note'|'links';before?:number;limit?:number}):Promise<{items:Message[];nextBefore:number|null;hasMore:boolean;availableCount:number}>;
+ listSharedMedia(chatId:string,p?:{filter?:'all'|'overview'|'photo'|'video'|'video_only'|'files'|'documents'|'voice'|'audio'|'video_note'|'links';before?:number;limit?:number}):Promise<{items:Message[];nextBefore:number|null;hasMore:boolean;availableCount:number}>;
 
   feedUploadMedia(p:{name:string;mime:string;bytes:Uint8Array}):Promise<{id:string;kind:string;url?:string}>;
   feedTrends():Promise<{topics:FeedTrend[];posts:unknown[]}>;
@@ -62,6 +63,8 @@ export type NexusClient = CallBridge & {
   getCacheInfo():Promise<{bytes:number;messageCount:number;clearable:boolean}>;
   clearDecryptedCache(p:{confirmed:true}):Promise<{cleared:number}>;
   takeThemeLink():Promise<unknown|null>;
+  takePostLink?():Promise<string|null>;
+  getDiagnosticsSnapshot?():Promise<LocalDiagnostics>;
   makeThemeLink(theme:object):Promise<string>;
 
   getEmailStatus():Promise<EmailStatus>;
@@ -124,7 +127,7 @@ export type NexusClient = CallBridge & {
   savedMessages?():Promise<Chat>;
   messages(chatId:string):Promise<Message[]>;
   sendMessage(chatId:string,text:string,p?:{replyTo?:string}):Promise<Message>;
-  forwardMessage(p:{sourceChatId:string;targetChatId:string;messageId:string}):Promise<Message>;
+  forwardMessage(p:{sourceChatId:string;targetChatId:string;messageId:string;includeStickerPack?:boolean}):Promise<Message>;
   loadOlder(id:string,before:number,limit?:number):Promise<{messages:Message[];hasMore:boolean;nextBefore:number|null}>;
   getDraft(id:string):Promise<string>;
   saveDraft(id:string,text:string):Promise<boolean>;

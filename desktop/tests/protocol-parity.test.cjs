@@ -2,7 +2,9 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const crypto=require('node:crypto'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
-const {createNexusCore}=require('../electron/core.cjs');
+const {createNexusCore,sidecar}=require('../electron/core.cjs');
+const {resetFacts}=require('../electron/direct-rekey.cjs');
+const realBin=process.env.NEXUS_CRYPTO_TEST_BINARY;
 const saved=require('../electron/saved-history.cjs');
 const control=require('../electron/call-control.cjs');
 const me='01J8Z9K3M4N5P6Q7R8S9T0V1W2',peer='01J8Z9K3M4N5P6Q7R8S9T0V1W3',chat='01J8Z9K3M4N5P6Q7R8S9T0V1W4',peerDevice='01J8Z9K3M4N5P6Q7R8S9T0V1W5',notes='01J8Z9K3M4N5P6Q7R8S9T0V1W6',callId='01J8Z9K3M4N5P6Q7R8S9T0V1W7',otherDevice='01J8Z9K3M4N5P6Q7R8S9T0V1W8';
@@ -11,9 +13,12 @@ const escrow={version:1,kdf:'hkdf-sha256',cipher:'chacha20poly1305',kdf_salt:Buf
 const user={id:me,username:'anna',display_name:'Anna'},tokens={access_token:'access-test',refresh_token:'refresh-test'};
 const stamp='2026-12-24T11:00:00Z';
 function fixtureStore(){const key=crypto.randomBytes(32);return {isEncryptionAvailable:()=>true,getSelectedStorageBackend:()=>'fixture',encryptString(text){const iv=crypto.randomBytes(12),c=crypto.createCipheriv('aes-256-gcm',key,iv);return Buffer.concat([iv,c.update(text),c.final(),c.getAuthTag()]);},decryptString(b){const d=crypto.createDecipheriv('aes-256-gcm',key,b.subarray(0,12));d.setAuthTag(b.subarray(-16));return Buffer.concat([d.update(b.subarray(12,-16)),d.final()]).toString();}};}
-async function fixture(t){
+async function fixture(t,{realBinary,loseReset=false}={}){
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'nx-parity-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
  const requests=[],ops=[],events=[],noteRows=[],chatRows=[];let device,acked=0,group=[],createdBy=me,malformedRoster=false,replyPlain=Buffer.from(JSON.stringify({v:2,text:'fixture message'}));
+ const real=realBinary?sidecar(realBinary):null,peerKey=crypto.randomBytes(32).toString('hex');
+ let fixtureReceipt=null,attempts=0,invalidDirectRoster=false;const peerOp=(op,data,sender,roster)=>real({op,identity:peerDevice,state:path.join(dir,'peer-mls.bin'),key:peerKey,group:chat,...(data?{data}:{}),...(sender?{sender}:{}),...(roster?{roster}:{})});
+ let peerKp=Buffer.alloc(64,1);if(real){await peerOp('initialize');peerKp=Buffer.from((await peerOp('keyPackage')).data,'hex');}
  const note=()=>({id:notes,saved:true,type:'group',title:'Избранное',created_by:me,member_count:1,my_role:'owner',last_seq:noteRows.length});
  const direct=()=>({id:chat,created_by:createdBy,type:'direct',peer:{id:peer,display_name:'Peer'},last_seq:chatRows.length});
  const fetchImpl=async(url,opt)=>{
@@ -28,8 +33,8 @@ async function fixture(t){
   else if(q==='/v1/chats/saved'){assert.equal(m,'POST');out=note();}
   else if(q==='/v1/chats')out=[note(),direct()];
   else if(q===`/v1/chats/${notes}/members`)out={data:[{user_id:me,device_ids:[device,otherDevice]},...(malformedRoster?[{user_id:peer,device_ids:[peerDevice]}]:[])]};
-  else if(q===`/v1/chats/${chat}/members`)out={data:[{user_id:me,device_ids:[device]},{user_id:peer,device_ids:[peerDevice]}]};
-  else if(q===`/v1/users/${peer}/keypackage`)out={device_id:peerDevice,key_package:Buffer.alloc(64,1).toString('base64')};
+  else if(q===`/v1/chats/${chat}/members`)out={data:[{user_id:me,device_ids:[device]},{user_id:peer,device_ids:[peerDevice,...(invalidDirectRoster?[device]:[])]}]};
+  else if(q===`/v1/users/${peer}/keypackage`)out={device_id:peerDevice,key_package:peerKp.toString('base64')};
   else if(q===`/v1/chats/${notes}/messages`||q===`/v1/chats/${chat}/messages`){
    const rows=q.includes(notes)?noteRows:chatRows,cid=q.includes(notes)?notes:chat;
    if(m==='GET'){const before=Number(u.searchParams.get('before_seq')??Infinity),limit=Number(u.searchParams.get('limit')??200);const filtered=rows.filter(r=>r.chat_seq<before);out={messages:filtered.slice(-limit).reverse(),has_more:filtered.length>limit};}
@@ -40,12 +45,22 @@ async function fixture(t){
   else throw Error('unexpected fixture route '+q);
   return new Response(JSON.stringify(out),{status:200,headers:{'Content-Type':'application/json'}});
  };
- const cryptoAdapter=async q=>{ops.push(q.op);switch(q.op){case'initialize':return {ready:true};case'groupInfo':return {exists:group.length>0,epoch:1,members:[...group]};case'createGroup':group=[device];return {epoch:0};case'addMember':group=[device,peerDevice];return {commit:'abcd',welcome:'efab'};case'encrypt':return {data:'a1b2c3d4'};case'process':return {kind:'application',data:replyPlain.toString('hex')};default:throw Error(q.op);}};
+ const cryptoAdapter=async q=>{ops.push(q.op);if(real){
+  const r=await real(q);if(q.op==='replaceDirect'){attempts++;fixtureReceipt=r;if(loseReset){loseReset=false;throw Object.assign(Error('lost native reset response'),{code:'network'});}}return r;
+ }switch(q.op){case'initialize':return {ready:true};case'groupInfo':return {exists:group.length>0,epoch:1,members:[...group]};case'createGroup':group=[device];return {epoch:0};case'addMember':group=[device,peerDevice];return {commit:'abcd',welcome:'efab'};case'encrypt':return {data:'a1b2c3d4'};case'process':return {kind:'application',data:replyPlain.toString('hex')};case'replaceDirect':{
+  attempts++;const f=resetFacts(direct(),chatRows.find(r=>r.message_id===q.event)).facts;
+  if(f.seq!==q.seq||f.sender!==q.sender)throw Error('wrong native reset request');
+  if(fixtureReceipt){if(fixtureReceipt.seq!==f.seq||fixtureReceipt.digest!==f.digest)throw Error('receipt mismatch');return {...fixtureReceipt,duplicate:true};}
+  fixtureReceipt={seq:f.seq,event:f.event,sender:f.sender,digest:f.digest,epoch:1,duplicate:false};group=[device,peerDevice];
+  if(loseReset){loseReset=false;throw Object.assign(Error('lost native reset response'),{code:'network'});}return fixtureReceipt;
+ }default:throw Error(q.op);}};
  const options={appDataPath:dir,safeStorage:fixtureStore(),apiBase:'http://127.0.0.1:12345',cryptoAdapter,fetchImpl};
  const core=createNexusCore(options);await core.signIn({username:'anna',recoveryKey:recovery});
  function addPeer(){const row={chat_id:chat,chat_seq:chatRows.length+1,message_id:String(chatRows.length+1).padStart(26,'0'),sender_id:peer,sender_device_id:peerDevice,created_at:stamp,type:'mls_application',payload:{ciphertext_hex:'010203'}};chatRows.push(row);return row;}
  function queue(type,payload,cid=chat){events.push({seq:events.length+1,type,chat_id:cid,payload});}
- return {core,options,dir,requests,ops,noteRows,chatRows,queue,addPeer,setCreator:v=>createdBy=v,setRoster:v=>malformedRoster=v,setPlain:v=>replyPlain=v,acked:()=>acked,device:()=>device};
+ return {core,options,dir,requests,ops,noteRows,chatRows,queue,addPeer,setCreator:v=>createdBy=v,setRoster:v=>malformedRoster=v,setDirectRoster:v=>invalidDirectRoster=v,setPlain:v=>replyPlain=v,acked:()=>acked,device:()=>device,attempts:()=>attempts,receipt:()=>fixtureReceipt,peerOp,
+  async freshPeer(){if(!real)throw Error('real fixture required');const key=crypto.randomBytes(32).toString('hex'),op=(op,data,sender)=>real({op,identity:peerDevice,state:path.join(dir,'peer-reinstalled-mls.bin'),key,group:chat,...(data?{data}:{}),...(sender?{sender}:{})});await op('initialize');await op('createGroup');const kp=await core.command('keyPackage');const reset=await op('addMember',kp.data);return {op,reset};}
+ };
 }
 function wire(){const h=Buffer.alloc(18);h.write('NXEK');h[4]=1;h[5]=1;h.writeBigUInt64BE(1n,6);h.writeUInt16BE(26,14);h.writeUInt16BE(26,16);return Buffer.concat([h,Buffer.from(chat+callId),Buffer.alloc(96,0x7f)]);}
 function invite(){return {call_id:callId,chat_id:chat,initiator_id:peer,actor_id:peer,kind:'audio',status:'ringing',state:'ringing',started_at:stamp,ring_expires_at:'2026-12-24T11:00:30Z',peer:{id:peer,display_name:'Server Peer'}};}
@@ -96,9 +111,30 @@ test('authenticated NXEK and malformed variants never enter history, preview or 
 test('call-control parser rejects wrong group lengths and non-ASCII identifiers',()=>{
  const v=wire();assert.equal(control.header(v).chatId,chat);const bad=Buffer.from(v);bad[18]|=128;assert.equal(control.header(bad),null);const wrong=Buffer.from(v);wrong.writeUInt16BE(25,14);assert.equal(control.header(wrong),null);assert.ok(control.looksLike(Buffer.from('NXEK')));
 });
-test('existing direct rekey refuses unsafe replacement and stops ACK',async t=>{
- const f=await fixture(t);await f.core.sendMessage(chat,'normal text');
- const row=f.addPeer();row.type='mls_commit';row.payload={rekey:true,welcome:'AQID',commit:'BAUG'};
- f.queue('message.new',row);await assert.rejects(f.core.syncUpdates(),e=>e.code==='direct_rekey_pending');assert.equal(f.acked(),0);
- assert.ok(f.core.cache.groups[chat].blocked);assert.equal(f.core.cache.groups[chat].canSend,false);
+function fakeReset(f){const row=f.addPeer();row.type='mls_commit';row.payload={rekey:true,welcome:'AQID',commit:'BAUG'};f.queue('message.new',row);return row;}
+test('direct reset journal retries exact native receipt after crash; no ACK until durable metadata',async t=>{
+ const f=await fixture(t,{loseReset:true});await f.core.sendMessage(chat,'normal text');const row=fakeReset(f);await assert.rejects(f.core.syncUpdates(),e=>e.code==='network');assert.equal(f.acked(),0);
+ const journal=await f.core.storage.load(f.core.cacheName());assert.equal(journal.groups[chat].pendingDirectReset.event,row.message_id);assert.equal(journal.groups[chat].dirty,true);
+ const c=createNexusCore(f.options);assert.deepEqual(await c.syncUpdates(),{changedChatIds:[chat],cursor:1});assert.equal(f.attempts(),2);assert.equal(f.acked(),1);assert.equal(c.cache.groups[chat].dirty,false);assert.equal(c.cache.groups[chat].pendingDirectReset,null);assert.equal(c.cache.groups[chat].directResets[0].digest,f.receipt().digest);
+ assert.deepEqual((await c.messages(chat)).map(m=>m.text),['normal text']);
+});
+test('direct reset journal cannot retry changed history and ambiguous roster',async t=>{
+ const f=await fixture(t,{loseReset:true});await f.core.sendMessage(chat,'normal text');const row=fakeReset(f);await assert.rejects(f.core.syncUpdates());row.payload.commit='BQUF';
+ const c=createNexusCore(f.options);await assert.rejects(c.syncUpdates(),e=>e.code==='direct_reset_conflict');assert.equal(f.acked(),0);assert.equal(f.attempts(),1);
+ row.payload.commit='BAUG';f.setDirectRoster(true);await assert.rejects(c.syncUpdates(),e=>e.code==='direct_reset_conflict');assert.equal(f.attempts(),1);assert.equal(f.acked(),0);
+});
+test('marked reset recovery of old clean-blocked Desktop requires exact next peer event',async t=>{
+ const f=await fixture(t);await f.core.sendMessage(chat,'normal text');await f.core.messages(chat);f.core.cache.groups[chat].blocked=true;await f.core.persistCache();fakeReset(f);
+ const c=createNexusCore(f.options);await c.syncUpdates();assert.equal(f.attempts(),1);assert.equal(f.acked(),1);assert.equal(c.cache.groups[chat].blocked,false);
+});
+test('actual native peer replacement, lost receipt response, restart, bidirectional MLS application', {skip:!realBin},async t=>{
+ const f=await fixture(t,{realBinary:realBin,loseReset:true});await f.core.sendMessage(chat,'normal text');
+ await f.peerOp('joinGroup',Buffer.from(f.chatRows[0].payload.welcome,'base64').toString('hex'),f.device(),[f.device(),peerDevice]);
+ await f.peerOp('process',f.chatRows[1].payload.ciphertext_hex,f.device());
+ const p=await f.freshPeer();const row=f.addPeer();row.type='mls_commit';row.payload={rekey:true,welcome:Buffer.from(p.reset.welcome,'hex').toString('base64'),commit:Buffer.from(p.reset.commit,'hex').toString('base64')};f.queue('message.new',row);
+ await assert.rejects(f.core.syncUpdates(),e=>e.code==='network');assert.equal(f.acked(),0);
+ const c=createNexusCore(f.options);await c.syncUpdates();assert.equal(f.receipt().duplicate,true);assert.equal(f.acked(),1);assert.equal(c.cache.groups[chat].directResets[0].digest,resetFacts({id:chat,type:'direct'},row).facts.digest);
+ const enc=await p.op('encrypt',Buffer.from(JSON.stringify({v:2,text:'iOS new group'})).toString('hex'));const incoming=f.addPeer();incoming.payload.ciphertext_hex=enc.data;f.queue('message.new',incoming);
+ await c.syncUpdates();assert.equal(f.acked(),2);assert.equal((await c.messages(chat)).at(-1).text,'iOS new group');
+ await c.sendMessage(chat,'Desktop new group');const read=await p.op('process',f.chatRows.at(-1).payload.ciphertext_hex,f.device());assert.equal(JSON.parse(Buffer.from(read.data,'hex').toString()).text,'Desktop new group');
 });
