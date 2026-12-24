@@ -16,7 +16,7 @@ function Row({name,detail,icon,tone,onClick}:{name:string;detail:string;icon:str
 export function revealSettings(id:string){
  const target=document.getElementById(id);
  if(!target)return;
- target.scrollIntoView({block:'start',behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+ target.scrollIntoView({block:'start',behavior:document.querySelector('.app.reduce-motion')||window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
  const heading=target.matches('h2,h3')?target:target.querySelector('h2,h3');
  if(heading instanceof HTMLElement){heading.tabIndex=-1;heading.focus({preventScroll:true});}
 }
@@ -31,6 +31,7 @@ export function SettingsIndex({profileName,themeName,wallpaperName,hasEmail,hasR
   <Group title="Внешний вид" area="appearance">
    {row('Темы и оформление',themeName,'palette','purple','settings-themes')}
    {row('Фон чатов',wallpaperName,'images','cyan','settings-wallpapers')}
+   {row('Размер текста и анимации','Локальные предпочтения','settings','purple','settings-display')}
    {row('Акцентный цвет','Палитра интерфейса','settings','purple','settings-accent')}
   </Group>
   {notifications&&<Group title="Уведомления" area="notifications">{notifications}</Group>}
@@ -41,6 +42,7 @@ export function SettingsIndex({profileName,themeName,wallpaperName,hasEmail,hasR
    {notifications&&row('Локальный кэш','Управление историей','archive','gray','settings-cache')}
   </Group>
   <Group title="Приложение" area="about">
+   {row('Диагностика','Безопасный локальный снимок','info','gray','settings-diagnostics')}
    {row('О Nexus Desktop','Версия и сведения','info','gray','settings-about')}
   </Group>
  </div>;

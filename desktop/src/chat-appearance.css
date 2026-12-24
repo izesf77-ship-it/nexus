@@ -31,3 +31,5 @@
 .peek-transcript.nx-chat-incoming .peek-message.in{background:var(--chat-incoming)!important;color:var(--chat-incoming-text)!important;border-color:transparent}
 .peek-transcript.nx-chat-outgoing .peek-message.out{background:var(--chat-outgoing)!important;color:var(--chat-outgoing-text)!important;border-color:transparent}
 .peek-transcript.nx-chat-incoming .peek-message.in time,.peek-transcript.nx-chat-outgoing .peek-message.out time{color:inherit!important;opacity:1!important}
+
+.nx-chat-wallpaper.nx-chat-photo{background-position:center!important;background-repeat:no-repeat!important}

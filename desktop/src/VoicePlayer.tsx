@@ -23,6 +23,8 @@ function boundedWaveform(waveform:Media['waveform']){
   const result=waveform.length<=count?[...Array(count-waveform.length).fill(14),...waveform]:Array.from({length:count},(_,i)=>Math.max(...waveform.slice(Math.floor(i*waveform.length/count),Math.max(Math.floor(i*waveform.length/count)+1,Math.floor((i+1)*waveform.length/count)))));
   return result.map(n=>Math.min(100,Math.max(10,n)));
 }
+export function beginAttachmentPlaybackRequest(){const request=++playbackIntent;activeAudio?.pause();activeAudio=null;genericPlayback?.pause();genericPlayback=null;notifyPlayback();return request}
+export function isCurrentAttachmentPlaybackRequest(request:number){return playbackIntent===request}
 export function claimAttachmentPlayback(element:HTMLMediaElement){playbackIntent++;activeAudio?.pause();activeAudio=null;notifyPlayback();if(genericPlayback&&genericPlayback!==element)genericPlayback.pause();genericPlayback=element}
 export function releaseAttachmentPlayback(element:HTMLMediaElement|null){if(element&&genericPlayback===element){element.pause();genericPlayback=null}}
 export function VoicePlayer({media,onDownload}:{media:Media;onDownload:()=>Promise<{name:string;mime:string;bytes:Uint8Array}>}){

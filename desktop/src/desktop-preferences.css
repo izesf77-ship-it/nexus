@@ -1,0 +1,12 @@
+.app .message-text{font-size:calc(14px * var(--nx-text-scale,1))}
+.app .composer textarea{font-size:calc(13px * var(--nx-text-scale,1))}
+.app .chat-row-text{font-size:calc(12px * var(--nx-text-scale,1))}
+.app .chat-row-title strong{font-size:calc(13px * var(--nx-text-scale,1))}
+.app .feed-body{font-size:calc(14px * var(--nx-text-scale,1))}
+@media(max-width:670px){.app .message-text{font-size:calc(13px * var(--nx-text-scale,1))}.app .composer textarea{font-size:calc(12px * var(--nx-text-scale,1))}}
+.app.reduce-motion,.app.reduce-motion *,.app.reduce-motion *::before,.app.reduce-motion *::after{animation-duration:0.001ms!important;animation-iteration-count:1!important;transition-duration:0.001ms!important;scroll-behavior:auto!important}
+.theme-qr{padding:10px;background:white;border-radius:12px;width:min(100%,340px);margin:12px auto}
+.theme-qr svg{display:block;width:100%;height:auto}
+.feed-quote-card{margin:8px 0;padding:10px 13px;border-left:3px solid var(--accent)}
+.feed-quote-card small{display:block}
+.feed-quote-card p{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}

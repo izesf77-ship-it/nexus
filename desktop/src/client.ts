@@ -1,22 +1,27 @@
-export type ChatAppearance={presetId:string|null;dim:number;incoming:number|null;outgoing:number|null;outgoingEnd:number|null};
+export type ChatAppearance={presetId:string|null;dim:number;incoming:number|null;outgoing:number|null;outgoingEnd:number|null;photo?:string};
 export type Appearance={theme_id:string;custom_theme?:object|null;default_background:string};
-export type User = {id:string;username:string;displayName?: string;bio?:string;avatarUrl?:string;verified?:boolean;blocked?:boolean;createdAt?:string;};
+export type User = {id:string;username:string;displayName?: string;bio?:string;avatarUrl?:string;verified?:boolean;official?:boolean;blocked?:boolean;createdAt?:string;};
 export type Media={id:string;attachmentId:string;kind:string;name:string;mime:string;size:number;duration?:number;width?:number;height?:number;waveform?:number[]};
 export type Reaction={emoji:string;count:number;me:boolean};
 export type FeedMediaItem={id:string;kind:string;width?:number;height?:number;durationMs?:number};
 export type FeedPreferences={interests:string[];languages:string[];recommendations:boolean;autoplay:string};
 export type FeedTrend={tag:string;posts:number;recent:number};
-export type FeedPost={id:string;kind:string;body:string;author:{id:string;username?:string;displayName:string;verified:boolean};createdAt:string;likeCount:number;replyCount:number;repostCount:number;bookmarkCount:number;liked:boolean;bookmarked:boolean;reposted:boolean;pinned:boolean;replyTo?:string;rootId?:string;topics?:string[];media?:FeedMediaItem[];channel?:{id:string;title:string;handle:string}};
-export type GroupMember={userId:string;username:string;displayName:string;role:string;deviceIds:string[]};
+export type FeedPost={id:string;kind:string;body:string;author:{id:string;username?:string;displayName:string;verified:boolean};createdAt:string;likeCount:number;replyCount:number;repostCount:number;bookmarkCount:number;liked:boolean;bookmarked:boolean;reposted:boolean;pinned:boolean;replyTo?:string;rootId?:string;quoted?:{id:string;body:string;author:FeedPost['author'];channel?:FeedPost['channel'];createdAt?:string;media?:FeedMediaItem[]};topics?:string[];media?:FeedMediaItem[];channel?:{id:string;title:string;handle:string}};
+export type GroupMember={userId:string;username:string;displayName:string;verified?:boolean;role:string;deviceIds:string[]};
 export type Session = {authenticated:boolean;user?:User|null;cryptoReady:boolean;notice?:string};
-export type Chat = {id:string;title:string;kind:string;unread:number;lastText?:string;lastAt?:string;canSend?:boolean;pinned?:boolean;mutedUntil?:string|null;peerId?:string;verified?:boolean;peer?:User};
-export type Message = {id:string;chatId:string;senderId:string;senderName?:string;text:string;createdAt:string;mine:boolean;status:'sent'|'encrypted';seq?:number;media?:Media;reactions?:Reaction[];editedAt?:string;deletedAt?:string;replyTo?:string;forwardedFrom?:string;receipt?:'sent'|'delivered'|'read';senderVerified?:boolean;};
+export type Chat = {id:string;title:string;kind:string;unread:number;lastText?:string;lastAt?:string;canSend?:boolean;pinned?:boolean;mutedUntil?:string|null;peerId?:string;verified?:boolean;peer?:User;myRole?:string};
+export type Message = {id:string;chatId:string;senderId:string;senderName?:string;text:string;createdAt:string;mine:boolean;status:'sent'|'encrypted';seq?:number;media?:Media;reactions?:Reaction[];editedAt?:string;deletedAt?:string;replyTo?:string;forwardedFrom?:string;receipt?:'sent'|'delivered'|'read';senderVerified?:boolean;stickerPack?:StickerPackSummary;};
 export type RegistrationConfig={emailConfigured:boolean;captchaEnabled:boolean};
 export type Registration={intentId:string|null;username:string;emailMasked:string;expiresAt:number|null;resendAfter:number|null;status:string};
 export type RegistrationResult={verified:boolean;status:Session;notice?:string;code?:string};
 export type RecoveryPresentation={reason:'registration'|'rotation';username:string;key:string};
 export type RecoveryStatus={scheme:string;hasEscrow:boolean;updatedAt?:string|null;pendingRotation:boolean};
 export type Device={id:string;name:string;platform:string;revoked:boolean;current:boolean;trusted?:boolean;createdAt?:string;lastSeenAt?:string;revokedAt?:string};
+export type StickerPackSelection={packId:string;stickerId:string};
+export type StickerPackEntry={id:string;emoji?:string;color?:string;mime?:string;size?:number};
+export type StickerPack={id:string;title:string;author?:string;role:'builtin'|'owner'|'saved';revision:number;available:boolean;items:StickerPackEntry[]};
+export type StickerPackBook={packs:StickerPack[];favorites:StickerPackSelection[];recent:StickerPackSelection[]};
+export type StickerPackSummary={id:string;title:string;author?:string;revision:number;builtIn:boolean;available:boolean};
 export type Sticker={id:string;name:string;mime:string;size:number;addedAt:string};
 export type EmailStatus={email:string;email_masked:string;verified:boolean;verified_at?:string;pending_change?:{change_id:string;email_masked:string;expires_in:number}};
 export type EmailChange={change_id:string;email_masked:string;expires_in:number;resend_after:number;delivery:string};
@@ -24,12 +29,26 @@ export type Restrictions={level:string;reason?:string;reason_code?:string;limits
 export type FeedChannel={id:string;handle:string;title:string;description:string;verified:boolean;isPrivate:boolean;followers?:number;posts?:number;isFollowing?:boolean;isAdmin?:boolean;isOwner?:boolean};
 export type FeedProfile=User&{followers:number;following:number;posts:number;isFollowing:boolean;isMe:boolean;pinned?:FeedPost};
 export type FeedSearch={posts:FeedPost[];users:User[];channels:FeedChannel[];hashtags:{tag:string;posts:number}[]};
-export type NexusClient = {
+import type {CallBridge} from './callTypes';
+export type PresencePrivacy={privacy:'all'|'contacts'|'nobody';allow:string[];never:string[]};
+export type PresenceSnapshot={presence:{userId:string;status:'online'|'offline';lastSeenAt?:string;lastSeenCoarse?:'recently'|'today'|'week'|'long_ago';expiresAt:number}|null;typing:{userId:string;kind:'text'|'voice'|'photo';expiresAt:number}|null};
+export type NexusClient = CallBridge & {
+ presenceSnapshot?(chatId:string|null):Promise<PresenceSnapshot>;
+ sendTyping?(chatId:string,kind:'text'|'voice'|'photo'|'none'):Promise<boolean>;
+ getPresencePrivacy?():Promise<PresencePrivacy>;
+ setPresencePrivacy?(p:PresencePrivacy):Promise<PresencePrivacy>;
+ listProfilePhotos?(uid:string):Promise<string[]>;
+ getProfilePhoto?(uid:string,mid:string):Promise<{mime:string;bytes:Uint8Array}>;
+ addProfilePhoto?(p:{owner:string;confirmed:true;mime:string;bytes:Uint8Array}):Promise<User>;
+ changeProfilePhoto?(p:{owner:string;photoId:string;confirmed:true;remove:boolean}):Promise<User>;
+ takeProfileLink?():Promise<string|null>;
+ lookupProfileLink?(username:string):Promise<User>;
  getLocalChatAppearance(chatId:string):Promise<ChatAppearance|null>;
  getChatAppearance(chatId:string):Promise<ChatAppearance|null>;
  setChatAppearance(chatId:string,p:ChatAppearance|null):Promise<ChatAppearance|null>;
  previewChat?(chatId:string):Promise<{messages:Message[]}>;
- listSharedMedia(chatId:string,p?:{filter?:'all'|'photo'|'video'|'files';before?:number;limit?:number}):Promise<{items:Message[];nextBefore:number|null;hasMore:boolean;availableCount:number}>;
+ openMessageLink?(url:string):Promise<boolean>;
+ listSharedMedia(chatId:string,p?:{filter?:'all'|'photo'|'video'|'files'|'voice'|'audio'|'video_note'|'links';before?:number;limit?:number}):Promise<{items:Message[];nextBefore:number|null;hasMore:boolean;availableCount:number}>;
 
   feedUploadMedia(p:{name:string;mime:string;bytes:Uint8Array}):Promise<{id:string;kind:string;url?:string}>;
   feedTrends():Promise<{topics:FeedTrend[];posts:unknown[]}>;
@@ -38,8 +57,8 @@ export type NexusClient = {
   feedFeedback(p:{targetType:'post'|'author'|'channel'|'topic';targetId:string;kind:'not_interested'|'less'|'more'|'mute'|'report';note?:string}):Promise<boolean>;
   feedPin(id:string,on:boolean):Promise<void>;
 
-  getNotificationSettings():Promise<{enabled:boolean}>;
-  setNotificationSettings(p:{enabled:boolean}):Promise<{enabled:boolean}>;
+  getNotificationSettings():Promise<{enabled:boolean;sound?:boolean}>;
+  setNotificationSettings(p:{enabled:boolean;sound?:boolean}):Promise<{enabled:boolean;sound?:boolean}>;
   getCacheInfo():Promise<{bytes:number;messageCount:number;clearable:boolean}>;
   clearDecryptedCache(p:{confirmed:true}):Promise<{cleared:number}>;
   takeThemeLink():Promise<unknown|null>;
@@ -54,6 +73,11 @@ export type NexusClient = {
   feedSearch(q:string):Promise<FeedSearch>;
   feedProfile(id:string):Promise<FeedProfile>;
   feedUserPosts(id:string,tab:'posts'|'replies'|'media',before?:string):Promise<{posts:FeedPost[];nextBefore:string|null}>;
+  feedMyChannels?():Promise<FeedChannel[]>;
+  feedCreateChannelInvite?(id:string):Promise<{code:string}>;
+  feedRevokeChannelInvite?(id:string):Promise<boolean>;
+  feedJoinChannel?(code:string):Promise<FeedChannel>;
+  feedPost?(id:string):Promise<FeedPost>;
   feedChannel(idOrHandle:string):Promise<FeedChannel>;
   feedCreateChannel(p:{handle:string;title:string;description:string;isPrivate:boolean}):Promise<FeedChannel>;
   feedChannelPosts(id:string,before?:string):Promise<{posts:FeedPost[];nextBefore:string|null}>;
@@ -67,6 +91,9 @@ export type NexusClient = {
   getAvatar(userId:string):Promise<{mime:string;bytes:Uint8Array}|null>;
   uploadAvatar(p:{name:string;mime:string;bytes:Uint8Array}):Promise<User>;
   deleteAvatar():Promise<User>;
+  listStickerPacks?():Promise<StickerPackBook>;
+  getStickerPackItem?(pack:string,item:string):Promise<{name:string;mime:string;bytes:Uint8Array}>;
+  stickerPackAction?(action:string,p?:Record<string,unknown>):Promise<unknown>;
   listStickers():Promise<Sticker[]>;
   getSticker(id:string):Promise<{name:string;mime:string;bytes:Uint8Array}>;
   importSticker(p:{name:string;mime:string;bytes:Uint8Array}):Promise<Sticker>;
@@ -94,6 +121,7 @@ export type NexusClient = {
   signIn(payload:{username:string;recoveryKey:string}):Promise<Session>;
   signOut():Promise<void>;
   listChats():Promise<Chat[]>;
+  savedMessages?():Promise<Chat>;
   messages(chatId:string):Promise<Message[]>;
   sendMessage(chatId:string,text:string,p?:{replyTo?:string}):Promise<Message>;
   forwardMessage(p:{sourceChatId:string;targetChatId:string;messageId:string}):Promise<Message>;
@@ -111,8 +139,11 @@ export type NexusClient = {
   setReaction(chatId:string,messageId:string,emoji:string|null):Promise<Reaction[]>;
   deleteMessage(chatId:string,messageId:string):Promise<void>;
   editMessage(chatId:string,messageId:string,text:string):Promise<Message>;
+  markChatRead?(chatId:string):Promise<Chat>;
+  renameChat?(chatId:string,title:string):Promise<Chat>;
+  deleteDirectChat?(chatId:string,p:{confirmed:true}):Promise<boolean>;
   updateChat(chatId:string,p:{pinned?:boolean;muted_until?:string|null}):Promise<Chat>;
-  sendAttachment(chatId:string,p:{name:string;mime:string;kind:string;bytes:Uint8Array;caption?:string;duration?:number;width?:number;height?:number;replyTo?:string;waveform?:number[]}):Promise<Message>;
+  sendAttachment(chatId:string,p:{name:string;mime:string;kind:string;bytes:Uint8Array;caption?:string;duration?:number;width?:number;height?:number;replyTo?:string;waveform?:number[];stickerSelection?:StickerPackSelection}):Promise<Message>;
   downloadAttachment(chatId:string,messageId:string):Promise<{name:string;mime:string;bytes:Uint8Array}>;
   listFeed(p:{mode:'for-you'|'following'|'bookmarks';sort?:'latest'|'top';cursor?:string}):Promise<{posts:FeedPost[];nextCursor?:string|null;hasMore:boolean}>;
   feedCreatePost(p:{text:string;replyTo?:string;quoteOf?:string;channelId?:string;topics?:string[];mediaIds?:string[]}):Promise<FeedPost>;

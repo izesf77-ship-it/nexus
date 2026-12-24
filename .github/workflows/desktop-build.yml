@@ -40,7 +40,7 @@ jobs:
         shell: pwsh
         run: |
           $env:NEXUS_CRYPTO_TEST_BINARY = (Resolve-Path 'desktop/native/target/release/nexus-desktop-crypto.exe').Path
-          node --test desktop/tests/core.test.cjs
+          node --test desktop/tests/core.test.cjs desktop/tests/chat-actions.test.cjs desktop/tests/chat-preview.test.cjs desktop/tests/protocol-parity.test.cjs desktop/tests/presence-profile.test.cjs desktop/tests/calls.test.cjs desktop/tests/stickers-media.test.cjs desktop/tests/settings-feed.test.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install renderer dependencies
         working-directory: desktop

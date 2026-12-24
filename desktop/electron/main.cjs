@@ -1,9 +1,12 @@
 'use strict';
-const {app, BrowserWindow, ipcMain, safeStorage, Menu, session, Notification}=require('electron');
+const {app, BrowserWindow, ipcMain, safeStorage, Menu, session, Notification,shell,dialog}=require('electron');
 const path=require('node:path');
 const {createNexusCore}=require('./core.cjs');
 const {createPlatform}=require('./platform.cjs');
+const {createProfileLinks}=require('./profile-links.cjs');
+const profileLinks=createProfileLinks();
 const {validateChatAppearance}=require('./chat-appearance.cjs');
+const {validateLink}=require('./message-links.cjs');
 const {attachmentMetadata}=require('./attachment-metadata.cjs');
 const pathToFileURL=require('node:url').pathToFileURL;
 const root=path.resolve(__dirname,'..');
@@ -16,15 +19,15 @@ const cryptoPath=app.isPackaged?path.join(process.resourcesPath,'native',executa
 app.setName('Nexus Desktop');
 if(process.platform==='win32')app.setAppUserModelId('ru.zoomix.nexus.desktop');
 if(!app.requestSingleInstanceLock()){app.quit();}else{
- platform.acceptThemeArgs(process.argv);
- app.on('open-url',(event,url)=>{event.preventDefault();platform.acceptThemeLink(url)});
- app.on('second-instance',(_event,argv)=>{platform.acceptThemeArgs(argv);if(window){if(window.isMinimized())window.restore();window.focus()}});
+ platform.acceptThemeArgs(process.argv);profileLinks.acceptArgs(process.argv);
+ app.on('open-url',(event,url)=>{event.preventDefault();platform.acceptThemeLink(url);profileLinks.accept(url)});
+ app.on('second-instance',(_event,argv)=>{platform.acceptThemeArgs(argv);profileLinks.acceptArgs(argv);if(window){if(window.isMinimized())window.restore();window.focus()}});
  app.whenReady().then(async()=>{
   Menu.setApplicationMenu(null);
   if(app.isPackaged)app.setAsDefaultProtocolClient('nexus');
   try {core=await createNexusCore({appDataPath:app.getPath('userData'),safeStorage,cryptoExecutable:cryptoPath});}
   catch {core=Object.freeze({status:async()=>({authenticated:false,cryptoReady:false,notice:'Локальное ядро не удалось запустить.'}),signIn:async()=>{throw Error('Локальное ядро недоступно. Установите полный пакет Nexus Desktop.')},signOut:async()=>{},listChats:async()=>[],messages:async()=>[],searchUsers:async()=>[],listDevices:async()=>[],createDirectChat:async()=>{throw Error('Локальное ядро недоступно.')},markRead:async()=>false,sendMessage:async()=>{throw Error('Безопасная отправка недоступна.')}});}
-  if(typeof core.setNotificationHandler==='function'){core.setNotificationHandler(c=>platform.notify(c));let inFlight=false;const background=setInterval(async()=>{if(inFlight||!window||window.isDestroyed()||window.isFocused())return;inFlight=true;try{const s=await core.status();if(s.authenticated&&s.cryptoReady&&(await core.getNotificationSettings()).enabled)await core.syncUpdates()}catch{/* ordinary renderer sync handles recovery */}finally{inFlight=false}},15000);app.once('before-quit',()=>clearInterval(background));}
+  if(typeof core.setNotificationHandler==='function'){core.setNotificationHandler((c,sound)=>platform.notify(c,sound));let inFlight=false;const background=setInterval(async()=>{if(inFlight||!window||window.isDestroyed()||window.isFocused())return;inFlight=true;try{const s=await core.status();if(s.authenticated&&s.cryptoReady&&(await core.getNotificationSettings()).enabled)await core.syncUpdates()}catch{/* ordinary renderer sync handles recovery */}finally{inFlight=false}},15000);app.once('before-quit',()=>clearInterval(background));}
   session.defaultSession.setPermissionRequestHandler((contents,permission,callback,details)=>callback(Boolean(window&&contents===window.webContents&&contents.getURL()===allowedUrl&&permission==='media'&&details.isMainFrame!==false&&Array.isArray(details.mediaTypes)&&details.mediaTypes.length>0&&details.mediaTypes.every(t=>t==='audio'&&(Date.now()<microphoneUntil||Date.now()<videoUntil)||t==='video'&&Date.now()<videoUntil))));
   session.defaultSession.setPermissionCheckHandler((contents,permission,_origin,details)=>Boolean(window&&contents===window.webContents&&contents.getURL()===allowedUrl&&permission==='media'&&details.isMainFrame!==false&&(details.mediaType==='audio'&&(Date.now()<microphoneUntil||Date.now()<videoUntil)||details.mediaType==='video'&&Date.now()<videoUntil)));
   const validate=(event)=>{
@@ -33,8 +36,9 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
   const text=(value,max,name)=>{if(typeof value!=='string'||value.length>max||!value.trim())throw Error(`Некорректное поле: ${name}`);return value;};
   ipcMain.handle('nexus:status',async event=>{validate(event);return core.status()});
   ipcMain.handle('nexus:signIn',async(event,data)=>{validate(event);if(!data||typeof data!=='object')throw Error('Некорректные данные входа.');return core.signIn({username:text(data.username,32,'username'),recoveryKey:text(data.recoveryKey,256,'recovery key')})});
-  ipcMain.handle('nexus:signOut',async event=>{validate(event);microphoneUntil=0;videoUntil=0;await core.signOut()});
+  ipcMain.handle('nexus:signOut',async event=>{validate(event);microphoneUntil=0;videoUntil=0;profileLinks.clear();await core.signOut()});
   ipcMain.handle('nexus:listChats',async event=>{validate(event);return core.listChats()});
+  ipcMain.handle('nexus:savedMessages',async event=>{validate(event);return core.savedMessages()});
   ipcMain.handle('nexus:messages',async(event,chatId)=>{validate(event);return core.messages(text(chatId,128,'chat ID'))});
   ipcMain.handle('nexus:sendMessage',async(event,chatId,body,data)=>{validate(event);const p=data===undefined?{}:object(data);return core.sendMessage(text(chatId,128,'chat ID'),text(body,16384,'message'),{replyTo:optional(p.replyTo,128)})});
   ipcMain.handle('nexus:searchUsers',async(event,query)=>{validate(event);return core.searchUsers(text(query,64,'search'))});
@@ -46,7 +50,9 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
   const boolean=v=>{if(typeof v!=='boolean')throw Error('Некорректное логическое значение.');return v;};
   const id=v=>text(v,128,'ID');
   const items=(v,limit)=>{if(!Array.isArray(v)||v.length>limit)return (()=>{throw Error('Некорректный список.')})();return v.map(id)};
+  app.once('before-quit',()=>core?.stopPresence?.());
   const method=async(name,...args)=>{if(typeof core[name]!=='function')throw Error('Эта функция пока не поддерживается ядром.');return core[name](...args);};
+  require('./call-ipc.cjs').installCallIPC({ipcMain,validate,method,allowMedia:kind=>{microphoneUntil=Date.now()+15000;videoUntil=kind==='video'?microphoneUntil:0}});
   for(const name of ['syncUpdates','registrationConfig','getPendingRegistration','resendRegistration','cancelRegistration','resumeRegistration','getRecoveryPresentation','recoveryStatus'])ipcMain.handle('nexus:'+name,async event=>{validate(event);return method(name)});
   ipcMain.handle('nexus:startRegistration',async(event,data)=>{validate(event);const p=object(data);return method('startRegistration',{username:text(p.username,32,'username'),email:text(p.email,254,'email'),displayName:optional(p.displayName,64)})});
   ipcMain.handle('nexus:verifyRegistration',async(event,code)=>{validate(event);return method('verifyRegistration',text(code,6,'code'))});
@@ -54,6 +60,17 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
   ipcMain.handle('nexus:rotateRecovery',async(event,data)=>{validate(event);const p=object(data);return method('rotateRecovery',{currentKey:text(p.currentKey,256,'recovery key'),confirmed:boolean(p.confirmed)})});
   ipcMain.handle('nexus:revokeDevice',async(event,data)=>{validate(event);const p=object(data);return method('revokeDevice',{deviceId:id(p.deviceId),currentKey:text(p.currentKey,256,'recovery key'),confirmed:boolean(p.confirmed)})});
   ipcMain.handle('nexus:getUserProfile',async(event,uid)=>{validate(event);return method('getUserProfile',id(uid))});
+  ipcMain.handle('nexus:presenceSnapshot',async(event,cid)=>{validate(event);return method('presenceSnapshot',cid==null?null:id(cid))});
+  ipcMain.handle('nexus:sendTyping',async(event,cid,kind)=>{validate(event);if(!['text','voice','photo','none'].includes(kind))throw Error('Неверное действие');return method('sendTyping',id(cid),kind)});
+  ipcMain.handle('nexus:getPresencePrivacy',async event=>{validate(event);return method('getPresencePrivacy')});
+  ipcMain.handle('nexus:setPresencePrivacy',async(event,data)=>{validate(event);const p=object(data);return method('setPresencePrivacy',{privacy:text(p.privacy,16,'privacy'),allow:items(p.allow,500),never:items(p.never,500)})});
+  ipcMain.handle('nexus:listProfilePhotos',async(event,uid)=>{validate(event);return method('listProfilePhotos',id(uid))});
+  ipcMain.handle('nexus:getProfilePhoto',async(event,uid,mid)=>{validate(event);return method('getProfilePhoto',id(uid),id(mid))});
+  ipcMain.handle('nexus:addProfilePhoto',async(event,data)=>{validate(event);const p=object(data);if(!(p.bytes instanceof Uint8Array)||p.bytes.byteLength<1||p.bytes.byteLength>4*1024*1024||!['image/jpeg','image/png'].includes(p.mime))throw Error('Изображение не поддерживается');return method('addProfilePhoto',{owner:id(p.owner),confirmed:boolean(p.confirmed),mime:p.mime,bytes:p.bytes})});
+  ipcMain.handle('nexus:changeProfilePhoto',async(event,data)=>{validate(event);const p=object(data);return method('changeProfilePhoto',{owner:id(p.owner),photoId:id(p.photoId),remove:boolean(p.remove),confirmed:boolean(p.confirmed)})});
+  ipcMain.handle('nexus:takeProfileLink',async event=>{validate(event);if(!(await core.status()).authenticated)return null;return profileLinks.take()});
+  ipcMain.handle('nexus:lookupProfileLink',async(event,username)=>{validate(event);return method('lookupProfileLink',text(username,32,'username'))});
+
   ipcMain.handle('nexus:forwardMessage',async(event,data)=>{validate(event);const p=object(data);return method('forwardMessage',{sourceChatId:id(p.sourceChatId),targetChatId:id(p.targetChatId),messageId:id(p.messageId)})});
   ipcMain.handle('nexus:loadOlder',async(event,chat,before,limit)=>{validate(event);if(!Number.isSafeInteger(before)||before<1||limit!==undefined&&(!Number.isSafeInteger(limit)||limit<1||limit>100))throw Error('Некорректная страница переписки');return method('loadOlder',id(chat),before,limit)});
   ipcMain.handle('nexus:getDraft',async(event,chat)=>{validate(event);return method('getDraft',id(chat))});
@@ -71,10 +88,13 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
   ipcMain.handle('nexus:feedCreateChannel',async(event,x)=>{validate(event);const p=object(x);return method('feedCreateChannel',{handle:text(p.handle,32,'handle'),title:text(p.title,64,'title'),description:optional(p.description,512)||'',isPrivate:boolean(p.isPrivate)})});
   ipcMain.handle('nexus:feedUserPosts',async(event,uid,tab,before)=>{validate(event);if(!['posts','replies','media'].includes(tab))throw Error('Неверная вкладка');return method('feedUserPosts',id(uid),tab,optional(before,64))});
   ipcMain.handle('nexus:feedChannelPosts',async(event,cid,before)=>{validate(event);return method('feedChannelPosts',id(cid),optional(before,64))});
+  ipcMain.handle('nexus:feedMyChannels',async event=>{validate(event);return method('feedMyChannels')});
+  for(const name of ['feedCreateChannelInvite','feedRevokeChannelInvite','feedPost'])ipcMain.handle('nexus:'+name,async(event,x)=>{validate(event);return method(name,id(x))});
+  ipcMain.handle('nexus:feedJoinChannel',async(event,code)=>{validate(event);return method('feedJoinChannel',text(code,32,'invite code'))});
   ipcMain.handle('nexus:feedFollowChannel',async(event,cid,on)=>{validate(event);return method('feedFollowChannel',id(cid),boolean(on))});
   ipcMain.handle('nexus:addContact',async(event,uid,alias)=>{validate(event);return method('addContact',id(uid),optional(alias,64)||'')});
   for(const name of ['getNotificationSettings','getCacheInfo'])ipcMain.handle('nexus:'+name,async event=>{validate(event);return method(name)});
-  ipcMain.handle('nexus:setNotificationSettings',async(event,data)=>{validate(event);return method('setNotificationSettings',{enabled:boolean(object(data).enabled)})});
+  ipcMain.handle('nexus:setNotificationSettings',async(event,data)=>{validate(event);const p=object(data);return method('setNotificationSettings',{enabled:boolean(p.enabled),...(p.sound!==undefined?{sound:boolean(p.sound)}:{})})});
   ipcMain.handle('nexus:clearDecryptedCache',async(event,data)=>{validate(event);return method('clearDecryptedCache',{confirmed:boolean(object(data).confirmed)})});
   ipcMain.handle('nexus:takeThemeLink',async event=>{validate(event);return platform.takeThemeLink()});
   ipcMain.handle('nexus:makeThemeLink',async(event,data)=>{validate(event);const p=object(data);if(JSON.stringify(p).length>65536)throw Error('Тема слишком большая');return platform.makeThemeLink(p)});
@@ -84,7 +104,11 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
   ipcMain.handle('nexus:feedFeedback',async(event,data)=>{validate(event);const p=object(data);if(!['post','author','channel','topic'].includes(p.targetType)||!['not_interested','less','more','mute','report'].includes(p.kind))throw Error('Неподдерживаемое действие');return method('feedFeedback',{targetType:p.targetType,targetId:id(p.targetId),kind:p.kind,note:optional(p.note,1000)})});
   ipcMain.handle('nexus:feedPin',async(event,p,on)=>{validate(event);return method('feedPin',id(p),boolean(on))});
   ipcMain.handle('nexus:previewChat',async(event,chat)=>{validate(event);return method('previewChat',id(chat))});
-  ipcMain.handle('nexus:listSharedMedia',async(event,chat,data)=>{validate(event);const p=data===undefined?{}:object(data);if(p.filter!==undefined&&!['all','photo','video','files'].includes(p.filter)||p.before!==undefined&&(!Number.isSafeInteger(p.before)||p.before<1)||p.limit!==undefined&&(!Number.isSafeInteger(p.limit)||p.limit<1||p.limit>100))throw Error('Некорректный фильтр медиа');return method('listSharedMedia',id(chat),{filter:p.filter,before:p.before,limit:p.limit})});
+  ipcMain.handle('nexus:listStickerPacks',async event=>{validate(event);return method('listStickerPacks')});
+  ipcMain.handle('nexus:getStickerPackItem',async(event,pack,item)=>{validate(event);return method('getStickerPackItem',text(pack,64,'pack'),text(item,96,'item'))});
+  ipcMain.handle('nexus:stickerPackAction',async(event,action,data)=>{validate(event);const p=object(data??{});if(!['create','sync','saveMessagePack','favorite','recent','publish','rename','edit','remove'].includes(action))throw Error('Неизвестная операция набора');let clean={};if(['publish','rename','edit','remove','favorite','recent'].includes(action))clean.packId=text(p.packId,64,'pack');if(['favorite','recent'].includes(action))clean.stickerId=text(p.stickerId,96,'sticker');if(['create','rename'].includes(action))clean.title=text(p.title,80,'title');if(action==='create'){if(!Array.isArray(p.stickers)||p.stickers.length>50)throw Error('Неверный список стикеров');clean.stickers=p.stickers.map(x=>text(x,96,'sticker'))}if(action==='edit'){if(!Array.isArray(p.keep)||!Array.isArray(p.add)||p.keep.length+p.add.length>100)throw Error('Некорректный состав набора');clean.keep=p.keep.map(x=>text(x,96,'sticker'));clean.add=p.add.map(x=>text(x,96,'local sticker'))}if(action==='saveMessagePack'){clean.chatId=id(p.chatId);clean.messageId=id(p.messageId)}return method('stickerPackAction',action,clean)});
+  ipcMain.handle('nexus:openMessageLink',async(event,raw)=>{validate(event);const url=validateLink(raw);const result=await dialog.showMessageBox(window,{type:'question',title:'Внешняя ссылка',message:'Открыть ссылку в браузере?',detail:url,buttons:['Отмена','Открыть'],defaultId:0,cancelId:0,noLink:true});if(result.response!==1)return false;await shell.openExternal(url);return true});
+  ipcMain.handle('nexus:listSharedMedia',async(event,chat,data)=>{validate(event);const p=data===undefined?{}:object(data);if(p.filter!==undefined&&!['all','photo','video','files','voice','audio','video_note','links'].includes(p.filter)||p.before!==undefined&&(!Number.isSafeInteger(p.before)||p.before<1)||p.limit!==undefined&&(!Number.isSafeInteger(p.limit)||p.limit<1||p.limit>100))throw Error('Некорректный фильтр медиа');return method('listSharedMedia',id(chat),{filter:p.filter,before:p.before,limit:p.limit})});
   ipcMain.handle('nexus:getLocalChatAppearance',async(event,chat)=>{validate(event);return method('getLocalChatAppearance',id(chat))});
   ipcMain.handle('nexus:getChatAppearance',async(event,chat)=>{validate(event);return method('getChatAppearance',id(chat))});
   ipcMain.handle('nexus:setChatAppearance',async(event,chat,data)=>{validate(event);return method('setChatAppearance',id(chat),validateChatAppearance(data))});
@@ -95,8 +119,11 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
   ipcMain.handle('nexus:setReaction',async(event,chat,msg,emoji)=>{validate(event);return method('setReaction',id(chat),id(msg),emoji===null?null:text(emoji,32,'emoji'))});
   ipcMain.handle('nexus:deleteMessage',async(event,chat,msg)=>{validate(event);return method('deleteMessage',id(chat),id(msg))});
   ipcMain.handle('nexus:editMessage',async(event,chat,msg,body)=>{validate(event);return method('editMessage',id(chat),id(msg),text(body,16384,'message'))});
+  ipcMain.handle('nexus:markChatRead',async(event,chat)=>{validate(event);return method('markChatRead',id(chat))});
+  ipcMain.handle('nexus:renameChat',async(event,chat,title)=>{validate(event);return method('renameChat',id(chat),text(title,64,'название группы'))});
+  ipcMain.handle('nexus:deleteDirectChat',async(event,chat,payload)=>{validate(event);const p=object(payload);if(p.confirmed!==true)throw Error('Требуется подтверждение удаления');return method('deleteDirectChat',id(chat),true)});
   ipcMain.handle('nexus:updateChat',async(event,chat,data)=>{validate(event);const p=object(data),patch={};if(p.pinned!==undefined)patch.pinned=boolean(p.pinned);if(p.muted_until!==undefined)patch.muted_until=p.muted_until==null?null:text(p.muted_until,64,'muted_until');return method('updateChat',id(chat),patch)});
-  ipcMain.handle('nexus:sendAttachment',async(event,chat,data)=>{validate(event);const p=object(data);if(!(p.bytes instanceof Uint8Array)||p.bytes.byteLength<1||p.bytes.byteLength>32*1024*1024)throw Error('Размер файла должен быть до 32 МБ.');if(!['photo','video','voice','video_note','document','audio','sticker'].includes(p.kind))throw Error('Неверный тип файла.');const meta=attachmentMetadata(p);return method('sendAttachment',id(chat),{name:text(p.name,255,'name'),mime:text(p.mime,128,'mime'),kind:p.kind,bytes:p.bytes,caption:optional(p.caption,4000),replyTo:optional(p.replyTo,128),...meta})});
+  ipcMain.handle('nexus:sendAttachment',async(event,chat,data)=>{validate(event);const p=object(data);if(!(p.bytes instanceof Uint8Array)||p.bytes.byteLength<1||p.bytes.byteLength>32*1024*1024)throw Error('Размер файла должен быть до 32 МБ.');if(!['photo','video','voice','video_note','document','audio','sticker'].includes(p.kind))throw Error('Неверный тип файла.');const meta=attachmentMetadata(p);let stickerSelection;if(p.stickerSelection!==undefined){const q=object(p.stickerSelection);if(p.kind!=='sticker')throw Error('Неверный тип вложения');stickerSelection={packId:text(q.packId,64,'packId'),stickerId:text(q.stickerId,96,'stickerId')};}return method('sendAttachment',id(chat),{name:text(p.name,255,'name'),mime:text(p.mime,128,'mime'),kind:p.kind,bytes:p.bytes,caption:optional(p.caption,4000),replyTo:optional(p.replyTo,128),stickerSelection,...meta})});
   ipcMain.handle('nexus:downloadAttachment',async(event,chat,msg)=>{validate(event);return method('downloadAttachment',id(chat),id(msg))});
   ipcMain.handle('nexus:listFeed',async(event,data)=>{validate(event);const p=object(data);if(!['for-you','following','bookmarks'].includes(p.mode)||p.sort&&!['latest','top'].includes(p.sort))throw Error('Некорректный режим ленты.');return method('listFeed',{mode:p.mode,sort:p.sort,cursor:optional(p.cursor,256)})});
   ipcMain.handle('nexus:feedCreatePost',async(event,data)=>{validate(event);const p=object(data);return method('feedCreatePost',{text:optional(p.text,4000)||'',mediaIds:p.mediaIds===undefined?undefined:items(p.mediaIds,10),replyTo:optional(p.replyTo,128),quoteOf:optional(p.quoteOf,128),channelId:optional(p.channelId,128),topics:p.topics===undefined?undefined:items(p.topics,10)})});

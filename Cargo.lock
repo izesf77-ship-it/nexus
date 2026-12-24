@@ -1240,6 +1240,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "fs2",
+ "hkdf 0.12.4",
  "hex",
  "openmls",
  "openmls_basic_credential",

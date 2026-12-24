@@ -1,0 +1,9 @@
+.profile-photos{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin:15px 0}
+.profile-gallery-frame{display:grid;place-items:center;min-height:180px;max-height:58vh;overflow:hidden;border-radius:12px;background:var(--surface)}
+.profile-gallery-frame img{display:block;width:100%;height:auto;max-height:58vh;object-fit:contain}
+.presence-option{display:flex!important;align-items:center;gap:12px;padding:8px 0}
+.presence-option input[type=radio]{width:auto;margin:0;accent-color:var(--accent)}
+#settings-presence fieldset{margin:12px 0;padding:12px;border:1px solid var(--border);border-radius:8px}
+#settings-presence h3{margin:12px 0 6px}
+#settings-presence .form-actions{margin-top:12px}
+.chat-subtitle .active-presence{color:var(--accent)}

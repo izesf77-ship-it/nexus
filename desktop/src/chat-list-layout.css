@@ -82,3 +82,9 @@
   .workspace.with-details{grid-template-columns:var(--chat-rail-width) var(--chat-list-width,310px) minmax(0,1fr) 260px}
 }
 @media(prefers-reduced-motion:reduce){.chat-list-splitter::before{transition:none}}
+.chat-list-more-actions{display:contents}
+.chat-action-confirm{grid-column:1/-1;display:grid;gap:8px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--field);max-height:190px;overflow:auto}
+.chat-action-confirm input{width:100%;padding:10px;border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:8px}
+.chat-action-confirm .form-actions{margin-top:0}
+.chat-list-more-actions>.alert{grid-column:1/-1;margin:0}
+.chat-peek{max-height:calc(100vh - 26px);overflow-y:auto}

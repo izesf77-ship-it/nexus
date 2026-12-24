@@ -53,6 +53,23 @@ fn operation(v: &Value) -> Result<Value, &'static str> {
                 .map_err(|e| match e { Error::GroupMismatch=>"group_mismatch", Error::SenderMismatch=>"sender_mismatch", Error::WelcomeRosterMismatch=>"roster_mismatch", _=>"join_failed" })?;
             json!({"epoch":epoch})
         },
+        "callKeyExport" | "callKeyEnvelope" | "callKeyAccept" => {
+            let call_id = string(v, "call")?.as_bytes();
+            if call_id.len() != 26 || !call_id.iter().all(|c| c.is_ascii_alphanumeric()) { return Err("invalid_request"); }
+            let expected = match v.get("epoch") { Some(x) => Some(x.as_u64().ok_or("invalid_request")?), None => None };
+            if op == "callKeyEnvelope" {
+                let b = Zeroizing::new(c.call_key_envelope(gid, call_id, expected).map_err(|_| "call_key_failed")?);
+                json!({"envelope":hex::encode(&*b)})
+            } else {
+                let k = if op == "callKeyExport" {
+                    c.export_call_key(gid, call_id, expected)
+                } else {
+                    let envelope = Zeroizing::new(bytes(v, "data")?);
+                    c.accept_call_key_envelope(gid, call_id, &envelope)
+                }.map_err(|_| "call_key_failed")?;
+                json!({"key":hex::encode(k.key_bytes()),"epoch":k.epoch()})
+            }
+        },
         "encrypt" => {
             let pt = Zeroizing::new(bytes(v,"data")?);
             let ct = c.encrypt(gid,&pt).map_err(|_| "encrypt_failed")?;

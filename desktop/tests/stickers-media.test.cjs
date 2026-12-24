@@ -1,0 +1,48 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),crypto=require('node:crypto');
+const wire=require('../electron/sticker-pack-crypto.cjs'),{validateLink,hasLink}=require('../electron/message-links.cjs');
+const owner='01J8Z9K3M4N5P6Q7R8S9T0V1W2',peer='01J8Z9K3M4N5P6Q7R8S9T0V1W3',chat='01J8Z9K3M4N5P6Q7R8S9T0V1W4',mid='01J8Z9K3M4N5P6Q7R8S9T0V1W5',sid='c961ff6f-728a-4f07-862a-474762a902b4';
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==','base64'),seed=Buffer.alloc(32,42),key=Buffer.alloc(32,66),nonce=Buffer.alloc(12,7);
+const manifest={v:1,id:'pack-1234abcd',title:'Набор',author:'Тест',authorID:owner,revision:1,stickers:[{id:sid,mime:'image/png',data:png.toString('base64')}],shareToken:'0123456789abcdef0123456789abcdef'};
+test('exact iOS bundle AES-GCM double nonce and account-key ChaCha/HKDF are authenticated and bounded',()=>{
+ const bundle=wire.sealManifest(manifest,key,nonce);assert.deepEqual(bundle.subarray(0,24),Buffer.concat([nonce,nonce]));
+ const d=crypto.createDecipheriv('aes-256-gcm',key,nonce);d.setAAD(Buffer.from('nexus-sticker-bundle-v1|'+manifest.id));d.setAuthTag(bundle.subarray(-16));assert.equal(JSON.parse(Buffer.concat([d.update(bundle.subarray(24,-16)),d.final()])).title,manifest.title);
+ assert.deepEqual(wire.openManifest(bundle,key,manifest.id),wire.manifest(manifest));assert.throws(()=>wire.openManifest(bundle,key,'other-pack'));assert.throws(()=>wire.openManifest(bundle,Buffer.alloc(32),manifest.id));
+ const altered=Buffer.from(bundle);altered[altered.length-1]^=1;assert.throws(()=>wire.openManifest(altered,key,manifest.id));assert.throws(()=>wire.sealManifest({...manifest,stickers:[manifest.stickers[0],manifest.stickers[0]]},key));
+ const a=wire.accountSyncKey(seed,owner);assert.deepEqual(a,Buffer.from(crypto.hkdfSync('sha256',seed,Buffer.from('nexus-sticker-sync-v1'),Buffer.from('nexus.saved-packs.v1|'+owner),32)));
+ const wrap=wire.wrapPackKey(key,a,owner,manifest.id,nonce);assert.equal(wrap.length,60);assert.deepEqual(wire.unwrapPackKey(wrap,a,owner,manifest.id),key);assert.throws(()=>wire.unwrapPackKey(wrap,a,peer,manifest.id));
+ const ref=wire.ref({v:1,id:manifest.id,title:manifest.title,authorID:owner,revision:1,builtIn:false,stickerIDs:[sid],key:key.toString('base64'),token:manifest.shareToken});
+ assert.ok(ref);assert.equal(wire.ref({...ref,key:undefined}),undefined);assert.equal(wire.refView(ref).key,undefined);assert.equal(wire.refView(ref).token,undefined);assert.equal(wire.refView(ref).available,true)
+});
+test('external links require ordinary HTTP(S), do not accept credentials or executable schemes',()=>{
+ assert.equal(validateLink('https://example.com/a'),'https://example.com/a');assert.ok(hasLink('Привет [пример](https://example.com/a)'));assert.ok(!hasLink('javascript:alert(1)'));
+ for(const x of ['file:///tmp/x','javascript:alert(1)','data:text/html,x','https://name:secret@example.com','https://example.com/\n'])assert.throws(()=>validateLink(x))
+});
+test('new media filters and links only disclose authenticated local chat rows and never pass keys',async()=>{
+ class C{constructor(){this.user={id:owner};this.ready=true;this.cache={groups:{[chat]:{items:[...['photo','video_note','voice','audio','document'].map((kind,i)=>({id:String(i),chatId:chat,status:'sent',seq:i+1,_media:{kind,key:'secret'}})),{id:'link',chatId:chat,status:'sent',seq:8,text:'https://example.com'},{id:'wrong',chatId:peer,status:'sent',seq:9,text:'https://another.example'},{id:'unconfirmed',chatId:chat,status:'encrypted',seq:10,text:'https://invalid.example'}]}}}}serial(f){return f()}async restore(){}async lookupChat(){return{id:chat,type:'direct'}}async sync(){}}
+ require('../electron/profile-gallery.cjs').install(C,{id:x=>x,fault:x=>Error(x),publicMessage:i=>({id:i.id,seq:i.seq,text:i.text,media:i._media?{kind:i._media.kind}:undefined})});
+ const c=new C;for(const [f,k] of [['voice','voice'],['audio','audio'],['video_note','video_note']]){const r=await c.listSharedMedia(chat,{filter:f});assert.equal(r.items.length,1);assert.equal(r.items[0].media.kind,k);assert.equal(r.items[0].media.key,undefined)}
+ assert.deepEqual((await c.listSharedMedia(chat,{filter:'links'})).items.map(x=>x.id),['link']);c.cache.groups[chat].blocked=true;await assert.rejects(c.listSharedMedia(chat,{filter:'links'}))
+});
+test('authenticated encrypted pack create/publish/save/sync fixture; raw server receives ciphertext and wraps only',async()=>{
+ const server=new Map(),storage=new Map(),users=[owner,peer],calls=[];
+ function storageFor(records=storage){return{async load(k){return records.has(k)?structuredClone(records.get(k)):null},async write(k,v){records.set(k,structuredClone(v))},async remove(k){records.delete(k)}}}
+ class C{constructor(user,records=storage){this.user={id:user,username:'test',displayName:'Тест'};this.base='http://localhost';this.tokens={access_token:user};this.device={id:'fixture'};this.storage=storageFor(records);this.cache={groups:{}}}serial(f){return f()}async restore(){}async lookupChat(){return{id:chat,type:'direct'}}async sync(){}async request(method,p,b){calls.push([this.user.id,method,p]);if(p==='/v1/sticker-packs/saved'){return{packs:[...server.entries()].filter(([id,r])=>r.wraps.has(this.user.id)).map(([id,r])=>({pack_id:id,owner_id:r.owner,role:r.owner===this.user.id?'owner':'saved',revision:r.revision,available:true,key_wrap:r.wraps.get(this.user.id)}))}}const id=p.split('/')[3],r=server.get(id);if(method==='POST'&&p.endsWith('/save')){assert.equal(crypto.createHash('sha256').update(b.token).digest('base64'),r.tokenHash);r.wraps.set(this.user.id,b.key_wrap);return{pack_id:id,owner_id:r.owner,role:'saved',revision:r.revision}}if(method==='DELETE'){server.delete(id);return null}throw Error('wrong route: '+p)}
+ async fetch(u,o){const p=new URL(u).pathname,id=p.split('/')[3];calls.push([this.user.id,o.method,p]);assert.equal(o.redirect,'error');if(o.method==='PUT'){const old=server.get(id),revision=(old?.revision||0)+1;assert.equal(Number(o.headers['X-Nexus-Pack-Expected-Revision']),revision-1);assert.ok(!o.body.includes(Buffer.from('Мой набор')));assert.ok(!o.body.includes(png));const digest=crypto.createHash('sha256').update(o.body).digest('base64');server.set(id,{owner:this.user.id,revision,body:Buffer.from(o.body),tokenHash:o.headers['X-Nexus-Pack-Token-Hash'],wraps:new Map([...(old?.wraps||[]),[this.user.id,o.headers['X-Nexus-Pack-Key-Wrap']]])});return new Response(JSON.stringify({pack_id:id,revision,bundle_sha256:digest}),{status:200})}
+ const r=server.get(id);assert.ok(r.wraps.has(this.user.id)||crypto.createHash('sha256').update(o.headers['X-Nexus-Pack-Token']).digest('base64')===r.tokenHash);return new Response(r.body,{headers:{'X-Nexus-Pack-Revision':String(r.revision),'X-Nexus-Pack-Owner':r.owner,'X-Content-SHA256':crypto.createHash('sha256').update(r.body).digest('base64')}})
+ }
+ }
+ require('../electron/sticker-packs.cjs').install(C,{id:x=>x,fault:x=>Error(x)});
+ const sender=new C(owner),receiver=new C(peer);await sender.rememberStickerPackSyncKey(seed,owner);await receiver.rememberStickerPackSyncKey(Buffer.alloc(32,99),peer);
+ await sender.storage.write('stickers-'+owner+'.bin',[{id:sid,mime:'image/png',size:png.length}]);await sender.storage.write('sticker-'+owner+'-'+sid+'.bin',{bytes:png.toString('base64')});
+ const initial=await sender.listStickerPacks();assert.deepEqual(initial.packs.map(p=>p.id),['builtin-emotions','builtin-reactions','builtin-animals','builtin-food']);
+ const created=await sender.stickerPackAction('create',{title:'Мой набор',stickers:[sid]});assert.equal(created.revision,0);assert.equal(server.size,0);
+ const published=await sender.stickerPackAction('publish',{packId:created.id});assert.equal(published.revision,1);assert.equal(published.key,undefined);
+ const ref=await sender.stickerReferenceForSend({packId:created.id,stickerId:sid},png,'image/png');assert.ok(ref.key&&ref.token);assert.equal(wire.refView(ref).token,undefined);
+ // Model cache entry produced by authenticated MLS receive, no raw renderer capability accepted.
+ receiver.cache.groups[chat]={items:[{id:mid,chatId:chat,status:'sent',_stickerPack:ref}]};
+ await receiver.stickerPackAction('saveMessagePack',{chatId:chat,messageId:mid});const received=(await receiver.listStickerPacks()).packs.find(p=>p.id===created.id);assert.equal(received.title,'Мой набор');assert.equal(received.key,undefined);assert.deepEqual(Buffer.from((await receiver.getStickerPackItem(created.id,sid)).bytes),png);
+ await receiver.stickerPackAction('favorite',{packId:created.id,stickerId:sid});assert.equal((await receiver.listStickerPacks()).favorites.length,1);
+ const newDevice=new C(peer,new Map());await newDevice.rememberStickerPackSyncKey(Buffer.alloc(32,99),peer);await newDevice.stickerPackAction('sync');assert.equal((await newDevice.listStickerPacks()).packs.find(p=>p.id===created.id).title,'Мой набор');await sender.stickerPackAction('rename',{packId:created.id,title:'Новое имя'});await newDevice.stickerPackAction('sync');assert.equal((await newDevice.listStickerPacks()).packs.find(p=>p.id===created.id).revision,2);await sender.stickerPackAction('edit',{packId:created.id,keep:[sid],add:[]});await newDevice.stickerPackAction('sync');assert.equal((await newDevice.listStickerPacks()).packs.find(p=>p.id===created.id).revision,3);await receiver.stickerPackAction('sync');assert.ok(calls.some(x=>x[2]==='/v1/sticker-packs/saved'));
+ await assert.rejects(receiver.stickerPackAction('rename',{packId:created.id,title:'Чужой'}));await assert.rejects(sender.stickerReferenceForSend({packId:created.id,stickerId:sid},Buffer.from('wrong'),'image/png'));
+});

@@ -1,0 +1,13 @@
+.sticker-pack-panel{display:grid;gap:8px;margin:10px 0}
+.pack-tabs{display:flex;gap:5px;flex-wrap:wrap}
+.pack-tabs button{font:inherit;font-size:12px;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--field);color:var(--text);cursor:pointer}
+.pack-tabs button.active{border-color:var(--accent);color:var(--accent)}
+.pack-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:7px;max-height:265px;overflow:auto}
+.pack-tile{position:relative;background:var(--field);border-radius:8px;overflow:hidden}
+.pack-sticker{border:0;background:transparent;color:inherit;width:100%;height:78px;font-size:48px;display:grid;place-items:center;cursor:pointer}
+.pack-sticker img{width:100%;height:100%;object-fit:contain}
+.pack-favorite{position:absolute;right:2px;top:2px;border:0;border-radius:20px;background:var(--surface);color:var(--text);cursor:pointer;width:22px;height:22px}
+.pack-management,.pack-create{display:grid;gap:7px;border:1px solid var(--line);border-radius:10px;padding:8px}
+.pack-choices{display:grid;gap:3px;max-height:105px;overflow:auto;font-size:12px;overflow-wrap:anywhere}
+.pack-choices label{display:flex;align-items:center;gap:4px}
+.incoming-pack{display:flex;flex-direction:column;gap:2px;padding:5px 0;overflow-wrap:anywhere}
