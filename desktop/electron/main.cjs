@@ -39,6 +39,13 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
   const id=v=>text(v,128,'ID');
   const items=(v,limit)=>{if(!Array.isArray(v)||v.length>limit)return (()=>{throw Error('Некорректный список.')})();return v.map(id)};
   const method=async(name,...args)=>{if(typeof core[name]!=='function')throw Error('Эта функция пока не поддерживается ядром.');return core[name](...args);};
+  for(const name of ['syncUpdates','registrationConfig','getPendingRegistration','resendRegistration','cancelRegistration','resumeRegistration','getRecoveryPresentation','recoveryStatus'])ipcMain.handle('nexus:'+name,async event=>{validate(event);return method(name)});
+  ipcMain.handle('nexus:startRegistration',async(event,data)=>{validate(event);const p=object(data);return method('startRegistration',{username:text(p.username,32,'username'),email:text(p.email,254,'email'),displayName:optional(p.displayName,64)})});
+  ipcMain.handle('nexus:verifyRegistration',async(event,code)=>{validate(event);return method('verifyRegistration',text(code,6,'code'))});
+  ipcMain.handle('nexus:confirmRecoveryPresentation',async(event,key)=>{validate(event);return method('confirmRecoveryPresentation',text(key,256,'recovery key'))});
+  ipcMain.handle('nexus:rotateRecovery',async(event,data)=>{validate(event);const p=object(data);return method('rotateRecovery',{currentKey:text(p.currentKey,256,'recovery key'),confirmed:boolean(p.confirmed)})});
+  ipcMain.handle('nexus:revokeDevice',async(event,data)=>{validate(event);const p=object(data);return method('revokeDevice',{deviceId:id(p.deviceId),currentKey:text(p.currentKey,256,'recovery key'),confirmed:boolean(p.confirmed)})});
+  ipcMain.handle('nexus:getUserProfile',async(event,uid)=>{validate(event);return method('getUserProfile',id(uid))});
   ipcMain.handle('nexus:getProfile',async event=>{validate(event);return method('getProfile')});
   ipcMain.handle('nexus:updateProfile',async(event,data)=>{validate(event);const p=object(data);if(Object.hasOwn(p,'username'))throw Error('Изменение имени пользователя недоступно до безопасной миграции ключей');return method('updateProfile',{displayName:optional(p.displayName,64)||'',bio:optional(p.bio,160)||''})});
   ipcMain.handle('nexus:getAppearance',async event=>{validate(event);return method('getAppearance')});

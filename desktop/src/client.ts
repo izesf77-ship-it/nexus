@@ -1,13 +1,34 @@
 export type Appearance={theme_id:string;custom_theme?:object|null;default_background:string};
-export type User = {id:string;username:string;displayName?: string;bio?:string;avatarUrl?:string;};
+export type User = {id:string;username:string;displayName?: string;bio?:string;avatarUrl?:string;verified?:boolean;blocked?:boolean;};
 export type Media={id:string;attachmentId:string;kind:string;name:string;mime:string;size:number;duration?:number;width?:number;height?:number;waveform?:number[]};
 export type Reaction={emoji:string;count:number;me:boolean};
 export type FeedPost={id:string;kind:string;body:string;author:{id:string;username?:string;displayName:string;verified:boolean};createdAt:string;likeCount:number;replyCount:number;repostCount:number;bookmarkCount:number;liked:boolean;bookmarked:boolean;reposted:boolean;pinned:boolean;replyTo?:string;rootId?:string;topics?:string[];channel?:{id:string;title:string;handle:string}};
 export type GroupMember={userId:string;username:string;displayName:string;role:string;deviceIds:string[]};
 export type Session = {authenticated:boolean;user?:User|null;cryptoReady:boolean;notice?:string};
-export type Chat = {id:string;title:string;kind:string;unread:number;lastText?:string;lastAt?:string;canSend?:boolean;pinned?:boolean;mutedUntil?:string|null};
-export type Message = {id:string;chatId:string;senderId:string;senderName?:string;text:string;createdAt:string;mine:boolean;status:'sent'|'encrypted';seq?:number;media?:Media;reactions?:Reaction[];editedAt?:string;deletedAt?:string;replyTo?:string;};
+export type Chat = {id:string;title:string;kind:string;unread:number;lastText?:string;lastAt?:string;canSend?:boolean;pinned?:boolean;mutedUntil?:string|null;peerId?:string;verified?:boolean;peer?:User};
+export type Message = {id:string;chatId:string;senderId:string;senderName?:string;text:string;createdAt:string;mine:boolean;status:'sent'|'encrypted';seq?:number;media?:Media;reactions?:Reaction[];editedAt?:string;deletedAt?:string;replyTo?:string;receipt?:'sent'|'delivered'|'read';senderVerified?:boolean;};
+export type RegistrationConfig={emailConfigured:boolean;captchaEnabled:boolean};
+export type Registration={intentId:string|null;username:string;emailMasked:string;expiresAt:number|null;resendAfter:number|null;status:string};
+export type RegistrationResult={verified:boolean;status:Session;notice?:string;code?:string};
+export type RecoveryPresentation={reason:'registration'|'rotation';username:string;key:string};
+export type RecoveryStatus={scheme:string;hasEscrow:boolean;updatedAt?:string|null;pendingRotation:boolean};
+export type Device={id:string;name:string;platform:string;revoked:boolean;current:boolean};
 export type NexusClient = {
+  syncUpdates():Promise<{changedChatIds:string[];cursor:number}>;
+  registrationConfig():Promise<RegistrationConfig>;
+  startRegistration(p:{username:string;email:string;displayName?:string}):Promise<Registration>;
+  getPendingRegistration():Promise<Registration|null>;
+  resendRegistration():Promise<Registration>;
+  cancelRegistration():Promise<boolean>;
+  verifyRegistration(code:string):Promise<RegistrationResult>;
+  resumeRegistration():Promise<RegistrationResult>;
+  getRecoveryPresentation():Promise<RecoveryPresentation|null>;
+  confirmRecoveryPresentation(key:string):Promise<boolean>;
+  recoveryStatus():Promise<RecoveryStatus>;
+  rotateRecovery(p:{currentKey:string;confirmed:true}):Promise<{rotated:boolean}>;
+  revokeDevice(p:{deviceId:string;currentKey:string;confirmed:true}):Promise<{revoked:boolean}>;
+  getUserProfile(id:string):Promise<User>;
+
   status():Promise<Session>;
   signIn(payload:{username:string;recoveryKey:string}):Promise<Session>;
   signOut():Promise<void>;
