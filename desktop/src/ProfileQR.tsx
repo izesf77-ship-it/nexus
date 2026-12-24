@@ -17,7 +17,6 @@ export function profileMatrix(link:string):boolean[][] {
   return Array.from({length:n},(_,r)=>Array.from({length:n},(_,c)=>qr.isDark(r,c)));
 }
 const quiet=4;
-function QRIcon(){return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M6.5 6.5h.01m11 0h.01m-11 11h.01M14 14h3v3h4v4h-4m-3 0v-3m7-4h.01"/></svg>}
 export function ProfileQR({username,name,verified=false}:{username:string;name:string;verified?:boolean}) {
   const link=profileLink(username);
   const matrix=useMemo(()=>link?profileMatrix(link):null,[link]);
@@ -48,7 +47,7 @@ export function ProfileQR({username,name,verified=false}:{username:string;name:s
     setTimeout(()=>URL.revokeObjectURL(url),2000);
     setNotice('QR-код подготовлен к сохранению');
   }
-  return <><button ref={trigger} className="profile-qr-trigger" onClick={()=>setOpen(true)} aria-label="QR-код профиля" title="Поделиться профилем"><QRIcon/></button>
+  return <><button ref={trigger} className="profile-qr-trigger" onClick={()=>setOpen(true)} aria-label="QR-код профиля" title="Поделиться профилем"><Icon name="qr" size={18}/></button>
   {open&&<dialog ref={modal} className="profile-qr-dialog" aria-label="QR-код профиля" onCancel={e=>{e.preventDefault();close()}} onClick={e=>{if(e.target===modal.current)close()}}>
     <div className="profile-qr-inner">
       <header><h2>QR-код профиля</h2><button className="icon-btn" onClick={close} aria-label="Закрыть QR-код"><Icon name="close"/></button></header>

@@ -1,64 +1,28 @@
 import type {SVGProps} from 'react';
-export function Icon({name,size=22,filled=false,...p}:{name:string;size?:number;filled?:boolean}&SVGProps<SVGSVGElement>){const shapes:Record<string,React.ReactNode>={
-chat:<><path d="M4 13.3a6.6 6.6 0 0 1-1.5-4.2C2.5 5.2 6 2.8 10.1 2.8s7.6 2.4 7.6 6.3-3.5 6.3-7.6 6.3c-.9 0-1.8-.1-2.6-.4L3.8 17l.2-3.7Z"/><path d="M18.5 10.1c2 .9 3 2.3 3 4.4 0 1.4-.5 2.7-1.4 3.6l.3 3-3.3-1.5c-1 .3-1.8.4-2.7.4-2.6 0-5.3-1.2-6.1-3.3"/></>,
-search:<><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></>,
-settings:<><circle cx="12" cy="12" r="3"/><path d="m9 3-.8 2.7-2.5.8-2.4 2.4 1.4 2.1-.1 2.2-1.2 2.2 2.3 2.5 2.5.3L9 21h5l.8-2.7 2.5-.8 2.3-2.4-1.4-2.1.1-2.2 1.3-2.2-2.3-2.5-2.5-.3L14 3Z"/></>,
-user:<><circle cx="12" cy="8" r="3.5"/><path d="M4 20v-1a8 8 0 0 1 16 0v1"/></>,
-profile:<><circle cx="12" cy="12" r="9.3"/><circle cx="12" cy="9.2" r="3.1"/><path d="M5.2 18.4c1.4-3 3.8-4.4 6.8-4.4s5.4 1.4 6.8 4.4"/></>,
-up:<path d="M12 20V4m-6 6 6-6 6 6"/>,
-feed:<><rect x="3.5" y="3.5" width="16" height="17" rx="2.5"/><path d="M19.5 7H22v10.5a3 3 0 0 1-3 3M7 7h9m-9 4h4m-4 4h9m-9 2.5h7"/><rect x="13.5" y="10" width="3" height="3" rx=".5"/></>,
-edit:<><path d="m15 4 5 5M4 20l1-5L16 4a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 19Z"/><path d="M12 20h8"/></>,
-lock:<><rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></>,
-shield:<><path d="m12 3 8 3v6c0 4.5-3 7.5-8 9-5-1.5-8-4.5-8-9V6Z"/><path d="m8.5 12 2.3 2.3 4.8-5"/></>,
-video:<><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/></>,
-phone:<path d="M6 3H4a1 1 0 0 0-1 1 17 17 0 0 0 17 17 1 1 0 0 0 1-1v-3l-5-2-2 2a11 11 0 0 1-7-7l2-2Z"/>,
-more:<><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></>,
-arrow:<path d="m14 6-6 6 6 6"/>,
-chevron:<path d="m10 6 6 6-6 6"/>,
-close:<path d="m6 6 12 12M18 6 6 18"/>,
-check:<path d="m5 12 4 4 10-10"/>,
-double:<><path d="m2.8 12.6 4.1 4.1 9.2-9.2M12.1 16.7l9.1-9.2"/></>,
-moon:<path d="M20 14A8 8 0 0 1 10 4a8.6 8.6 0 1 0 10 10Z"/>,
-sun:<><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/></>,
-send:<><path d="M3.3 3.4 21 11.1c.7.3.7 1.5 0 1.8L3.3 20.6 6.8 12Z" fill={filled?'currentColor':'none'}/><path d="M6.8 12H20" stroke={filled?'var(--textOnAccent,#fff)':'currentColor'}/></>,
-plus:<path d="M12 4v16M4 12h16"/>,
-info:<><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.1"/></>,
-bookmark:<path d="M6 4h12v17l-6-4-6 4Z"/>,
-archive:<><rect x="4" y="3" width="16" height="4" rx="1"/><path d="M5 7v13h14V7m-10 5h6"/></>,
-group:<><circle cx="9" cy="8" r="3"/><path d="M2 20v-2a7 7 0 0 1 14 0v2m0-15a3 3 0 0 1 0 6m2 3a5 5 0 0 1 4 5v1"/></>,
-logout:<><path d="M9 4H4v16h5m5-13 5 5-5 5m-4-5h10"/></>,
-refresh:<><path d="M20 8a8 8 0 1 0 .4 6M20 3v5h-5"/></>,
-smile:<><circle cx="12" cy="12" r="9"/><path d="M8 14c2 3 6 3 8 0M9 9v.1m6-.1v.1"/></>,
-paperclip:<path d="m8.6 12.7 6.2-6.2a2.8 2.8 0 0 1 4 4l-8.3 8.3a5 5 0 0 1-7.1-7.1l8.4-8.4"/>,
-key:<><circle cx="9" cy="9" r="5"/><path d="m13 13 8 8m-4-4 3-3m-6 1 3-3"/></>,
-menu:<path d="M4 6h16M4 12h16M4 18h16"/>,
-mic:<><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-4 0h8"/></>,
-image:<><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m5 17 4-4 3 3 3-5 4 6"/></>,
-download:<><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></>,
-trash:<><path d="M4 6h16m-14 0 1 15h10l1-15M9 6V3h6v3m-5 4v7m4-7v7"/></>,
-pin:<><path d="m14 3 7 7-3.5 1-4 4-1.1 3.4-6.8-6.8 3.4-1.1 4-4L14 3Z"/><path d="m9 15-6 6"/></>,
-reply:<path d="m9 4.5-6 6 6 6v-4h4.2c4.3 0 6.4 2.3 7.8 6.3v-4.1a7 7 0 0 0-7-7H9Z"/>,
-repeat:<><path d="m17 3 4 4-4 4M3 11V8a1 1 0 0 1 1-1h17M7 21l-4-4 4-4m14 0v3a1 1 0 0 1-1 1H3"/></>,
-heart:<path d="M20 5a5 5 0 0 0-8 1 5 5 0 0 0-8-1c-4 4 0 9 8 15 8-6 12-11 8-15Z"/>,
-copy:<><rect x="7.5" y="7.5" width="13" height="13" rx="2.5"/><path d="M16.5 7.5V5.8a2.3 2.3 0 0 0-2.3-2.3H5.8a2.3 2.3 0 0 0-2.3 2.3v8.4a2.3 2.3 0 0 0 2.3 2.3h1.7"/></>,
-eye:<><path d="M2.5 12s3.7-6.5 9.5-6.5S21.5 12 21.5 12s-3.7 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></>,
-at:<><circle cx="11" cy="12" r="4"/><path d="M15 8v6.2c0 1.8 2.6 2 3.9.4 1.6-1.9 1.1-5.7-.5-8A9 9 0 1 0 16 20"/></>,
-mail:<><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m4 7 8 6 8-6"/></>,
-device:<><rect x="6.5" y="2.5" width="11" height="19" rx="3"/><path d="M10 5h4m-3.5 13.5h3"/></>,
-hand:<path d="M5.2 13.8 4 9.5a1.7 1.7 0 0 1 3.3-1L9 12V5a1.5 1.5 0 0 1 3 0v5-6.5a1.5 1.5 0 0 1 3 0V10 5.2a1.5 1.5 0 0 1 3 0v6.5-3a1.5 1.5 0 0 1 3 0V14a7 7 0 0 1-7 7h-1c-3.7 0-6.2-3.2-7.8-7.2Z"/>,
-lockopen:<><rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 7.5-2m-3.5 9v3"/></>,
-report:<><path d="M20.5 10.5c0 4-3.8 7-8.5 7-1 0-2-.1-3-.4L5 20l.3-4C3.9 14.7 3 12.8 3 10.5 3 6.5 6.8 3.5 12 3.5s8.5 3 8.5 7Z"/><path d="M12 7v4.5m0 2.5v.1"/></>,
-verified:<><path d="m12 2 3.2 3 4.4.4.4 4.3 3 3.3-3 3-.4 4.3-4.4.5L12 23l-3.2-3.2-4.4-.5-.4-4.3-3-3 3-3.3.4-4.3 4.4-.4Z"/><path d="m8 12 2.6 2.6 5-5"/></>,
-bell:<><path d="M5 10a7 7 0 0 1 14 0c0 5 1.5 6 2 7H3c.5-1 2-2 2-7Zm4.5 9a2.5 2.5 0 0 0 5 0"/></>,
-palette:<><path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1.4-3.4c-.5-.5-.6-1.2-.3-1.7.4-.8 1.2-.9 2-.9h1.3C20.8 15 21 12.5 21 11c0-4.4-4-8-9-8Z"/><circle cx="7" cy="10" r="1"/><circle cx="11" cy="6.7" r="1"/><circle cx="16" cy="8.5" r="1"/></>,
-volume:<><path d="M3 9v6h4l5 4V5L7 9Z"/><path d="M16 9a4 4 0 0 1 0 6m2-8a7 7 0 0 1 0 10"/></>,
-compose:<><path d="M12.5 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6.5"/><path d="m10 14 .7-4.1 8-8 3.1 3.1-8 8-3.8 1Zm6.6-10 3.1 3.1"/></>,
-sticker:<><rect x="3" y="3" width="7" height="7" rx="1.7"/><rect x="14" y="3" width="7" height="7" rx="1.7"/><rect x="3" y="14" width="7" height="7" rx="1.7"/><path d="M14 15.7c0-.9.8-1.7 1.7-1.7H21v3l-4 4h-1.3c-.9 0-1.7-.8-1.7-1.7Zm3 5.3v-3a1 1 0 0 1 1-1h3"/></>,
-forward:<path d="m15 4.5 6 6-6 6v-4h-4.2c-4.3 0-6.4 2.3-7.8 6.3v-4.1a7 7 0 0 1 7-7h5Z"/>,
-bellslash:<><path d="m3 3 18 18M10 19a2 2 0 0 0 4 0M18.5 13.3c-.4-1.2-.5-2.7-.5-4A6 6 0 0 0 8.1 4.8M5.7 8.2A9 9 0 0 0 6 16l-2 2h13"/></>,
-keyboard:<><rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M7 15h10"/></>,
-filter:<><circle cx="12" cy="12" r="9.3"/><path d="M7 8.5h10M8.8 12h6.4m-4.7 3.5h3"/></>,
-};const active:Record<string,React.ReactNode>={profile:<><circle cx="12" cy="12" r="9.4" fill="currentColor" stroke="none"/><circle cx="12" cy="9.3" r="3" fill="var(--rail,#fff)" stroke="none"/><path d="M5.4 18.5c1.3-3.1 3.5-4.7 6.6-4.7s5.3 1.6 6.6 4.7" fill="var(--rail,#fff)" stroke="none"/></>,mic:<><rect x="8.5" y="2.5" width="7" height="13" rx="3.5" fill="currentColor" stroke="none"/><path d="M5 11.5v.8a7 7 0 0 0 14 0v-.8M12 19.3v2m-3 0h6"/></>,chat:<><path fill="currentColor" stroke="none" d="M10.2 2.8c4.5 0 8 2.7 8 6.3s-3.5 6.3-8 6.3c-.9 0-1.9-.1-2.8-.4L3 17.6l.4-4.1A5.8 5.8 0 0 1 2.2 9c0-3.5 3.5-6.2 8-6.2Z"/><path d="M19.1 10.7c1.7.9 2.7 2.4 2.7 4 0 1.6-.5 2.7-1.4 3.7l.3 2.8-3-1.3c-.8.3-1.7.4-2.7.4-2.4 0-4.8-.9-5.7-2.8"/></>,feed:<><rect x="3.5" y="3.5" width="16" height="17" rx="2.5" fill="currentColor" stroke="none"/><path d="M7 7h9m-9 4h4m-4 4h9m-9 2.5h7" stroke="var(--rail,#fff)"/><path d="M19.5 7H22v10.5a3 3 0 0 1-3 3"/></>,settings:<><path fill="currentColor" stroke="none" fillRule="evenodd" d="m9 2.5-.8 2.7-2.5.8-2.4 2.4 1.4 2.1-.1 2.2-1.2 2.2 2.3 2.5 2.5.3L9 21.5h5l.8-2.7 2.5-.8 2.3-2.4-1.4-2.1.1-2.2 1.3-2.2-2.3-2.5-2.5-.3L14 2.5ZM12 8.3a3.7 3.7 0 1 0 0 7.4 3.7 3.7 0 1 0 0-7.4Z"/></>,bookmark:<path d="M6 3.7h12a1.2 1.2 0 0 1 1.2 1.2V21l-7.2-4.6L4.8 21V4.9A1.2 1.2 0 0 1 6 3.7Z" fill="currentColor" stroke="none"/>,
-};return <svg data-icon={name} xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" fill="none" aria-hidden="true" {...p}>{filled&&active[name]?active[name]:shapes[name]||shapes.info}</svg>}
+import {boldGlyphs,filledGlyphs,type Glyph} from './phosphorGlyphs';
 
-export function VerifiedBadge({value,size=17}:{value?:boolean;size?:number}){return value===true?<span className="verified-badge" aria-label="Подтверждённый аккаунт" title="Подтверждённый аккаунт Nexus"><svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m12 1 3.1 3.1 4.4.4.4 4.4L23 12l-3.1 3.1-.4 4.4-4.4.4L12 23l-3.1-3.1-4.4-.4-.4-4.4L1 12l3.1-3.1.4-4.4 4.4-.4Z"/><path fill="none" stroke="white" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" d="m7.3 12 3.1 3.2 6.3-6.5"/></svg></span>:null}
+function lookup(glyphs:Readonly<Record<string,Glyph>>,name:string):Glyph|undefined {
+  return Object.hasOwn(glyphs,name)?glyphs[name]:undefined;
+}
+
+/** All interaction glyphs are the bundled Phosphor Icons pack. The public alias,
+ * pixel size, fill state and accessibility API are stable across app sections. */
+export function Icon({name,size=22,filled=false,...p}:{name:string;size?:number;filled?:boolean}&SVGProps<SVGSVGElement>){
+  const found=(filled?lookup(filledGlyphs,name):undefined)??lookup(boldGlyphs,name);
+  const glyph=found??boldGlyphs.info;
+  return <svg data-icon={name} data-icon-pack="phosphor" data-icon-source={glyph.source} data-icon-unknown={found?undefined:true}
+    xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 256 256" fill="currentColor"
+    stroke="none" aria-hidden="true" {...p}>{glyph.paths}</svg>;
+}
+
+// Only an actual verified flag creates a verification badge. The cut-out check
+// is backed by the matching ready-made white seal so it stays legible in any
+// color scheme. No change to the server's verification semantics.
+export function VerifiedBadge({value,size=17}:{value?:boolean;size?:number}){
+  return value===true?<span className="verified-badge" aria-label="Подтверждённый аккаунт" title="Подтверждённый аккаунт Nexus">
+    <svg data-icon-pack="phosphor" data-icon-source="seal-check-fill" width={size} height={size} viewBox="0 0 256 256" aria-hidden="true" stroke="none">
+      <g fill="#fff">{filledGlyphs.seal.paths}</g>
+      <g fill="currentColor">{filledGlyphs.verified.paths}</g>
+    </svg>
+  </span>:null;
+}

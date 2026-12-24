@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import type {Media} from './client';
+import {Icon} from './icons';
 import './voice-player.css';
 
 const MAX_BYTES=32*1024*1024;
@@ -69,10 +70,10 @@ export function VoicePlayer({media,onDownload}:{media:Media;onDownload:()=>Promi
   function save(){if(!ownedUrl.current)return;const a=document.createElement('a');a.href=ownedUrl.current;a.download=media.name.replace(/[\\/\x00-\x1f]/g,'_').slice(0,200)||'voice';document.body.appendChild(a);a.click();a.remove()}
   return <section className="nx-voice-card" aria-label="Голосовое сообщение">
     <audio ref={audio} preload="metadata" hidden onLoadedMetadata={refresh} onTimeUpdate={refresh} onPause={()=>setPlaying(false)} onPlay={()=>{if(activeAudio!==audio.current){audio.current?.pause();return}setPlaying(true)}} onEnded={()=>{setPlaying(false);if(audio.current)audio.current.currentTime=0;setElapsed(0);setProgress(0)}} onError={()=>{if(ownedUrl.current){setError('Не удалось воспроизвести это голосовое сообщение');setPlaying(false)}}}/>
-    <button className="nx-voice-play" disabled={loading} onClick={()=>void toggle()} aria-label={playing?'Пауза голосового сообщения':'Воспроизвести голосовое сообщение'} title={playing?'Пауза':ready?'Воспроизвести':'Загрузить, проверить и воспроизвести'}>{loading?<span className="nx-voice-spinner" aria-hidden="true"/>:<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">{playing?<><rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/></>:<path d="M8 5.3c0-1 .9-1.6 1.8-1.1l11 6.7a1.3 1.3 0 0 1 0 2.2l-11 6.7c-.9.5-1.8-.1-1.8-1.1Z"/>}</svg>}</button>
+    <button className="nx-voice-play" disabled={loading} onClick={()=>void toggle()} aria-label={playing?'Пауза голосового сообщения':'Воспроизвести голосовое сообщение'} title={playing?'Пауза':ready?'Воспроизвести':'Загрузить, проверить и воспроизвести'}>{loading?<span className="nx-voice-spinner" aria-hidden="true"/>:<Icon name={playing?'pause':'play'} filled size={20}/>}</button>
     <div className="nx-voice-body">
       <div className="nx-voice-wave"><div className="nx-voice-bars" aria-hidden="true">{bars.map((bar,i)=><i key={i} style={{height:`${Math.max(3,bar*.24)}px`}} className={progress>0&&i/(bars.length-1)<=progress?'played':''}/>)}</div><input type="range" min="0" max="1000" step="1" value={Math.round(progress*1000)} disabled={!ready} onChange={e=>seek(Number(e.target.value)/1000)} aria-label="Позиция голосового сообщения" aria-valuetext={`${timeLabel(elapsed)} из ${timeLabel(duration)}`}/></div>
-      <div className="nx-voice-footer"><span>{ready?`${timeLabel(elapsed)} / ${timeLabel(duration)}`:timeLabel(duration)}</span>{ready&&active&&<button className="nx-voice-rate" aria-label={`Скорость воспроизведения ${String(rate).replace('.',',')}×`} title="Изменить скорость" onClick={cycleRate}>{String(rate).replace('.',',')}×</button>}{ready&&<button className="nx-voice-save" onClick={save} aria-label="Сохранить вложение" title="Сохранить файл"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/></svg></button>}</div>
+      <div className="nx-voice-footer"><span>{ready?`${timeLabel(elapsed)} / ${timeLabel(duration)}`:timeLabel(duration)}</span>{ready&&active&&<button className="nx-voice-rate" aria-label={`Скорость воспроизведения ${String(rate).replace('.',',')}×`} title="Изменить скорость" onClick={cycleRate}>{String(rate).replace('.',',')}×</button>}{ready&&<button className="nx-voice-save" onClick={save} aria-label="Сохранить вложение" title="Сохранить файл"><Icon name="download" size={15}/></button>}</div>
     </div>
     {error&&<small role="alert" className="nx-voice-error">{error}</small>}
   </section>
