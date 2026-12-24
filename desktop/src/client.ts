@@ -2,7 +2,10 @@ export type Appearance={theme_id:string;custom_theme?:object|null;default_backgr
 export type User = {id:string;username:string;displayName?: string;bio?:string;avatarUrl?:string;verified?:boolean;blocked?:boolean;};
 export type Media={id:string;attachmentId:string;kind:string;name:string;mime:string;size:number;duration?:number;width?:number;height?:number;waveform?:number[]};
 export type Reaction={emoji:string;count:number;me:boolean};
-export type FeedPost={id:string;kind:string;body:string;author:{id:string;username?:string;displayName:string;verified:boolean};createdAt:string;likeCount:number;replyCount:number;repostCount:number;bookmarkCount:number;liked:boolean;bookmarked:boolean;reposted:boolean;pinned:boolean;replyTo?:string;rootId?:string;topics?:string[];channel?:{id:string;title:string;handle:string}};
+export type FeedMediaItem={id:string;kind:string;width?:number;height?:number;durationMs?:number};
+export type FeedPreferences={interests:string[];languages:string[];recommendations:boolean;autoplay:string};
+export type FeedTrend={tag:string;posts:number;recent:number};
+export type FeedPost={id:string;kind:string;body:string;author:{id:string;username?:string;displayName:string;verified:boolean};createdAt:string;likeCount:number;replyCount:number;repostCount:number;bookmarkCount:number;liked:boolean;bookmarked:boolean;reposted:boolean;pinned:boolean;replyTo?:string;rootId?:string;topics?:string[];media?:FeedMediaItem[];channel?:{id:string;title:string;handle:string}};
 export type GroupMember={userId:string;username:string;displayName:string;role:string;deviceIds:string[]};
 export type Session = {authenticated:boolean;user?:User|null;cryptoReady:boolean;notice?:string};
 export type Chat = {id:string;title:string;kind:string;unread:number;lastText?:string;lastAt?:string;canSend?:boolean;pinned?:boolean;mutedUntil?:string|null;peerId?:string;verified?:boolean;peer?:User};
@@ -19,8 +22,22 @@ export type EmailChange={change_id:string;email_masked:string;expires_in:number;
 export type Restrictions={level:string;reason?:string;reason_code?:string;limits:{messages_per_minute:number;new_chats_per_day:number;contacts_per_day:number;reports_per_day:number};appealable:boolean;restricted_until?:string;appeal?:{id:string;status:string;created_at:string}};
 export type FeedChannel={id:string;handle:string;title:string;description:string;verified:boolean;isPrivate:boolean;followers?:number;posts?:number;isFollowing?:boolean;isAdmin?:boolean;isOwner?:boolean};
 export type FeedProfile=User&{followers:number;following:number;posts:number;isFollowing:boolean;isMe:boolean;pinned?:FeedPost};
-export type FeedSearch={posts:FeedPost[];users:User[];channels:FeedChannel[];hashtags:unknown[]};
+export type FeedSearch={posts:FeedPost[];users:User[];channels:FeedChannel[];hashtags:{tag:string;posts:number}[]};
 export type NexusClient = {
+  feedUploadMedia(p:{name:string;mime:string;bytes:Uint8Array}):Promise<{id:string;kind:string;url?:string}>;
+  feedTrends():Promise<{topics:FeedTrend[];posts:unknown[]}>;
+  feedPreferences():Promise<FeedPreferences>;
+  feedPutPreferences(p:{interests:string[];recommendations:boolean;autoplay:string}):Promise<FeedPreferences>;
+  feedFeedback(p:{targetType:'post'|'author'|'channel'|'topic';targetId:string;kind:'not_interested'|'less'|'more'|'mute'|'report';note?:string}):Promise<boolean>;
+  feedPin(id:string,on:boolean):Promise<void>;
+
+  getNotificationSettings():Promise<{enabled:boolean}>;
+  setNotificationSettings(p:{enabled:boolean}):Promise<{enabled:boolean}>;
+  getCacheInfo():Promise<{bytes:number;messageCount:number;clearable:boolean}>;
+  clearDecryptedCache(p:{confirmed:true}):Promise<{cleared:number}>;
+  takeThemeLink():Promise<unknown|null>;
+  makeThemeLink(theme:object):Promise<string>;
+
   getEmailStatus():Promise<EmailStatus>;
   startEmailChange(email:string):Promise<EmailChange>;
   confirmEmailChange(id:string,code:string):Promise<EmailStatus>;
@@ -91,7 +108,7 @@ export type NexusClient = {
   sendAttachment(chatId:string,p:{name:string;mime:string;kind:string;bytes:Uint8Array;caption?:string;duration?:number;width?:number;height?:number;replyTo?:string;waveform?:number[]}):Promise<Message>;
   downloadAttachment(chatId:string,messageId:string):Promise<{name:string;mime:string;bytes:Uint8Array}>;
   listFeed(p:{mode:'for-you'|'following'|'bookmarks';sort?:'latest'|'top';cursor?:string}):Promise<{posts:FeedPost[];nextCursor?:string|null;hasMore:boolean}>;
-  feedCreatePost(p:{text:string;replyTo?:string;quoteOf?:string;channelId?:string;topics?:string[]}):Promise<FeedPost>;
+  feedCreatePost(p:{text:string;replyTo?:string;quoteOf?:string;channelId?:string;topics?:string[];mediaIds?:string[]}):Promise<FeedPost>;
   feedLike(id:string,on:boolean):Promise<Partial<FeedPost>>;
   feedBookmark(id:string,on:boolean):Promise<Partial<FeedPost>>;
   feedRepost(id:string,on:boolean):Promise<Partial<FeedPost>>;

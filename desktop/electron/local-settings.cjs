@@ -1,0 +1,18 @@
+'use strict';
+const fs=require('node:fs/promises'),path=require('node:path');
+function install(C,{id,fault,unavailable}){const P=C.prototype;
+function wrap(fn){return function(...args){return this.serial(async()=>{await this.restore();if(!this.user)throw fault('Войдите в Nexus');return fn.call(this,...args);});};}
+const prefsName=c=>'notification-settings-'+id(c.user.id)+'.bin';
+P.notificationSettingsInternal=async function(){if(!this.user)return{enabled:false};try{const p=await this.storage.load(prefsName(this));return{enabled:p?.enabled===true};}catch{return{enabled:false};}};
+P.getNotificationSettings=wrap(async function(){return this.notificationSettingsInternal();});
+P.setNotificationSettings=wrap(async function(x){if(typeof x?.enabled!=='boolean')throw fault('Некорректная настройка уведомлений');const p={enabled:x.enabled};await this.storage.write(prefsName(this),p);return p;});
+// Internal main-process hook only. Never expose a renderer-callable IPC for
+// emitting a notification; candidates originate in durable verified outbox.
+P.setNotificationHandler=function(handler){this.notificationHandler=typeof handler==='function'?handler:null;};
+P.notifyVerifiedEvents=async function(events){if(!this.notificationHandler||!this.user||!this.cache||!(await this.notificationSettingsInternal()).enabled)return;const candidates=[];for(const e of events){if(e.type!=='message.new'||e.payload?.type!=='mls_application'||e.payload.sender_id===this.user.id)continue;const c=this.chats.get(e.chat_id),g=this.cache.groups[e.chat_id];if(!c||c.official||c.type==='system'||c.unread_count<=0||!Number.isSafeInteger(c.unread_count)||!g||g.blocked||g.dirty)continue;if(c.muted_until){const t=Date.parse(c.muted_until);if(!Number.isFinite(t)||t>Date.now())continue;}
+ const m=g.items.find(i=>i.id===e.payload.message_id&&i.seq===e.payload.chat_seq&&i.senderId===e.payload.sender_id&&i.senderDeviceId===e.payload.sender_device_id&&!i.mine&&i.status==='sent'&&!i.deletedAt);if(m)candidates.push({chatId:c.id,messageId:m.id,seq:m.seq});}
+ if(candidates.length){try{await this.notificationHandler(candidates);}catch{/* Notification must never undo a durable delivery receipt. */}}};
+P.getCacheInfo=wrap(async function(){if(!this.cache||!this.device)return{bytes:0,messageCount:0,clearable:false};let bytes=0;try{bytes=(await fs.stat(path.join(this.storage.root,this.cacheName()))).size;}catch{}let messageCount=0,busy=false;for(const g of Object.values(this.cache.groups??{})){if(!Array.isArray(g.items))throw fault('Локальный кэш повреждён');messageCount+=g.items.filter(i=>i.status==='sent'&&!i.deletedAt).length;busy ||= !!(g.pending||g.pendingEdit||g.dirty);}return{bytes,messageCount,clearable:messageCount>0&&!busy};});
+P.clearDecryptedCache=wrap(async function(x){if(x?.confirmed!==true)throw fault('Подтвердите удаление локальной истории: старые расшифрованные сообщения и вложения могут стать недоступны');if(!this.cache||!this.device)throw fault('Локальный кэш недоступен');const groups=Object.values(this.cache.groups??{});if(groups.some(g=>!Array.isArray(g.items)))throw fault('Локальный кэш повреждён');if(groups.some(g=>g.pending||g.pendingEdit||g.dirty))throw fault('Сначала завершите ожидающую отправку или правку');const backups=[];let cleared=0;for(const g of groups){backups.push([g,g.items]);g.items=g.items.map(i=>{if(i.status!=='sent'||i.deletedAt)return i;const {_media,forwardedFrom,...rest}=i;cleared++;return{...rest,text:unavailable,status:'encrypted'};});}try{await this.persistCache();}catch(e){for(const [g,items] of backups)g.items=items;throw e;}return{cleared};});
+}
+module.exports={install};

@@ -104,5 +104,6 @@ require('./account.cjs').install(NexusCore,{crypto,id,fault,iso,canonicalUsernam
 require('./sync.cjs').install(NexusCore,{id,fault});
 require('./conversation.cjs').install(NexusCore,{id,fault,media,publicMessage});
 require('./public-local.cjs').install(NexusCore,{id,fault,media,userDTO});
+require('./local-settings.cjs').install(NexusCore,{id,fault,unavailable});
 function createNexusCore(options){return new NexusCore(options);}
 module.exports={ createNexusCore, parseRecoveryKey, authSecret, openEscrow, makeDevice, sidecar };
