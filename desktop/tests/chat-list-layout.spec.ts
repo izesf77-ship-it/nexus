@@ -59,7 +59,7 @@ test('keyboard and search remain accessible in avatars-only mode; compact choice
  await page.getByRole('button',{name:'Назад к чатам'}).click();
  await expect(pane(page).locator('.list-body').first()).toBeVisible();
  await chat(page,'Анна Волкова').click();await expect(page.getByRole('heading',{name:'Анна Волкова'})).toBeVisible();
- await page.setViewportSize({width:1280,height:820});expect(await width(page)).toBe(82);
+ await page.setViewportSize({width:1280,height:820});await expect.poll(()=>width(page)).toBe(82);
  await separator(page).press('ArrowRight');expect(await width(page)).toBe(520);
 });
 test('desktop resizing clamps to remaining space with info panel and on a smaller window',async({isolatedPage:page})=>{
