@@ -1,8 +1,12 @@
 export type Appearance={theme_id:string;custom_theme?:object|null;default_background:string};
-export type User = {id:string;username:string;displayName?: string};
+export type User = {id:string;username:string;displayName?: string;bio?:string;avatarUrl?:string;};
+export type Media={id:string;attachmentId:string;kind:string;name:string;mime:string;size:number;duration?:number;width?:number;height?:number;waveform?:number[]};
+export type Reaction={emoji:string;count:number;me:boolean};
+export type FeedPost={id:string;kind:string;body:string;author:{id:string;username?:string;displayName:string;verified:boolean};createdAt:string;likeCount:number;replyCount:number;repostCount:number;bookmarkCount:number;liked:boolean;bookmarked:boolean;reposted:boolean;pinned:boolean;replyTo?:string;rootId?:string;topics?:string[];channel?:{id:string;title:string;handle:string}};
+export type GroupMember={userId:string;username:string;displayName:string;role:string;deviceIds:string[]};
 export type Session = {authenticated:boolean;user?:User|null;cryptoReady:boolean;notice?:string};
-export type Chat = {id:string;title:string;kind:string;unread:number;lastText?:string;lastAt?:string;canSend?:boolean};
-export type Message = {id:string;chatId:string;senderId:string;senderName?:string;text:string;createdAt:string;mine:boolean;status:'sent'|'encrypted';seq?:number;};
+export type Chat = {id:string;title:string;kind:string;unread:number;lastText?:string;lastAt?:string;canSend?:boolean;pinned?:boolean;mutedUntil?:string|null};
+export type Message = {id:string;chatId:string;senderId:string;senderName?:string;text:string;createdAt:string;mine:boolean;status:'sent'|'encrypted';seq?:number;media?:Media;reactions?:Reaction[];editedAt?:string;deletedAt?:string;replyTo?:string;};
 export type NexusClient = {
   status():Promise<Session>;
   signIn(payload:{username:string;recoveryKey:string}):Promise<Session>;
@@ -16,6 +20,26 @@ export type NexusClient = {
   getAppearance?():Promise<{appearance:Appearance|null}>;
   putAppearance?(p:Appearance):Promise<void>;
   listDevices():Promise<{id:string;name:string;platform:string;revoked:boolean;current:boolean}[]>;
+  getProfile():Promise<User>;
+  updateProfile(p:{displayName:string;bio:string}):Promise<User>;
+  setReaction(chatId:string,messageId:string,emoji:string|null):Promise<Reaction[]>;
+  deleteMessage(chatId:string,messageId:string):Promise<void>;
+  editMessage(chatId:string,messageId:string,text:string):Promise<Message>;
+  updateChat(chatId:string,p:{pinned?:boolean;muted_until?:string|null}):Promise<Chat>;
+  sendAttachment(chatId:string,p:{name:string;mime:string;kind:string;bytes:Uint8Array;caption?:string;duration?:number;width?:number;height?:number}):Promise<Message>;
+  downloadAttachment(chatId:string,messageId:string):Promise<{name:string;mime:string;bytes:Uint8Array}>;
+  listFeed(p:{mode:'for-you'|'following'|'bookmarks';sort?:'latest'|'top';cursor?:string}):Promise<{posts:FeedPost[];nextCursor?:string|null;hasMore:boolean}>;
+  feedCreatePost(p:{text:string;replyTo?:string;quoteOf?:string;channelId?:string;topics?:string[]}):Promise<FeedPost>;
+  feedLike(id:string,on:boolean):Promise<Partial<FeedPost>>;
+  feedBookmark(id:string,on:boolean):Promise<Partial<FeedPost>>;
+  feedRepost(id:string,on:boolean):Promise<Partial<FeedPost>>;
+  feedComments(id:string,before?:string):Promise<{comments:FeedPost[];nextBefore?:string|null}>;
+  feedUpdatePost(id:string,text:string):Promise<FeedPost>;
+  feedDeletePost(id:string):Promise<void>;
+  feedFollow(userId:string,on:boolean):Promise<void>;
+  createGroup(p:{title:string;memberIds:string[]}):Promise<Chat>;
+  chatMembers(chatId:string):Promise<GroupMember[]>;
+  requestMicrophone():Promise<boolean>;
 };
 declare global {interface Window {nexus?: NexusClient;}}
 export const desktopClient = window.nexus;

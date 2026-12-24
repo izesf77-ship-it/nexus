@@ -29,4 +29,13 @@ smile:<><circle cx="12" cy="12" r="9"/><path d="M8 14c2 3 6 3 8 0M9 9v.1m6-.1v.1
 paperclip:<path d="m8 13 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9"/>,
 key:<><circle cx="9" cy="9" r="5"/><path d="m13 13 8 8m-4-4 3-3m-6 1 3-3"/></>,
 menu:<path d="M4 6h16M4 12h16M4 18h16"/>,
+mic:<><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-4 0h8"/></>,
+image:<><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m5 17 4-4 3 3 3-5 4 6"/></>,
+download:<><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></>,
+trash:<><path d="M4 6h16m-14 0 1 15h10l1-15M9 6V3h6v3m-5 4v7m4-7v7"/></>,
+pin:<><path d="m14 4 6 6-4 1-3 5-5-5-5 7m5-7 5-3 1-4"/></>,
+reply:<path d="M9 5 3 11l6 6v-4h5a6 6 0 0 1 6 6v1m-11-9h5"/>,
+repeat:<><path d="m17 3 4 4-4 4M3 11V8a1 1 0 0 1 1-1h17M7 21l-4-4 4-4m14 0v3a1 1 0 0 1-1 1H3"/></>,
+heart:<path d="M20 5a5 5 0 0 0-8 1 5 5 0 0 0-8-1c-4 4 0 9 8 15 8-6 12-11 8-15Z"/>,
+volume:<><path d="M3 9v6h4l5 4V5L7 9Z"/><path d="M16 9a4 4 0 0 1 0 6m2-8a7 7 0 0 1 0 10"/></>,
 };return <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" fill="none" aria-hidden="true" {...p}>{shapes[name]||shapes.info}</svg>}

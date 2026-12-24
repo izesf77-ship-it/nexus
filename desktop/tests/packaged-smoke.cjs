@@ -15,7 +15,7 @@ const path=require('node:path');
   await page.getByRole('heading',{name:'С возвращением'}).waitFor({timeout:30000});
   const keys=await page.evaluate(()=>({node:typeof window.require,process:typeof window.process,api:Object.keys(window.nexus||{}).sort()}));
   assert.equal(keys.node,'undefined');assert.equal(keys.process,'undefined');
-  assert.deepEqual(keys.api,['listChats','messages','sendMessage','signIn','signOut','status','searchUsers','createDirectChat','markRead','listDevices'].sort());
+  assert.deepEqual(keys.api,['listChats','messages','sendMessage','signIn','signOut','status','searchUsers','createDirectChat','markRead','listDevices','getProfile','updateProfile','getAppearance','putAppearance','setReaction','deleteMessage','editMessage','updateChat','sendAttachment','downloadAttachment','listFeed','feedCreatePost','feedLike','feedBookmark','feedRepost','feedFollow','feedComments','feedUpdatePost','feedDeletePost','createGroup','chatMembers','requestMicrophone'].sort());
   const s=await page.evaluate(()=>window.nexus.status());assert.equal(s.authenticated,false);
   await page.getByRole('button',{name:'Посмотреть интерфейс'}).click();await page.getByRole('heading',{name:'Nexus Team'}).waitFor();
   await page.screenshot({path:'evidence/nexus-windows-packaged.png'});
