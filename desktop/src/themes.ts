@@ -13,7 +13,8 @@ export const color=(n:number)=>'#'+n.toString(16).padStart(6,'0');
 const rgb=(n:number)=>[(n>>16)&255,(n>>8)&255,n&255];
 export function mix(a:number,b:number,t:number){const x=rgb(a),y=rgb(b),k=Math.max(0,Math.min(1,t));return x.map((v,i)=>Math.round(v+(y[i]-v)*k)).reduce((n,v)=>(n<<8)|v,0);}
 export function luminance(n:number){return rgb(n).map(v=>{const c=v/255;return c<=.03928?c/12.92:Math.pow((c+.055)/1.055,2.4)}).reduce((r,v,i)=>r+v*[.2126,.7152,.0722][i],0);}
-export const readable=(n:number)=>luminance(n)>.42?'#0c0e13':'#ffffff';
+// Black/white contrast crossover: choose the larger WCAG relative luminance ratio.
+export const readable=(n:number)=>luminance(n)>.179?'#000000':'#ffffff';
 export function themeVariables(t:NexusTheme,dark:boolean,wallpaper?:string):CSSProperties{
  const p=dark?t.dark:t.light,w=wallpapers.find(x=>x.id===(wallpaper||t.wallpaper))||wallpapers[0],backs=dark?w.dark:w.light;
  const base=`linear-gradient(145deg, ${backs.map(color).join(',')})`;const ink=dark?'rgba(255,255,255,.035)':'rgba(55,70,100,.07)';

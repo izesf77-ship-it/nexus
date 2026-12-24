@@ -69,6 +69,7 @@ contextBridge.exposeInMainWorld('nexus',Object.freeze({
  feedPutPreferences:p=>ipcRenderer.invoke('nexus:feedPutPreferences',p),
  feedFeedback:p=>ipcRenderer.invoke('nexus:feedFeedback',p),
  feedPin:(id,on)=>ipcRenderer.invoke('nexus:feedPin',id,on),
+ listSharedMedia:(c,p)=>ipcRenderer.invoke('nexus:listSharedMedia',c,p),
  getProfile:()=>ipcRenderer.invoke('nexus:getProfile'),
  updateProfile:p=>ipcRenderer.invoke('nexus:updateProfile',p),
  getAppearance:()=>ipcRenderer.invoke('nexus:getAppearance'),

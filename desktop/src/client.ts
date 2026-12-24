@@ -1,5 +1,5 @@
 export type Appearance={theme_id:string;custom_theme?:object|null;default_background:string};
-export type User = {id:string;username:string;displayName?: string;bio?:string;avatarUrl?:string;verified?:boolean;blocked?:boolean;};
+export type User = {id:string;username:string;displayName?: string;bio?:string;avatarUrl?:string;verified?:boolean;blocked?:boolean;createdAt?:string;};
 export type Media={id:string;attachmentId:string;kind:string;name:string;mime:string;size:number;duration?:number;width?:number;height?:number;waveform?:number[]};
 export type Reaction={emoji:string;count:number;me:boolean};
 export type FeedMediaItem={id:string;kind:string;width?:number;height?:number;durationMs?:number};
@@ -15,7 +15,7 @@ export type Registration={intentId:string|null;username:string;emailMasked:strin
 export type RegistrationResult={verified:boolean;status:Session;notice?:string;code?:string};
 export type RecoveryPresentation={reason:'registration'|'rotation';username:string;key:string};
 export type RecoveryStatus={scheme:string;hasEscrow:boolean;updatedAt?:string|null;pendingRotation:boolean};
-export type Device={id:string;name:string;platform:string;revoked:boolean;current:boolean};
+export type Device={id:string;name:string;platform:string;revoked:boolean;current:boolean;trusted?:boolean;createdAt?:string;lastSeenAt?:string;revokedAt?:string};
 export type Sticker={id:string;name:string;mime:string;size:number;addedAt:string};
 export type EmailStatus={email:string;email_masked:string;verified:boolean;verified_at?:string;pending_change?:{change_id:string;email_masked:string;expires_in:number}};
 export type EmailChange={change_id:string;email_masked:string;expires_in:number;resend_after:number;delivery:string};
@@ -24,6 +24,8 @@ export type FeedChannel={id:string;handle:string;title:string;description:string
 export type FeedProfile=User&{followers:number;following:number;posts:number;isFollowing:boolean;isMe:boolean;pinned?:FeedPost};
 export type FeedSearch={posts:FeedPost[];users:User[];channels:FeedChannel[];hashtags:{tag:string;posts:number}[]};
 export type NexusClient = {
+ listSharedMedia(chatId:string,p?:{filter?:'all'|'photo'|'video'|'files';before?:number;limit?:number}):Promise<{items:Message[];nextBefore:number|null;hasMore:boolean;availableCount:number}>;
+
   feedUploadMedia(p:{name:string;mime:string;bytes:Uint8Array}):Promise<{id:string;kind:string;url?:string}>;
   feedTrends():Promise<{topics:FeedTrend[];posts:unknown[]}>;
   feedPreferences():Promise<FeedPreferences>;
@@ -98,7 +100,7 @@ export type NexusClient = {
   markRead(chatId:string,seq:number):Promise<boolean>;
   getAppearance?():Promise<{appearance:Appearance|null}>;
   putAppearance?(p:Appearance):Promise<void>;
-  listDevices():Promise<{id:string;name:string;platform:string;revoked:boolean;current:boolean}[]>;
+  listDevices():Promise<Device[]>;
   getProfile():Promise<User>;
   updateProfile(p:{displayName:string;bio:string}):Promise<User>;
   setReaction(chatId:string,messageId:string,emoji:string|null):Promise<Reaction[]>;
