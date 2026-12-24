@@ -23,6 +23,18 @@ const path=require('node:path');
   await page.getByRole('button',{name:'Посмотреть интерфейс'}).click();await page.getByRole('heading',{name:'Nexus Team'}).waitFor();
   await page.locator('.app.winter-theme').waitFor();
   await page.screenshot({path:`evidence/nexus-windows-${evidenceLabel}-winter.png`});
+  // Exercise the real packaged splitter, not just stylesheet dimensions.
+  const splitter=page.getByRole('separator',{name:'Ширина списка чатов'});
+  await splitter.focus();await splitter.press('Home');
+  await page.locator('.workspace.compact-chats').waitFor();
+  assert.equal(await splitter.getAttribute('aria-valuenow'),'82');
+  assert.equal(await page.locator('.conversation .list-body').first().isVisible(),false);
+  assert.equal(await page.locator('.conversation .avatar').first().isVisible(),true);
+  await page.screenshot({path:`evidence/nexus-windows-${evidenceLabel}-compact.png`});
+  await page.getByRole('button',{name:'Развернуть список чатов'}).click();
+  assert.equal(await page.locator('.workspace.compact-chats').count(),0);
+  assert.equal(await page.locator('.conversation .list-body').first().isVisible(),true);
+
   await page.getByRole('button',{name:'Настройки',exact:true}).click();
   await page.locator('.app.winter-theme').waitFor();
   await page.getByRole('button',{name:'Сменить тему'}).click();
