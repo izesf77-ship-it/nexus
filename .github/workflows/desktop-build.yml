@@ -72,6 +72,24 @@ jobs:
         run: |
           node tests/packaged-smoke.cjs 'release/win-unpacked/Nexus Desktop.exe'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install exact NSIS EXE and smoke-test installed client
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          # Disposable CI runner only, use a unique test installation directory.
+          $exe = Get-ChildItem release/Nexus-Desktop-Setup-*-x64.exe | Select-Object -First 1
+          $installDir = Join-Path $env:RUNNER_TEMP "NexusDesktopTest-$env:GITHUB_RUN_ID"
+          if (Test-Path $installDir) { throw 'Test installation directory already exists' }
+          # NSIS /D must be the last argument and unquoted, even for paths with spaces.
+          $result = Start-Process -FilePath $exe.FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Setup exited with code $($result.ExitCode)" }
+          $installed = Join-Path $installDir 'Nexus Desktop.exe'
+          if (!(Test-Path $installed)) { throw 'Installed app not found' }
+          if (!(Test-Path (Join-Path $installDir 'resources/native/nexus-desktop-crypto.exe'))) { throw 'Installed MLS sidecar not found' }
+          # If the installer started the program, close only that disposable installed copy.
+          Get-Process -Name 'Nexus Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $installed } | Stop-Process -Force
+          node tests/packaged-smoke.cjs $installed installed
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: Nexus-Desktop-Windows-x64

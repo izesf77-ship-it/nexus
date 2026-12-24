@@ -1,0 +1,145 @@
+/* Nexus Desktop New Year — original locally bundled vector design.
+   Seasonal styling is deliberately scoped, and chat wallpaper overrides remain
+   authoritative. No script, external assets, overlay or input interception. */
+
+.app.winter-theme {
+  --winter-gold: #e6ca92;
+  --winter-glass-line: color-mix(in srgb, var(--accent) 25%, var(--line));
+  --winter-landscape: url('./assets/winter-night.svg');
+}
+.app.winter-theme.theme-light {
+  --winter-gold: #a8752e;
+  --winter-landscape: url('./assets/winter-day.svg');
+}
+
+/* Original snowy forest and aurora. The art is inset in the scroll surface;
+   it never replaces explicitly chosen app/per-chat wallpaper or crops media. */
+.app.winter-theme.winter-wallpaper .messages:not(.nx-chat-wallpaper),
+.app.winter-theme.winter-wallpaper .peek-transcript:not(.nx-chat-wallpaper),
+.app.winter-theme.winter-wallpaper .nx-chat-style-preview:not(.nx-chat-wallpaper) {
+  background-image: var(--winter-landscape);
+  background-repeat: no-repeat;
+  background-size: cover;
+  background-position: center bottom;
+}
+.app.winter-theme.winter-wallpaper .chat-safety {
+  background-color: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid var(--winter-glass-line);
+}
+
+/* Brushed frosted surfaces; the seasonal detail stays in the corners of
+   existing panels, not over the chat body, text or controls. */
+.app.winter-theme .topbar {
+  position: relative;
+  background: linear-gradient(105deg, var(--rail), color-mix(in srgb, var(--accent) 7%, var(--rail)) 58%, var(--rail));
+  border-bottom-color: var(--winter-glass-line);
+}
+.app.winter-theme .window-brand::after {
+  content: '';
+  display: block;
+  width: 84px;
+  height: 42px;
+  margin-left: 7px;
+  flex: none;
+  background: url('./assets/winter-garland.svg') center/contain no-repeat;
+  opacity: .9;
+  pointer-events: none;
+}
+.app.winter-theme .window-brand .nexus-mark {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent),
+              0 2px 12px color-mix(in srgb, var(--accent) 21%, transparent);
+}
+.app.winter-theme .topbar::after {
+  content: '';
+  position: absolute;
+  height: 1px;
+  inset: auto 0 -1px 0;
+  background: linear-gradient(90deg, transparent, var(--accent) 24%, transparent 46%, var(--winter-gold) 73%, transparent 96%);
+  opacity: .45;
+  pointer-events: none;
+}
+.app.winter-theme .chat-list {
+  background: radial-gradient(ellipse at 2% 2%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 49%), var(--sidebar);
+}
+.app.winter-theme .chat-header {
+  background: linear-gradient(95deg, var(--surface), color-mix(in srgb, var(--surface) 96%, var(--accent)));
+  border-bottom-color: var(--winter-glass-line);
+}
+.app.winter-theme .composer-area {
+  background: linear-gradient(100deg, color-mix(in srgb, var(--surface) 96%, var(--accent)), var(--surface));
+  border-top-color: var(--winter-glass-line);
+}
+.app.winter-theme .rail-btn.active {
+  box-shadow: inset 0 0 0 1px var(--winter-glass-line), 0 3px 12px color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.app.winter-theme .conversation.selected {
+  box-shadow: inset 0 0 0 1px var(--winter-glass-line);
+}
+.app.winter-theme .settings-hub-page {
+  background: radial-gradient(ellipse at 8% 0, color-mix(in srgb, var(--accent) 10%, transparent), transparent 42%),
+    radial-gradient(ellipse at 95% 2%, color-mix(in srgb, var(--winter-gold) 6%, transparent), transparent 30%), var(--canvas);
+}
+.app.winter-theme .settings-index-card,
+.app.winter-theme .settings-hub-inner > .settings-card {
+  border-color: var(--winter-glass-line);
+}
+.app.winter-theme .settings-hub-inner > .settings-card,
+.app.winter-theme .settings-index-card {
+  box-shadow: 0 5px 22px color-mix(in srgb, var(--rail) 17%, transparent);
+}
+
+/* Login/welcome scene is always dark so the existing white brand typography
+   stays legible even when the rest of the app uses the light color mode. */
+.app.winter-theme .welcome-art {
+  background: linear-gradient(95deg, #10243ae8 0%, #0c2135dc 40%, #0a243580 92%),
+              url('./assets/winter-night.svg') center bottom/cover no-repeat;
+}
+.app.winter-theme .welcome-art::before {
+  background: url('./assets/winter-garland.svg') right 26px top 14px/180px auto no-repeat;
+  opacity: .88;
+}
+.app.winter-theme .welcome-art::after {
+  background: none;
+}
+.app.winter-theme .welcome-art .orb {
+  display: none;
+}
+.app.winter-theme .welcome-art .brand-hero p,
+.app.winter-theme .welcome-art .welcome-features {
+  color: #d3e6ee;
+}
+.app.winter-theme .welcome-art .welcome-features svg {
+  color: #9cddc6;
+}
+
+/* Miniature wallpaper preview works even with a non-seasonal theme selected. */
+.mini-window.winter-theme-preview .mini-conversation {
+  background-image: url('./assets/winter-night.svg');
+  background-size: cover;
+  background-position: center bottom;
+}
+.theme-light .mini-window.winter-theme-preview .mini-conversation {
+  background-image: url('./assets/winter-day.svg');
+}
+
+/* Single subtle accent animation; no animated full-window layer, timers,
+   or painted elements over the message list. */
+@media (prefers-reduced-motion: no-preference) {
+  .app.winter-theme .window-brand::after {
+    animation: nexus-winter-lights 8s ease-in-out infinite;
+  }
+}
+@keyframes nexus-winter-lights {
+  0%, 100% { opacity: .86; }
+  50% { opacity: .65; }
+}
+@media (max-width: 930px) {
+  .app.winter-theme .window-brand::after {
+    width: 42px;
+    margin-left: 1px;
+    height: 34px;
+  }
+}
+@media (max-width: 680px) {
+  .app.winter-theme .window-brand::after { display: none; }
+}

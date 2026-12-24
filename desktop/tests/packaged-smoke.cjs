@@ -1,12 +1,12 @@
 'use strict';
-// Run only on an actual Windows build runner with the unpacked executable.
+// Run on a disposable Windows build runner, against either the unpacked or installed executable.
 const { _electron }=require('playwright');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 (async()=>{
- const executable=process.argv[2];if(!executable||!fs.existsSync(executable))throw Error('Packaged executable missing');
+ const executable=process.argv[2], evidenceLabel=process.argv[3]==='installed'?'installed':'packaged';if(!executable||!fs.existsSync(executable))throw Error('Packaged executable missing');
  const profile=fs.mkdtempSync(path.join(os.tmpdir(),'nexus-smoke-'));
  let application;
  try{
@@ -21,8 +21,19 @@ const path=require('node:path');
   await assert.rejects(page.evaluate(()=>window.nexus.previewChat('01J8Z9K3M4N5P6Q7R8S9T0V1W4')));
   await assert.rejects(page.evaluate(()=>window.nexus.getLocalChatAppearance('01J8Z9K3M4N5P6Q7R8S9T0V1W4')));
   await page.getByRole('button',{name:'Посмотреть интерфейс'}).click();await page.getByRole('heading',{name:'Nexus Team'}).waitFor();
-  await page.screenshot({path:'evidence/nexus-windows-packaged.png'});
+  await page.locator('.app.winter-theme').waitFor();
+  await page.screenshot({path:`evidence/nexus-windows-${evidenceLabel}-winter.png`});
+  await page.getByRole('button',{name:'Настройки',exact:true}).click();
+  await page.locator('.app.winter-theme').waitFor();
+  await page.getByRole('button',{name:'Сменить тему'}).click();
+  await page.locator('.app.theme-light.winter-theme').waitFor();
+  await page.screenshot({path:`evidence/nexus-windows-${evidenceLabel}-winter-light.png`});
+  await page.getByRole('button',{name:'Применить тему Nexus Desktop'}).click();
+  assert.equal(await page.locator('.app.winter-theme').count(),0);
+  await page.getByRole('button',{name:'Применить тему Новогодняя сказка'}).click();
+  await page.locator('.app.winter-theme').waitFor();
   assert.equal(await application.evaluate(({app})=>app.isPackaged),true);
-  console.log('Packaged Windows application launched; isolated preload and demo navigation passed.');
+  assert.equal((await application.evaluate(({app})=>app.getPath('exe'))).toLowerCase(),path.resolve(executable).toLowerCase());
+  console.log(`${evidenceLabel} Windows application launched; isolated preload, demo and winter theme switch passed.`);
  }finally{if(application)await application.close();fs.rmSync(profile,{recursive:true,force:true});}
 })().catch(err=>{console.error(err);process.exit(1)});

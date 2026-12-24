@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="154" height="70" viewBox="0 0 154 70">
+  <title>Nexus original festive spruce and brass lights</title>
+  <defs>
+    <linearGradient id="needle" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#6fb8a5"/><stop offset="1" stop-color="#286c69"/></linearGradient>
+    <radialGradient id="glow"><stop stop-color="#efcc90" stop-opacity=".38"/><stop offset="1" stop-color="#efcc90" stop-opacity="0"/></radialGradient>
+    <g id="sprig" fill="none" stroke="url(#needle)" stroke-linecap="round">
+      <path d="M0 0Q15 4 38 24" stroke-width="2"/>
+      <path d="M9 4L5 16M14 7L13 19M19 11L20 26M24 15L25 29M28 18L32 32M9 4L18 1M14 7L25 3M19 11L31 7M24 15L36 12M28 18L39 17M33 21L44 23" stroke-width="1.8"/>
+    </g>
+  </defs>
+  <g transform="translate(6 6)" opacity=".86">
+    <use href="#sprig" transform="translate(4 14) rotate(-17) scale(1.02)"/>
+    <use href="#sprig" transform="translate(26 10) rotate(6)"/>
+    <use href="#sprig" transform="translate(47 8) rotate(-25) scale(1.18)"/>
+    <use href="#sprig" transform="translate(80 5) rotate(7) scale(.92)"/>
+    <use href="#sprig" transform="translate(98 7) rotate(-12) scale(.93)"/>
+    <path d="M0 15Q52 0 116 15L146 7" stroke="#719e86" stroke-width="1.4" fill="none"/>
+  </g>
+  <g fill="#eacc90" stroke="#9b7751" stroke-width=".7">
+    <circle cx="37" cy="27" r="13" fill="url(#glow)" stroke="none"/>
+    <circle cx="84" cy="25" r="13" fill="url(#glow)" stroke="none"/>
+    <circle cx="119" cy="36" r="13" fill="url(#glow)" stroke="none"/>
+    <path d="M31 17v6M78 14v6M112 24v8" stroke="#a9ab83" fill="none"/>
+    <circle cx="31" cy="26" r="3.2"/><circle cx="78" cy="23" r="3.2"/><circle cx="112" cy="35" r="3.2"/>
+  </g>
+  <g stroke="#c5e1dc" stroke-width="1.2" stroke-linecap="round" fill="none" opacity=".66">
+    <path d="M16 40v10M11 45h10M55 46v8M51 50h8M137 20v10M132 25h10"/>
+  </g>
+</svg>

@@ -5,7 +5,24 @@ export type ThemeCategory=keyof typeof themeCategories;
 export type ThemeTone={background:number;surface:number;accent:number;bubbleIn:number;bubbleOut:number;bubbleOutEnd:number;text:number};
 export type NexusTheme={format:'nexus.theme';version:1;id:string;name:string;author:string;summary:string;category:ThemeCategory;light:ThemeTone;dark:ThemeTone;bubble:{radius:number;gradient:boolean;glass:boolean;opacity:number};typeface:'system'|'rounded'|'serif';wallpaper:string};
 export type Wallpaper={id:string;title:string;light:readonly number[];dark:readonly number[];pattern:'none'|'waves'|'grid'|'dots'|'lines'|'contours';isDark:boolean};
-export const builtInThemes:readonly NexusTheme[]=themeData;
+// Local seasonal preset: the schema and wallpaper ID are compatible with mobile
+// theme import/export, but automatic account sync does not advertise an unknown
+// built-in ID to mobile clients. All original themes remain intact.
+export const WINTER_THEME_ID='nexus-new-year';
+export const winterTheme:NexusTheme={format:'nexus.theme',version:1,id:WINTER_THEME_ID,name:'Новогодняя сказка',author:'NEXUS',summary:'Зимнее сияние, еловые ветви, мягкие блики и золотые огоньки.',category:'premium',
+ light:{background:0xE8F4F3,surface:0xF8FCFC,accent:0x136D68,bubbleIn:0xFFFFFF,bubbleOut:0x0E665F,bubbleOutEnd:0x1F7069,text:0x102E37},
+ dark:{background:0x071922,surface:0x122E35,accent:0x69D7CC,bubbleIn:0x183543,bubbleOut:0x1A514D,bubbleOutEnd:0x24524F,text:0xF0F8F8},
+ bubble:{radius:20,gradient:true,glass:false,opacity:1},typeface:'system',wallpaper:'snow'};
+export const builtInThemes:readonly NexusTheme[]=[...themeData,winterTheme];
+// Older desktop installs never stored an active-theme key until the user made
+// a selection. Leave every deliberate stored preference untouched, including a
+// manually selected old Desktop default and independently picked wallpaper/accent.
+export function initialThemeId(storage?:Pick<Storage,'getItem'>){
+ try{const p=storage??localStorage;return p.getItem('nexus-active-theme')||((p.getItem('nexus-wallpaper')!==null||p.getItem('nexus-accent')!==null)?'desktop':WINTER_THEME_ID)}catch{return WINTER_THEME_ID}
+}
+export function initialWallpaper(storage?:Pick<Storage,'getItem'>){
+ try{const p=storage??localStorage;return p.getItem('nexus-wallpaper')||(initialThemeId(p)===WINTER_THEME_ID?winterTheme.wallpaper:'nexus')}catch{return winterTheme.wallpaper}
+}
 export const wallpapers:readonly Wallpaper[]=wallpaperData;
 export const toneFields=['background','surface','accent','bubbleIn','bubbleOut','bubbleOutEnd','text'] as const;
 export const toneLabels:Record<keyof ThemeTone,string>={background:'Фон',surface:'Поверхность',accent:'Акцент',bubbleIn:'Входящие',bubbleOut:'Исходящие',bubbleOutEnd:'Конец градиента',text:'Текст'};
@@ -21,7 +38,7 @@ export function themeVariables(t:NexusTheme,dark:boolean,wallpaper?:string):CSSP
  const patterns:Record<Wallpaper['pattern'],string>={none:'',waves:`repeating-radial-gradient(ellipse at 18% 0%, transparent 0 42px,${ink} 43px 44px,transparent 45px 70px),`,grid:`linear-gradient(90deg,${ink} 1px,transparent 1px),linear-gradient(${ink} 1px,transparent 1px),`,dots:`radial-gradient(${ink} 1.5px,transparent 2.4px),`,lines:`repeating-linear-gradient(45deg,transparent 0 18px,${ink} 19px 20px),`,contours:`repeating-radial-gradient(ellipse at 70% 12%,transparent 0 40px,${ink} 41px 43px,transparent 44px 68px),`};
  const size=w.pattern==='grid'?'36px 36px,36px 36px,auto':w.pattern==='dots'?'24px 24px,auto':'auto';
  const bubble=t.bubble.gradient?`linear-gradient(135deg,${color(p.bubbleOut)},${color(p.bubbleOutEnd)})`:color(p.bubbleOut);
- return {'--accent':color(p.accent),'--textOnAccent':readable(p.accent),'--text':color(p.text),'--subtle':color(mix(p.text,p.background,.42)),'--faint':color(mix(p.text,p.background,.64)),'--surface':color(p.surface),'--rail':color(mix(p.background,0,dark?.45:.05)),'--sidebar':color(p.surface),'--canvas':color(mix(p.background,p.surface,dark?.5:.35)),'--field':color(mix(p.surface,dark?0xffffff:p.text,dark?.07:.06)),'--hover':color(mix(p.surface,dark?0xffffff:p.text,dark?.09:.075)),'--selected':`color-mix(in srgb,${color(p.accent)} 17%,${color(p.surface)})`,'--line':`color-mix(in srgb,${color(p.text)} 10%,transparent)`,'--bubble':t.bubble.glass?`color-mix(in srgb,${color(p.bubbleIn)} ${Math.round(t.bubble.opacity*100)}%,transparent)`:color(p.bubbleIn),'--bubbleOutTheme':bubble,'--bubbleOutText':readable(mix(p.bubbleOut,p.bubbleOutEnd,.5)),'--bubbleRadius':`${t.bubble.radius}px`,'--wallpaperPattern':patterns[w.pattern]+base,'--wallpaperSize':size,'--bubbleBlur':t.bubble.glass?'blur(9px)':'none','--typeface':t.typeface==='serif'?"Georgia,'Times New Roman',serif":t.typeface==='rounded'?"'Segoe UI Variable',ui-rounded,system-ui,sans-serif":"'Segoe UI',system-ui,sans-serif"} as CSSProperties;
+ return {'--accent':color(p.accent),'--textOnAccent':readable(p.accent),'--text':color(p.text),'--subtle':color(mix(p.text,p.background,t.id===WINTER_THEME_ID?.20:.42)),'--faint':color(mix(p.text,p.background,t.id===WINTER_THEME_ID?.27:.64)),'--surface':color(p.surface),'--rail':color(mix(p.background,0,dark?.45:.05)),'--sidebar':color(p.surface),'--canvas':color(mix(p.background,p.surface,dark?.5:.35)),'--field':color(mix(p.surface,dark?0xffffff:p.text,dark?.07:.06)),'--hover':color(mix(p.surface,dark?0xffffff:p.text,dark?.09:.075)),'--selected':`color-mix(in srgb,${color(p.accent)} 17%,${color(p.surface)})`,'--line':`color-mix(in srgb,${color(p.text)} 10%,transparent)`,'--bubble':t.bubble.glass?`color-mix(in srgb,${color(p.bubbleIn)} ${Math.round(t.bubble.opacity*100)}%,transparent)`:color(p.bubbleIn),'--bubbleOutTheme':bubble,'--bubbleOutText':readable(mix(p.bubbleOut,p.bubbleOutEnd,.5)),'--bubbleRadius':`${t.bubble.radius}px`,'--wallpaperPattern':patterns[w.pattern]+base,'--wallpaperSize':size,'--bubbleBlur':t.bubble.glass?'blur(9px)':'none','--typeface':t.typeface==='serif'?"Georgia,'Times New Roman',serif":t.typeface==='rounded'?"'Segoe UI Variable',ui-rounded,system-ui,sans-serif":"'Segoe UI',system-ui,sans-serif"} as CSSProperties;
 }
 const safeColor=(n:unknown):n is number=>Number.isInteger(n)&&typeof n==='number'&&n>=0&&n<=0xffffff;
 const tone=(v:unknown):ThemeTone=>{if(!v||typeof v!=='object')throw Error('Палитра отсутствует');const o=v as Record<string,unknown>;const result={} as ThemeTone;for(const k of toneFields){if(!safeColor(o[k]))throw Error('Неверный цвет: '+toneLabels[k]);result[k]=o[k] as number}return result;};
