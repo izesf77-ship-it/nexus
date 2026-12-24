@@ -1,6 +1,6 @@
 {
   "name": "nexus-desktop",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Nexus Desktop — клиент мессенджера Nexus",
   "main": "electron/main.cjs",
   "scripts": {
@@ -9,8 +9,9 @@
     "preview": "vite preview --host 127.0.0.1",
     "start": "npm run build && electron .",
     "test": "playwright test",
-    "pack:win": "npm run build && electron-builder --win nsis --x64 --publish never",
-    "pack:linux": "npm run build && electron-builder --linux AppImage --x64 --publish never"
+    "pack:win": "npm run test:installer && npm run build && electron-builder --win nsis --x64 --publish never",
+    "pack:linux": "npm run build && electron-builder --linux AppImage --x64 --publish never",
+    "test:installer": "node --test tests/installer-config.test.cjs"
   },
   "author": "Zoomix",
   "license": "UNLICENSED",
@@ -74,7 +75,19 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "uninstallDisplayName": "Nexus Desktop"
+      "uninstallDisplayName": "Nexus Desktop",
+      "selectPerMachineByDefault": false,
+      "allowElevation": true,
+      "runAfterFinish": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeader": "build/installerHeader.bmp",
+      "installerSidebar": "build/installerSidebar.bmp",
+      "uninstallerSidebar": "build/uninstallerSidebar.bmp",
+      "include": "build/installer.nsh",
+      "multiLanguageInstaller": true,
+      "displayLanguageSelector": false,
+      "deleteAppDataOnUninstall": false
     },
     "linux": {
       "target": [

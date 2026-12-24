@@ -66,6 +66,14 @@ jobs:
           if (!(Test-Path 'release/win-unpacked/resources/native/nexus-desktop-crypto.exe')) { throw 'MLS executable missing from package' }
           $digest = (Get-FileHash -Algorithm SHA256 $exe.FullName).Hash.ToLower()
           "$digest  $($exe.Name)" | Set-Content -Encoding ascii "release/$($exe.Name).sha256"
+      - name: Capture actual branded Setup welcome (optional evidence)
+        working-directory: desktop
+        shell: pwsh
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          $exe = Get-ChildItem release/Nexus-Desktop-Setup-*-x64.exe | Select-Object -First 1
+          pwsh -NoProfile -File tests/capture-installer-welcome.ps1 -Installer $exe.FullName
       - name: Verify packaged Windows client starts (no production login)
         working-directory: desktop
         shell: pwsh
