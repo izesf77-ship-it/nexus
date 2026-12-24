@@ -1,0 +1,33 @@
+/* Private chat-local overrides: never apply to a different chat or the rest of the app. */
+.messages.nx-chat-wallpaper,.nx-chat-style-preview.nx-chat-wallpaper{background-image:var(--chat-wallpaper)!important;background-size:var(--chat-wallpaper-size,auto)!important}
+.messages.nx-chat-incoming .message-row:not(.out) .bubble,.nx-chat-style-preview.nx-chat-incoming .message-row:not(.out) .bubble{background:var(--chat-incoming)!important;color:var(--chat-incoming-text)!important;border-color:transparent;backdrop-filter:none}
+.messages.nx-chat-outgoing .message-row.out .bubble,.nx-chat-style-preview.nx-chat-outgoing .message-row.out .bubble{background:var(--chat-outgoing)!important;color:var(--chat-outgoing-text)!important;border-color:transparent;backdrop-filter:none}
+.nx-chat-incoming .message-row:not(.out) .bubble :is(.message-meta,.bubble-sender,.forwarded-label,.reply-quote b,.reply-quote span,.nx-voice-play,.nx-voice-bars i.played){color:inherit!important}
+.nx-chat-outgoing .message-row.out .bubble :is(.message-meta,.bubble-sender,.forwarded-label,.reply-quote b,.reply-quote span,.receipt-read,.receipt-delivered){color:inherit!important}
+.nx-chat-incoming .message-row:not(.out) .bubble .nx-voice-play{background:color-mix(in srgb,currentColor 14%,transparent)}.nx-chat-incoming .message-row:not(.out) .bubble .nx-voice-bars i.played{background:currentColor!important}
+.nx-chat-incoming .message-row:not(.out) .bubble .reply-quote{border-color:currentColor;background:color-mix(in srgb,currentColor 8%,transparent)}
+.nx-chat-style-panel{width:min(580px,94vw);max-width:580px;max-height:92vh;overflow:auto;display:grid;gap:12px}
+.nx-chat-style-panel h3{margin:3px 0 0;font-size:13px;font-weight:700;color:var(--text)}
+.nx-chat-style-preview{background-image:var(--wallpaperPattern);background-size:var(--wallpaperSize);border-radius:16px;display:grid;gap:8px;padding:14px;min-height:124px;overflow:hidden}
+.nx-chat-style-preview .message-row{display:flex;justify-content:flex-start}.nx-chat-style-preview .message-row.out{justify-content:flex-end}.nx-chat-style-preview .bubble{max-width:82%;background:var(--bubble);color:var(--text);font-size:13px;padding:8px 11px}.nx-chat-style-preview .out .bubble{background:var(--bubbleOutTheme);color:var(--bubbleOutText)}.nx-chat-style-preview .message-meta{display:flex;align-items:center;justify-content:flex-end;color:inherit;font-size:10px;opacity:.8;gap:3px}
+.nx-chat-wallpaper-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}.nx-chat-wallpaper-grid button{display:grid;gap:4px;padding:4px;border:1px solid var(--line);border-radius:10px;text-align:center;color:var(--text);min-width:0}.nx-chat-wallpaper-grid button>div{height:48px;border-radius:6px;display:grid;place-items:center}.nx-chat-wallpaper-grid button>span{font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nx-chat-wallpaper-grid button.chosen{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.nx-style-dim{display:grid;grid-template-columns:1fr auto;align-items:center;gap:5px;font-size:12px}.nx-style-dim input{grid-column:1/-1;width:100%;accent-color:var(--accent)}.nx-bubble-picker{display:grid;gap:7px}.nx-color-row{display:flex;gap:5px;flex-wrap:wrap}.nx-color-row>button,.nx-custom-color{width:37px;height:37px;display:grid;place-items:center;padding:3px;border:1px solid transparent;border-radius:50%;position:relative}.nx-color-row>button.chosen{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}.nx-color-row>button>span,.nx-custom-color>span{height:29px;width:29px;border-radius:50%;display:grid;place-items:center;box-shadow:inset 0 0 0 1px #9993}.nx-color-default,.nx-custom-color>span{background:var(--field);color:var(--accent)}.nx-custom-color input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}.nx-custom-color:focus-within{outline:2px solid var(--accent)}.nx-gradient-controls{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px}.nx-gradient-controls label{display:flex;align-items:center;gap:6px}.nx-gradient-controls input[type=color]{height:26px;width:38px;border:0;background:transparent}.nx-gradient-controls input[type=checkbox]{accent-color:var(--accent)}.nx-chat-style-actions{display:flex;gap:9px;justify-content:space-between;flex-wrap:wrap}.nx-chat-style-actions button{flex:1;justify-content:center;min-height:42px}
+@media(max-width:500px){.nx-chat-style-panel{gap:9px}.nx-chat-wallpaper-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+
+/* Keep status/reply metadata readable on arbitrary user-chosen bubble colors. */
+.nx-chat-incoming .message-row:not(.out) .bubble .message-meta,.nx-chat-outgoing .message-row.out .bubble .message-meta{opacity:1!important}
+.nx-chat-incoming .message-row:not(.out) .bubble .message-meta *, .nx-chat-outgoing .message-row.out .bubble .message-meta *{color:inherit!important;opacity:1!important}
+/* Specificity above the default compact modal; room for the iOS palette rows. */
+.modal-card.nx-chat-style-panel{width:min(590px,94vw);max-width:590px;max-height:92vh;overflow-y:auto;scrollbar-gutter:stable;align-content:start}
+.nx-chat-style-panel .modal-head{position:sticky;top:-1px;z-index:2;background:var(--surface);padding-bottom:8px;margin-bottom:0;border-bottom:1px solid var(--line)}
+.nx-chat-style-panel .modal-head p{margin:4px 0 0}
+.nx-chat-style-panel .nx-chat-style-actions{position:sticky;bottom:-1px;padding:8px 0 2px;background:var(--surface);border-top:1px solid var(--line);z-index:2}
+.nx-chat-style-panel .nx-chat-wallpaper-grid{grid-template-columns:repeat(5,minmax(0,1fr))}
+.nx-chat-style-panel .nx-chat-wallpaper-grid button>div{height:42px}
+@media(max-width:500px){.nx-chat-style-panel .nx-chat-wallpaper-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+
+/* Right-click chat preview reuses only device-local appearance. */
+.peek-transcript.nx-chat-wallpaper{background-image:var(--chat-wallpaper)!important;background-size:var(--chat-wallpaper-size,auto)!important}
+.peek-transcript.nx-chat-incoming .peek-message.in{background:var(--chat-incoming)!important;color:var(--chat-incoming-text)!important;border-color:transparent}
+.peek-transcript.nx-chat-outgoing .peek-message.out{background:var(--chat-outgoing)!important;color:var(--chat-outgoing-text)!important;border-color:transparent}
+.peek-transcript.nx-chat-incoming .peek-message.in time,.peek-transcript.nx-chat-outgoing .peek-message.out time{color:inherit!important;opacity:1!important}

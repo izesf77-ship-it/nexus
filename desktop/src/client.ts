@@ -1,3 +1,4 @@
+export type ChatAppearance={presetId:string|null;dim:number;incoming:number|null;outgoing:number|null;outgoingEnd:number|null};
 export type Appearance={theme_id:string;custom_theme?:object|null;default_background:string};
 export type User = {id:string;username:string;displayName?: string;bio?:string;avatarUrl?:string;verified?:boolean;blocked?:boolean;createdAt?:string;};
 export type Media={id:string;attachmentId:string;kind:string;name:string;mime:string;size:number;duration?:number;width?:number;height?:number;waveform?:number[]};
@@ -24,6 +25,9 @@ export type FeedChannel={id:string;handle:string;title:string;description:string
 export type FeedProfile=User&{followers:number;following:number;posts:number;isFollowing:boolean;isMe:boolean;pinned?:FeedPost};
 export type FeedSearch={posts:FeedPost[];users:User[];channels:FeedChannel[];hashtags:{tag:string;posts:number}[]};
 export type NexusClient = {
+ getLocalChatAppearance(chatId:string):Promise<ChatAppearance|null>;
+ getChatAppearance(chatId:string):Promise<ChatAppearance|null>;
+ setChatAppearance(chatId:string,p:ChatAppearance|null):Promise<ChatAppearance|null>;
  previewChat?(chatId:string):Promise<{messages:Message[]}>;
  listSharedMedia(chatId:string,p?:{filter?:'all'|'photo'|'video'|'files';before?:number;limit?:number}):Promise<{items:Message[];nextBefore:number|null;hasMore:boolean;availableCount:number}>;
 

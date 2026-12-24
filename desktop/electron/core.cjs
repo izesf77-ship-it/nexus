@@ -107,6 +107,7 @@ require('./conversation.cjs').install(NexusCore,{id,fault,media,publicMessage});
 require('./public-local.cjs').install(NexusCore,{id,fault,media,userDTO});
 require('./local-settings.cjs').install(NexusCore,{id,fault,unavailable});
 require('./profile-gallery.cjs').install(NexusCore,{id,fault,publicMessage});
+require('./chat-appearance.cjs').install(NexusCore,{id,fault});
 require('./chat-preview.cjs').install(NexusCore,{id,fault});
 function createNexusCore(options){return new NexusCore(options);}
 module.exports={ createNexusCore, parseRecoveryKey, authSecret, openEscrow, makeDevice, sidecar };

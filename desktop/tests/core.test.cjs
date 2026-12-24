@@ -65,3 +65,41 @@ test('voice waveform IPC passes only validated cloned bounded values',()=>{const
 test('48-bar voice waveform is inside actual MLS payload and not leaked to attachment HTTP metadata', {skip:!realBin},async t=>{const {attachmentMetadata}=require('../electron/attachment-metadata.cjs');const f=await fixture(t,{realBinary:realBin});await f.core.signIn({username:'anna',recoveryKey:recovery});const waveform=Array.from({length:48},(_,i)=>10+i);const bytes=Buffer.from('voice-wire-fixture');const sent=await f.core.sendAttachment(chat,{name:'voice.wav',mime:'audio/wav',kind:'voice',bytes,...attachmentMetadata({kind:'voice',duration:1.75,waveform})});assert.deepEqual(sent.media.waveform,waveform);assert.equal(sent.media.duration,1.75);await f.peerOp('joinGroup',Buffer.from(f.rows[0].payload.welcome,'base64').toString('hex'),f.device.device_id,[f.device.device_id,peerDevice]);const decoded=JSON.parse(Buffer.from((await f.peerOp('process',f.rows[1].payload.ciphertext_hex,f.device.device_id)).data,'hex').toString());assert.deepEqual(decoded.media.waveform,waveform);assert.equal(decoded.media.duration,1.75);assert.deepEqual(decodeNXMF(f.blob,decoded.media),bytes);assert.ok(!f.calls.filter(c=>c.body&&!Buffer.isBuffer(c.body)).some(c=>JSON.stringify(c.body).includes('"waveform"')));const c=createNexusCore(f.options);assert.deepEqual((await c.messages(chat)).find(m=>m.id===sent.id).media.waveform,waveform);});
 
 require('./chat-preview.test.cjs');
+test('private per-chat appearance is validated, encrypted, account-scoped and has no server mutation',async t=>{
+ const {validateChatAppearance}=require('../electron/chat-appearance.cjs');
+ const f=await fixture(t,{secondChat:true,officialFixture:true});await f.core.signIn({username:'anna',recoveryKey:recovery});
+ const a={presetId:'sky',dim:.15,incoming:0xffffff,outgoing:0x0F8F66,outgoingEnd:0x0F9966};
+ assert.equal(await f.core.getChatAppearance(chat),null);
+ const group=await f.core.createGroup({title:'Different chat',memberIds:[peer]});
+ const start=f.calls.length;
+ assert.deepEqual(await f.core.setChatAppearance(chat,a),a);
+ assert.deepEqual(await f.core.getChatAppearance(chat),a);
+ assert.equal(await f.core.getChatAppearance(group.id),null);
+ const previewStart=f.calls.length;assert.deepEqual(await f.core.getLocalChatAppearance(chat),a);assert.equal(await f.core.getLocalChatAppearance(group.id),null);await assert.rejects(f.core.getLocalChatAppearance(peerDevice),/недоступно/);assert.equal(f.calls.length,previewStart);
+ const cold=createNexusCore(f.options);await assert.rejects(cold.getLocalChatAppearance(chat),/Войдите/);assert.equal(f.calls.length,previewStart);
+ assert.ok(f.calls.slice(start).every(c=>c.method==='GET'&&c.url==='/v1/chats'));
+ const name=(await fs.readdir(path.join(f.dir,'nexus-secure-v1'))).find(x=>x.startsWith('chat-appearance-'));assert.ok(name&&!name.includes(chat)&&!name.includes(me));
+ const encrypted=await fs.readFile(path.join(f.dir,'nexus-secure-v1',name));assert.ok(!encrypted.includes(Buffer.from(chat))&&!encrypted.includes(Buffer.from('sky')));
+ const c=createNexusCore(f.options);assert.deepEqual(await c.getChatAppearance(chat),a);
+ await assert.rejects(c.getChatAppearance(peerDevice),/Чат не найден/);await assert.rejects(c.setChatAppearance(f.officialChat,a),/недоступно/);
+ for(const invalid of [{...a,presetId:'url(https://evil.test)'},{...a,dim:Infinity},{...a,dim:.8},{...a,outgoing:-1},{...a,incoming:'red'},{...a,outgoing:null},{...a,outgoing:0x000000,outgoingEnd:0xffffff},{...a,customFile:'/etc/passwd'},{...a,account:peer}]){assert.throws(()=>validateChatAppearance(invalid));await assert.rejects(c.setChatAppearance(chat,invalid))}
+ await assert.rejects(c.setChatAppearance(chat,JSON.parse(JSON.stringify(a).replace('"dim"','"__proto__":{},"dim"'))));
+ assert.deepEqual(await c.getChatAppearance(chat),a);
+ assert.equal(await c.setChatAppearance(chat,null),null);assert.equal(await c.getChatAppearance(chat),null);
+ const reload=createNexusCore(f.options);assert.equal(await reload.getChatAppearance(chat),null);
+ await c.signOut();await assert.rejects(c.getChatAppearance(chat),/Войдите/);
+});
+test('chat appearance account identity binding, unknown chat refusal and fail closed storage',async()=>{
+ const {install}=require('../electron/chat-appearance.cjs');
+ const data=new Map(),reads=[];
+ class ScopedCore{
+  constructor(){this.user={id:me};this.tokens={access_token:'fixture'};this.allowed=new Set([chat]);this.storage={load:async name=>{reads.push(name);return data.get(name)??null},write:async(name,value)=>{data.set(name,structuredClone(value))}}}
+  serial(fn){return fn()} async restore(){} async lookupChat(cid){if(!this.allowed.has(cid))throw Error('Чат не найден');return {id:cid,type:'direct'}}
+ }
+ install(ScopedCore,{id:x=>{if(typeof x!=='string'||!/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(x))throw Error('Bad ID');return x},fault:s=>Error(s)});
+ const c=new ScopedCore(),a={presetId:'mint',dim:0,incoming:null,outgoing:0xE8D9B5,outgoingEnd:null};
+ await c.setChatAppearance(chat,a);const ownName=reads.at(-1);c.user={id:peer};assert.equal(await c.getChatAppearance(chat),null);const otherName=reads.at(-1);assert.notEqual(ownName,otherName);
+ c.user={id:me};assert.deepEqual(await c.getChatAppearance(chat),a);c.allowed.clear();const before=reads.length;await assert.rejects(c.getChatAppearance(chat),/Чат не найден/);assert.equal(reads.length,before);
+ c.allowed.add(chat);data.set(ownName,{version:1,account:peer,chats:{[chat]:a}});await assert.rejects(c.getChatAppearance(chat),/повреждены/);
+ c.storage.load=async()=>{throw Error('защищённое хранилище недоступно')};await assert.rejects(c.setChatAppearance(chat,a),/защищённое хранилище/);
+});

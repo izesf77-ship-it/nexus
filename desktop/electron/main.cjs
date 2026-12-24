@@ -3,6 +3,7 @@ const {app, BrowserWindow, ipcMain, safeStorage, Menu, session, Notification}=re
 const path=require('node:path');
 const {createNexusCore}=require('./core.cjs');
 const {createPlatform}=require('./platform.cjs');
+const {validateChatAppearance}=require('./chat-appearance.cjs');
 const {attachmentMetadata}=require('./attachment-metadata.cjs');
 const pathToFileURL=require('node:url').pathToFileURL;
 const root=path.resolve(__dirname,'..');
@@ -84,6 +85,9 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
   ipcMain.handle('nexus:feedPin',async(event,p,on)=>{validate(event);return method('feedPin',id(p),boolean(on))});
   ipcMain.handle('nexus:previewChat',async(event,chat)=>{validate(event);return method('previewChat',id(chat))});
   ipcMain.handle('nexus:listSharedMedia',async(event,chat,data)=>{validate(event);const p=data===undefined?{}:object(data);if(p.filter!==undefined&&!['all','photo','video','files'].includes(p.filter)||p.before!==undefined&&(!Number.isSafeInteger(p.before)||p.before<1)||p.limit!==undefined&&(!Number.isSafeInteger(p.limit)||p.limit<1||p.limit>100))throw Error('Некорректный фильтр медиа');return method('listSharedMedia',id(chat),{filter:p.filter,before:p.before,limit:p.limit})});
+  ipcMain.handle('nexus:getLocalChatAppearance',async(event,chat)=>{validate(event);return method('getLocalChatAppearance',id(chat))});
+  ipcMain.handle('nexus:getChatAppearance',async(event,chat)=>{validate(event);return method('getChatAppearance',id(chat))});
+  ipcMain.handle('nexus:setChatAppearance',async(event,chat,data)=>{validate(event);return method('setChatAppearance',id(chat),validateChatAppearance(data))});
   ipcMain.handle('nexus:getProfile',async event=>{validate(event);return method('getProfile')});
   ipcMain.handle('nexus:updateProfile',async(event,data)=>{validate(event);const p=object(data);if(Object.hasOwn(p,'username'))throw Error('Изменение имени пользователя недоступно до безопасной миграции ключей');return method('updateProfile',{displayName:optional(p.displayName,64)||'',bio:optional(p.bio,160)||''})});
   ipcMain.handle('nexus:getAppearance',async event=>{validate(event);return method('getAppearance')});
