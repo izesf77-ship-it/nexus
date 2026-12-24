@@ -1,0 +1,22 @@
+.profile-qr-trigger{display:inline-grid;place-items:center;min-width:32px;min-height:32px;flex-shrink:0;border-radius:10px;color:var(--accent);background:var(--field);border:1px solid var(--line);transition:background .15s,transform .15s}
+.profile-qr-trigger:hover{background:var(--hover);color:var(--text)}
+.profile-qr-trigger:active{transform:scale(.94)}
+.profile-handle-tools{display:flex;align-items:center;justify-content:center;gap:7px;max-width:100%}
+.profile-qr-dialog{margin:auto;padding:0;width:min(420px,calc(100vw - 32px));max-height:calc(100vh - 40px);overflow:auto;border:1px solid var(--line);border-radius:22px;background:var(--surface);color:var(--text);box-shadow:0 18px 70px #0005;text-align:center}
+.profile-qr-dialog::backdrop{background:#0b0c1a99;backdrop-filter:blur(4px)}
+.profile-qr-inner{display:flex;flex-direction:column;align-items:center;gap:10px;padding:20px;min-width:0}
+.profile-qr-inner header{display:flex;width:100%;align-items:center;justify-content:space-between;margin-bottom:8px;gap:7px}
+.profile-qr-inner h2{font-size:19px;letter-spacing:-.3px}
+.profile-qr-name{display:flex;justify-content:center;align-items:center;gap:5px;font-size:21px;overflow-wrap:anywhere;max-width:100%}
+.profile-qr-handle{color:var(--accent);font-size:14px}
+.profile-qr-card{background:white;border-radius:17px;padding:11px;width:min(245px,100%);box-shadow:0 10px 24px #0002;margin:7px 0}
+.profile-qr-card svg{display:block;width:100%;height:auto;aspect-ratio:1}
+.profile-qr-copy{font-size:13px;line-height:1.55;max-width:280px}
+.profile-qr-link{margin-top:5px;display:flex;align-items:center;width:100%;padding:5px 7px 5px 12px;border:1px solid var(--line);background:var(--field);border-radius:12px;gap:5px;min-width:0}
+.profile-qr-link input{background:none;min-width:0;flex:1;font-size:12px;color:var(--text)}
+.profile-qr-actions{display:grid;grid-template-columns:1fr 1fr;width:100%;gap:8px}
+.profile-qr-actions button{display:flex;align-items:center;justify-content:center;gap:6px;min-height:45px;padding:8px;font-size:13px}
+.profile-qr-notice{min-height:15px;font-size:11px;line-height:1.4}
+@media (max-width:420px){.profile-qr-inner{padding:14px}.profile-qr-actions button{font-size:12px}.profile-qr-card{width:min(220px,100%)}}
+.theme-dark .profile-qr-trigger,.theme-dark .profile-qr-handle{color:color-mix(in srgb,var(--accent) 70%,white)}
+.theme-light .profile-qr-trigger,.theme-light .profile-qr-handle{color:color-mix(in srgb,var(--accent) 72%,black)}

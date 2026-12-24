@@ -24,6 +24,7 @@ export type FeedChannel={id:string;handle:string;title:string;description:string
 export type FeedProfile=User&{followers:number;following:number;posts:number;isFollowing:boolean;isMe:boolean;pinned?:FeedPost};
 export type FeedSearch={posts:FeedPost[];users:User[];channels:FeedChannel[];hashtags:{tag:string;posts:number}[]};
 export type NexusClient = {
+ previewChat?(chatId:string):Promise<{messages:Message[]}>;
  listSharedMedia(chatId:string,p?:{filter?:'all'|'photo'|'video'|'files';before?:number;limit?:number}):Promise<{items:Message[];nextBefore:number|null;hasMore:boolean;availableCount:number}>;
 
   feedUploadMedia(p:{name:string;mime:string;bytes:Uint8Array}):Promise<{id:string;kind:string;url?:string}>;
