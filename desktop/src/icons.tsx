@@ -8,6 +8,7 @@ feed:<><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="7" y="7" width=
 edit:<><path d="m15 4 5 5M4 20l1-5L16 4a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 19Z"/><path d="M12 20h8"/></>,
 lock:<><rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></>,
 shield:<><path d="m12 3 8 3v6c0 4.5-3 7.5-8 9-5-1.5-8-4.5-8-9V6Z"/><path d="m8.5 12 2.3 2.3 4.8-5"/></>,
+video:<><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/></>,
 phone:<path d="M6 3H4a1 1 0 0 0-1 1 17 17 0 0 0 17 17 1 1 0 0 0 1-1v-3l-5-2-2 2a11 11 0 0 1-7-7l2-2Z"/>,
 more:<><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></>,
 arrow:<path d="m14 6-6 6 6 6"/>,

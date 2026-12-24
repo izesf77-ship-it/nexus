@@ -6,14 +6,51 @@ export type FeedPost={id:string;kind:string;body:string;author:{id:string;userna
 export type GroupMember={userId:string;username:string;displayName:string;role:string;deviceIds:string[]};
 export type Session = {authenticated:boolean;user?:User|null;cryptoReady:boolean;notice?:string};
 export type Chat = {id:string;title:string;kind:string;unread:number;lastText?:string;lastAt?:string;canSend?:boolean;pinned?:boolean;mutedUntil?:string|null;peerId?:string;verified?:boolean;peer?:User};
-export type Message = {id:string;chatId:string;senderId:string;senderName?:string;text:string;createdAt:string;mine:boolean;status:'sent'|'encrypted';seq?:number;media?:Media;reactions?:Reaction[];editedAt?:string;deletedAt?:string;replyTo?:string;receipt?:'sent'|'delivered'|'read';senderVerified?:boolean;};
+export type Message = {id:string;chatId:string;senderId:string;senderName?:string;text:string;createdAt:string;mine:boolean;status:'sent'|'encrypted';seq?:number;media?:Media;reactions?:Reaction[];editedAt?:string;deletedAt?:string;replyTo?:string;forwardedFrom?:string;receipt?:'sent'|'delivered'|'read';senderVerified?:boolean;};
 export type RegistrationConfig={emailConfigured:boolean;captchaEnabled:boolean};
 export type Registration={intentId:string|null;username:string;emailMasked:string;expiresAt:number|null;resendAfter:number|null;status:string};
 export type RegistrationResult={verified:boolean;status:Session;notice?:string;code?:string};
 export type RecoveryPresentation={reason:'registration'|'rotation';username:string;key:string};
 export type RecoveryStatus={scheme:string;hasEscrow:boolean;updatedAt?:string|null;pendingRotation:boolean};
 export type Device={id:string;name:string;platform:string;revoked:boolean;current:boolean};
+export type Sticker={id:string;name:string;mime:string;size:number;addedAt:string};
+export type EmailStatus={email:string;email_masked:string;verified:boolean;verified_at?:string;pending_change?:{change_id:string;email_masked:string;expires_in:number}};
+export type EmailChange={change_id:string;email_masked:string;expires_in:number;resend_after:number;delivery:string};
+export type Restrictions={level:string;reason?:string;reason_code?:string;limits:{messages_per_minute:number;new_chats_per_day:number;contacts_per_day:number;reports_per_day:number};appealable:boolean;restricted_until?:string;appeal?:{id:string;status:string;created_at:string}};
+export type FeedChannel={id:string;handle:string;title:string;description:string;verified:boolean;isPrivate:boolean;followers?:number;posts?:number;isFollowing?:boolean;isAdmin?:boolean;isOwner?:boolean};
+export type FeedProfile=User&{followers:number;following:number;posts:number;isFollowing:boolean;isMe:boolean;pinned?:FeedPost};
+export type FeedSearch={posts:FeedPost[];users:User[];channels:FeedChannel[];hashtags:unknown[]};
 export type NexusClient = {
+  getEmailStatus():Promise<EmailStatus>;
+  startEmailChange(email:string):Promise<EmailChange>;
+  confirmEmailChange(id:string,code:string):Promise<EmailStatus>;
+  resendEmailChange(id:string):Promise<EmailChange>;
+  getRestrictions():Promise<Restrictions>;
+  createAppeal(text:string):Promise<{appeal_id:string;status:string}>;
+  feedSearch(q:string):Promise<FeedSearch>;
+  feedProfile(id:string):Promise<FeedProfile>;
+  feedUserPosts(id:string,tab:'posts'|'replies'|'media',before?:string):Promise<{posts:FeedPost[];nextBefore:string|null}>;
+  feedChannel(idOrHandle:string):Promise<FeedChannel>;
+  feedCreateChannel(p:{handle:string;title:string;description:string;isPrivate:boolean}):Promise<FeedChannel>;
+  feedChannelPosts(id:string,before?:string):Promise<{posts:FeedPost[];nextBefore:string|null}>;
+  feedFollowChannel(id:string,on:boolean):Promise<{following:boolean;followers:number}>;
+  feedHashtag(tag:string):Promise<{posts:FeedPost[];nextBefore:string|null}>;
+  getFeedMedia(id:string):Promise<{mime:string;bytes:Uint8Array}>;
+  listContacts():Promise<(User&{alias?:string})[]>;
+  addContact(id:string,alias?:string):Promise<boolean>;
+  deleteContact(id:string):Promise<boolean>;
+
+  getAvatar(userId:string):Promise<{mime:string;bytes:Uint8Array}|null>;
+  uploadAvatar(p:{name:string;mime:string;bytes:Uint8Array}):Promise<User>;
+  deleteAvatar():Promise<User>;
+  listStickers():Promise<Sticker[]>;
+  getSticker(id:string):Promise<{name:string;mime:string;bytes:Uint8Array}>;
+  importSticker(p:{name:string;mime:string;bytes:Uint8Array}):Promise<Sticker>;
+  removeSticker(id:string):Promise<boolean>;
+  blockUser(id:string,on:boolean):Promise<void>;
+  reportUser(id:string,category:string,note?:string):Promise<void>;
+  reportMessage(id:string,category:string):Promise<void>;
+
   syncUpdates():Promise<{changedChatIds:string[];cursor:number}>;
   registrationConfig():Promise<RegistrationConfig>;
   startRegistration(p:{username:string;email:string;displayName?:string}):Promise<Registration>;
@@ -34,7 +71,11 @@ export type NexusClient = {
   signOut():Promise<void>;
   listChats():Promise<Chat[]>;
   messages(chatId:string):Promise<Message[]>;
-  sendMessage(chatId:string,text:string):Promise<Message>;
+  sendMessage(chatId:string,text:string,p?:{replyTo?:string}):Promise<Message>;
+  forwardMessage(p:{sourceChatId:string;targetChatId:string;messageId:string}):Promise<Message>;
+  loadOlder(id:string,before:number,limit?:number):Promise<{messages:Message[];hasMore:boolean;nextBefore:number|null}>;
+  getDraft(id:string):Promise<string>;
+  saveDraft(id:string,text:string):Promise<boolean>;
   searchUsers(query:string):Promise<User[]>;
   createDirectChat(peerId:string):Promise<Chat>;
   markRead(chatId:string,seq:number):Promise<boolean>;
@@ -47,7 +88,7 @@ export type NexusClient = {
   deleteMessage(chatId:string,messageId:string):Promise<void>;
   editMessage(chatId:string,messageId:string,text:string):Promise<Message>;
   updateChat(chatId:string,p:{pinned?:boolean;muted_until?:string|null}):Promise<Chat>;
-  sendAttachment(chatId:string,p:{name:string;mime:string;kind:string;bytes:Uint8Array;caption?:string;duration?:number;width?:number;height?:number}):Promise<Message>;
+  sendAttachment(chatId:string,p:{name:string;mime:string;kind:string;bytes:Uint8Array;caption?:string;duration?:number;width?:number;height?:number;replyTo?:string;waveform?:number[]}):Promise<Message>;
   downloadAttachment(chatId:string,messageId:string):Promise<{name:string;mime:string;bytes:Uint8Array}>;
   listFeed(p:{mode:'for-you'|'following'|'bookmarks';sort?:'latest'|'top';cursor?:string}):Promise<{posts:FeedPost[];nextCursor?:string|null;hasMore:boolean}>;
   feedCreatePost(p:{text:string;replyTo?:string;quoteOf?:string;channelId?:string;topics?:string[]}):Promise<FeedPost>;
@@ -57,10 +98,11 @@ export type NexusClient = {
   feedComments(id:string,before?:string):Promise<{comments:FeedPost[];nextBefore?:string|null}>;
   feedUpdatePost(id:string,text:string):Promise<FeedPost>;
   feedDeletePost(id:string):Promise<void>;
-  feedFollow(userId:string,on:boolean):Promise<void>;
+  feedFollow(userId:string,on:boolean):Promise<{following:boolean;followers:number}>;
   createGroup(p:{title:string;memberIds:string[]}):Promise<Chat>;
   chatMembers(chatId:string):Promise<GroupMember[]>;
   requestMicrophone():Promise<boolean>;
+  requestVideoNote():Promise<boolean>;
 };
 declare global {interface Window {nexus?: NexusClient;}}
 export const desktopClient = window.nexus;
