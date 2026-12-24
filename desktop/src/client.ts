@@ -1,3 +1,5 @@
+export type DiagnosticLogEntry={at:number;level:'info'|'warn'|'error';area:string;code:string;status?:number};
+export type DiagnosticLogSnapshot={entries:DiagnosticLogEntry[];dropped:number};
 export type LocalDiagnostics={schema:2;client:'Nexus Desktop';version:string|null;packaged:boolean|null;platform:string;architecture:string;runtime:{electron:string|null;chromium:string|null;node:string|null};secureStorage:boolean|null;sidecarPresent:boolean|null;protocolRegistered:boolean|null};
 export type ChatAppearance={presetId:string|null;dim:number;incoming:number|null;outgoing:number|null;outgoingEnd:number|null;photo?:string};
 export type Appearance={theme_id:string;custom_theme?:object|null;default_background:string};
@@ -65,6 +67,8 @@ export type NexusClient = CallBridge & {
   takeThemeLink():Promise<unknown|null>;
   takePostLink?():Promise<string|null>;
   getDiagnosticsSnapshot?():Promise<LocalDiagnostics>;
+  getDiagnosticLogs?():Promise<DiagnosticLogSnapshot>;
+  clearDiagnosticLogs?():Promise<boolean>;
   makeThemeLink(theme:object):Promise<string>;
 
   getEmailStatus():Promise<EmailStatus>;

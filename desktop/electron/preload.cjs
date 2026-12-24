@@ -78,6 +78,8 @@ contextBridge.exposeInMainWorld('nexus',Object.freeze({
  takeThemeLink:()=>ipcRenderer.invoke('nexus:takeThemeLink'),
  takePostLink:()=>ipcRenderer.invoke('nexus:takePostLink'),
  getDiagnosticsSnapshot:()=>ipcRenderer.invoke('nexus:getDiagnosticsSnapshot'),
+ getDiagnosticLogs:()=>ipcRenderer.invoke('nexus:getDiagnosticLogs'),
+ clearDiagnosticLogs:()=>ipcRenderer.invoke('nexus:clearDiagnosticLogs'),
  setNotificationSettings:p=>ipcRenderer.invoke('nexus:setNotificationSettings',p),
  clearDecryptedCache:p=>ipcRenderer.invoke('nexus:clearDecryptedCache',p),
  makeThemeLink:p=>ipcRenderer.invoke('nexus:makeThemeLink',p),
