@@ -2,17 +2,18 @@
 // iOS CryptoPrimitives.swift SavedHistory: account-scoped, not MLS forward
 // secrecy. No raw account seed is retained after successful recovery login.
 const crypto=require('node:crypto');
+const chacha=require('./chacha-aead.cjs');
 const MAGIC=Buffer.from('NXSV01');
 function rootFor(seed,owner){if(!Buffer.isBuffer(seed)||seed.length!==32||typeof owner!=='string'||!owner)throw Error('Invalid saved history account');return Buffer.from(crypto.hkdfSync('sha256',seed,Buffer.from(owner),Buffer.from('nexus.saved.history.v1'),32));}
 const recognizes=b=>Buffer.isBuffer(b)&&b.length>=MAGIC.length&&b.subarray(0,MAGIC.length).equals(MAGIC);
 function context(owner,cid){return Buffer.concat([MAGIC,Buffer.from(owner+'|'+cid)]);}
 function seal(root,owner,cid,plain,nonce=crypto.randomBytes(12)){
  if(!Buffer.isBuffer(root)||root.length!==32||!cid||!owner||nonce.length!==12)throw Error('Invalid saved history key/context');
- const enc=crypto.createCipheriv('chacha20-poly1305',root,nonce,{authTagLength:16});enc.setAAD(context(owner,cid));return Buffer.concat([MAGIC,nonce,enc.update(plain),enc.final(),enc.getAuthTag()]);
+ return Buffer.concat([MAGIC,nonce,chacha.seal(root,nonce,context(owner,cid),plain)]);
 }
 function open(root,owner,cid,sender,blob){
  if(!Buffer.isBuffer(root)||root.length!==32||!cid||sender!==owner||!recognizes(blob)||blob.length<34)return null;
- try{const dec=crypto.createDecipheriv('chacha20-poly1305',root,blob.subarray(6,18),{authTagLength:16});dec.setAAD(context(owner,cid));dec.setAuthTag(blob.subarray(-16));return Buffer.concat([dec.update(blob.subarray(18,-16)),dec.final()]);}catch{return null;}
+ try{return chacha.open(root,blob.subarray(6,18),context(owner,cid),blob.subarray(18));}catch{return null;}
 }
 function install(C,{id,fault,fromHex,plainMessage,publicMessage,unavailable}){
  const P=C.prototype;

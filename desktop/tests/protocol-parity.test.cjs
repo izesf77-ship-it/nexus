@@ -1,4 +1,5 @@
 'use strict';
+require('./no-platform-chacha.cjs')();
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const crypto=require('node:crypto'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');

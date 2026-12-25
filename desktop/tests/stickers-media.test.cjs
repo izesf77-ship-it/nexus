@@ -1,4 +1,5 @@
 'use strict';
+require('./no-platform-chacha.cjs')();
 const test=require('node:test'),assert=require('node:assert/strict'),crypto=require('node:crypto');
 const wire=require('../electron/sticker-pack-crypto.cjs'),{validateLink,hasLink}=require('../electron/message-links.cjs');
 const owner='01J8Z9K3M4N5P6Q7R8S9T0V1W2',peer='01J8Z9K3M4N5P6Q7R8S9T0V1W3',chat='01J8Z9K3M4N5P6Q7R8S9T0V1W4',mid='01J8Z9K3M4N5P6Q7R8S9T0V1W5',sid='c961ff6f-728a-4f07-862a-474762a902b4';
@@ -11,6 +12,12 @@ test('exact iOS bundle AES-GCM double nonce and account-key ChaCha/HKDF are auth
  const altered=Buffer.from(bundle);altered[altered.length-1]^=1;assert.throws(()=>wire.openManifest(altered,key,manifest.id));assert.throws(()=>wire.sealManifest({...manifest,stickers:[manifest.stickers[0],manifest.stickers[0]]},key));
  const a=wire.accountSyncKey(seed,owner);assert.deepEqual(a,Buffer.from(crypto.hkdfSync('sha256',seed,Buffer.from('nexus-sticker-sync-v1'),Buffer.from('nexus.saved-packs.v1|'+owner),32)));
  const wrap=wire.wrapPackKey(key,a,owner,manifest.id,nonce);assert.equal(wrap.length,60);assert.deepEqual(wire.unwrapPackKey(wrap,a,owner,manifest.id),key);assert.throws(()=>wire.unwrapPackKey(wrap,a,peer,manifest.id));
+ // Independent Python cryptography HKDF/ChaCha20Poly1305 vector.
+ assert.equal(a.toString('hex'),'706b82a51798646642a04976e0dc3685289b9d1da5834dbed6a1f57b584598b3');
+ assert.equal(wrap.toString('hex'),'070707070707070707070707391bd29f5bc50e3c7254f12eac6100aa324ae2495dc0e40076fd53e035bd35af7a2719d71bae73feb4834db2296154b8');
+ assert.throws(()=>wire.unwrapPackKey(wrap,a,owner,'pack-5678abcd'));
+ const badWrap=Buffer.from(wrap);badWrap[15]^=1;assert.throws(()=>wire.unwrapPackKey(badWrap,a,owner,manifest.id));
+ assert.throws(()=>wire.unwrapPackKey(wrap.subarray(0,-1),a,owner,manifest.id));
  const ref=wire.ref({v:1,id:manifest.id,title:manifest.title,authorID:owner,revision:1,builtIn:false,stickerIDs:[sid],key:key.toString('base64'),token:manifest.shareToken});
  assert.ok(ref);assert.equal(wire.ref({...ref,key:undefined}),undefined);assert.equal(wire.refView(ref).key,undefined);assert.equal(wire.refView(ref).token,undefined);assert.equal(wire.refView(ref).available,true)
 });

@@ -34,6 +34,7 @@ const path=require('node:path');
   // New read-only and local style IPC must not disclose a chat to a signed-out renderer.
   await assert.rejects(page.evaluate(()=>window.nexus.previewChat('01J8Z9K3M4N5P6Q7R8S9T0V1W4')));
   await assert.rejects(page.evaluate(()=>window.nexus.getLocalChatAppearance('01J8Z9K3M4N5P6Q7R8S9T0V1W4')));
+  await require('./packaged-registration.cjs').registrationSmoke(application,page,profile);
   await page.getByRole('button',{name:'Посмотреть интерфейс'}).click();await page.getByRole('heading',{name:'Nexus Team'}).waitFor();
   await page.getByRole('button',{name:'Чаты',exact:true}).click({clickCount:3,delay:40});
   const logDialog=page.getByRole('dialog',{name:'Диагностика',exact:true});await logDialog.waitFor();
