@@ -33,8 +33,10 @@ navigate copied 'Действия с чатом' fastMenu 'Фон чата'
 tap_text fastMenu 'Медиа и файлы'
 adb shell input keyevent 4
 sleep 1
-capture fastBack 'Только непрочитанные'
-navigate fastBack 'Александра Крылова' returned 'Действия с чатом'
+capture fastBack 'Действия с чатом'
+adb shell input keyevent 4
+capture chatList 'Только непрочитанные'
+navigate chatList 'Александра Крылова' returned 'Действия с чатом'
 navigate returned Назад inbox2 'Только непрочитанные'
 navigate inbox2 Профиль account 'Изменить профиль'
 navigate account 'Показать QR-код профиля' qr 'Готово'
