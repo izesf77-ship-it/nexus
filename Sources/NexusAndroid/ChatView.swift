@@ -175,6 +175,7 @@ struct ChatView: View {
                     actionOverlay(target)
             }
         }
+            .background(p.chatChrome.ignoresSafeArea(edges: .top))
             .toolbar(.hidden, for: .navigationBar)
             .onAppear {
                 NXChatBack.bind(backToken) { systemBack() }
@@ -442,7 +443,7 @@ struct ChatView: View {
 
     private var chatHeader: some View {
         HStack(spacing: 2) {
-            NXCircleAction(symbol: "chevron.left", label: "Назад") { session.closeChat() }
+            NXCircleAction(symbol: "nx.back", label: "Назад") { session.closeChat() }
             Button {
                 if chat.isSaved { showLibrary = true }
                 else if chat.type == "group" { showMembers = true }
@@ -458,33 +459,38 @@ struct ChatView: View {
                         NXAvatar(name: chat.displayTitle, size: 36, url: chat.peer?.avatarURL)
                     }
                     VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 3) {
-                            Text(chat.displayTitle).lineLimit(1).minimumScaleFactor(0.9)
-                                .font(.system(size: 15.5, weight: .semibold))
-                                .foregroundStyle(p.text)
-                            if chat.isOfficial || chat.peer?.verified == true {
-                                NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 15.5))
+                        // Compose measures children from left to right. Reserve the badge
+                        // before ellipsizing the title, even at large system font sizes.
+                        let verified = chat.isOfficial || chat.peer?.verified == true
+                        let badge = NXVerifiedBadge.size(forText: 15.5)
+                        Text(chat.displayTitle)
+                            .font(.system(size: 15.5, weight: .semibold))
+                            .foregroundStyle(p.text)
+                            .lineLimit(1)
+                            .padding(.trailing, verified ? badge + 4 : 0)
+                            .overlay(alignment: .trailing) {
+                                if verified { NXVerifiedBadge(size: badge) }
                             }
-                        }
                         let status = subtitle
                         let encrypted = chat.isSaved || (chat.type == "direct" && status == "сквозное шифрование")
                         HStack(spacing: 4) {
                             if encrypted {
-                                Image(systemName: "lock").font(.system(size: 9, weight: .bold))
+                                Image(systemName: "nx.lock").font(.system(size: 8, weight: .bold))
                             } else if status == "в сети" {
-                                Circle().fill(Color.green).frame(width: 6, height: 6)
+                                Circle().fill(p.online).frame(width: 6, height: 6)
                             }
-                            Text(status).lineLimit(1).font(.system(size: encrypted ? 10.5 : 11.5))
+                            Text(status).lineLimit(1).font(.system(size: 10.5))
                         }
-                        .foregroundStyle(p.textSecondary)
+                        .foregroundStyle(status == "в сети" ? p.online : p.textSecondary)
                     }
                 }
+                .padding(.horizontal, 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }.buttonStyle(.plain).frame(maxWidth: .infinity, alignment: .leading)
             if canCall {
-                NXCircleAction(symbol: "phone", label: "Аудиозвонок") { startCall(.audio) }
+                NXCircleAction(symbol: "nx.call", label: "Аудиозвонок") { startCall(.audio) }
                     .disabled(!AndroidCallCenter.shared.canStartCalls)
-                NXCircleAction(symbol: "video", label: "Видеозвонок") { startCall(.video) }
+                NXCircleAction(symbol: "nx.camera.video", label: "Видеозвонок") { startCall(.video) }
                     .disabled(!AndroidCallCenter.shared.canStartCalls)
             }
             if !isSystem {
@@ -495,7 +501,7 @@ struct ChatView: View {
             }
         }
         .padding(.horizontal, 6).padding(.vertical, 3)
-        .background(p.bg.opacity(0.78))
+        .background(p.chatChrome.ignoresSafeArea(edges: .top))
         .overlay(alignment: .bottom) { Rectangle().fill(p.hairline).frame(height: 0.6) }
     }
 
