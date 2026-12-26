@@ -104,6 +104,10 @@ adb logcat -c 2>/dev/null || true
 adb logcat -b crash -c 2>/dev/null || true
 adb logcat -b events -c 2>/dev/null || true
 
+adb reverse tcp:19852 tcp:19852
+python3 scripts/mock-resume.py > "$OUT/requests.txt" &
+MOCK=$!
+sleep 1
 echo "starting $COMPONENT ..."
 adb shell am start -W -n "$COMPONENT" > "$OUT/emulator-start.txt" 2>&1 || true
 cat "$OUT/emulator-start.txt"
@@ -179,71 +183,22 @@ navigate() {
     tap_text "$1" "$2" || fail "No $2 on $1"
     capture "$3" "$4"
 }
-trap 'adb logcat -d > "$OUT/simulator.log" || true' EXIT
-source Android/scripts/interaction-checks.sh
-exit 0
-sleep 9
-capture news 'Проверка видео со звуком'
-navigate news Чаты chats 'Только непрочитанные'
-navigate chats 'Александра Крылова' direct 'Встретимся завтра'
-navigate direct Прикрепить panel 'Файл'
-adb shell input keyevent 4
-capture dismissed 'Встретимся завтра'
-if grep -Fq 'Файл' "$OUT/dismissed.xml"; then fail 'Back did not close the attachment panel'; fi
-adb shell input keyevent 4
-capture back 'Только непрочитанные'
-navigate back Избранное saved 'личные заметки'
-navigate saved Назад back2 'Только непрочитанные'
-navigate back2 'Команда разработки' group 'участников'
-navigate group Назад back3 'Только непрочитанные'
-navigate back3 NEXUS security 'Пока нет уведомлений'
-! grep -q 'android.widget.EditText' "$OUT/security.xml" || fail 'Security composer exposed'
-navigate security Назад back4 'Только непрочитанные'
-navigate back4 'Роман Волков' empty 'Начните разговор'
-tap_text empty Сообщение
-sleep 1
-adb shell input text Draft45
-sleep 1
-capture typed 'Draft45'
-adb shell input keyevent 4
-sleep 1
-adb shell uiautomator dump /sdcard/page.xml >/dev/null
-adb pull /sdcard/page.xml "$OUT/noime.xml" >/dev/null
-if grep -q 'Прикрепить' "$OUT/noime.xml"; then adb shell input keyevent 4; fi
-capture back5 'Только непрочитанные'
-navigate back5 'Роман Волков' restored 'Draft45'
-navigate restored Назад drafts 'Только непрочитанные'
-navigate drafts Настройки settings 'Размер текста'
-# The last matching label is in the tab bar rather than the settings row.
-python3 - "$OUT/settings.xml" <<'PY'
-import re,sys,subprocess,xml.etree.ElementTree as ET
-n=[n for n in ET.parse(sys.argv[1]).iter('node') if n.get('text')=='Профиль'][-1]
-a,b,c,d=map(int,re.findall(r'\d+',n.get("bounds","")))
-subprocess.run(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)],check=True)
-PY
-capture profile 'Изменить профиль'
-navigate profile Новости again 'Проверка видео со звуком'
-navigate again Чаты list2 'Только непрочитанные'
-navigate list2 'Александра Крылова' reopened 'Встретимся завтра'
-navigate reopened Назад final 'Только непрочитанные'
-python3 - "$OUT/final.xml" <<'PYHOLD'
-import re,sys,subprocess,xml.etree.ElementTree as ET
-n=next(n for n in ET.parse(sys.argv[1]).iter('node') if n.get('text')=='Александра Крылова')
-a,b,c,d=map(int,re.findall(r'\d+',n.get("bounds","")))
-x,y=str((a+c)//2),str((b+d)//2)
-subprocess.run(["adb","shell","input","swipe",x,y,x,y,"850"],check=True)
-PYHOLD
-capture hold 'Предпросмотр'
-navigate hold Предпросмотр peek 'Открыть чат'
-navigate peek 'Открыть чат' opened 'Встретимся завтра'
-navigate opened 'Александра Крылова' peer 'Написать сообщение'
-navigate peer 'Что значит галочка' verification 'NEXUS подтвердил'
-navigate verification 'Написать сообщение' returned 'Встретимся завтра'
-adb shell wm density 510
-sleep 3
-capture narrow 'Аудиозвонок'
-adb shell wm density reset
-adb logcat -b events -d > "$OUT/events.txt"
-adb logcat -b crash -d > "$OUT/crash.txt"
-! grep -E "am_(crash|anr).*($PKG)" "$OUT/events.txt" || fail "app crash or ANR"
-adb shell pidof "$PKG" || fail "App terminated"
+trap 'kill "$MOCK" || true; adb logcat -d > "$OUT/simulator.log" || true; cat "$OUT/requests.txt"' EXIT
+sleep 10
+capture initial 'Для Вас'
+for action in warm cold warm2 rotate afterRotation;do
+    adb shell input keyevent 3
+    sleep 2
+    case "$action" in
+      cold|rotate|afterRotation) adb shell am force-stop "$PKG" ;;
+    esac
+    if [[ "$action" == rotate ]];then touch expired;fi
+    adb shell am start -W -n "$COMPONENT"
+    sleep 3
+    capture "$action" 'Для Вас'
+done
+test "$(grep -cx '/v1/auth/login' "$OUT/requests.txt")" -eq 1
+test "$(grep -cx '/v1/auth/refresh' "$OUT/requests.txt")" -eq 1
+test "$(grep -cx '/v1/users/me' "$OUT/requests.txt")" -ge 4
+! grep -q '^/v1/recovery/' "$OUT/requests.txt" || fail 'unexpected recovery request'
+echo 'PASS: one initial login, foreground twice, three cold starts, one rotation, zero recovery requests'

@@ -26,7 +26,7 @@ jobs:
           fetch-depth: 0
 
       - name: Prepare simulator-only fixture
-        run: python3 scripts/compare-mobile.py android
+        run: python3 scripts/qa-resume.py
 
       - name: Toolchain
         run: |
