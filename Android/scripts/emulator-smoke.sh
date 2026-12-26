@@ -227,6 +227,13 @@ PYHOLD
 capture hold 'Предпросмотр'
 navigate hold Предпросмотр peek 'Открыть чат'
 navigate peek 'Открыть чат' opened 'Встретимся завтра'
+navigate opened 'Александра Крылова' peer 'Написать сообщение'
+navigate peer 'Что значит галочка' verification 'NEXUS подтвердил'
+navigate verification 'Написать сообщение' returned 'Встретимся завтра'
+adb shell wm density 510
+sleep 3
+capture narrow 'Аудиозвонок'
+adb shell wm density reset
 adb logcat -b events -d > "$OUT/events.txt"
 adb logcat -b crash -d > "$OUT/crash.txt"
 ! grep -E "am_(crash|anr).*($PKG)" "$OUT/events.txt" || fail "app crash or ANR"
