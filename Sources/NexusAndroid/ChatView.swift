@@ -106,6 +106,26 @@ struct ChatView: View {
     @State var backDrag: CGFloat = 0
     @State private var backToken = UUID()
     @State private var leaving = false
+    @State private var pendingSheet: Task<Void, Never>?
+
+    // Skip needs time to dismiss the old sheet. Don't open its successor over
+    // another account, another conversation or a newly selected menu.
+    private func afterDismissal(_ present: @escaping @MainActor () -> Void) {
+        pendingSheet?.cancel()
+        let token = backToken
+        let scope = callScope
+        pendingSheet = Task { @MainActor in
+            do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+            guard NXChatBack.owner == token, scope == callScope,
+                  session.openChat?.id == chatKey, !leaving, !callActive,
+                  !showMenu, !showPeer, !showMembers, !showBackground,
+                  !showLibrary, !showStickers, !showAttach, !showEmoji,
+                  !showPhoto, !showForward, session.actionTarget == nil else { return }
+            pendingSheet = nil
+            present()
+        }
+    }
+
 
     private func systemBack() {
         guard session.openChat?.id == chatKey, !leaving, !callActive else { return }
@@ -181,6 +201,8 @@ struct ChatView: View {
                 NXChatBack.bind(backToken) { systemBack() }
             }
             .onDisappear {
+                pendingSheet?.cancel()
+                pendingSheet = nil
                 NXChatBack.unbind(backToken)
                 signal(nil)
                 recorder.cancel()
@@ -214,7 +236,7 @@ struct ChatView: View {
                     NXChatPeer(session: session, peer: peer, status: subtitle, close: { showPeer = false },
                                library: {
                         showPeer = false
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showLibrary = true }
+                        afterDismissal { showLibrary = true }
                     }, call: { kind in
                         showPeer = false
                         startCall(kind)
@@ -248,7 +270,7 @@ struct ChatView: View {
                         "Сообщение исчезнет у вас и у собеседника.")
             }
             .sheet(isPresented: $showMenu) {
-                chatMenu
+                ScrollView { chatMenu }.background(p.bg)
             }
             .sheet(isPresented: $showBackground) {
                 NXBackgroundPicker(session: session, chatID: chat.id, fallback: session.appearance.wallpaper, style: style) { next in
@@ -279,10 +301,7 @@ struct ChatView: View {
             .sheet(item: $stickerPackRef) { ref in
                 AndroidStickerPackSheet(ref: ref, session: session) { packID in
                     pendingStickerPackID = packID
-                    Task {
-                        try? await Task.sleep(nanoseconds: 350_000_000)
-                        showStickers = true
-                    }
+                    afterDismissal { showStickers = true }
                 }
             }
         }
@@ -438,13 +457,22 @@ struct ChatView: View {
     /// Звонить можно только в личном диалоге с известным собеседником:
     /// групповые звонки и официальный канал сервер не поддерживает.
     var canCall: Bool {
-        !isSystem && !chat.isSaved && chat.type != "group" && chat.peer != nil
+        !chat.isOfficial && !chat.isSaved && chat.type == "direct" && chat.peer != nil
+    }
+
+    private func prepareHeaderAction() {
+        pendingSheet?.cancel()
+        pendingSheet = nil
+        composerFocused = false
+        showAttach = false
+        showEmoji = false
     }
 
     private var chatHeader: some View {
         HStack(spacing: 2) {
             NXCircleAction(symbol: "nx.back", label: "Назад") { session.closeChat() }
             Button {
+                prepareHeaderAction()
                 if chat.isSaved { showLibrary = true }
                 else if chat.type == "group" { showMembers = true }
                 else if chat.peer != nil && !chat.isOfficial { showPeer = true }
@@ -491,6 +519,7 @@ struct ChatView: View {
                 .padding(.horizontal, 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }.buttonStyle(.plain).frame(maxWidth: .infinity, alignment: .leading)
+            .disabled(!chat.isSaved && chat.type != "group" && (chat.isOfficial || chat.peer == nil))
             if canCall {
                 NXCircleAction(symbol: "nx.call", label: "Аудиозвонок") { startCall(.audio) }
                     .disabled(!AndroidCallCenter.shared.canStartCalls)
@@ -499,6 +528,7 @@ struct ChatView: View {
             }
             if !isSystem {
                 NXCircleAction(symbol: "ellipsis", label: "Действия с чатом") {
+                    prepareHeaderAction()
                     preferenceError = nil
                     showMenu = true
                 }
@@ -1221,21 +1251,29 @@ struct ChatView: View {
             if chat.type == "group" && !chat.isSaved {
                 attachRow(title: "Участники", icon: "person.2") {
                     showMenu = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showMembers = true }
+                    afterDismissal { showMembers = true }
                 }
             }
 
             attachRow(title: "Медиа и файлы", icon: "folder") {
                 showMenu = false
                 AndroidInlineVideo.hideAll()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showLibrary = true }
+                afterDismissal { showLibrary = true }
             }
             attachRow(title: "Фон чата", icon: "photo.on.rectangle") {
                 showMenu = false
                 // Два шита подряд SkipUI не показывает: второй ставим
                 // следующим кадром, когда первый уже закрылся.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                afterDismissal {
                     showBackground = true
+                }
+            }
+
+            if !chat.isSaved, !chat.isOfficial, let username = liveChat.peer?.username, !username.isEmpty {
+                attachRow(title: "Скопировать @" + username, icon: "doc.on.doc") {
+                    UIPasteboard.general.string = "@" + username
+                    AndroidBridge.tapFeedback()
+                    showMenu = false
                 }
             }
 
@@ -1259,6 +1297,7 @@ struct ChatView: View {
                     .frame(width: 34, height: 34)
                     .background(p.accentSoft, in: Circle())
                 Text(title)
+                    .lineLimit(1).truncationMode(.tail)
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(p.text)
                 Spacer()
