@@ -67,7 +67,7 @@ struct RootView: View {
             guard scenePhase == .active, !Task.isCancelled else { return }
             await session.replenishKeyPackages()
         }
-        .onChange(of: displayedPhase) { previous, phase in
+        .onChange(of: displayedPhase) { (previous: Session.Phase, phase: Session.Phase) in
             if previous == .signedIn && phase != .signedIn { offeredTheme = nil }
             if phase == .signedIn {
                 let preferences = session.appearance
