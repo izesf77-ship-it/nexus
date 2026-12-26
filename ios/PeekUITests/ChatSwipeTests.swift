@@ -18,6 +18,14 @@ final class ChatSwipeTests: XCTestCase {
         }
         XCTAssertTrue(row.waitForExistence(timeout: 45))
         snap("chats")
+        for (tab, filename) in [("Новости","news"), ("Настройки","settings"), ("Профиль","profile"), ("Чаты","list2")] {
+            let item = app.buttons[tab].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 10))
+            item.tap()
+            sleep(2)
+            snap(filename)
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
         for attempt in 1...2 {
             row.tap()
             XCTAssertTrue(header.waitForExistence(timeout: 12))
