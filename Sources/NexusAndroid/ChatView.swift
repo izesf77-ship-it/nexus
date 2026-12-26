@@ -466,7 +466,7 @@ struct ChatView: View {
                         Text(chat.displayTitle)
                             .font(.system(size: 15.5, weight: .semibold))
                             .foregroundStyle(p.text)
-                            .lineLimit(1)
+                            .lineLimit(1).truncationMode(.tail)
                             .padding(.trailing, verified ? badge + 4 : 0)
                             .overlay(alignment: .trailing) {
                                 if verified { NXVerifiedBadge(size: badge) }
@@ -479,7 +479,11 @@ struct ChatView: View {
                             } else if status == "в сети" {
                                 Circle().fill(p.online).frame(width: 6, height: 6)
                             }
-                            Text(status).lineLimit(1).font(.system(size: 10.5))
+                            // Keep the full security label available to TalkBack on compact screens.
+                            Text(encrypted && !chat.isSaved && listWidth < 390 ? "E2EE" : status)
+                                .lineLimit(1).truncationMode(.tail)
+                                .font(.system(size: 10.5))
+                                .accessibilityLabel(Text(status))
                         }
                         .foregroundStyle(status == "в сети" ? p.online : p.textSecondary)
                     }
