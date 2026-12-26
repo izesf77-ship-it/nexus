@@ -262,10 +262,12 @@ struct FeedView: View {
                         .tint(p.accent)
                         .padding(.vertical, 14)
                 }
+                // Skip maps LazyVStack to a scrolling LazyColumn. An outer
+                // bottom inset clips the whole feed instead of its last row.
+                Color.clear.frame(height: 100).accessibilityHidden(true)
             }
             .padding(.horizontal, 18)
             .padding(.top, 4)
-            .padding(.bottom, 110)
         }
         .scrollIndicators(.hidden)
         .refreshable { await store.reload() }

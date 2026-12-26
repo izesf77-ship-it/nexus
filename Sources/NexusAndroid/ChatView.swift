@@ -459,7 +459,8 @@ struct ChatView: View {
                     }
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 3) {
-                            Text(chat.displayTitle).lineLimit(1).font(.system(size: 15.5, weight: .semibold))
+                            Text(chat.displayTitle).lineLimit(1).minimumScaleFactor(0.9)
+                                .font(.system(size: 15.5, weight: .semibold))
                                 .foregroundStyle(p.text)
                             if chat.isOfficial || chat.peer?.verified == true {
                                 NXVerifiedBadge(size: NXVerifiedBadge.size(forText: 15.5))
