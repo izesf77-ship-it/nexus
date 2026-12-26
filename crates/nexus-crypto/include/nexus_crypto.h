@@ -6,7 +6,8 @@
  *
  * Rules:
  *  - Every function returns 0 on success, 1 on error.
- *  - On error, nexus_last_error() returns a UTF-8 message owned by the library.
+ *  - On error, call nexus_last_error() on the same thread. Copy its borrowed
+ *    UTF-8 string before the next error or thread exit. Do not free it.
  *  - NexusBuf memory is owned by the caller and released with nexus_buf_free().
  *    For buffers that contain secret material (per-call media keys and call-key
  *    envelope plaintext) use nexus_secure_buf_free(), which zeroizes first.
