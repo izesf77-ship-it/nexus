@@ -13,6 +13,26 @@ import SwiftUI
 import NexusCore
 import NexusCallCore
 
+/// Only the visible conversation owns Android Back. A disappearing old view
+/// must not detach the handler of the newly opened conversation.
+@MainActor enum NXChatBack {
+    static var owner: UUID?
+    static var action: (() -> Void)?
+
+    static func bind(_ token: UUID, handler: @escaping () -> Void) {
+        owner = token
+        action = handler
+        AndroidBridge.chatBackEnabled(true)
+    }
+
+    static func unbind(_ token: UUID) {
+        guard token == owner else { return }
+        action = nil
+        owner = nil
+        AndroidBridge.chatBackEnabled(false)
+    }
+}
+
 struct ChatView: View {
     @AppStorage("nexus.animations") private var animations = true
     let session: Session
@@ -84,6 +104,20 @@ struct ChatView: View {
     /// GeometryReader ленты, а не из догадки о ширине экрана.
     @State var listWidth: CGFloat = 393
     @State var backDrag: CGFloat = 0
+    @State private var backToken = UUID()
+    @State private var leaving = false
+
+    private func systemBack() {
+        guard session.openChat?.id == chatKey, !leaving, !callActive else { return }
+        if session.actionTarget != nil { session.actionTarget = nil }
+        else if showAttach { showAttach = false }
+        else if showEmoji { showEmoji = false }
+        else if searching { searching = false; searchText = ""; hit = 0 }
+        else if recorder.isActive { recorder.cancel() }
+        else if session.editing != nil { session.cancelEdit() }
+        else if session.replyTarget != nil { session.cancelReply() }
+        else { session.closeChat() }
+    }
     @Environment(\.scenePhase) var scenePhase
     @State private var presence: NXPresence?
     private var presenceID: String {
@@ -142,7 +176,11 @@ struct ChatView: View {
             }
         }
             .toolbar(.hidden, for: .navigationBar)
+            .onAppear {
+                NXChatBack.bind(backToken) { systemBack() }
+            }
             .onDisappear {
+                NXChatBack.unbind(backToken)
                 signal(nil)
                 recorder.cancel()
                 AndroidVoicePlayer.shared.stop()
@@ -276,8 +314,9 @@ struct ChatView: View {
             .onChanged { value in
                 guard let offset = NXEdgeSwipeBack.offset(startX: value.startLocation.x,
                                                           translation: value.translation) else { return }
+                guard !leaving else { return }
+                if backDrag == 0 { AndroidInlineVideo.hideAll() }
                 backDrag = offset
-                AndroidInlineVideo.hideAll()
             }
             .onEnded { value in
                 guard let offset = NXEdgeSwipeBack.offset(startX: value.startLocation.x,
@@ -285,10 +324,18 @@ struct ChatView: View {
                     withAnimation(animations ? .easeOut(duration: 0.18) : nil) { backDrag = 0 }
                     return
                 }
+                guard !leaving else { return }
                 if NXEdgeSwipeBack.shouldDismiss(offset: offset, containerWidth: listWidth) {
+                    leaving = true
+                    let token = backToken
+                    let destination = chatKey
                     withAnimation(animations ? .easeOut(duration: 0.18) : nil) { backDrag = max(listWidth, 320) }
                     DispatchQueue.main.asyncAfter(deadline: .now() + (animations ? 0.18 : 0)) {
-                        backDrag = 0
+                        guard NXChatBack.owner == token, session.openChat?.id == destination else {
+                            leaving = false
+                            backDrag = 0
+                            return
+                        }
                         session.closeChat()
                     }
                 } else {
@@ -430,8 +477,8 @@ struct ChatView: View {
                         }
                         .foregroundStyle(p.textSecondary)
                     }
-                    Spacer(minLength: 0)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }.buttonStyle(.plain).frame(maxWidth: .infinity, alignment: .leading)
             if canCall {
                 NXCircleAction(symbol: "phone", label: "Аудиозвонок") { startCall(.audio) }
@@ -505,7 +552,7 @@ struct ChatView: View {
         return GeometryReader { geo in
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 6) {
+                    LazyVStack(spacing: 0) {
                         if session.isLoadingMessages {
                             ProgressView()
                                 .tint(p.accent)
@@ -605,10 +652,11 @@ struct ChatView: View {
                     .padding(.horizontal, 10).padding(.vertical, 4)
                     .background(p.card.opacity(0.93), in: Capsule())
                     .overlay(Capsule().stroke(p.hairline, lineWidth: 1))
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 8)
             }
             bubble(message, position: position)
                 .background(highlighted ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 16))
+                .padding(.bottom, position.last ? 6 : 2)
         }
     }
 

@@ -21,10 +21,12 @@ extension Session {
         guard let open = openChat, let core = self.chat, !drafts.isEmpty else { return }
         // Медиа — такое же первое реальное действие, как текст: только здесь
         // черновик превращается в серверный чат (и MLS-группу).
-        guard let chat = await canonicalChatForAction(open) else { return }
+        guard let chat = await canonicalChatForAction(open),
+              phase == .signedIn, self.chat === core else { return }
         let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
 
         for (index, draft) in drafts.enumerated() {
+            guard phase == .signedIn, self.chat === core else { return }
             let clientMsgId = UUID().uuidString.lowercased()
             let text = index == 0 ? trimmed : ""
             var media = NXMedia(mediaId: UUID().uuidString.lowercased(),
@@ -89,9 +91,11 @@ extension Session {
             try Task.checkCancellation()
             media = try await upload(media, chat: chat, clientMsgId: clientMsgId)
             try Task.checkCancellation()
+            guard phase == .signedIn, self.chat === core else { return }
             let result = try await core.send(media: media, text: text, to: chat,
                                              clientMsgId: clientMsgId,
                                              stickerPack: stickerPack)
+            guard phase == .signedIn, self.chat === core else { return }
             // Отправленный файл уже лежит расшифрованным: переносим его
             // из outbox в кэш, чтобы пузырь не скачивал сам себя.
             if let path = media.localPath {
@@ -108,10 +112,9 @@ extension Session {
                                         status: .sent,
                                         media: media,
                                         stickerPack: stickerPack)
-            if let index = messages.firstIndex(where: { $0.id == clientMsgId }) {
-                messages[index] = confirmed
+            if openChat?.id == chat.id {
+                NXMessageActions.confirm(confirmed, replacing: clientMsgId, in: &messages)
             }
-            messages.sort { $0.seq < $1.seq }
             // Своё медиа-сообщение MLS повторно не расшифрует: дескриптор
             // файла (включая ключ медиа) должен пережить перезапуск в
             // кэше истории, иначе пузырь исчезнет из чата.
@@ -138,6 +141,7 @@ extension Session {
                 AndroidMediaStore.shared.removeOutbox(media.cipherPath)
                 return
             }
+            guard self.chat === core, phase == .signedIn, openChat?.id == chat.id else { return }
             if let index = messages.firstIndex(where: { $0.id == clientMsgId }) {
                 messages[index].status = .failed
                 messages[index].uploadProgress = nil

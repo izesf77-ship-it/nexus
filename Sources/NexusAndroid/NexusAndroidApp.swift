@@ -207,6 +207,10 @@ enum AndroidCallAppWiring {
         }
     }
 
+    /* SKIP @bridge */public func onChatBack() {
+        Task { @MainActor in NXChatBack.action?() }
+    }
+
     /* SKIP @bridge */public func onPause() {
         logger.debug("onPause")
     }
