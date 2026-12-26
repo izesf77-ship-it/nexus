@@ -180,8 +180,10 @@ navigate() {
     capture "$3" "$4"
 }
 trap 'adb logcat -d > "$OUT/simulator.log" || true' EXIT
-source Android/scripts/interaction-checks.sh
-exit 0
+if [[ "${ROUTE:-full}" != baseline ]]; then
+    source Android/scripts/interaction-checks.sh
+    exit 0
+fi
 sleep 9
 capture news 'Проверка видео со звуком'
 navigate news Чаты chats 'Только непрочитанные'
