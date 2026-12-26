@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.."
 export SWIFT_FRONTEND="${SWIFT_FRONTEND:-swift-frontend}"
 "$SWIFT_FRONTEND" -parse Sources/NexusAndroid/*.swift
 # Skip's Android bridge generates references in a separate source file.
-if grep -nE '^(private|fileprivate) struct [[:alnum:]_]+: View[[:space:]]*\{' Sources/NexusAndroid/*.swift; then
+if grep -nE '^(private|fileprivate) struct [[:alnum:]_]+(<[^>]+>)?: View[[:space:]]*\{' Sources/NexusAndroid/*.swift; then
     echo "Skip cannot bridge private Android views" >&2
     exit 1
 fi

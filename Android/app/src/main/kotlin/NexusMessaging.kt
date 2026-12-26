@@ -100,6 +100,7 @@ object NexusPush {
         val chat = data["chat_id"].orEmpty()
         val message = data["message_id"].orEmpty()
         val tag = "nexus:" + (if (kind == "message") "msg:" else "call:") + chat
+        val timeout = if (kind == "call") 45_000L else 86_400_000L
         val key = java.util.UUID.randomUUID()
         val routes = c.getSharedPreferences("push_routes", Context.MODE_PRIVATE)
         val edit = routes.edit()
@@ -112,7 +113,7 @@ object NexusPush {
             }
         }
         val action = "nexus.push.$kind.$key"
-        edit.putString(action, "${now + 86_400_000L}|$chat\n$message").apply()
+        edit.putString(action, "${now + timeout}|$chat\n$message").apply()
         val open = PendingIntent.getActivity(c, 841, Intent(c, MainActivity::class.java).setAction(action)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -120,7 +121,10 @@ object NexusPush {
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle("NEXUS").setContentText(body).setContentIntent(open)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true)
-            .setTimeoutAfter(if (kind == "call") 45_000L else 86_400_000L).build()
+            // Avoid Android's automatic cross-chat summary: its launcher
+            // intent cannot identify the message the user tapped.
+            .setGroup(tag)
+            .setTimeoutAfter(timeout).build()
         c.getSystemService(NotificationManager::class.java).notify(tag, 1, note)
     }
 }

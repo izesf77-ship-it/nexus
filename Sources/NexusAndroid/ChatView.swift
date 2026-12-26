@@ -1106,6 +1106,19 @@ struct ChatView: View {
                     .foregroundStyle(p.accent).frame(width: 44, height: 44)
                     .rotationEffect(.degrees(showAttach ? 45 : 0))
             }.buttonStyle(.plain).accessibilityLabel("Прикрепить")
+            // On narrow phones keep room for the label and the send button.
+            // Stickers remain available in the attachment and emoji panels.
+            if listWidth >= 375 || session.editing != nil || !input.wrappedValue.isEmpty {
+                Button {
+                    composerFocused = false
+                    showEmoji = false
+                    showAttach = false
+                    showStickers = true
+                } label: {
+                    Image(systemName: "nx.grid").font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(p.accent).frame(width: 44, height: 44)
+                }.buttonStyle(.plain).accessibilityLabel("Стикеры")
+            }
             if session.editing == nil && input.wrappedValue.isEmpty {
                 Button {
                     composerFocused = false
@@ -1119,16 +1132,6 @@ struct ChatView: View {
                     Image(systemName: "nx.video").font(.system(size: 16, weight: .medium))
                         .foregroundStyle(p.accent).frame(width: 44, height: 44)
                 }.buttonStyle(.plain).accessibilityLabel("Видеосообщение")
-            } else {
-                Button {
-                    composerFocused = false
-                    showEmoji = false
-                    showAttach = false
-                    showStickers = true
-                } label: {
-                    Image(systemName: "nx.grid").font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(p.accent).frame(width: 44, height: 44)
-                }.buttonStyle(.plain).accessibilityLabel("Стикеры")
             }
         }
         .background(p.card.opacity(0.94), in: Capsule())

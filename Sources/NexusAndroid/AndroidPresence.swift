@@ -11,6 +11,7 @@ final class AndroidPresence {
     private(set) var peers: [String: NXPresence] = [:]
     private(set) var typing: [String: NXTyping] = [:]
     private var outgoing: (chat: String, kind: String, sent: Date)?
+    private var lastKeystroke = Date.distantPast
     private var renewal: Task<Void, Never>?
 
     @MainActor func run(api: APIClient, owner: String) async {
@@ -81,12 +82,22 @@ final class AndroidPresence {
             socket.sendTyping(chatID: chat, kind: kind)
             outgoing = (chat, kind, now)
         }
-        renewal?.cancel()
+        // Each burst of text shares one expiry task. Do not cancel and
+        // recreate a Swift task for every keyboard event.
+        if kind == "text" {
+            lastKeystroke = now
+            if renewal != nil { return }
+        }
         renewal = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(nanoseconds: 4_000_000_000) } catch { return }
+                let delay = kind == "text" ? min(4.0, max(0.01, 4 + (self?.lastKeystroke.timeIntervalSinceNow ?? 0))) : 4
+                do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
                 guard let self, self.outgoing?.chat == chat, self.outgoing?.kind == kind else { return }
-                if kind == "text" { self.end(); return }
+                if kind == "text" {
+                    if self.lastKeystroke.timeIntervalSinceNow > -4 { continue }
+                    self.end()
+                    return
+                }
                 self.socket?.sendTyping(chatID: chat, kind: kind)
             }
         }

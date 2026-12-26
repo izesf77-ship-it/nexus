@@ -23,10 +23,15 @@ sed '/^import /d; /^@Observable/d' Sources/NexusAndroid/AndroidPresence.swift
 cat <<'SWIFT'
 struct Post { let id: String }
 struct TestFailure: Error {}
+struct FeedVideoDraft {}
 final class APIClient {
     var uploaded: [String] = []
     var published: [[String]] = []
     var fail = false
+    func uploadFeedVideo(_ video: FeedVideoDraft) async throws -> Post {
+        if fail { throw TestFailure() }
+        return Post(id: "video")
+    }
     func uploadFeedMedia(data: Data, filename: String) async throws -> Post {
         if fail { throw TestFailure() }
         uploaded.append(filename)
@@ -79,6 +84,15 @@ let failed = await feed.create(text: "Hello", images: photos)
 precondition(!failed && api.published.count == 1 && feed.posts.count == 1)
 let plain = await feed.create(text: "Hello", images: [])
 precondition(plain && feed.posts.count == 2 && api.published.last?.isEmpty == true)
+let mixed = await feed.create(text: "", images: photos, video: FeedVideoDraft())
+let failedVideo = await feed.create(text: "", images: [], video: FeedVideoDraft())
+precondition(!mixed && !failedVideo && api.published.count == 2)
+api.fail = false
+let video = await feed.create(text: "", images: [], video: FeedVideoDraft())
+precondition(video && api.published.last == ["video"])
+let mixedAgain = await feed.create(text: "", images: photos, video: FeedVideoDraft())
+precondition(!mixedAgain && api.published.count == 3)
+print("PASS: video-only post, video failure and mixed attachments")
 print("PASS: empty post, four-photo limit, upload order, failed upload, text-only post")
 SWIFT
 } > "$work/main.swift"

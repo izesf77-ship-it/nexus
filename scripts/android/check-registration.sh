@@ -63,7 +63,7 @@ final class Session {
         if code != "123456" { throw APIError(code: code == "000000" ? "code_expired" : "invalid_code") }
         return Result(username: "tester")
     }
-    func establish(seed: Data, username: String, credential: Credential, attempt: Int) async throws {
+    func establish(seed: Data, username: String, credential: Credential, key: RecoveryKey, attempt: Int) async throws {
         logins += 1
         if logins == 1 { throw APIError(code: "offline") }
     }
@@ -124,7 +124,8 @@ precondition(AndroidSecureStore.saved == nil)
 print("PASS: invalid code, resend after expiry, cooldown, restart, device binding, failed storage, explicit confirmation, retry and duplicate prevention")
 SWIFT
 "${SWIFT_FRONTEND:-swift-frontend}" -interpret "$work/main.swift"
-cat > "$work/form.swift" <<'SWIFT'
+sed -n '/^enum NXEmailAddress {/,/^}/p' Sources/NexusAndroid/Onboarding.swift > "$work/form.swift"
+cat >> "$work/form.swift" <<'SWIFT'
 import Foundation
 struct Form {
     var email: String, username: String

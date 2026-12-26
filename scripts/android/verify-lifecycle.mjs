@@ -386,7 +386,7 @@ function inspectCanStartCalls() {
     f.requiresBound = /\bbound\b/.test(prop.body);
     f.evidence = prop.body.replace(/\s+/g, ' ').trim().slice(0, 220);
   }
-  f.uiChatButtons = (SRC.chatView.match(/\.disabled\(\s*AndroidCallCenter\.shared\.canStartCalls\s*==\s*false\s*\)/g) || []).length;
+  f.uiChatButtons = (SRC.chatView.match(/\.disabled\(\s*(?:!AndroidCallCenter\.shared\.canStartCalls|AndroidCallCenter\.shared\.canStartCalls\s*==\s*false)\s*\)/g) || []).length;
   f.uiProfileButtons = (SRC.profileView.match(/\.disabled\(\s*AndroidCallCenter\.shared\.canStartCalls\s*==\s*false\s*\)/g) || []).length;
   f.readyFromService = /isCallServiceReady\s*=\s*service\.isAttached\b/.test(SRC.callCenter);
   f.ok = f.found && f.requiresAttached && f.requiresSignedIn && f.requiresBound
@@ -454,7 +454,19 @@ function inspectEstablish() {
     }
   }
 
-  const bc = est.body;
+  // Both fresh authentication and persisted sessions now delegate to activate.
+  const resume = extractFunc(SRC.session, 'resumeSession');
+  const activate = extractFunc(SRC.session, 'activate');
+  const install = extractFunc(SRC.session, 'installTokens');
+  const paths = [est, resume];
+  if (!activate || !install || paths.some(fn => !fn ||
+      !/try await installTokens\([\s\S]*?try await activate\(/.test(fn.body) ||
+      /\bstartRealtime\(|AndroidCallAppWiring\./.test(fn.body)) ||
+      /\bstartRealtime\(|AndroidCallAppWiring\./.test(install.body)) {
+    f.evidence.push('Expected both auth paths to install credentials before shared activation');
+    return f;
+  }
+  const bc = est.body + '\n' + activate.body;
   // 1) await AndroidCallAppWiring.sessionDidSignIn(self)
   const signInCalls = findCalls(bc, /AndroidCallAppWiring\.sessionDidSignIn\s*\(/);
   const signInAwait = /await\s+AndroidCallAppWiring\.sessionDidSignIn\s*\(/.test(bc);
