@@ -177,7 +177,12 @@ sleep 9
 capture news 'Для Вас'
 navigate news Чаты chats 'Александра Крылова'
 navigate chats 'Александра Крылова' direct 'Встретимся завтра'
-navigate direct Назад back 'Только непрочитанные'
+navigate direct Прикрепить panel 'Файл'
+adb shell input keyevent 4
+capture dismissed 'Встретимся завтра'
+if grep -Fq 'Файл' "$OUT/dismissed.xml"; then fail 'Back did not close the attachment panel'; fi
+adb shell input keyevent 4
+capture back 'Только непрочитанные'
 navigate back Избранное saved 'личные заметки'
 navigate saved Назад back2 'Только непрочитанные'
 navigate back2 'Команда разработки' group 'участников'
@@ -186,8 +191,20 @@ navigate back3 NEXUS security 'Пока нет уведомлений'
 ! grep -q 'android.widget.EditText' "$OUT/security.xml" || fail 'Security composer exposed'
 navigate security Назад back4 'Только непрочитанные'
 navigate back4 'Роман Волков' empty 'Начните разговор'
-navigate empty Назад back5 'Только непрочитанные'
-navigate back5 Настройки settings 'Размер текста'
+tap_text empty Сообщение
+sleep 1
+adb shell input text Draft45
+sleep 1
+capture typed 'Draft45'
+adb shell input keyevent 4
+sleep 1
+adb shell uiautomator dump /sdcard/page.xml >/dev/null
+adb pull /sdcard/page.xml "$OUT/noime.xml" >/dev/null
+if grep -q 'Прикрепить' "$OUT/noime.xml"; then adb shell input keyevent 4; fi
+capture back5 'Только непрочитанные'
+navigate back5 'Роман Волков' restored 'Draft45'
+navigate restored Назад drafts 'Только непрочитанные'
+navigate drafts Настройки settings 'Размер текста'
 # The last matching label is in the tab bar rather than the settings row.
 python3 - "$OUT/settings.xml" <<'PY'
 import re,sys,subprocess,xml.etree.ElementTree as ET
@@ -200,6 +217,16 @@ navigate profile Новости again 'Для Вас'
 navigate again Чаты list2 'Только непрочитанные'
 navigate list2 'Александра Крылова' reopened 'Встретимся завтра'
 navigate reopened Назад final 'Только непрочитанные'
+python3 - "$OUT/final.xml" <<'PYHOLD'
+import re,sys,subprocess,xml.etree.ElementTree as ET
+n=next(n for n in ET.parse(sys.argv[1]).iter('node') if n.get('text')=='Александра Крылова')
+a,b,c,d=map(int,re.findall(r'\d+',n.get("bounds","")))
+x,y=str((a+c)//2),str((b+d)//2)
+subprocess.run(["adb","shell","input","swipe",x,y,x,y,"850"],check=True)
+PYHOLD
+capture hold 'Предпросмотр'
+navigate hold Предпросмотр peek 'Открыть чат'
+navigate peek 'Открыть чат' opened 'Встретимся завтра'
 adb logcat -b events -d > "$OUT/events.txt"
 adb logcat -b crash -d > "$OUT/crash.txt"
 ! grep -E "am_(crash|anr).*($PKG)" "$OUT/events.txt" || fail "app crash or ANR"
