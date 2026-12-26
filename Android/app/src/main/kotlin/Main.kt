@@ -91,6 +91,7 @@ open class MainActivity: AppCompatActivity {
         }
 
         AppDelegate.shared.onLaunch()
+        NexusPush.consume(this, intent)?.let { AppDelegate.shared.onPushTap(it) }
 
         // Example of requesting permissions on startup.
         // These must match the permissions in the AndroidManifest.xml file.
@@ -107,6 +108,11 @@ open class MainActivity: AppCompatActivity {
     override fun onStart() {
         logger.info("onStart")
         super.onStart()
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        NexusPush.consume(this, intent)?.let { AppDelegate.shared.onPushTap(it) }
     }
 
     override fun onResume() {

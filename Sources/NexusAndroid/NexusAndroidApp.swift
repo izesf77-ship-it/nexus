@@ -207,6 +207,10 @@ enum AndroidCallAppWiring {
         }
     }
 
+    /* SKIP @bridge */public func onPushTap(_ route: String) {
+        Task { @MainActor in NXPushTap.receive(route) }
+    }
+
     /* SKIP @bridge */public func onChatBack() {
         Task { @MainActor in NXChatBack.action?() }
     }

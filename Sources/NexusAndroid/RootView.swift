@@ -10,11 +10,22 @@
 //  onOpenURL: Android отдаёт их активности, SkipUI — в SwiftUI.
 //
 
+import Foundation
 import SwiftUI
 import NexusCore
 import NexusCallCore
 
+@MainActor enum NXPushTap {
+    static var pending: String?
+    static var deliver: ((String) -> Void)?
+    static func receive(_ route: String) {
+        if let deliver { deliver(route) } else { pending = route }
+    }
+}
+
 struct RootView: View {
+    @State private var pushRoute: String?
+    @State private var pushMessage: String?
     // The Activity can be recreated while the keystore is being read.
     // Share one restore operation and one connection across root views.
     private static let appSession = Session(baseURL: NexusConfig.apiURL)
@@ -44,7 +55,7 @@ struct RootView: View {
                     LoginView(session: session)
                 case .signedIn:
                     if let chat = displayedChat {
-                        ChatView(session: session, chat: chat)
+                        ChatView(pushMessage: $pushMessage, session: session, chat: chat).id(chat.id)
                     } else {
                         tabs
                     }
@@ -56,6 +67,10 @@ struct RootView: View {
             if displayedPhase == .signedIn { NXCallScreen() }
         }
         .nxThemed(theme: session.appearance.active)
+        .task(id: displayedPhase == .signedIn ? pushRoute : nil) {
+            guard displayedPhase == .signedIn, let route = pushRoute else { return }
+            await openNotification(route)
+        }
         .task(id: scenePhase == .active && session.phase == .signedIn ? session.me?.id : nil) {
             if scenePhase == .active && session.phase == .signedIn { await session.maintainPush() }
         }
@@ -74,6 +89,8 @@ struct RootView: View {
                 Task { await preferences.synchronize(session.api) }
             }
             if phase == .signedOut {
+                pushRoute = nil
+                pushMessage = nil
                 feed = FeedStore()
                 chatQuery = ""
                 unreadOnly = false
@@ -105,6 +122,12 @@ struct RootView: View {
             // Root navigation needs an explicit state binding across the
             // native Swift / Compose bridge, just like authentication.
             bindChatRoute()
+            let tap = $pushRoute
+            NXPushTap.deliver = { tap.wrappedValue = $0 }
+            if let route = NXPushTap.pending {
+                NXPushTap.pending = nil
+                pushRoute = route
+            }
             let phaseBinding = $displayedPhase
             session.phaseChanged = { value in phaseBinding.wrappedValue = value }
             displayedPhase = session.phase
@@ -113,6 +136,38 @@ struct RootView: View {
                 let current = session
                 Task { @MainActor in await current.start() }
             }
+        }
+    }
+
+    @MainActor private func openNotification(_ route: String) async {
+        let parts = route.components(separatedBy: "\n")
+        guard parts.count == 2, !parts[0].isEmpty, let owner = session.me?.id else { return }
+        let id = parts[0]
+        tab = 1
+        showDiagnostics = false
+        offeredTheme = nil
+        if !session.chats.contains(where: { $0.id == id }) { await session.reloadChats() }
+        guard !Task.isCancelled, session.phase == .signedIn, owner == session.me?.id,
+              pushRoute == route else { return }
+        guard let target = session.chats.first(where: { $0.id == id && $0.isInboxChat }) else {
+            pushRoute = nil
+            session.error = "Не удалось открыть чат из уведомления"
+            return
+        }
+        if session.openChat?.id != id {
+            if session.openChat != nil { session.closeChat() }
+            await session.open(target)
+        } else if !parts[1].isEmpty && !session.messages.contains(where: { $0.id == parts[1] }) {
+            await session.loadMessages(for: target)
+        }
+        guard !Task.isCancelled, session.openChat?.id == id, owner == session.me?.id else { return }
+        if !parts[1].isEmpty && !session.messages.contains(where: { $0.id == parts[1] }) && session.earlierCursor != nil {
+            await session.loadEarlier(target, maxPages: 3)
+        }
+        guard !Task.isCancelled, pushRoute == route else { return }
+        pushRoute = nil
+        if session.openChat?.id == id && owner == session.me?.id && session.messages.contains(where: { $0.id == parts[1] }) {
+            pushMessage = parts[1]
         }
     }
 

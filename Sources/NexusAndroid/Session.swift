@@ -144,8 +144,13 @@ public final class Session {
     }
     private var pendingComposerAction: UUID?
     public var isSending: Bool { pendingComposerAction != nil }
-    public var composer = ""
+    @ObservationIgnored var composerOwner: UUID?
+    @ObservationIgnored var composerChanged: ((String) -> Void)?
+    public var composer = "" {
+        didSet { composerChanged?(composer) }
+    }
     private(set) var draftTexts: [String: String] = [:]
+    @ObservationIgnored private var lastDraftChange = Date.distantPast
     private var draftWrite: Task<Void, Never>?
 
     func style(for id: String) -> AndroidChatStyle {
@@ -174,12 +179,17 @@ public final class Session {
     }
 
     func updateComposer(_ text: String) {
+        guard composer != text else { return }
         composer = text
         guard editing == nil, let id = openChat?.id else { return }
         draftTexts[id] = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
-        draftWrite?.cancel()
+        lastDraftChange = Date()
+        guard draftWrite == nil else { return }
         draftWrite = Task { @MainActor [weak self] in
-            do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+            repeat {
+                do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+            } while (self?.lastDraftChange.timeIntervalSinceNow ?? -1) > -0.35
+            guard !Task.isCancelled else { return }
             self?.flushDrafts()
         }
     }
@@ -1133,6 +1143,7 @@ public final class Session {
             decodedHistory[chat.id] = cached
         }
 
+        let handledChanged = handled != (handledEnvelopeIDs[chat.id] ?? [])
         if handled.count > 20_000 {
             // Долгая сессия не должна копить id вечно: держим последние.
             handledEnvelopeIDs[chat.id] = Set(handled.sorted().suffix(10_000))
@@ -1147,8 +1158,13 @@ public final class Session {
             decodedHistory[chat.id]?.removeAll { replaced.contains($0.id) || tombstones.contains($0.id) }
             decoded.removeAll { tombstones.contains($0.id) }
         }
-        cacheDecoded(decoded, chatId: chat.id)
-        historyCache?.save(decodedHistory, handled: handledEnvelopeIDs)
+        // cacheDecoded persists the whole encrypted archive for new rows.
+        // Revisiting an unchanged chat needs no disk write.
+        if !decoded.isEmpty {
+            cacheDecoded(decoded, chatId: chat.id)
+        } else if handledChanged || !tombstones.isEmpty {
+            historyCache?.save(decodedHistory, handled: handledEnvelopeIDs)
+        }
 
         // Показываем только то, что пришло в текущей выборке: сообщения,
         // которых нет в запрошенных страницах, не воскрешаем из кеша.

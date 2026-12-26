@@ -33,7 +33,36 @@ import NexusCallCore
     }
 }
 
+// Keep the editor and its action on the same Compose state update. Only this
+// subtree observes keystrokes, not the timeline or wallpaper.
+private struct NXComposerInput<Content: View>: View {
+    let session: Session
+    let content: (Binding<String>, Bool) -> Content
+    @State private var value = ""
+    @State private var owner = UUID()
+
+    var body: some View {
+        content($value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .onAppear {
+                let binding = $value
+                session.composerOwner = owner
+                session.composerChanged = { text in
+                    if binding.wrappedValue != text { binding.wrappedValue = text }
+                }
+                value = session.composer
+            }
+            .onDisappear {
+                if session.composerOwner == owner {
+                    session.composerOwner = nil
+                    session.composerChanged = nil
+                }
+            }
+    }
+}
+
 struct ChatView: View {
+    @Binding var pushMessage: String?
+    @State private var pushHighlight: String?
     @AppStorage("nexus.animations") private var animations = true
     let session: Session
     let chat: APIChat
@@ -606,7 +635,7 @@ struct ChatView: View {
                             case .message(let message):
                                 messageRow(message, position: NXBubblePosition(current: message,
                                     previous: previous?.messageValue, next: next?.messageValue,
-                                    previousDate: previous?.date), highlighted: currentID == message.id)
+                                    previousDate: previous?.date), highlighted: currentID == message.id || pushHighlight == message.id)
                                     .id(message.id)
                             }
                         }
@@ -626,6 +655,20 @@ struct ChatView: View {
                     DragGesture(minimumDistance: 10)
                         .onChanged { _ in AndroidInlineVideo.hideAll() }
                 )
+                .task(id: pushMessage) {
+                    guard let id = pushMessage, items.contains(where: { $0.id == id }) else { return }
+                    // Wait for the newly loaded LazyVStack rows to be laid out.
+                    do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
+                    guard session.openChat?.id == chat.id, pushMessage == id else { return }
+                    proxy.scrollTo(id, anchor: .center)
+                    pushHighlight = id
+                    pushMessage = nil
+                }
+                .task(id: pushHighlight) {
+                    guard pushHighlight != nil else { return }
+                    do { try await Task.sleep(nanoseconds: 1_800_000_000) } catch { return }
+                    pushHighlight = nil
+                }
                 .onChange(of: jumpID) { _, id in
                     if let id {
                         proxy.scrollTo(id, anchor: .center)
@@ -636,7 +679,7 @@ struct ChatView: View {
                     if let id { proxy.scrollTo(id, anchor: .center) }
                 }
                 .onChange(of: lines.last?.id) { _, _ in
-                    if searching { return }
+                    if searching || pushMessage != nil || pushHighlight != nil { return }
                     if let last = lines.last {
                         withAnimation(animations ? .easeOut(duration: 0.18) : nil) {
                             proxy.scrollTo(last.id, anchor: .bottom)
@@ -1009,7 +1052,7 @@ struct ChatView: View {
                     showStickers = true
                 })
             }
-            composerBar
+            NXComposerInput(session: session) { input, hasText in composerBar(input, hasText: hasText) }
         }
         .background(p.bg.opacity(0.88))
         .overlay(alignment: .top) { Rectangle().fill(p.hairline).frame(height: 0.6) }
@@ -1052,7 +1095,7 @@ struct ChatView: View {
         }
     }
 
-    private var composerTools: some View {
+    private func composerTools(_ input: Binding<String>) -> some View {
         HStack(spacing: 0) {
             Button {
                 composerFocused = false
@@ -1063,16 +1106,7 @@ struct ChatView: View {
                     .foregroundStyle(p.accent).frame(width: 44, height: 44)
                     .rotationEffect(.degrees(showAttach ? 45 : 0))
             }.buttonStyle(.plain).accessibilityLabel("Прикрепить")
-            Button {
-                composerFocused = false
-                showEmoji = false
-                showAttach = false
-                showStickers = true
-            } label: {
-                Image(systemName: "nx.grid").font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(p.accent).frame(width: 44, height: 44)
-            }.buttonStyle(.plain).accessibilityLabel("Стикеры")
-            if session.composer.isEmpty && session.editing == nil {
+            if session.editing == nil && input.wrappedValue.isEmpty {
                 Button {
                     composerFocused = false
                     showEmoji = false
@@ -1085,34 +1119,47 @@ struct ChatView: View {
                     Image(systemName: "nx.video").font(.system(size: 16, weight: .medium))
                         .foregroundStyle(p.accent).frame(width: 44, height: 44)
                 }.buttonStyle(.plain).accessibilityLabel("Видеосообщение")
+            } else {
+                Button {
+                    composerFocused = false
+                    showEmoji = false
+                    showAttach = false
+                    showStickers = true
+                } label: {
+                    Image(systemName: "nx.grid").font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(p.accent).frame(width: 44, height: 44)
+                }.buttonStyle(.plain).accessibilityLabel("Стикеры")
             }
         }
         .background(p.card.opacity(0.94), in: Capsule())
         .overlay { Capsule().stroke(p.hairline, lineWidth: 1) }
     }
 
-    private var composerField: some View {
+    private func composerField(_ input: Binding<String>) -> some View {
         TextField("Сообщение", text: Binding(
-            get: { session.composer },
+            get: { input.wrappedValue },
             set: { value in
+                input.wrappedValue = value
                 session.updateComposer(value)
                 if !recorder.isActive { signal(value.isEmpty ? nil : "text") }
             }
         ), axis: .vertical)
             .textFieldStyle(.plain).font(p.messageFont).foregroundStyle(p.text)
             .lineLimit(5).focused($composerFocused)
-            .nxCompactInput(leading: 12)
+            #if os(Android)
+            .textFieldContentPadding(top: 12, leading: 12, bottom: 8, trailing: 4)
+            #endif
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
     }
 
     // Keep the mic at a stable position in the view tree throughout the drag.
-    private var composerCapsule: some View {
+    private func composerCapsule(_ input: Binding<String>, hasText: Bool) -> some View {
         HStack(alignment: .bottom, spacing: 1) {
             if recorder.isActive {
                 AndroidVoiceRecordingBar(recorder: recorder, onTake: { take in sendVoiceTake(take) },
                                          showsSend: false)
             } else {
-                composerField
+                composerField(input)
                 Button {
                     showAttach = false
                     composerFocused = showEmoji
@@ -1126,7 +1173,7 @@ struct ChatView: View {
             }
             if session.isSending && !recorder.isActive {
                 ProgressView().tint(p.accent).frame(width: 44, height: 44)
-            } else if recorder.isActive || !canSend {
+            } else if recorder.isActive || !hasText {
                 AndroidVoiceMicButton(recorder: recorder,
                                       onTake: { take in sendVoiceTake(take) })
             } else {
@@ -1150,10 +1197,10 @@ struct ChatView: View {
         .overlay { RoundedRectangle(cornerRadius: 21).stroke(p.hairline, lineWidth: 1) }
     }
 
-    var composerBar: some View {
+    private func composerBar(_ input: Binding<String>, hasText: Bool) -> some View {
         HStack(alignment: .bottom, spacing: 7) {
-            if !recorder.isActive { composerTools }
-            composerCapsule
+            if !recorder.isActive { composerTools(input) }
+            composerCapsule(input, hasText: hasText)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -1300,11 +1347,6 @@ struct ChatView: View {
             .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
-    }
-
-    var canSend: Bool {
-        !session.isSending
-            && !session.composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     // MARK: - Панель действий

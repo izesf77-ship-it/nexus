@@ -63,17 +63,33 @@ object NexusPush {
 
     fun renewed(token: String) { current = token }
 
-    fun setRegistered(c: Context, enabled: Boolean) {
+    @Synchronized fun setRegistered(c: Context, enabled: Boolean) {
         prefs(c).edit().putBoolean("registered", enabled).apply()
         if (!enabled) {
             generation++
             current = ""
             fetching = false
-            c.getSystemService(NotificationManager::class.java).cancel("nexus", 1)
+            val manager = c.getSystemService(NotificationManager::class.java)
+            manager.activeNotifications.filter { it.tag?.startsWith("nexus:") == true || it.tag == "nexus" }
+                .forEach { manager.cancel(it.tag, it.id) }
+            c.getSharedPreferences("push_routes", Context.MODE_PRIVATE).edit().clear().apply()
         }
     }
 
-    fun notify(c: Context, kind: String?) {
+    // MainActivity is exported. Only accept one-shot routes minted by this
+    // installation, including after process death. Never trust raw Intent IDs.
+    @Synchronized fun consume(c: Context, intent: Intent): String? {
+        val key = intent.action?.takeIf { it.startsWith("nexus.push.") } ?: return null
+        val routes = c.getSharedPreferences("push_routes", Context.MODE_PRIVATE)
+        val route = routes.getString(key, null) ?: return null
+        routes.edit().remove(key).apply()
+        if (!prefs(c).getBoolean("registered", false)) return null
+        if ((route.substringBefore('|').toLongOrNull() ?: 0L) < System.currentTimeMillis()) return null
+        return route.substringAfter('|')
+    }
+
+    @Synchronized fun notify(c: Context, data: Map<String, String>) {
+        val kind = data["kind"]
         if (!allowed(c) || !prefs(c).getBoolean("registered", false)) return
         val body = when (kind) {
             "message" -> "Новое сообщение"
@@ -81,7 +97,23 @@ object NexusPush {
             "missed_call" -> "Пропущенный звонок"
             else -> return
         }
-        val open = PendingIntent.getActivity(c, 841, Intent(c, MainActivity::class.java)
+        val chat = data["chat_id"].orEmpty()
+        val message = data["message_id"].orEmpty()
+        val tag = "nexus:" + (if (kind == "message") "msg:" else "call:") + chat
+        val key = java.util.UUID.randomUUID()
+        val routes = c.getSharedPreferences("push_routes", Context.MODE_PRIVATE)
+        val edit = routes.edit()
+        val now = System.currentTimeMillis()
+        for ((oldKey, value) in routes.all) {
+            val entry = value.toString()
+            if ((entry.substringBefore('|').toLongOrNull() ?: 0L) < now ||
+                entry.substringAfter('|').substringBefore('\n') == chat && oldKey.startsWith("nexus.push.$kind.")) {
+                edit.remove(oldKey)
+            }
+        }
+        val action = "nexus.push.$kind.$key"
+        edit.putString(action, "${now + 86_400_000L}|$chat\n$message").apply()
+        val open = PendingIntent.getActivity(c, 841, Intent(c, MainActivity::class.java).setAction(action)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val note = Notification.Builder(c, CHANNEL)
@@ -89,11 +121,11 @@ object NexusPush {
             .setContentTitle("NEXUS").setContentText(body).setContentIntent(open)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true)
             .setTimeoutAfter(if (kind == "call") 45_000L else 86_400_000L).build()
-        c.getSystemService(NotificationManager::class.java).notify("nexus", 1, note)
+        c.getSystemService(NotificationManager::class.java).notify(tag, 1, note)
     }
 }
 
 class NexusMessaging : FirebaseMessagingService() {
     override fun onNewToken(token: String) = NexusPush.renewed(token)
-    override fun onMessageReceived(message: RemoteMessage) = NexusPush.notify(this, message.data["kind"])
+    override fun onMessageReceived(message: RemoteMessage) = NexusPush.notify(this, message.data)
 }
