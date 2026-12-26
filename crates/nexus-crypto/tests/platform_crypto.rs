@@ -138,6 +138,21 @@ fn ed25519_rejects_wrong_seed_length() {
     assert!(last_error().contains("32 bytes"), "{}", last_error());
 }
 
+#[test]
+fn diagnostic_belongs_to_the_calling_thread() {
+    // No other test can influence either thread's initial state.
+    std::thread::spawn(|| {
+        assert_eq!(last_error(), "");
+        ed25519_rejects_wrong_seed_length();
+        let original = last_error();
+        let other = std::thread::spawn(last_error).join().unwrap();
+        assert_eq!(other, "");
+        assert_eq!(last_error(), original);
+    })
+    .join()
+    .unwrap();
+}
+
 /// RFC 5869 test case 1: the derivation both platforms use for `auth_secret`.
 #[test]
 fn hkdf_matches_rfc5869() {

@@ -9,7 +9,8 @@
 //! NOTE: this ABI is a POC. It is intentionally small; a production binding
 //! should be generated (UniFFI) and audited.
 
-use std::ffi::c_char;
+use std::cell::RefCell;
+use std::ffi::{c_char, CString};
 use std::sync::Mutex;
 
 use crate::{attachment, Client, Processed};
@@ -25,10 +26,17 @@ pub struct NexusClient {
     inner: Mutex<Client>,
 }
 
-static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+thread_local! {
+    // The FFI caller reads diagnostics after the failing call returns.
+    // A process-wide lock cannot isolate two calls on different threads.
+    static LAST_ERROR: RefCell<CString> = RefCell::new(CString::default());
+}
 
 fn set_error(msg: impl Into<String>) -> i32 {
-    *LAST_ERROR.lock().unwrap() = Some(msg.into());
+    let text: String = msg.into();
+    LAST_ERROR.with(|slot| {
+        slot.replace(CString::new(text).unwrap_or_default());
+    });
     1
 }
 
@@ -49,12 +57,11 @@ unsafe fn slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     }
 }
 
-/// Returns the last error message for the current thread.
+/// Borrowed until the next error on this thread or thread exit. Copy before
+/// leaving the calling thread. Reading the same error does not allocate.
 #[no_mangle]
 pub extern "C" fn nexus_last_error() -> *const c_char {
-    let msg = LAST_ERROR.lock().unwrap().clone().unwrap_or_default();
-    let c = std::ffi::CString::new(msg).unwrap_or_default();
-    c.into_raw()
+    LAST_ERROR.with(|slot| slot.borrow().as_ptr())
 }
 
 /// Creates a persistent device. `path` is a UTF-8 file path, `key` is the
