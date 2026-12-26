@@ -39,8 +39,8 @@ struct ChatView: View {
     let chat: APIChat
     @Environment(\.nx) private var palette
     @State private var style = AndroidChatStyle()
-    @State private var showLibrary = false
-    @State private var showPeer = false
+    private enum HeaderPanel { case menu, peer, members, library, wallpaper }
+    @State private var headerPanel: HeaderPanel?
     @State private var extraReaction: ChatMessage?
     @State private var jumpID: String?
     private var p: NXPalette { palette.chatColors(style) }
@@ -49,14 +49,11 @@ struct ChatView: View {
     @State var forwardMessage: ChatMessage?
     @State var showForward = false
     @State var showAttach = false
-    @State var showMenu = false
     @State private var changing = false
     @State private var preferenceError: String?
-    @State private var showMembers = false
     @State private var deleteTarget: ChatMessage?
     @State private var reportID = ""
     @State private var showReport = false
-    @State var showBackground = false
     @State var photoTarget: NXMedia?
     @State var showPhoto = false
     @State private var review: NXAttachmentBatch?
@@ -118,8 +115,7 @@ struct ChatView: View {
             do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
             guard NXChatBack.owner == token, scope == callScope,
                   session.openChat?.id == chatKey, !leaving, !callActive,
-                  !showMenu, !showPeer, !showMembers, !showBackground,
-                  !showLibrary, !showStickers, !showAttach, !showEmoji,
+                  headerPanel == nil, !showStickers, !showAttach, !showEmoji,
                   !showPhoto, !showForward, session.actionTarget == nil else { return }
             pendingSheet = nil
             present()
@@ -129,7 +125,8 @@ struct ChatView: View {
 
     private func systemBack() {
         guard session.openChat?.id == chatKey, !leaving, !callActive else { return }
-        if session.actionTarget != nil { session.actionTarget = nil }
+        if headerPanel != nil { headerPanel = nil }
+        else if session.actionTarget != nil { session.actionTarget = nil }
         else if showAttach { showAttach = false }
         else if showEmoji { showEmoji = false }
         else if searching { searching = false; searchText = ""; hit = 0 }
@@ -231,18 +228,9 @@ struct ChatView: View {
                         .background(p.card, in: RoundedRectangle(cornerRadius: 16))
                 }
             }
-            .sheet(isPresented: $showPeer) {
-                if let peer = chat.peer {
-                    NXChatPeer(session: session, peer: peer, status: subtitle, close: { showPeer = false },
-                               library: {
-                        showPeer = false
-                        afterDismissal { showLibrary = true }
-                    }, call: { kind in
-                        showPeer = false
-                        startCall(kind)
-                    })
-                }
-            }
+            .sheet(isPresented: Binding(get: { headerPanel != nil }, set: {
+                if !$0 { headerPanel = nil }
+            })) { headerContent }
             .sheet(item: $extraReaction) { message in
                 NXPanel("Другая реакция", close: { extraReaction = nil }) {
                     NXEmojiPanel(pick: { emoji in
@@ -250,9 +238,6 @@ struct ChatView: View {
                         Task { AndroidBridge.tapFeedback(); await session.react(message, emoji: emoji) }
                     }, stickers: nil, close: { extraReaction = nil })
                 }
-            }
-            .sheet(isPresented: $showMembers) {
-                NXGroupRoster(session: session, chat: chat) { showMembers = false }
             }
             .sheet(isPresented: $showReport) {
                 NXReportSheet(session: session, messageID: reportID) { showReport = false }
@@ -268,22 +253,6 @@ struct ChatView: View {
             } message: {
                 Text(deleteTarget?.status == .failed ? "Будет удалена локальная копия сообщения." :
                         "Сообщение исчезнет у вас и у собеседника.")
-            }
-            .sheet(isPresented: $showMenu) {
-                ScrollView { chatMenu }.background(p.bg)
-            }
-            .sheet(isPresented: $showBackground) {
-                NXBackgroundPicker(session: session, chatID: chat.id, fallback: session.appearance.wallpaper, style: style) { next in
-                    style = next
-                    showBackground = false
-                }
-            }
-            .sheet(isPresented: $showLibrary) {
-                NXChatLibrary(session: session, chat: chat, close: { showLibrary = false }) { id in
-                    showLibrary = false
-                    searching = false
-                    jumpID = id
-                }
             }
             .fullScreenCover(isPresented: $showPhoto) {
                 if let media = photoTarget {
@@ -473,9 +442,9 @@ struct ChatView: View {
             NXCircleAction(symbol: "nx.back", label: "Назад") { session.closeChat() }
             Button {
                 prepareHeaderAction()
-                if chat.isSaved { showLibrary = true }
-                else if chat.type == "group" { showMembers = true }
-                else if chat.peer != nil && !chat.isOfficial { showPeer = true }
+                if chat.isSaved { headerPanel = .library }
+                else if chat.type == "group" { headerPanel = .members }
+                else if chat.peer != nil && !chat.isOfficial { headerPanel = .peer }
             } label: {
                 HStack(spacing: 10) {
                     if chat.isSaved {
@@ -530,7 +499,7 @@ struct ChatView: View {
                 NXCircleAction(symbol: "ellipsis", label: "Действия с чатом") {
                     prepareHeaderAction()
                     preferenceError = nil
-                    showMenu = true
+                    headerPanel = .menu
                 }
             }
         }
@@ -1221,8 +1190,39 @@ struct ChatView: View {
         defer { changing = false }
         do {
             try await session.updatePreference(liveChat, pin: pin)
-            showMenu = false
+            if headerPanel == .menu { headerPanel = nil }
         } catch { preferenceError = "Не удалось изменить настройку. Попробуйте ещё раз." }
+    }
+
+    // Keep one native sheet on screen. Android Back always dismisses the
+    // current destination, including while changing from menu to library.
+    @ViewBuilder private var headerContent: some View {
+        switch headerPanel {
+        case .menu:
+            ScrollView { chatMenu }.background(p.bg)
+        case .peer:
+            if let peer = chat.peer {
+                NXChatPeer(session: session, peer: peer, status: subtitle,
+                           close: { headerPanel = nil },
+                           library: { headerPanel = .library },
+                           call: { kind in headerPanel = nil; startCall(kind) })
+            }
+        case .members:
+            NXGroupRoster(session: session, chat: chat) { headerPanel = nil }
+        case .library:
+            NXChatLibrary(session: session, chat: chat, close: { headerPanel = nil }) { id in
+                headerPanel = nil
+                searching = false
+                jumpID = id
+            }
+        case .wallpaper:
+            NXBackgroundPicker(session: session, chatID: chat.id, fallback: session.appearance.wallpaper, style: style) { next in
+                style = next
+                headerPanel = nil
+            }
+        case nil:
+            EmptyView()
+        }
     }
 
     var chatMenu: some View {
@@ -1233,7 +1233,7 @@ struct ChatView: View {
                 .padding(.bottom, 4)
 
             attachRow(title: "Найти сообщение", icon: "magnifyingglass") {
-                showMenu = false
+                headerPanel = nil
                 showEmoji = false
                 searching = true
             }
@@ -1250,34 +1250,27 @@ struct ChatView: View {
             }
             if chat.type == "group" && !chat.isSaved {
                 attachRow(title: "Участники", icon: "person.2") {
-                    showMenu = false
-                    afterDismissal { showMembers = true }
+                    headerPanel = .members
                 }
             }
 
             attachRow(title: "Медиа и файлы", icon: "folder") {
-                showMenu = false
                 AndroidInlineVideo.hideAll()
-                afterDismissal { showLibrary = true }
+                headerPanel = .library
             }
             attachRow(title: "Фон чата", icon: "photo.on.rectangle") {
-                showMenu = false
-                // Два шита подряд SkipUI не показывает: второй ставим
-                // следующим кадром, когда первый уже закрылся.
-                afterDismissal {
-                    showBackground = true
-                }
+                headerPanel = .wallpaper
             }
 
             if !chat.isSaved, !chat.isOfficial, let username = liveChat.peer?.username, !username.isEmpty {
                 attachRow(title: "Скопировать @" + username, icon: "doc.on.doc") {
                     UIPasteboard.general.string = "@" + username
                     AndroidBridge.tapFeedback()
-                    showMenu = false
+                    headerPanel = nil
                 }
             }
 
-            Button("Закрыть") { showMenu = false }
+            Button("Закрыть") { headerPanel = nil }
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(p.textSecondary)
                 .buttonStyle(.plain)
