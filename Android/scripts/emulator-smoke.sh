@@ -183,13 +183,22 @@ navigate() {
 trap 'adb logcat -d > "$OUT/simulator.log" || true' EXIT
 sleep 10
 capture initial "Новости"
+adb shell input keyevent HOME
+sleep 14
+for i in 1 2 3; do
+    adb shell am kill --user 0 "$PKG"
+    sleep 4
+    adb shell pidof "$PKG" || break
+done
+adb shell pidof "$PKG" && fail "still alive before message"
+echo "confirmed process stopped"
 adb shell cmd statusbar expand-notifications
 capture shade 'Новое сообщение'
 tap_text shade Expand
 capture expanded "Новое сообщение"
 tap_text expanded 'Новое сообщение'
-capture warm 'Встретимся завтра'
-tap_text warm Сообщение
+capture coldMessage 'Встретимся завтра'
+tap_text coldMessage Сообщение
 sleep 1
 adb shell input text A
 adb exec-out screencap -p > "$OUT/first.png"
@@ -201,13 +210,10 @@ capture cleared 'Видеосообщение'
 if grep -q 'Отправить' "$OUT/cleared.xml";then fail "send after clear";fi
 adb shell input keyevent HOME
 sleep 2
-adb shell am kill "$PKG"
-sleep 2
-adb shell pidof "$PKG" && echo 'process still alive' || echo 'confirmed process stopped'
 adb shell cmd statusbar expand-notifications
 capture shade2 'Пропущенный звонок'
 tap_text shade2 'Пропущенный звонок'
-capture cold 'участников'
+capture warmCall 'участников'
 adb logcat -b events -d > "$OUT/events.txt"
 adb logcat -b crash -d > "$OUT/crash.txt"
 ! grep -E "am_(crash|anr).*($PKG)" "$OUT/events.txt" || fail "app crash or ANR"
