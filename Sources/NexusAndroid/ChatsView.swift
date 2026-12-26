@@ -263,8 +263,8 @@ struct ChatsView: View {
     }
 
     private func swipeRow(_ chat: APIChat) -> some View {
-        let open = revealed == chat.id
-        let width: CGFloat = chat.unreadCount > 0 ? 144 : 64
+        let width: CGFloat = (chat.unreadCount > 0 ? 80 : 0) + (chat.isOfficial ? 0 : 64)
+        let open = revealed == chat.id && width > 0
         return ZStack(alignment: .trailing) {
             if open {
                 HStack(spacing: 0) {
@@ -282,12 +282,15 @@ struct ChatsView: View {
                             quickAction("Прочитано", "checkmark.circle", 80)
                         }.disabled(readPending)
                     }
-                    Button {
-                        UIPasteboard.general.string = chat.displayTitle
-                        revealed = nil
-                    } label: {
-                        quickAction("Имя", "doc.on.doc", 64)
-                    }.accessibilityLabel("Скопировать имя")
+                    if !chat.isOfficial {
+                        Button {
+                            UIPasteboard.general.string = chat.displayTitle
+                            AndroidBridge.tapFeedback()
+                            revealed = nil
+                        } label: {
+                            quickAction("Имя", "doc.on.doc", 64)
+                        }.accessibilityLabel("Скопировать имя")
+                    }
                 }.buttonStyle(.plain)
             }
             // Skip combines tap and hold only on the same view. A separate
@@ -307,7 +310,7 @@ struct ChatsView: View {
             let dy = value.translation.height
             guard abs(dx) >= 44, abs(dx) > abs(dy) * 1.6 else { return }
             // A swipe only reveals actions. Copying or reading requires a tap.
-            revealed = dx < 0 ? chat.id : nil
+            revealed = dx < 0 && width > 0 ? chat.id : nil
         })
     }
 
@@ -496,10 +499,12 @@ struct NXListActions: View {
                     }.foregroundStyle(p.text).accountCard(p)
                 }
             }
-            Button("Скопировать имя") {
-                UIPasteboard.general.string = chat.displayTitle
-                onClose()
-            }.foregroundStyle(p.text).accountCard(p)
+            if !chat.isOfficial {
+                Button("Скопировать имя") {
+                    UIPasteboard.general.string = chat.displayTitle
+                    onClose()
+                }.foregroundStyle(p.text).accountCard(p)
+            }
             action(chat.pinned == true ? "Открепить" : "Закрепить", pin: true)
             action(chat.isMuted ? "Включить звук" : "Без звука на 8 часов", pin: false)
             if chat.unreadCount > 0 { action("Отметить прочитанным", pin: nil) }
