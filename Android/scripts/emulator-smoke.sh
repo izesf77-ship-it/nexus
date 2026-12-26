@@ -207,6 +207,8 @@ if ! grep -q 'Новое сообщение' "$OUT/afterkill.xml";then
     adb shell input swipe 500 1650 500 420 350
     capture afterkill 'Новое сообщение'
 fi
+tap_text afterkill Expand
+capture afterkill "Новое сообщение"
 tap_text afterkill 'Новое сообщение'
 capture coldMessage 'Встретимся завтра'
 tap_text coldMessage Сообщение
