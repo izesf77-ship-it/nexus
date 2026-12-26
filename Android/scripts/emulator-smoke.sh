@@ -189,8 +189,12 @@ tap_text shade Expand
 capture expanded "Новое сообщение"
 adb shell cmd statusbar collapse
 sleep 1
+adb shell input keyevent KEYCODE_APP_SWITCH
+sleep 3
+adb shell input swipe 530 1250 530 50 350
+sleep 4
 adb shell input keyevent HOME
-sleep 14
+sleep 6
 for i in 1 2 3; do
     adb shell am kill --user 0 "$PKG"
     sleep 4
