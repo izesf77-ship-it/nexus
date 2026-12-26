@@ -35,7 +35,7 @@ import NexusCallCore
 
 // Keep the editor and its action on the same Compose state update. Only this
 // subtree observes keystrokes, not the timeline or wallpaper.
-private struct NXComposerInput<Content: View>: View {
+struct NXComposerInput<Content: View>: View {
     let session: Session
     let content: (Binding<String>, Bool) -> Content
     @State private var value = ""
