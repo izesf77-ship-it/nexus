@@ -24,6 +24,7 @@ extension Color {
 
 struct NXPalette {
     let bg: Color
+    let chatChrome: Color
     let card: Color
     let field: Color
     let text: Color
@@ -64,6 +65,7 @@ struct NXPalette {
         isDark = dark
         let tone = dark ? theme.dark : theme.light
         bg = Color(hex: tone.background)
+        chatChrome = Color(hex: NXColorMath.mix(tone.background, tone.accent, dark ? 0.075 : 0.045))
         card = Color(hex: tone.surface)
         field = Color(hex: NXColorMath.mix(tone.surface, dark ? 0xFFFFFF : tone.text, dark ? 0.07 : 0.06))
         text = Color(hex: tone.text)
@@ -176,9 +178,7 @@ struct NXThemed: ViewModifier {
 
 /// Синий круг с белой птичкой — тот же знак, что на iOS.
 ///
-/// Птичка собрана из двух капсул, а не из `Path.stroke`: капсулы дают тот же
-/// силуэт с круглыми концами и одинаково рисуются в SkipUI и SwiftUI. Размер
-/// задаётся диаметром, поэтому знак не зависит от кегля шрифта и остаётся
+/// Размер задаётся диаметром, поэтому знак не зависит от кегля шрифта и остаётся
 /// чётким в списке чатов и в профиле. Клиент только рисует флаг с сервера:
 /// из имени или аватара знак не выводится никогда.
 struct NXVerifiedBadge: View {
@@ -200,13 +200,9 @@ struct NXVerifiedBadge: View {
     var body: some View {
         let width = max(1.2, size * Self.stroke)
         ZStack {
-            // Круг задаёт размер стека: у капсул он свой, и без этого
-            // ZStack сжался бы до птички, а не до диаметра знака.
-            Circle()
-                .fill(p.verified)
-                .frame(width: size, height: size)
-            capsule(Self.a, Self.b, width: width)
-            capsule(Self.b, Self.c, width: width)
+            Circle().fill(p.verified)
+            checkmark.stroke(Color.white, style: StrokeStyle(
+                lineWidth: width, lineCap: .round, lineJoin: .round))
         }
         .frame(width: size, height: size)
         .overlay {
@@ -218,15 +214,12 @@ struct NXVerifiedBadge: View {
         .accessibilityLabel("Подтверждённый аккаунт")
     }
 
-    private func capsule(_ from: CGPoint, _ to: CGPoint, width: CGFloat) -> some View {
-        let dx = (to.x - from.x) * size
-        let dy = (to.y - from.y) * size
-        let length = CGFloat(hypot(Double(dx), Double(dy))) + width
-        return Capsule()
-            .fill(Color.white)
-            .frame(width: length, height: width)
-            .rotationEffect(.radians(atan2(Double(dy), Double(dx))))
-            .offset(x: (from.x + to.x) / 2 * size - size / 2,
-                    y: (from.y + to.y) / 2 * size - size / 2)
+    // A single continuous path avoids separate dp rounding at the joint.
+    private var checkmark: Path {
+        var path = Path()
+        path.move(to: CGPoint(x: Self.a.x * size, y: Self.a.y * size))
+        path.addLine(to: CGPoint(x: Self.b.x * size, y: Self.b.y * size))
+        path.addLine(to: CGPoint(x: Self.c.x * size, y: Self.c.y * size))
+        return path
     }
 }
