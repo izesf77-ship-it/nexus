@@ -72,7 +72,7 @@ class SecureStore private constructor() {
                 val editor = prefs()?.edit() ?: return false
                 editor.putString(name, encoded)
                 // The replacement must survive process death before the server switches keys.
-                if (name == "session.pendingRecovery" || name == "session.registration.v1") editor.commit()
+                if (name == "session.pendingRecovery" || name == "session.registration.v1" || name == "session.resume.v1" || name == "session.autoLogin") editor.commit()
                 else { editor.apply(); true }
             } catch (_: Exception) {
                 false
@@ -103,7 +103,7 @@ class SecureStore private constructor() {
             return try {
                 val editor = prefs()?.edit() ?: return false
                 editor.remove(name)
-                if (name == "session.registration.v1") return editor.commit()
+                if (name == "session.registration.v1" || name == "session.resume.v1" || name == "session.autoLogin") return editor.commit()
                 editor.apply()
                 true
             } catch (_: Exception) {
