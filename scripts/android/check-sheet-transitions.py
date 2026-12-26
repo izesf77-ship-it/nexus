@@ -18,8 +18,8 @@ struct Chat { let id: String }
     let chatKey = "A"
     let backToken = UUID()
     var callScope = "owner/A"
-    var leaving = false, callActive = false, showMenu = false, showPeer = false
-    var showMembers = false, showBackground = false, showLibrary = false
+    var leaving = false, callActive = false
+    var headerPanel: String?
     var showStickers = false, showAttach = false, showEmoji = false
     var showPhoto = false, showForward = false
     var presented: [String] = []
@@ -48,9 +48,9 @@ let account = screen.request("old account")
 screen.callScope = "other/A"
 await account.value
 let menu = screen.request("second sheet")
-screen.showMenu = true
+screen.headerPanel = "menu"
 await menu.value
-screen.showMenu = false
+screen.headerPanel = nil
 let incoming = screen.request("incoming call")
 screen.callActive = true
 await incoming.value
