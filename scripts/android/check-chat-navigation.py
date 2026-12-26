@@ -4,11 +4,19 @@ import tempfile, os, subprocess
 
 source = (Path(__file__).resolve().parents[2] / "Sources/NexusAndroid/Session.swift").read_text()
 state = source[source.index("    private var historyRequest:"):source.index("\n    }", source.index("    private func resetHistoryRequest")) + 6]
-method = source[source.index("    @MainActor public func loadMessages"):source.index("    /// Итог сборки")]
+method = source[source.index("    private func publishHistory"):source.index("    /// Итог сборки")]
 swift = """
 import Foundation
 struct APIChat { let id: String; let type = "system"; let unreadCount = 1; let isSaved = false }
-struct Message { let id: String; let seq: Int64; let isPending = false }
+enum Status { case sent, sending, failed }
+struct Message {
+    let id: String
+    let seq: Int64
+    var chatId = "A"
+    var status = Status.sent
+    var isPending: Bool { status == .sending }
+}
+typealias ChatMessage = Message
 struct Page {
     let messages: [Message]
     let earlier: Int64? = nil
@@ -36,6 +44,15 @@ final class Core {}
         reads.append(handledMaxSeq)
     }
 """ + state + "\n" + method + """
+    func verifyMerge() {
+        messages = [Message(id: "retry", seq: 4, status: .failed),
+                    Message(id: "upload", seq: 5, status: .sending),
+                    Message(id: "other", seq: 6, chatId: "B", status: .failed)]
+        publishHistory([Message(id: "sent", seq: 1)], chatID: "A")
+        precondition(messages.map { $0.id } == ["sent", "retry", "upload"])
+        publishHistory([Message(id: "upload", seq: 5)], chatID: "A")
+        precondition(messages.map { $0.id } == ["upload", "retry"])
+    }
     func begin(_ id: String) async -> Task<Void, Never> {
         resetHistoryRequest()
         let item = APIChat(id: id)
@@ -67,7 +84,8 @@ let retry = await h.begin("A")
 h.pending.removeFirst().resume(returning: Page(messages:[Message(id:"latest",seq:3)]))
 await retry.value
 precondition(!h.historyFailed && !h.isLoadingMessages && h.reads == [3] && h.messages.first?.id == "latest")
-print("PASS: delayed reply, stale error, same chat reopened, retry, read isolation")
+h.verifyMerge()
+print("PASS: pending and failed sends, delayed reply, stale error, same chat reopened, retry, read isolation")
 """
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / 'main.swift'

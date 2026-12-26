@@ -41,7 +41,7 @@ struct ProfileView: View {
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 4)
-                    .padding(.bottom, 30)
+                    .padding(.bottom, 96)
                 }
             }
             .toolbar(.hidden, for: .navigationBar)

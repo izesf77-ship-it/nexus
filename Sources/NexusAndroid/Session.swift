@@ -869,7 +869,8 @@ public final class Session {
 
     public func closeChat() {
         resetEarlier()
-        flushDrafts()
+        // Don't re-encrypt an unchanged draft archive on every back gesture.
+        if draftWrite != nil { flushDrafts() }
         // Закрытие черновика удаляет только локальное состояние (draft-
         // профиль/сообщения); серверных мутаций при этом нет. Материализованный
         // чат остаётся настоящим серверным чатом в списке.
@@ -905,6 +906,16 @@ public final class Session {
         verifiedMembers = verified
     }
 
+    // A REST page does not include local uploads and failed sends. Keep
+    // them visible for retry without changing history cache or receipts.
+    private func publishHistory(_ rows: [ChatMessage], chatID: String) {
+        let known = Set(rows.map(\.id))
+        let local = messages.filter {
+            $0.chatId == chatID && ($0.isPending || $0.status == .failed) && !known.contains($0.id)
+        }
+        messages = rows + local
+    }
+
     @MainActor public func loadMessages(for chat: APIChat) async {
         // Черновик не серверный чат: ни REST-истории, ни MLS-группы, ни
         // read receipt, ни unread.
@@ -932,13 +943,7 @@ public final class Session {
                 let loaded = try await loadHistory(for: chat, core: chatCore)
                 guard current() else { return }
                 resetEarlier(loaded.earlier)
-                if chat.isSaved {
-                    let known = Set(loaded.messages.map(\.id))
-                    let pending = messages.filter { $0.isPending && !known.contains($0.id) }
-                    messages = loaded.messages + pending
-                } else {
-                    messages = loaded.messages
-                }
+                publishHistory(loaded.messages, chatID: chat.id)
                 if let barrier = loaded.unresolvedMinSeq {
                     unresolvedMinBarrier[chat.id] = barrier
                 } else {
@@ -1252,6 +1257,7 @@ public final class Session {
         }
         do {
             let loaded = try await loadHistory(for: target, core: chatCore)
+            guard phase == .signedIn, self.chat === chatCore else { return false }
             if let barrier = loaded.unresolvedMinSeq {
                 unresolvedMinBarrier[chatId] = barrier
             } else {
@@ -1261,7 +1267,7 @@ public final class Session {
                                               loaded.handledMaxSeq)
             if openChat?.id == chatId {
                 resetEarlier(loaded.earlier)
-                messages = loaded.messages
+                publishHistory(loaded.messages, chatID: chatId)
             }
             return loaded.unresolvedCount == 0
         } catch {

@@ -265,7 +265,7 @@ struct FeedView: View {
             }
             .padding(.horizontal, 18)
             .padding(.top, 4)
-            .padding(.bottom, 28)
+            .padding(.bottom, 110)
         }
         .scrollIndicators(.hidden)
         .refreshable { await store.reload() }
