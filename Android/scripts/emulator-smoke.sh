@@ -183,6 +183,12 @@ navigate() {
 trap 'adb logcat -d > "$OUT/simulator.log" || true' EXIT
 sleep 10
 capture initial "Новости"
+adb shell cmd statusbar expand-notifications
+capture shade 'Новое сообщение'
+tap_text shade Expand
+capture expanded "Новое сообщение"
+adb shell cmd statusbar collapse
+sleep 1
 adb shell input keyevent HOME
 sleep 14
 for i in 1 2 3; do
@@ -193,10 +199,15 @@ done
 adb shell pidof "$PKG" && fail "still alive before message"
 echo "confirmed process stopped"
 adb shell cmd statusbar expand-notifications
-capture shade 'Новое сообщение'
-tap_text shade Expand
-capture expanded "Новое сообщение"
-tap_text expanded 'Новое сообщение'
+sleep 2
+adb shell uiautomator dump /sdcard/page.xml >/dev/null
+adb pull /sdcard/page.xml "$OUT/afterkill.xml" >/dev/null
+adb exec-out screencap -p > "$OUT/afterkill.png"
+if ! grep -q 'Новое сообщение' "$OUT/afterkill.xml";then
+    adb shell input swipe 500 1650 500 420 350
+    capture afterkill 'Новое сообщение'
+fi
+tap_text afterkill 'Новое сообщение'
 capture coldMessage 'Встретимся завтра'
 tap_text coldMessage Сообщение
 sleep 1
