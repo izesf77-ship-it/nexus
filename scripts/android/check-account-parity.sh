@@ -22,6 +22,7 @@ enum AndroidBridge {
     static func confirmRecovery(rotate: Bool, completion: (String) -> Void) { completion(answer) }
 }
 enum AndroidSecureStore {
+    static func updateEscrow(_ value: Data, owner: String) {}
     static var record = Credentials()
     static var staged: String?
     static var writes = 0

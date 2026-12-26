@@ -63,7 +63,7 @@ final class Session {
         if code != "123456" { throw APIError(code: code == "000000" ? "code_expired" : "invalid_code") }
         return Result(username: "tester")
     }
-    func establish(seed: Data, username: String, credential: Credential, attempt: Int) async throws {
+    func establish(seed: Data, username: String, credential: Credential, key: RecoveryKey, attempt: Int) async throws {
         logins += 1
         if logins == 1 { throw APIError(code: "offline") }
     }
