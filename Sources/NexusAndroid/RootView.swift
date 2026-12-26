@@ -123,7 +123,7 @@ struct RootView: View {
     }
 
     var tabs: some View {
-        VStack(spacing: 0) {
+        ZStack(alignment: .bottom) {
             Group {
                 switch tab {
                 case 0:
@@ -169,7 +169,7 @@ struct NXTabBar: View {
             }
         }
         .padding(5)
-        .background(p.card.opacity(0.76), in: Capsule())
+        .background(p.card.opacity(0.96), in: Capsule())
         .overlay {
             Capsule().stroke(LinearGradient(colors: [Color.white.opacity(0.45), Color.white.opacity(0.06)],
                                             startPoint: .top, endPoint: .bottom), lineWidth: 1)
@@ -177,7 +177,7 @@ struct NXTabBar: View {
         .shadow(color: Color(hex: 0x0B1020).opacity(0.14), radius: 20, x: 0, y: 8)
         .padding(.horizontal, 18)
         .padding(.bottom, 4)
-        .background(p.bg.opacity(0.72))
+
     }
 
     func item(_ index: Int) -> some View {

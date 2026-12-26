@@ -36,6 +36,13 @@ enum AndroidBridge {
         try? AnyDynamicObject(forStaticsOfClassName: "nexus.android.MediaBridge")
     #endif
 
+    static func chatBackEnabled(_ enabled: Bool) {
+        #if os(Android)
+        guard let media else { return }
+        let _: Bool? = try? media.chatBackEnabled(enabled)
+        #endif
+    }
+
     static func pushToken() -> String {
         #if os(Android)
         guard let media else { return "" }

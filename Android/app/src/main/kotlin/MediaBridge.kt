@@ -35,6 +35,11 @@ class MediaBridge private constructor() {
     companion object {
         private var context: Context? = null
         @JvmStatic fun pushToken(): String = context?.let { NexusPush.token(it) }.orEmpty()
+        @JvmStatic fun chatBackEnabled(enabled: Boolean): Boolean {
+            val activity = host.get() as? MainActivity ?: return false
+            activity.runOnUiThread { activity.chatBack.isEnabled = enabled }
+            return true
+        }
         @JvmStatic fun pushSettings(): Boolean = NexusPush.settings()
         @JvmStatic fun pushRegistered(active: Boolean): Boolean {
             val c = context ?: return false

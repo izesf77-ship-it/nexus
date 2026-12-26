@@ -55,6 +55,12 @@ open class MainActivity: AppCompatActivity {
 
     internal val recoveryExport = RecoveryExport(this)
 
+    internal val chatBack = object : androidx.activity.OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            AppDelegate.shared.onChatBack()
+        }
+    }
+
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         logger.info("starting activity")
@@ -63,6 +69,8 @@ open class MainActivity: AppCompatActivity {
         SecureStore.attach(this)
         // Мост к android.* живёт в Kotlin: контекст нужен, чтобы открыть
         // галерею и экраны записи из нативного Swift.
+        // Register before Compose so dialogs and nested destinations get first refusal.
+        onBackPressedDispatcher.addCallback(this, chatBack)
         MediaBridge.attach(this)
         NexusPush.attach(this)
         // Тот же контекст нужен мосту звонков: Swift не может сам открыть

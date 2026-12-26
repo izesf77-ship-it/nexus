@@ -346,7 +346,7 @@ struct NXSettingsScreen: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 10)
-                .padding(.bottom, 30)
+                .padding(.bottom, embedded ? 96 : 30)
             }
         }
     }

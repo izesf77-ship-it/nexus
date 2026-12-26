@@ -245,6 +245,10 @@ struct ChatsView: View {
                     }.buttonStyle(.plain).listRowBackground(p.card)
                 }
             }
+            Color.clear.frame(height: 76)
+                .listRowBackground(p.card)
+                .listRowSeparator(.hidden)
+                .accessibilityHidden(true)
         }
         .refreshable { await session.reloadChats() }
         .listStyle(.plain)
