@@ -48,6 +48,10 @@ on:
       - '.github/workflows/ios-unsigned-ipa.yml'
   workflow_dispatch:
     inputs:
+      require_fcm:
+        description: "Require Firebase configuration for push notifications"
+        type: boolean
+        default: true
       api_url:
         description: "Backend URL baked into the build"
         type: string
@@ -78,10 +82,16 @@ jobs:
 
       - name: Configure Firebase Android client
         env:
+          REQUIRE_FCM: ${{ inputs.require_fcm }}
           FIREBASE_CONFIG: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
         run: |
           if [ -n "$FIREBASE_CONFIG" ]; then
+            umask 077
             printf '%s' "$FIREBASE_CONFIG" > Android/app/google-services.json
+            python3 Android/scripts/check-firebase.py client Android/app/google-services.json
+          elif [ "$REQUIRE_FCM" = true ]; then
+            echo "::error::Set ANDROID_GOOGLE_SERVICES_JSON before building with FCM"
+            exit 1
           else
             echo "::warning::FCM is not configured for this APK"
           fi

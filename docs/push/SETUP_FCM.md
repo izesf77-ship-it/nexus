@@ -27,7 +27,7 @@ reported as disabled and rows stay queued.
 1. <https://console.firebase.google.com>: create (or open) the project, e.g.
    `nexus-prod`.
 2. Add the Android app with the same package name the APK uses
-   (`com.nexus.messenger`); download `google-services.json` for the client
+   (`com.nexus.messenger.android`); download `google-services.json` for the client
    build. The server does not use `google-services.json`.
 3. Enable the HTTP v1 API: Google Cloud console → **APIs & Services → Library
    → Firebase Cloud Messaging API** → Enable. Alternatively Firebase console →
