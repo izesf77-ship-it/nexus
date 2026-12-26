@@ -23,7 +23,7 @@ struct NXChatBackgroundView: View {
                         .opacity(preset.isDark ? 0.5 : 0.65)
                 }.clipped().allowsHitTesting(false)
             }
-            .ignoresSafeArea()
+            .ignoresSafeArea(edges: .bottom)
     }
 
     @ViewBuilder private func pattern(size: CGSize) -> some View {
