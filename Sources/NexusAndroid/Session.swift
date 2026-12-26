@@ -116,6 +116,7 @@ public final class Session {
     let presenceEvents = AndroidPresence()
     private(set) var recoveryOperation: UUID?
     private var cachedKeyRejected = false
+    private(set) var confirmSavedLogin = false
     private var remoteLogout: Task<Void, Never>?
 
     public var me: APIUser?
@@ -361,6 +362,18 @@ public final class Session {
     public func retrySavedSession() async {
         guard !isWorking, let cached = AndroidSecureStore.load(),
               !cached.username.isEmpty, !cached.recoveryKey.isEmpty else { return }
+        guard cached.autoLogin, phase == .signedOut else { return }
+        if confirmSavedLogin {
+            // Only a deliberate tap can use a recovery key on pre-token builds.
+            cachedKeyRejected = false
+            await signIn(username: cached.username, recoveryKey: cached.recoveryKey)
+            if phase == .signedOut, cachedKeyRejected,
+               let staged = AndroidSecureStore.pending(username: cached.username),
+               staged != cached.recoveryKey {
+                await signIn(username: cached.username, recoveryKey: staged)
+            }
+            return
+        }
         self.setPhase(.launching)
         storedSessionAvailable = true
         await restoreSavedSession(cached)
@@ -388,14 +401,23 @@ public final class Session {
             logger.info("session.bootstrap.timeout")
             logger.info("session.phase=signedOut reason=timeout")
         }
-        cachedKeyRejected = false
-        await signIn(username: cached.username, recoveryKey: cached.recoveryKey)
-        // The server may have committed rotation before the client received the response.
-        if restoration == request, phase == .launching, cachedKeyRejected,
-           let staged = AndroidSecureStore.pending(username: cached.username),
-           staged != cached.recoveryKey {
-            await signIn(username: cached.username, recoveryKey: staged)
+        let attempt = authEpoch.begin()
+        confirmSavedLogin = false
+        do {
+            try await resumeSession(cached, attempt: attempt)
+        } catch {
+            if authEpoch.isCurrent(attempt) {
+                if error is MissingResumeRecord {
+                    confirmSavedLogin = true
+                    self.error = "Подтвердите вход один раз. При входе по сохранённому ключу придёт уведомление о восстановлении."
+                } else if error is SessionExpiredError {
+                    self.error = "Не удалось продлить сеанс. Повторите попытку или введите ключ восстановления."
+                } else {
+                    self.error = Session.describe(error)
+                }
+            }
         }
+        if authEpoch.isCurrent(attempt) { isWorking = false }
         timeoutTask.cancel()
         guard restoration == request else { return }
         restoration = nil
@@ -406,6 +428,28 @@ public final class Session {
                 error = "Не удалось восстановить сессию. Войдите по ключу или повторите попытку."
             }
         }
+    }
+
+    private struct MissingResumeRecord: Error {}
+
+    // A cold start is not a recovery. Reuse the access token; APIClient
+    // refreshes it once on 401. Never fall back to login on a network error.
+    @MainActor
+    private func resumeSession(_ cached: AndroidSecureStore.Credentials, attempt: UInt64) async throws {
+        await remoteLogout?.value
+        await AndroidCallTeardown.shared.drain()
+        try requireCurrentAttempt(attempt)
+        guard let record = AndroidSecureStore.resume(username: cached.username,
+                origin: baseURL.absoluteString, device: deviceId) else { throw MissingResumeRecord() }
+        guard let key = RecoveryKey.parse(cached.recoveryKey),
+              let seed = try? Escrow.open(record.escrow, username: cached.username,
+                                          key: key.raw, crypto: primitives)
+        else { throw MissingResumeRecord() }
+        try await installTokens(record.tokens, attempt: attempt)
+        let user = try await api.me()
+        try requireCurrentAttempt(attempt)
+        guard user.id == record.owner else { throw SessionExpiredError() }
+        try await activate(seed: seed, user: user, attempt: attempt)
     }
 
     // MARK: - Вход
@@ -443,7 +487,7 @@ public final class Session {
             let seed = try Escrow.open(fetched.escrow, username: username,
                                        key: key.raw, crypto: primitives)
             try await establish(seed: seed, username: username,
-                                credential: .ticket(fetched.ticket),
+                                credential: .ticket(fetched.ticket), key: key,
                                 attempt: attempt)
             // Login completed and authEpoch is still current. Remember the
             // account so the next launch can restore it; the key is encrypted
@@ -482,7 +526,7 @@ public final class Session {
     /// call flow. Состояние коммитится одной операцией на главном акторе
     /// только после того, как все сетевые шаги прошли.
     private func establish(seed: Data, username: String,
-                           credential: APIClient.RecoveryCredential,
+                           credential: APIClient.RecoveryCredential, key: RecoveryKey,
                            attempt: UInt64) async throws {
         // Teardown прошлого выхода завершаем до сетевых шагов нового входа:
         // detach дожимает end/reject старого звонка транспортом старой сессии,
@@ -515,8 +559,23 @@ public final class Session {
                                          credential: credential,
                                          device: payload)
         try requireCurrentAttempt(attempt)
-        await api.setCredentials(accessToken: result.tokens.accessToken, deviceId: deviceId)
-        await api.setRefreshToken(result.tokens.refreshToken)
+        let sealed = try Escrow.seal(seed: seed, username: username, key: key.raw,
+            salt: RegistrationSecretStore.randomData(32),
+            nonce: RegistrationSecretStore.randomData(12), crypto: primitives)
+        try await MainActor.run {
+            try self.requireCurrentAttempt(attempt)
+            AndroidSecureStore.replaceResume(.init(origin: self.baseURL.absoluteString, device: self.deviceId,
+                username: username, owner: result.user.id, tokens: result.tokens, escrow: sealed))
+        }
+        try await installTokens(result.tokens, attempt: attempt)
+        try await activate(seed: seed, user: result.user, attempt: attempt)
+    }
+
+    private func installTokens(_ pair: TokenPair, attempt: UInt64) async throws {
+        try requireCurrentAttempt(attempt)
+        await api.setRefreshHandler { AndroidSecureStore.rotated($0) }
+        await api.setCredentials(accessToken: pair.accessToken, deviceId: deviceId)
+        await api.setRefreshToken(pair.refreshToken)
         await api.setSessionExpiredHandler { [weak self] in
             Task { @MainActor in
                 guard let self, self.authEpoch.isCurrent(attempt), self.phase == .signedIn else { return }
@@ -525,12 +584,15 @@ public final class Session {
             }
         }
         try requireCurrentAttempt(attempt)
+    }
 
+    private func activate(seed: Data, user: APIUser, attempt: UInt64) async throws {
+        try requireCurrentAttempt(attempt)
         let store = DerivedSecretStore(seed: seed, deviceId: deviceId)
         guard store.isUsable else { throw ChatCryptoError.cryptoUnavailable }
         let bridge = try CryptoBridge(deviceId: deviceId, keys: store)
         if bridge.didCreateFreshState {
-            UserDefaults.standard.set(true, forKey: "nexus.mls.replace." + result.user.id + "." + deviceId)
+            UserDefaults.standard.set(true, forKey: "nexus.mls.replace." + user.id + "." + deviceId)
         }
 
         // Чаты читаем ДО коммита: сетевой сбой не должен оставлять сессию с
@@ -561,20 +623,20 @@ public final class Session {
             self.accountSeed = seed
             self.groupUpdates = AndroidGroupUpdates()
             self.crypto = bridge
-            self.notesHistory = SavedHistory(seed: seed, owner: result.user.id, primitives: RustPrimitives())
-            self.chat = MLSChat(api: self.api, crypto: bridge, userId: result.user.id,
+            self.notesHistory = SavedHistory(seed: seed, owner: user.id, primitives: RustPrimitives())
+            self.chat = MLSChat(api: self.api, crypto: bridge, userId: user.id,
                                 savedHistory: self.notesHistory)
             self.appearance.stop()
-            self.appearance = AndroidAppearance(owner: result.user.id)
-            self.me = result.user
+            self.appearance = AndroidAppearance(owner: user.id)
+            self.me = user
             self.chats = fetchedChats
             // Кэш истории создаётся в момент коммита сессии: ключ выведен из
-            // seed текущего входа, файл — от аккаунта result.user.id. После
+            // seed текущего входа, файл — от аккаунта user.id. После
             // перезапуска процесса уже полученные сообщения читаются отсюда,
             // потому что MLS не расшифрует их повторно.
             let cache = AndroidHistoryCache(seed: seed,
                                             deviceId: self.deviceId,
-                                            userId: result.user.id)
+                                            userId: user.id)
             self.historyCache = cache
             self.draftTexts = cache?.readDrafts() ?? [:]
             if let snapshot = cache?.load(), !snapshot.isEmpty {
@@ -602,6 +664,7 @@ public final class Session {
         try requireCurrentAttempt(attempt)
         let finished = await MainActor.run { () -> Bool in
             guard self.authEpoch.isCurrent(attempt) else { return false }
+            self.confirmSavedLogin = false
             self.setPhase(.signedIn)
             NexusDiagnostics.record(.sessionSignedIn, fields: [
                 .userID: self.me?.id ?? "",
@@ -689,7 +752,9 @@ public final class Session {
         // cached credential is kept (encrypted by AndroidKeyStore) until the
         // person signs in again or clears app data. It is not an MLS/account
         // key reset.
+        confirmSavedLogin = false
         AndroidSecureStore.setAutoLogin(false)
+        AndroidSecureStore.replaceResume(nil)
         storedSessionAvailable = false
         self.setPhase(.signedOut)
         // WS гасится синхронно (stopRealtime + unbind) ещё до регистрации
@@ -704,6 +769,7 @@ public final class Session {
             await previous?.value
             await AndroidCallTeardown.shared.drain()
             await api.setSessionExpiredHandler(nil)
+            await api.setRefreshHandler(nil)
             try? await api.deletePushToken(for: deviceId)
             try? await api.logout()
             await api.clearCredentials()
@@ -2282,6 +2348,7 @@ public final class Session {
                     }
                     try await self.api.rotateRecovery(currentSecret: previous, newSecret: next, escrow: escrow)
                     guard self.recoveryOperation == operation, self.me?.id == owner.id else { return }
+                    AndroidSecureStore.updateEscrow(escrow, owner: owner.id)
                     let saved = AndroidSecureStore.save(username: username, recoveryKey: fresh.text,
                                                         autoLogin: stored.autoLogin)
                     if saved { AndroidSecureStore.discardPending() }
@@ -2501,7 +2568,7 @@ public final class Session {
                 return "Не удалось вывести секрет входа"
             }
             try await establish(seed: seed, username: verified.username,
-                                credential: .secret(secret), attempt: attempt)
+                                credential: .secret(secret), key: key, attempt: attempt)
             try requireCurrentAttempt(attempt)
             storedSessionAvailable = AndroidSecureStore.save(username: verified.username,
                                                             recoveryKey: key.text, autoLogin: true)

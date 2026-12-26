@@ -76,7 +76,7 @@ struct LoginView: View {
                     Button {
                         Task { await session.retrySavedSession() }
                     } label: {
-                        Text("Повторить вход")
+                        Text(session.confirmSavedLogin ? "Войти по сохранённому ключу" : "Повторить вход")
                             .font(.system(size: 14.5, weight: .semibold))
                             .foregroundStyle(p.accent)
                             .frame(maxWidth: .infinity)
