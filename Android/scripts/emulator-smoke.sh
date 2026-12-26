@@ -164,7 +164,14 @@ capture() {
         adb pull /sdcard/page.xml "$OUT/$page.xml" >/dev/null || continue
         wait_for_launcher "$OUT/$page.xml" "$page"
         adb exec-out screencap -p > "$OUT/$page.png"
-        if grep -Fq "$marker" "$OUT/$page.xml"; then echo "PASS: $page / $marker"; return; fi
+        if grep -Fq "$marker" "$OUT/$page.xml"; then
+            # The first partial composition can have a feed title but no tab targets yet.
+            case "$page" in
+                news|again) grep -Fq 'text="Чаты"' "$OUT/$page.xml" || continue ;;
+            esac
+            echo "PASS: $page / $marker"
+            return
+        fi
     done
     fail "Missing $marker on $page"
 }
@@ -174,8 +181,8 @@ navigate() {
 }
 trap 'adb logcat -d > "$OUT/simulator.log" || true' EXIT
 sleep 9
-capture news 'Для Вас'
-navigate news Чаты chats 'Александра Крылова'
+capture news 'Проверка видео со звуком'
+navigate news Чаты chats 'Только непрочитанные'
 navigate chats 'Александра Крылова' direct 'Встретимся завтра'
 navigate direct Прикрепить panel 'Файл'
 adb shell input keyevent 4
@@ -213,7 +220,7 @@ a,b,c,d=map(int,re.findall(r'\d+',n.get("bounds","")))
 subprocess.run(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)],check=True)
 PY
 capture profile 'Изменить профиль'
-navigate profile Новости again 'Для Вас'
+navigate profile Новости again 'Проверка видео со звуком'
 navigate again Чаты list2 'Только непрочитанные'
 navigate list2 'Александра Крылова' reopened 'Встретимся завтра'
 navigate reopened Назад final 'Только непрочитанные'
