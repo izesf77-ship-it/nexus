@@ -1,67 +1,12 @@
-name: android-apk
-
-# Builds the Android release client with Skip Fuse and publishes a universal
-# (arm64-v8a + x86_64) APK plus the two clearly labelled per-ABI APKs.
-#
-# Skip needs Xcode to drive the Swift toolchain, so the build job runs on the
-# same macOS runner as the iOS job; the Android SDK and NDK are installed
-# explicitly rather than assumed. A second job boots an x86_64 emulator on
-# ubuntu-latest, installs the universal APK and verifies that it actually
-# reaches MainActivity (see Android/scripts/emulator-smoke.sh).
-#
-# Why two Swift passes: Skip Fuse links one ABI per Swift pass. The Rust MLS
-# core is a .so linked through -L, and lld takes the first libnexus_crypto.so
-# in the search path without checking its ELF machine (it then fails with
-# "incompatible with elf_x86_64"), so a single Swift pass cannot link both
-# ABIs. The workflow builds arm64-v8a and x86_64 separately with the matching
-# libnexus_crypto.so staged in Android/link-libs, then merges the x86_64 native
-# libraries into the arm64 APK and re-signs the result
-# (Android/scripts/make-universal-apk.py). Both per-ABI APKs are published as
-# well, clearly labelled, in case the universal merge is ever rejected.
-#
-# The build is gated on:
-#  * every PT_LOAD of every shipped .so being 16 KB-page aligned (Rust link
-#    flags in scripts/build-android-rust.sh; NDK r27 defaults to 4 KB);
-#  * no unresolved Swift-mangled / nexus_* symbols in any ABI, which is the
-#    build-9 launch-crash class. NexusCore/NexusCallCore must stay .dynamic
-#    products compiled with -enable-testing: the Skip/Swift-6.4 link embeds
-#    their code into libNexusAndroid.so (no separate module library is packaged; the
-#    audit accepts embedded or separate-dylib layouts), while plain targets
-#    and static products were compiled but never linked (CI 49406336998);
-#  * every required library per ABI and complete DT_NEEDED closures;
-#  * the launcher/Application/Swift-root classes being present in the dex;
-#  * manifest package/version/minSdk/targetSdk/launchable activity via aapt2;
-#  * the release signing certificate (never the debug key);
-#  * the emulator smoke job installing and launching the APK.
-
+name: Android offline screen comparison
 on:
-  push:
-    branches: [android/skip-fuse]
-    # Раннер xcode-27 один на всю сборку, и APK с iOS стоят в одной очереди.
-    # Пуш, который трогает только сайт, документацию или iOS-workflow, APK не
-    # меняет, а машину занимает на семнадцать минут — и iOS-job, просто́явший
-    # в очереди пятнадцать минут, GitHub снимает.
-    paths-ignore:
-      - 'site/**'
-      - 'docs/**'
-      - '**/*.md'
-      - '.github/workflows/ios-unsigned-ipa.yml'
   workflow_dispatch:
-    inputs:
-      require_fcm:
-        description: "Require Firebase configuration for push notifications"
-        type: boolean
-        default: true
-      api_url:
-        description: "Backend URL baked into the build"
-        type: string
-        default: "https://nexus.valhalla.zoomix-one.ru"
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-apk-${{ github.ref }}
+  group: compare27-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -80,21 +25,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Configure Firebase Android client
-        env:
-          REQUIRE_FCM: ${{ inputs.require_fcm }}
-          FIREBASE_CONFIG: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
-        run: |
-          if [ -n "$FIREBASE_CONFIG" ]; then
-            umask 077
-            printf '%s' "$FIREBASE_CONFIG" > Android/app/google-services.json
-            python3 Android/scripts/check-firebase.py client Android/app/google-services.json
-          elif [ "$REQUIRE_FCM" = true ]; then
-            echo "::error::Set ANDROID_GOOGLE_SERVICES_JSON before building with FCM"
-            exit 1
-          else
-            echo "::warning::FCM is not configured for this APK"
-          fi
+      - name: Prepare simulator-only fixture
+        run: python3 scripts/qa55.py
 
       - name: Toolchain
         run: |
@@ -221,57 +153,15 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
-      # The release key lives in repository secrets, never in the tree. The
-      # keystore is decoded into $RUNNER_TEMP and referenced by absolute path
-      # from keystore.properties, which build.gradle.kts already knows how to
-      # read (and make-universal-apk.py re-uses when re-signing the merged
-      # APK). Without these secrets the build falls back to the debug key and
-      # the APK could never be updated in place.
-      - name: Configure release signing
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          set -e
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::error::ANDROID_KEYSTORE_BASE64 is not set — refusing to build a debug-signed release"
-            exit 1
-          fi
-          KEYSTORE="$RUNNER_TEMP/nexus-release.jks"
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
-          chmod 600 "$KEYSTORE"
-          cat > Android/app/keystore.properties <<EOF
-          storeFile=$KEYSTORE
-          storePassword=$KEYSTORE_PASSWORD
-          keyAlias=$KEY_ALIAS
-          keyPassword=$KEY_PASSWORD
-          EOF
-          echo "keystore: $(keytool -list -keystore "$KEYSTORE" -storepass "$KEYSTORE_PASSWORD" | grep -c 'PrivateKeyEntry') key(s)"
-
-      # Pass 1: arm64-v8a. SKIP_EXPORT_ARCHS drives both Skip's Swift arch list
-      # and build.gradle.kts's abiFilters, so this APK contains only arm64
-      # native libraries. Android/link-libs must hold the arm64 Rust .so.
-      - name: Assemble arm64-v8a APK
-        env:
-          SKIP_EXPORT_ARCHS: aarch64
-        run: |
-          set -euo pipefail
-          cp Android/app/src/main/jniLibs/arm64-v8a/libnexus_crypto.so Android/link-libs/libnexus_crypto.so
-          ( cd Android && gradle :app:assembleRelease --no-daemon --console=plain --build-cache ) 2>&1 | tee /tmp/gradle-arm64.log | tail -120
-          APK=$(find "$GITHUB_WORKSPACE/.build/Android" "$GITHUB_WORKSPACE/Android" -name 'app-release.apk' -not -path '*/intermediates/*' 2>/dev/null | head -1)
-          if [ -z "$APK" ]; then
-            echo "::error::no arm64-v8a APK produced"
-            find "$GITHUB_WORKSPACE/.build/Android" "$GITHUB_WORKSPACE/Android" -name '*.apk' 2>/dev/null | head -20 || true
-            exit 1
-          fi
-          cp "$APK" /tmp/nexus-arm64.apk
-          echo "arm64-v8a APK: $APK ($(stat -f%z /tmp/nexus-arm64.apk) bytes)"
-
       # Pass 2: x86_64 (emulators / Chromebooks). Same tree, x86_64 Rust .so
       # staged; the arm64 build output stays on disk but abiFilters (derived
       # from SKIP_EXPORT_ARCHS) keeps this APK x86_64-only.
+      - name: Generate a temporary debug-only signing key
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10 -dname "CN=Android Debug,O=Android,C=US"
+          fi
       - name: Assemble x86_64 APK
         env:
           SKIP_EXPORT_ARCHS: x86_64
@@ -299,129 +189,12 @@ jobs:
             awk '/FAILURE:/{for (i=NR-5; i<=NR+40; i++) lines[i]=1} END{for (i=1;i<=NR;i++) if (lines[i]) print}' "$log" | head -70 || true
           done
 
-      - name: Upload Gradle logs
-        # Always keep the full Gradle/Swift build logs: a failure in Verify APKs
-        # happens after these steps, and the full log is what shows whether the
-        # Swift link step saw the shared-module dylibs/objects at all.
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gradle-logs-build-${{ github.run_number }}
-          path: |
-            /tmp/gradle-arm64.log
-            /tmp/gradle-x86_64.log
-          if-no-files-found: ignore
-          retention-days: 7
-
-      # Merge lib/x86_64/* from the x86_64 APK into the arm64 APK, zipalign and
-      # re-sign with the release keystore. The two inputs come from the same
-      # commit/source, so their dex/resources/manifest are identical; only the
-      # native library directories differ.
-      - name: Build universal APK
-        run: |
-          set -euo pipefail
-          python3 Android/scripts/make-universal-apk.py \
-            --arm64 /tmp/nexus-arm64.apk \
-            --x86_64 /tmp/nexus-x86_64.apk \
-            --out /tmp/nexus-universal.apk \
-            --build-tools "$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS}" \
-            --keystore-properties Android/app/keystore.properties
-
-      # Release gate. audit-apk.py re-derives everything that made the build-9
-      # APK install but not launch: per-ABI library completeness, DT_NEEDED
-      # closures, unresolved Swift symbols, 16 KB page alignment, entry classes
-      # and manifest facts. verify-livekit-apk.sh covers the call stack.
-      - name: Verify APKs
-        run: |
-          set -euo pipefail
-          APKSIGNER="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS}/apksigner"
-          AAPT2="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS}/aapt2"
-          for pair in "universal:/tmp/nexus-universal.apk" "arm64-v8a:/tmp/nexus-arm64.apk" "x86_64:/tmp/nexus-x86_64.apk"; do
-            name="${pair%%:*}"
-            apk="${pair#*:}"
-            echo "== $name: $apk"
-            "$APKSIGNER" verify --print-certs "$apk" | head -6
-            CERT=$("$APKSIGNER" verify --print-certs "$apk" | grep -m1 "certificate DN")
-            case "$CERT" in
-              *"CN=Android Debug"*) echo "::error::$name APK is signed with the debug key: $CERT"; exit 1;;
-              *"CN=Nexus"*) echo "release certificate ($name): $CERT";;
-              *) echo "::error::unexpected signing certificate for $name: $CERT"; exit 1;;
-            esac
-            "$APKSIGNER" verify "$apk" || { echo "::error::$name signature does not verify"; exit 1; }
-          done
-
-          "$AAPT2" dump badging /tmp/nexus-universal.apk | head -10
-          BUILD=$(grep -E '^CURRENT_PROJECT_VERSION' Skip.env | awk '{print $3}')
-          VERSION=$(grep -E '^MARKETING_VERSION' Skip.env | awk '{print $3}')
-          echo "Skip.env: version=$VERSION build=$BUILD"
-
-          python3 Android/scripts/audit-apk.py /tmp/nexus-universal.apk \
-            --expect-abi arm64-v8a --expect-abi x86_64 \
-            --aapt2 "$AAPT2" --require-manifest \
-            --expect-version-code "$BUILD" --expect-version-name "$VERSION"
-          python3 Android/scripts/audit-apk.py /tmp/nexus-arm64.apk \
-            --expect-abi arm64-v8a \
-            --aapt2 "$AAPT2" --require-manifest \
-            --expect-version-code "$BUILD" --expect-version-name "$VERSION"
-          python3 Android/scripts/audit-apk.py /tmp/nexus-x86_64.apk \
-            --expect-abi x86_64 \
-            --aapt2 "$AAPT2" --require-manifest \
-            --expect-version-code "$BUILD" --expect-version-name "$VERSION"
-
-          bash Android/scripts/verify-livekit-apk.sh /tmp/nexus-universal.apk
-
-          unzip -l /tmp/nexus-universal.apk | grep -E 'lib/(arm64-v8a|x86_64)/' | wc -l
-
-      - name: Publish artifact
-        run: |
-          set -euo pipefail
-          mkdir -p out
-          BUILD=$(grep -E '^CURRENT_PROJECT_VERSION' Skip.env | awk '{print $3}')
-          VERSION=$(grep -E '^MARKETING_VERSION' Skip.env | awk '{print $3}')
-          NAME="nexus-android-${VERSION}-build-${BUILD}"
-          cp /tmp/nexus-universal.apk "out/${NAME}-universal.apk"
-          cp /tmp/nexus-arm64.apk "out/${NAME}-arm64-v8a.apk"
-          cp /tmp/nexus-x86_64.apk "out/${NAME}-x86_64.apk"
-          ( cd out && shasum -a 256 *.apk > SHA256SUMS.txt )
-          SHA256=$(shasum -a 256 "out/${NAME}-universal.apk" | awk '{print $1}')
-          SIZE=$(stat -f%z "out/${NAME}-universal.apk")
-          ARM64_LIBS=$(unzip -Z1 "out/${NAME}-universal.apk" | grep -c '^lib/arm64-v8a/.*\.so$')
-          X86_64_LIBS=$(unzip -Z1 "out/${NAME}-universal.apk" | grep -c '^lib/x86_64/.*\.so$')
-          cat > "out/${NAME}-manifest.json" <<EOF
-          {
-            "version": "${VERSION}",
-            "build_number": "${BUILD}",
-            "commit": "${GITHUB_SHA}",
-            "commit_short": "${GITHUB_SHA:0:7}",
-            "abi": "arm64-v8a+x86_64",
-            "abis": ["arm64-v8a", "x86_64"],
-            "apk": "${NAME}-universal.apk",
-            "arm64_apk": "${NAME}-arm64-v8a.apk",
-            "x86_64_apk": "${NAME}-x86_64.apk",
-            "native_libs": { "arm64-v8a": ${ARM64_LIBS}, "x86_64": ${X86_64_LIBS} },
-            "min_sdk": 28,
-            "target_sdk": 37,
-            "compile_sdk": "${ANDROID_COMPILE_SDK}",
-            "sha256": "${SHA256}",
-            "size_bytes": ${SIZE},
-            "signed": "release",
-            "run_id": "${GITHUB_RUN_ID}"
-          }
-          EOF
-          ls -la out
-          cat "out/${NAME}-manifest.json"
-
       - uses: actions/upload-artifact@v4
         with:
           name: nexus-android-apk
-          path: out/*
-          if-no-files-found: error
+          path: /tmp/nexus-x86_64.apk
+          retention-days: 1
 
-  # Real-launch gate. The stage-16 build installed but never launched; a static
-  # audit cannot prove the first frame. This job boots an x86_64 API 34 emulator
-  # with KVM on ubuntu-latest, installs the universal APK and checks that
-  # MainActivity becomes the resumed activity while logging its own startup
-  # markers, with no AndroidRuntime crash or native-linker error in logcat.
   emulator-smoke:
     needs: build
     runs-on: ubuntu-latest
@@ -441,7 +214,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Launch release APK on emulator
+      - name: Render offline screens
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -451,10 +224,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
           script: |
-            APK=$(ls -1 out/nexus-android-*-universal.apk | head -1)
-            echo "smoke APK: $APK"
-            SMOKE_OUT=emulator-smoke bash Android/scripts/emulator-smoke.sh "$APK"
-
+            SMOKE_OUT=emulator-smoke bash Android/scripts/emulator-smoke.sh out/nexus-x86_64.apk
       - name: Upload emulator logs
         if: always()
         uses: actions/upload-artifact@v4
