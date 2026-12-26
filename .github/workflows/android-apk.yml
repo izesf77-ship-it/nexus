@@ -1,202 +1,25 @@
 name: Android offline screen comparison
 on:
   workflow_dispatch:
+    inputs:
+      qa_run:
+        description: ID of the offline compare-screens workflow providing nexus-x86_64.apk
+        required: true
+        type: string
+      route:
+        type: choice
+        options: [profile, chat, menu, full, baseline]
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: compare27-${{ github.ref }}
+  group: routes-${{ github.ref }}-${{ inputs.route }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: macos-latest
-    env:
-      # 28 is what Skip's libs.versions.android.sdk.min produces and what the
-      # APK manifest actually declares (the old workflow echoed 26 here, which
-      # only made the published manifest JSON wrong). targetSdk is 37.
-      ANDROID_API_LEVEL: "28"
-      ANDROID_COMPILE_SDK: "37.1"
-      ANDROID_BUILD_TOOLS: "37.0.0"
-      ANDROID_NDK_VERSION: "27.2.12479018"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Prepare simulator-only fixture
-        run: python3 scripts/qa54.py
-
-      - name: Toolchain
-        run: |
-          xcodebuild -version
-          swift --version
-          rustc --version
-          python3 --version
-          java -version 2>&1 | head -2
-
-      - name: Install Skip
-        run: |
-          brew install skip || brew install skiptools/skip/skip
-          skip version
-
-      - name: Install Android SDK and NDK
-        run: |
-          if [ -z "${ANDROID_HOME:-}" ]; then
-            export ANDROID_HOME="$HOME/Library/Android/sdk"
-            export ANDROID_SDK_ROOT="$ANDROID_HOME"
-          fi
-          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
-
-          if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            mkdir -p "$ANDROID_HOME/cmdline-tools"
-            curl -sSL -o /tmp/cmdline.zip https://dl.google.com/android/repository/commandlinetools-mac-11076708_latest.zip
-            unzip -q /tmp/cmdline.zip -d "$ANDROID_HOME/cmdline-tools"
-            mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
-          fi
-
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "platform-tools" \
-            "platforms;android-${ANDROID_COMPILE_SDK}" \
-            "build-tools;${ANDROID_BUILD_TOOLS}" \
-            "ndk;${ANDROID_NDK_VERSION}"
-
-          # ANDROID_NDK_HOME is exported only for the Rust build below. The
-          # Swift Android toolchain brings its own NDK (r30) and looks it up
-          # itself; a global value pointing at a different NDK makes it report
-          # "No Android NDK is installed".
-          echo "PATH=$ANDROID_HOME/platform-tools:$PATH" >> "$GITHUB_ENV"
-
-      # Swift does not cross-compile to Android with Xcode alone: Skip installs
-      # the official Swift SDK for Android into ~/Library/org.swift.swiftpm.
-      # Without it the Gradle build stops with "No SDKs were installed". The
-      # SDK includes the aarch64 and x86_64 sysroots used by the two passes.
-      - name: Install Swift SDK for Android
-        run: |
-          # Skip installs the host toolchain with swiftly, then the SDK bundle
-          # that matches it. swiftly is not preinstalled on the runner.
-          brew install swiftly || brew upgrade swiftly
-          # swiftly needs its config before it can install anything; the
-          # toolchain itself is installed by Skip, so skip that here.
-          if [ ! -f "$HOME/.swiftly/config.json" ]; then
-            swiftly init --quiet-shell-followup --assume-yes --skip-install
-          fi
-          skip android sdk install || { cat /tmp/skip-install-*.txt 2>/dev/null || true; exit 1; }
-          skip android sdk list || true
-
-      - name: Build Rust core for Android
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.ANDROID_NDK_VERSION }}
-        run: |
-          rustup target add aarch64-linux-android x86_64-linux-android
-          # Skip's metadata pass builds the package for the iOS triple too, and
-          # links the C ABI for that architecture. Same crate, real library.
-          rustup target add aarch64-apple-ios
-          cargo build --release -p nexus-crypto --target aarch64-apple-ios
-          chmod +x scripts/build-android-rust.sh
-          # Builds both release ABIs with 16 KB PT_LOAD alignment flags and
-          # stages arm64-v8a in Android/link-libs (CI re-stages x86_64 before
-          # the second Swift pass). See scripts/build-android-rust.sh.
-          ABIS=arm64-v8a,x86_64 bash scripts/build-android-rust.sh
-          ls -la Android/app/src/main/jniLibs/arm64-v8a/ Android/app/src/main/jniLibs/x86_64/
-          # Fail fast: a 4 KB-aligned Rust .so silently breaks 16 KB-page
-          # Android 15/16 devices even when everything else builds.
-          python3 Android/scripts/audit-apk.py --so-dir Android/app/src/main/jniLibs/arm64-v8a --abi arm64-v8a
-          python3 Android/scripts/audit-apk.py --so-dir Android/app/src/main/jniLibs/x86_64 --abi x86_64
-          test -f Android/link-libs/libnexus_crypto.so
-
-      # The five primitives Android borrows from the crate are checked against
-      # published vectors (RFC 8032, RFC 5869, RFC 8439) before anything is
-      # packaged: if these drift, an escrow sealed on iOS stops opening here.
-      - name: Test platform crypto vectors
-        run: cargo test -p nexus-crypto --test platform_crypto -- --nocapture
-
-      - name: Verify header matches the crate
-        run: |
-          # The SwiftPM module map ships a copy of the header; a silent drift
-          # here would let Android compile against a different ABI than iOS.
-          diff -u crates/nexus-crypto/include/nexus_crypto.h Sources/NexusCryptoBridge/nexus_crypto.h
-
-      - name: Resolve Swift packages
-        run: |
-          swift package resolve
-
-      - name: Skip prebuild (diagnostics)
-        run: |
-          # The Gradle plugin consumes the skipstone plugin outputs. They only
-          # appear after SwiftPM has built the target, so a Swift error shows up
-          # as a missing file in Gradle — surface the real message first.
-          # The prebuild builds the NexusAndroid, NexusCore and NexusCallCore
-          # dynamic products for arm64-apple-ios. Their links need
-          # target/aarch64-apple-ios/release/libnexus_crypto.a (built above),
-          # which is why the Rust iOS target must exist before this step.
-          skip plugin --prebuild --package-path "$PWD" --plugin-ref /tmp/skip-plugin.txt || true
-          echo "--- plugin ref ---"
-          cat /tmp/skip-plugin.txt || true
-          echo "--- outputs ---"
-          ls -R .build/plugins/outputs 2>/dev/null | head -40 || true
-
-      # A cold Gradle run spends most of its 16 minutes re-downloading the
-      # AndroidX/Kotlin artifacts and re-running unchanged Kotlin compile
-      # tasks. Both are cacheable: the dependency cache is keyed by the build
-      # files, the task cache by input hashes.
-      - name: Cache Gradle
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('Android/**/*.gradle*', 'Android/**/gradle-wrapper.properties', 'Skip.env', 'Package.resolved') }}
-          restore-keys: |
-            gradle-${{ runner.os }}-
-
-      # Pass 2: x86_64 (emulators / Chromebooks). Same tree, x86_64 Rust .so
-      # staged; the arm64 build output stays on disk but abiFilters (derived
-      # from SKIP_EXPORT_ARCHS) keeps this APK x86_64-only.
-      - name: Generate a temporary debug-only signing key
-        run: |
-          mkdir -p "$HOME/.android"
-          if [ ! -f "$HOME/.android/debug.keystore" ]; then
-            keytool -genkeypair -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10 -dname "CN=Android Debug,O=Android,C=US"
-          fi
-      - name: Assemble x86_64 APK
-        env:
-          SKIP_EXPORT_ARCHS: x86_64
-        run: |
-          set -euo pipefail
-          cp Android/app/src/main/jniLibs/x86_64/libnexus_crypto.so Android/link-libs/libnexus_crypto.so
-          ( cd Android && gradle :app:assembleRelease --no-daemon --console=plain --build-cache ) 2>&1 | tee /tmp/gradle-x86_64.log | tail -120
-          APK=$(find "$GITHUB_WORKSPACE/.build/Android" "$GITHUB_WORKSPACE/Android" -name 'app-release.apk' -not -path '*/intermediates/*' 2>/dev/null | head -1)
-          if [ -z "$APK" ]; then
-            echo "::error::no x86_64 APK produced"
-            find "$GITHUB_WORKSPACE/.build/Android" "$GITHUB_WORKSPACE/Android" -name '*.apk' 2>/dev/null | head -20 || true
-            exit 1
-          fi
-          cp "$APK" /tmp/nexus-x86_64.apk
-          echo "x86_64 APK: $APK ($(stat -f%z /tmp/nexus-x86_64.apk) bytes)"
-
-      - name: Gradle diagnostics
-        if: failure()
-        run: |
-          for log in /tmp/gradle-arm64.log /tmp/gradle-x86_64.log; do
-            [ -f "$log" ] || continue
-            echo "--- $log: first error lines ---"
-            grep -nE "^e: |error:|FAILURE:|What went wrong|Execution failed for task|Caused by:|incompatible with|undefined symbol|cannot locate" "$log" | head -50 || true
-            echo "--- $log: context around first FAILURE ---"
-            awk '/FAILURE:/{for (i=NR-5; i<=NR+40; i++) lines[i]=1} END{for (i=1;i<=NR;i++) if (lines[i]) print}' "$log" | head -70 || true
-          done
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: nexus-android-apk
-          path: /tmp/nexus-x86_64.apk
-          retention-days: 1
-
   emulator-smoke:
-    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -206,6 +29,8 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: nexus-android-apk
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.qa_run }}
           path: out
 
       - name: Enable KVM
@@ -224,7 +49,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
           script: |
-            SMOKE_OUT=emulator-smoke bash Android/scripts/emulator-smoke.sh out/nexus-x86_64.apk
+            ROUTE=${{ inputs.route }} SMOKE_OUT=emulator-smoke bash Android/scripts/emulator-smoke.sh out/nexus-x86_64.apk
       - name: Upload emulator logs
         if: always()
         uses: actions/upload-artifact@v4

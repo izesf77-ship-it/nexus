@@ -182,9 +182,12 @@ navigate() {
 }
 trap 'adb logcat -d > "$OUT/simulator.log" || true' EXIT
 sleep 10
+capture initial "Новости"
 adb shell cmd statusbar expand-notifications
 capture shade 'Новое сообщение'
-tap_text shade 'Новое сообщение'
+tap_text shade Expand
+capture expanded "Новое сообщение"
+tap_text expanded 'Новое сообщение'
 capture warm 'Встретимся завтра'
 tap_text warm Сообщение
 sleep 1
