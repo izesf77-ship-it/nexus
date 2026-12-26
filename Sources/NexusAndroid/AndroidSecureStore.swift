@@ -8,6 +8,7 @@
 //
 
 import Foundation
+import NexusCore
 #if os(Android)
 import SkipFuse
 #endif
