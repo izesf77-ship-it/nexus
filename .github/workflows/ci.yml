@@ -22,8 +22,8 @@ jobs:
           mkdir -p "$package/Sources/Nexus" "$package/Tests/NexusTests"
           cp -r Sources/NexusCryptoBridge "$package/Sources/"
           cp ios/Nexus/Core/{Media.swift,MediaCipher.swift} "$package/Sources/Nexus/"
-          # Only the shared model is needed. Leave out the HTTP client extension.
-          sed '/^extension APIClient {/,$d' ios/Nexus/Core/StickerPacks.swift > "$package/Sources/Nexus/StickerPacks.swift"
+          # Only the shared model is needed. Leave out sticker bundles and the HTTP client.
+          sed '/^struct NXStickerPackItem:/,$d' ios/Nexus/Core/StickerPacks.swift > "$package/Sources/Nexus/StickerPacks.swift"
           cp ios/Tests/MediaPrivacyTests.swift "$package/Tests/NexusTests/"
           cd "$package"
           cat > Package.swift <<'SWIFT'
