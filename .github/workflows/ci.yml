@@ -8,48 +8,41 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        client: [mobile, desktop]
+        include:
+          - client: mobile
+            current: codex/mobile57
+            previous: 76e64464ced96b1cc6945bfdcb997b4de4ba51cc
+          - client: desktop
+            current: codex/windows-015
+            previous: 9707a1e083c90467bbd1d013db530d2b34e278cd
     steps:
       - uses: actions/checkout@v4
-      - name: Check existing signing and device provider configuration
-        if: matrix.client == 'mobile'
-        env:
-          APPLE: ${{ secrets.IOS_DIST_CERTIFICATE_BASE64 != '' || secrets.IOS_CERTIFICATE_BASE64 != '' || secrets.IOS_P12_BASE64 != '' || secrets.BUILD_CERTIFICATE_BASE64 != '' || secrets.APPLE_CERTIFICATE_BASE64 != '' }}
-          PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 != '' || secrets.BUILD_PROVISION_PROFILE_BASE64 != '' || secrets.IOS_PROFILE_BASE64 != '' }}
-          WINDOWS: ${{ secrets.WIN_CSC_LINK != '' || secrets.CSC_LINK != '' || secrets.WINDOWS_CERTIFICATE_BASE64 != '' || secrets.WINDOWS_PFX_BASE64 != '' || secrets.AZURE_CLIENT_ID != '' }}
-          DEVICES: ${{ secrets.BROWSERSTACK_ACCESS_KEY != '' || secrets.SAUCE_ACCESS_KEY != '' || secrets.FIREBASE_TEST_LAB_CREDENTIALS != '' }}
-        run: echo "Apple=$APPLE Profile=$PROFILE Windows=$WINDOWS device_farm=$DEVICES"
-      - uses: actions/checkout@v4
-        if: matrix.client == 'desktop'
         with:
-          ref: 9707a1e083c90467bbd1d013db530d2b34e278cd
+          ref: ${{ matrix.current }}
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.previous }}
           path: base
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Resolve maintained dependencies
-        run: |
-          if [ "${{ matrix.client }}" = desktop ]; then
-            cp -R base/desktop .
-            rm -r crates/nexus-crypto
-            cp -R base/crates/nexus-crypto crates/
-            cp base/Cargo.lock .
-            sed -i 's/rust-version = "1.85"/rust-version = "1.94"/;s/^openmls = "0.9.2"/openmls = "0.10.0"/; /^openmls_/s/"0.6.0"/"0.7.0"/' crates/nexus-crypto/Cargo.toml
-            cargo tree --manifest-path desktop/native/Cargo.toml > native.txt
-          fi
-          cargo tree > resolved.txt
-          grep -E 'curve25519-dalek|crypto-bigint|libcrux-kem|openmls v' resolved.txt | sort -u
-      - uses: actions/upload-artifact@v4
-        with:
-          name: locks-${{ matrix.client }}
-          path: |
-            Cargo.lock
-            desktop/native/Cargo.lock
-            resolved.txt
       - name: Shared client tests
         run: cargo test --locked --features test-faults --all-targets
+      - name: Verify upgrade from shipping version
+        run: |
+          cargo build --locked --bin nexus-crypto-cli
+          cargo build --locked --manifest-path base/Cargo.toml --bin nexus-crypto-cli
+          python3 scripts/check-session-upgrade.py base/target/debug/nexus-crypto-cli target/debug/nexus-crypto-cli
       - name: Desktop adapter
         if: matrix.client == 'desktop'
         run: cargo test --manifest-path desktop/native/Cargo.toml --locked
+      - name: Android host verification
+        if: matrix.client == 'mobile'
+        run: |
+          TOOLCHAIN=$(swift -print-target-info | jq -r .paths.runtimeResourcePath)
+          export PATH="$(realpath "$TOOLCHAIN/../../bin"):$PATH"
+          export LD_LIBRARY_PATH="$PWD/target/debug:${LD_LIBRARY_PATH:-}"
+          cargo build --locked -p nexus-crypto
+          bash scripts/android/verify-parity.sh
       - name: Install RustSec checker
         if: always()
         uses: taiki-e/install-action@cargo-audit
