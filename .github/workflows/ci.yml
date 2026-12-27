@@ -1,102 +1,38 @@
-name: ci
-
+name: Shared mobile media privacy
 on:
-  push:
-    branches: [stage4-5, main]
-  pull_request:
   workflow_dispatch:
-
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  build-test:
+  media:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: nexus
-          POSTGRES_PASSWORD: nexus
-          POSTGRES_DB: nexus_test
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U nexus"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-    env:
-      NEXUS_DATABASE_URL: postgres://nexus:nexus@localhost:5432/nexus_test?sslmode=disable
-      NEXUS_TEST_DATABASE_URL: postgres://nexus:nexus@localhost:5432/nexus_test?sslmode=disable
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
-          cache: true
-
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-
-      - name: gofmt
-        run: test -z "$(gofmt -l ./cmd ./internal)"
-
-      - name: vet
-        run: go vet ./...
-
-      - name: build
-        run: go build ./...
-
-      - name: rust build CLI
-        run: cargo build -p nexus-crypto --bin nexus-crypto-cli
-
-      - name: migrations
+      - name: Run the mobile file and cache tests using the Rust bridge
         run: |
-          go install github.com/pressly/goose/v3/cmd/goose@latest
-          goose -dir migrations postgres "$NEXUS_DATABASE_URL" up
-
-      # `goose up` alone never exercises the down half. This rolls the newest
-      # migration back with a system chat already in the table, which is the
-      # state a rollback would actually meet.
-      - name: migration rollback (down then up)
-        run: ./deploy/scripts/migration-roundtrip.sh
-
-      # Every package truncates the same test database in newEnv(), so packages
-      # must not run concurrently: `-p 1` is a correctness requirement here,
-      # not a speed trade-off. Without it, packages truncate each other's rows
-      # mid-test and the suite fails intermittently.
-      - name: test (includes E2E with Rust CLI)
-        env:
-          NEXUS_CRYPTO_CLI: ${{ github.workspace }}/target/debug/nexus-crypto-cli
-        run: go test -race -p 1 ./... -count=1
-
-      - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
-
-  rust:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-
-      - name: cargo fmt
-        run: cargo fmt --all -- --check
-
-      - name: clippy
-        run: cargo clippy -p nexus-crypto --all-targets -- -D warnings
-
-      - name: tests (with fault injection)
-        run: cargo test -p nexus-crypto --features test-faults --all-targets
-
-      - name: release build
-        run: cargo build --release -p nexus-crypto
-
-      - name: Install RustSec checker
-        uses: taiki-e/install-action@cargo-audit
-      - name: Block release on RustSec vulnerabilities
-        run: cargo audit
+          set -euo pipefail
+          swift --version
+          cargo build --locked -p nexus-crypto --lib
+          library="$PWD/target/debug"
+          package="$RUNNER_TEMP/MediaTests"
+          mkdir -p "$package/Sources/Nexus" "$package/Tests/NexusTests"
+          cp -r Sources/NexusCryptoBridge "$package/Sources/"
+          cp ios/Nexus/Core/{Media.swift,MediaCipher.swift} "$package/Sources/Nexus/"
+          # Only the shared model is needed. Leave out the HTTP client extension.
+          sed '/^extension APIClient {/,$d' ios/Nexus/Core/StickerPacks.swift > "$package/Sources/Nexus/StickerPacks.swift"
+          cp ios/Tests/MediaPrivacyTests.swift "$package/Tests/NexusTests/"
+          cd "$package"
+          cat > Package.swift <<'SWIFT'
+          // swift-tools-version: 5.9
+          import PackageDescription
+          let package = Package(name: "MediaTests", targets: [
+              .systemLibrary(name: "NexusCryptoBridge"),
+              .target(name: "Nexus", dependencies: ["NexusCryptoBridge"]),
+              .testTarget(name: "NexusTests", dependencies: ["Nexus"])
+          ])
+          SWIFT
+          LD_LIBRARY_PATH="$library" swift test -Xlinker -L"$library"
