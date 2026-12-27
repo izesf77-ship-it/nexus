@@ -100,3 +100,36 @@ jobs:
         uses: taiki-e/install-action@cargo-audit
       - name: Block release on RustSec vulnerabilities
         run: cargo audit
+
+  media:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run the mobile file and cache tests using the Rust bridge
+        run: |
+          set -euo pipefail
+          swift --version
+          cargo build --locked -p nexus-crypto --lib
+          library="$PWD/target/debug"
+          package="$RUNNER_TEMP/MediaTests"
+          mkdir -p "$package/Sources/Nexus" "$package/Tests/NexusTests"
+          cp -r Sources/NexusCryptoBridge "$package/Sources/"
+          cp ios/Nexus/Core/{Media.swift,MediaCipher.swift} "$package/Sources/Nexus/"
+          # Only the shared model is needed. Leave out sticker bundles and the HTTP client.
+          sed '/^struct NXStickerPackItem:/,$d' ios/Nexus/Core/StickerPacks.swift > "$package/Sources/Nexus/StickerPacks.swift"
+          cp ios/Tests/MediaPrivacyTests.swift "$package/Tests/NexusTests/"
+          cd "$package"
+          cat > Package.swift <<'SWIFT'
+          // swift-tools-version: 5.9
+          import PackageDescription
+          let package = Package(name: "MediaTests", targets: [
+              .systemLibrary(name: "NexusCryptoBridge"),
+              .target(name: "Nexus", dependencies: ["NexusCryptoBridge"]),
+              .testTarget(name: "NexusTests", dependencies: ["Nexus"])
+          ])
+          SWIFT
+          LD_LIBRARY_PATH="$library" swift test -Xlinker -L"$library"
