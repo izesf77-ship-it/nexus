@@ -109,14 +109,14 @@ struct RootView: View {
         .alert("Не удалось открыть тему", isPresented: $invalidThemeLink) {
             Button("Закрыть", role: .cancel) {}
         } message: { Text("Проверьте ссылку или попросите отправить тему файлом.") }
-        .onOpenURL { url in
+        .onOpenURL(perform: { url in
             if url.scheme?.lowercased() == "nexus", url.host?.lowercased() == "theme" {
                 offeredTheme = NXAndroidThemeLink.decode(url)
                 invalidThemeLink = offeredTheme == nil
             } else {
                 Task { await session.handleInvite(url) }
             }
-        }
+        })
         .task {
             // Bind the current Activity before starting asynchronous keystore work.
             // Root navigation needs an explicit state binding across the
