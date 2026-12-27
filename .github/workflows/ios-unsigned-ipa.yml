@@ -41,7 +41,7 @@ jobs:
   # тратилась на двадцатисекундную проверку, после чего сборка садилась в
   # очередь заново и умирала, не начавшись. Теперь проверка — первый шаг.
   build:
-    runs-on: macos-latest
+    runs-on: xcode-27
     permissions:
       contents: read
       # Needed to look up the previous successful run for the UI change report.
