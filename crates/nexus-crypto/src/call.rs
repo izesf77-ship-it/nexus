@@ -47,7 +47,7 @@ use openmls::prelude::MlsGroup;
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;
 use sha2::{Digest, Sha256};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 use crate::{Client, Error};
 
@@ -388,16 +388,12 @@ fn derive_call_key(
     let epoch = group.epoch().as_u64();
     let roster = roster_digest(group);
     let context = context_bytes(group_id, call_id, epoch, &roster);
-    // OpenMLS returns the exporter output in a heap `Vec`; wrap it so the
-    // allocation is wiped on every path (including the theoretically impossible
-    // wrong-length case) instead of being freed with the key still in it.
-    let raw = Zeroizing::new(
-        group
-            .export_secret(provider.crypto(), CALL_KEY_LABEL, &context, CALL_KEY_LEN)
-            .map_err(|e| Error::Mls(format!("call key exporter: {e:?}")))?,
-    );
+    // OpenMLS 0.10 owns and zeroizes the exported bytes on drop.
+    let raw = group
+        .export_secret(provider.crypto(), CALL_KEY_LABEL, &context, CALL_KEY_LEN)
+        .map_err(|e| Error::Mls(format!("call key exporter: {e:?}")))?;
     let key: [u8; CALL_KEY_LEN] = raw
-        .as_slice()
+        .as_ref()
         .try_into()
         .map_err(|_| Error::Mls("call key exporter returned the wrong length".into()))?;
     Ok(Derived {
