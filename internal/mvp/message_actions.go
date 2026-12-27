@@ -37,6 +37,10 @@ func (s *Server) EditMessage(w http.ResponseWriter, r *http.Request, c session.C
 		writeError(w, http.StatusBadRequest, "invalid_payload", "payload must be 1..262144 bytes")
 		return
 	}
+	if !applicationEnvelope.Match(req.Payload) {
+		writeError(w, http.StatusBadRequest, "invalid_payload", "expected an encrypted message envelope")
+		return
+	}
 
 	ctx := r.Context()
 	var senderID, typ, chatType string

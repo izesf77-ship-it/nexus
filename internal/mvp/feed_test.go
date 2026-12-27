@@ -675,7 +675,7 @@ func TestReadReceiptsReachTheSender(t *testing.T) {
 	}
 	e.do(http.MethodPost, "/v1/chats/"+chat.ID+"/messages", alice.Token, alice.ID, map[string]any{
 		"client_msg_id": uuid.NewString(), "type": "mls_application",
-		"payload": map[string]any{"ciphertext": "AAAA"},
+		"payload": map[string]any{"ciphertext_hex": "AAAA"},
 	}, http.StatusCreated, &sent)
 
 	// Before anyone confirms anything, the sender must see zero, not "read".
