@@ -5,7 +5,6 @@ use super::{Client, Error};
 use openmls::prelude::tls_codec::Deserialize;
 use openmls::prelude::*;
 use sha2::{Digest,Sha256};
-use zeroize::Zeroizing;
 use serde::{Deserialize as SerdeDeserialize, Serialize as SerdeSerialize};
 
 const RECEIPT_PREFIX: &[u8] = b"nexus.direct-rekey.v1|";
@@ -54,9 +53,9 @@ fn digest(group_id:&[u8],seq:u64,event:&[u8],sender:&[u8],welcome:&[u8],commit:&
     h.finalize().into()
 }
 fn state_binding(c:&Client,group:&MlsGroup,digest:&[u8;32])->Result<[u8;32],Error>{
-    let secret=Zeroizing::new(group.export_secret(c.provider.crypto(),BIND_LABEL,digest,32)
-        .map_err(|_|Error::DirectResetConflict)?);
-    Ok(Sha256::digest(secret.as_slice()).into())
+    let secret=group.export_secret(c.provider.crypto(),BIND_LABEL,digest,32)
+        .map_err(|_|Error::DirectResetConflict)?;
+    Ok(Sha256::digest(secret.as_ref()).into())
 }
 impl Client {
     /// Only for a DIRECT chat's authenticated peer reset, after current server

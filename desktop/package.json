@@ -1,6 +1,6 @@
 {
   "name": "nexus-desktop",
-  "version": "0.14.3",
+  "version": "0.15.0",
   "description": "Nexus Desktop — клиент мессенджера Nexus",
   "main": "electron/main.cjs",
   "scripts": {
