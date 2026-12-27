@@ -15,5 +15,8 @@ jobs:
           cargo build --locked -p nexus-crypto
       - name: Android host tests
         run: |
+          TOOLCHAIN=$(swift -print-target-info | jq -r .paths.runtimeResourcePath)
+          export PATH="$(realpath "$TOOLCHAIN/../../bin"):$PATH"
+          swift-frontend --version
           export LD_LIBRARY_PATH="$PWD/target/debug:${LD_LIBRARY_PATH:-}"
           bash scripts/android/verify-parity.sh
