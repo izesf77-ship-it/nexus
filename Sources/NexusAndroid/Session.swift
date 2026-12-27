@@ -120,10 +120,19 @@ public final class Session {
     private var remoteLogout: Task<Void, Never>?
 
     public var me: APIUser?
-    public var chats: [APIChat] = []
-    var inbox: [APIChat] {
-        NXInbox.ordered(chats.filter { $0.isInboxChat }, pinned: { $0.pinned == true }, saved: { $0.isSaved })
+    // Build the shared ordering once per snapshot rather than from each
+    // tab badge, subtitle, search filter and list on every view update.
+    public var chats: [APIChat] = [] {
+        didSet {
+            let ordered = NXInbox.ordered(chats.filter { $0.isInboxChat },
+                                          pinned: { $0.pinned == true }, saved: { $0.isSaved })
+            inbox = ordered
+            let count = ordered.reduce(0) { $0 + $1.unreadCount }
+            if unreadTotal != count { unreadTotal = count }
+        }
     }
+    private(set) var inbox: [APIChat] = []
+    private(set) var unreadTotal = 0
     private(set) var chatListFailed = false
     /// Устройства аккаунта для экрана настроек.
     public var devices: [APIDevice] = []
@@ -637,6 +646,14 @@ public final class Session {
         }
         try requireCurrentAttempt(attempt)
 
+        // A full cache can contain 30,000 records. Read, authenticate
+        // and decode it on a worker; publish only for this sign-in attempt.
+        let cache = AndroidHistoryCache(seed: seed, deviceId: deviceId, userId: user.id)
+        let (snapshot, restoredDrafts) = await Task.detached(priority: .userInitiated) {
+            (cache?.load(), cache?.readDrafts() ?? [:])
+        }.value
+        try requireCurrentAttempt(attempt)
+
         // Коммит состояния — одной операцией на главном акторе. После него UI
         // ещё не signedIn: права звонить у него не будет до attach call flow.
         // Проверка поколения — внутри замыкания: выход, случившийся между
@@ -653,15 +670,8 @@ public final class Session {
             self.appearance = AndroidAppearance(owner: user.id)
             self.me = user
             self.chats = fetchedChats
-            // Кэш истории создаётся в момент коммита сессии: ключ выведен из
-            // seed текущего входа, файл — от аккаунта user.id. После
-            // перезапуска процесса уже полученные сообщения читаются отсюда,
-            // потому что MLS не расшифрует их повторно.
-            let cache = AndroidHistoryCache(seed: seed,
-                                            deviceId: self.deviceId,
-                                            userId: user.id)
             self.historyCache = cache
-            self.draftTexts = cache?.readDrafts() ?? [:]
+            self.draftTexts = restoredDrafts
             if resumed, let cache, !UserDefaults.standard.bool(forKey: "feed.draft.upgraded"),
                let old = UserDefaults.standard.string(forKey: "feed.draft"), !old.isEmpty {
                 if self.draftTexts[Self.postDraftKey] == nil { self.draftTexts[Self.postDraftKey] = old }
@@ -670,7 +680,7 @@ public final class Session {
             if !resumed || UserDefaults.standard.string(forKey: "feed.draft") == nil {
                 UserDefaults.standard.set(true, forKey: "feed.draft.upgraded")
             }
-            if let snapshot = cache?.load(), !snapshot.isEmpty {
+            if let snapshot, !snapshot.isEmpty {
                 self.decodedHistory = snapshot.messages
                 self.handledEnvelopeIDs = snapshot.handled
             }
@@ -2312,8 +2322,10 @@ public final class Session {
         }
         guard me?.id == owner else { return }
         if let index = chats.firstIndex(where: { $0.id == target.id }) {
-            chats[index].pinned = updated.pinned
-            chats[index].mutedUntil = updated.mutedUntil
+            var row = chats[index]
+            row.pinned = updated.pinned
+            row.mutedUntil = updated.mutedUntil
+            chats[index] = row
         }
         if openChat?.id == target.id {
             openChat?.pinned = updated.pinned

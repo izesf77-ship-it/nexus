@@ -56,6 +56,12 @@ struct RootView: View {
                 case .signedIn:
                     if let chat = displayedChat {
                         ChatView(pushMessage: $pushMessage, session: session, chat: chat).id(chat.id)
+                    } else if let route = pushRoute,
+                              let target = route.split(separator: "\n").first,
+                              session.inbox.contains(where: { $0.id == String(target) }) {
+                        // Cold notification launch. Avoid mounting the feed and
+                        // its network requests for a single frame before chat.
+                        ProgressView()
                     } else {
                         tabs
                     }
@@ -141,7 +147,10 @@ struct RootView: View {
 
     @MainActor private func openNotification(_ route: String) async {
         let parts = route.components(separatedBy: "\n")
-        guard parts.count == 2, !parts[0].isEmpty, let owner = session.me?.id else { return }
+        guard parts.count == 2, !parts[0].isEmpty, let owner = session.me?.id else {
+            if pushRoute == route { pushRoute = nil }
+            return
+        }
         let id = parts[0]
         tab = 1
         showDiagnostics = false
@@ -201,7 +210,7 @@ struct RootView: View {
     }
 
     var tabBar: some View {
-        NXTabBar(selection: $tab, unread: session.inbox.reduce(0) { $0 + $1.unreadCount },
+        NXTabBar(selection: $tab, unread: session.unreadTotal,
                  onOpenDiagnostics: { showDiagnostics = true })
     }
 }

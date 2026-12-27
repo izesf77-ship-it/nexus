@@ -79,13 +79,6 @@ jobs:
 
   rust:
     runs-on: ubuntu-latest
-    # rustsec/audit-check publishes a check run (and an issue on findings), so it
-    # needs more than the workflow-wide `contents: read`. Without this the action
-    # fails with "Resource not accessible by integration".
-    permissions:
-      contents: read
-      checks: write
-      issues: write
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -103,8 +96,7 @@ jobs:
       - name: release build
         run: cargo build --release -p nexus-crypto
 
-      - name: "cargo audit (non-blocking — known upstream blockers in OpenMLS 0.9.2)"
-        continue-on-error: true
-        uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install RustSec checker
+        uses: taiki-e/install-action@cargo-audit
+      - name: Block release on RustSec vulnerabilities
+        run: cargo audit

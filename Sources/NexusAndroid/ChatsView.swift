@@ -33,7 +33,7 @@ struct ChatsView: View {
     @State private var readPending = false
     @State private var readFailed = false
 
-    private var people: [APIUser] {
+    private func matchingPeople(in visibleChats: [APIChat]) -> [APIUser] {
         guard filter.searchesPeople, completedQuery == filter.query else { return [] }
         let existing = Set(visibleChats.compactMap { $0.peer?.id })
         return found.filter { !existing.contains($0.id) }
@@ -62,7 +62,7 @@ struct ChatsView: View {
         let all = session.inbox
         let count = all.count
         guard count > 0 else { return "Личные диалоги" }
-        let unread = all.reduce(0) { $0 + $1.unreadCount }
+        let unread = session.unreadTotal
         let title = String(count) + " " + RussianPlural.of(count, "диалог", "диалога", "диалогов")
         guard unread > 0 else { return title }
         return title + " · " + String(unread) + " " + RussianPlural.of(unread, "новое", "новых", "новых")
@@ -73,13 +73,16 @@ struct ChatsView: View {
     // The official system channel stays hidden, as in the iOS chat list.
     private var visibleChats: [APIChat] {
         let current = filter
+        if current.query.isEmpty && !current.unreadOnly { return session.inbox }
         return session.inbox.filter {
             current.matches(title: $0.displayTitle, username: $0.peer?.username, unread: $0.unreadCount)
         }
     }
 
     var body: some View {
-        NavigationStack {
+        let items = visibleChats
+        let people = matchingPeople(in: items)
+        return NavigationStack {
             ZStack(alignment: .bottomTrailing) {
                 p.card.ignoresSafeArea()
 
@@ -112,13 +115,13 @@ struct ChatsView: View {
                     } else if searchFailed && filter.searchesPeople {
                         Button("Повторить поиск людей") { retry += 1 }.foregroundStyle(p.accent)
                     }
-                    if visibleChats.isEmpty && people.isEmpty && filter.searchesPeople && completedQuery != filter.query {
+                    if items.isEmpty && people.isEmpty && filter.searchesPeople && completedQuery != filter.query {
                         Spacer()
-                    } else if visibleChats.isEmpty && people.isEmpty {
+                    } else if items.isEmpty && people.isEmpty {
                         emptyState
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        list
+                        list(items, people: people)
                     }
                 }
             }
@@ -218,8 +221,7 @@ struct ChatsView: View {
         .padding(.bottom, 8)
     }
 
-    var list: some View {
-        let items = visibleChats
+    private func list(_ items: [APIChat], people: [APIUser]) -> some View {
         return List {
             ForEach(items) { chat in
                 swipeRow(chat)

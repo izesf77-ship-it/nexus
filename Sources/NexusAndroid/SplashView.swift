@@ -48,7 +48,6 @@ struct SplashView: View {
                 let compact = proxy.size.height < 430
                 VStack(spacing: compact ? 10 : 22) {
                     NXBrandMark(size: compact ? 66 : 104)
-                        .shadow(color: Color(hex: 0x5C50FF).opacity(0.35), radius: 25)
                     Text("NEXUS")
                         .font(.system(size: compact ? 19 : 23, weight: .bold))
                         .tracking(5)
