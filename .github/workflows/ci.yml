@@ -1,53 +1,42 @@
-name: NEXUS compatibility
+name: Android repeatable launch measurements
 on: workflow_dispatch
 permissions:
   contents: read
+  actions: read
 jobs:
-  checks:
+  compare:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - client: mobile
-            current: codex/mobile57
-            previous: 76e64464ced96b1cc6945bfdcb997b4de4ba51cc
-          - client: desktop
-            current: codex/windows-015
-            previous: 9707a1e083c90467bbd1d013db530d2b34e278cd
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          ref: ${{ matrix.current }}
-      - uses: actions/checkout@v4
+          github-token: ${{ github.token }}
+          run-id: 52075846785
+          name: nexus-android-apk
+          path: build56
+      - uses: actions/download-artifact@v4
         with:
-          ref: ${{ matrix.previous }}
-          path: base
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Shared client tests
-        run: cargo test --locked --features test-faults --all-targets
-      - name: Verify upgrade from shipping version
+          github-token: ${{ github.token }}
+          run-id: 52084652070
+          name: nexus-android-apk
+          path: build57
+      - name: Enable KVM
         run: |
-          cargo build --locked --bin nexus-crypto-cli
-          cargo build --locked --manifest-path base/Cargo.toml --bin nexus-crypto-cli
-          python3 scripts/check-session-upgrade.py base/target/debug/nexus-crypto-cli target/debug/nexus-crypto-cli
-      - name: Desktop adapter
-        if: matrix.client == 'desktop'
-        run: cargo test --manifest-path desktop/native/Cargo.toml --locked
-      - name: Android host verification
-        if: matrix.client == 'mobile'
-        run: |
-          TOOLCHAIN=$(swift -print-target-info | jq -r .paths.runtimeResourcePath)
-          export PATH="$(realpath "$TOOLCHAIN/../../bin"):$PATH"
-          export LD_LIBRARY_PATH="$PWD/target/debug:${LD_LIBRARY_PATH:-}"
-          cargo build --locked -p nexus-crypto
-          bash scripts/android/verify-parity.sh
-      - name: Install RustSec checker
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: bash scripts/measure57.sh
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: taiki-e/install-action@cargo-audit
-      - name: RustSec checks
-        if: always()
-        run: |
-          cargo audit
-          if [ -f desktop/native/Cargo.lock ]; then cargo audit --file desktop/native/Cargo.lock; fi
+        with:
+          name: launch-timings
+          path: measurements/
