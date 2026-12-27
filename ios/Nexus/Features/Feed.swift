@@ -796,7 +796,8 @@ struct FeedComposer: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var session: AppSession
 
-    @State private var text = UserDefaults.standard.string(forKey: "feed.draft") ?? ""
+    @State private var text = ""
+    @State private var draftOwner: String?
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var images: [Data] = []
     @State private var video: FeedVideoDraft?
@@ -830,10 +831,11 @@ struct FeedComposer: View {
                     TextEditor(text: $text)
                         .font(.system(size: 17))
                         .scrollContentBackground(.hidden)
+                        .disabled(posting)
                         .frame(minHeight: 170)
                         .onChange(of: text) { _, value in
                             if value.count > limit { text = String(value.prefix(limit)) }
-                            UserDefaults.standard.set(text, forKey: "feed.draft")
+                            if draftOwner == session.userId { session.drafts.save(text, for: Drafts.post) }
                         }
                 }
 
@@ -959,6 +961,11 @@ struct FeedComposer: View {
                 }
             }
         }
+        .onAppear {
+            draftOwner = session.userId
+            text = session.drafts.text(for: Drafts.post)
+        }
+        .onDisappear { _ = session.drafts.flush() }
     }
 
     private func load(_ items: [PhotosPickerItem]) async {
@@ -985,6 +992,8 @@ struct FeedComposer: View {
         let ok = await store.create(text: text, images: images, video: video)
         posting = false
         if ok {
+            guard draftOwner == session.userId else { return }
+            session.drafts.clear(Drafts.post)
             text = ""
             video = nil
             images = []

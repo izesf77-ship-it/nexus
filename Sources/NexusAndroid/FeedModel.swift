@@ -256,7 +256,6 @@ final class FeedStore {
                 channelID: nil, topics: [], clientID: UUID().uuidString.lowercased())
             posts.insert(post, at: 0)
             seen.insert(post.id)
-            UserDefaults.standard.removeObject(forKey: "feed.draft")
             return true
         } catch {
             self.error = message(error)

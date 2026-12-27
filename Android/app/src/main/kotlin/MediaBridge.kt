@@ -34,6 +34,11 @@ class MediaBridge private constructor() {
     // Skip Reflector uses companionObjectInstance for Swift static calls.
     companion object {
         private var context: Context? = null
+        @JvmStatic fun copyRecovery(text: String): Boolean {
+            val ctx = context ?: return false
+            if (text.isBlank()) return false
+            return RecoveryClipboard.copy(ctx, text)
+        }
         @JvmStatic fun pushToken(): String = context?.let { NexusPush.token(it) }.orEmpty()
         @JvmStatic fun chatBackEnabled(enabled: Boolean): Boolean {
             val activity = host.get() as? MainActivity ?: return false

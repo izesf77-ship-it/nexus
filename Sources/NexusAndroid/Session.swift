@@ -183,6 +183,19 @@ public final class Session {
         composer = text
         guard editing == nil, let id = openChat?.id else { return }
         draftTexts[id] = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+        scheduleDraftWrite()
+    }
+
+    private static let postDraftKey = "feed/post"
+    func postDraft() -> String { draftTexts[Self.postDraftKey] ?? "" }
+
+    func updatePostDraft(_ text: String, owner: String?) {
+        guard let owner, owner == me?.id, phase == .signedIn, text != postDraft() else { return }
+        draftTexts[Self.postDraftKey] = text.isEmpty ? nil : text
+        if text.isEmpty { flushDrafts() } else { scheduleDraftWrite() }
+    }
+
+    private func scheduleDraftWrite() {
         lastDraftChange = Date()
         guard draftWrite == nil else { return }
         draftWrite = Task { @MainActor [weak self] in
@@ -459,7 +472,7 @@ public final class Session {
         let user = try await api.me()
         try requireCurrentAttempt(attempt)
         guard user.id == record.owner else { throw SessionExpiredError() }
-        try await activate(seed: seed, user: user, attempt: attempt)
+        try await activate(seed: seed, user: user, attempt: attempt, resumed: true)
     }
 
     // MARK: - Вход
@@ -596,7 +609,7 @@ public final class Session {
         try requireCurrentAttempt(attempt)
     }
 
-    private func activate(seed: Data, user: APIUser, attempt: UInt64) async throws {
+    private func activate(seed: Data, user: APIUser, attempt: UInt64, resumed: Bool = false) async throws {
         try requireCurrentAttempt(attempt)
         let store = DerivedSecretStore(seed: seed, deviceId: deviceId)
         guard store.isUsable else { throw ChatCryptoError.cryptoUnavailable }
@@ -649,6 +662,14 @@ public final class Session {
                                             userId: user.id)
             self.historyCache = cache
             self.draftTexts = cache?.readDrafts() ?? [:]
+            if resumed, let cache, !UserDefaults.standard.bool(forKey: "feed.draft.upgraded"),
+               let old = UserDefaults.standard.string(forKey: "feed.draft"), !old.isEmpty {
+                if self.draftTexts[Self.postDraftKey] == nil { self.draftTexts[Self.postDraftKey] = old }
+                if cache.saveDrafts(self.draftTexts) { UserDefaults.standard.removeObject(forKey: "feed.draft") }
+            }
+            if !resumed || UserDefaults.standard.string(forKey: "feed.draft") == nil {
+                UserDefaults.standard.set(true, forKey: "feed.draft.upgraded")
+            }
             if let snapshot = cache?.load(), !snapshot.isEmpty {
                 self.decodedHistory = snapshot.messages
                 self.handledEnvelopeIDs = snapshot.handled

@@ -289,7 +289,8 @@ struct RecoveryKeyView: View {
                 actionButton(icon: copied ? "checkmark" : "doc.on.doc",
                              title: copied ? "Скопировано" : "Копировать",
                              tint: NXColor.accent) {
-                    UIPasteboard.general.string = key
+                    UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: key]],
+                        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(60)])
                     copied = true
                     Haptics.success()
                     Task {

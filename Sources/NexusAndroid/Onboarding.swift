@@ -268,8 +268,8 @@ struct NXOnboardingScreen: View {
                 .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
             Button {
-                UIPasteboard.general.string = recoveryKey
-                copied = true
+                copied = AndroidBridge.copyRecovery(recoveryKey)
+                if !copied { note = "Не удалось скопировать ключ" }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copied = false }
             } label: {
                 Text(copied ? "Скопировано" : "Скопировать ключ")

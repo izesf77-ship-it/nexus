@@ -22,6 +22,7 @@ struct NexusApp: App {
                         // Эфемерные индикаторы не должны переживать уход в
                         // фон: к возврату они уже неактуальны, а сокет мог
                         // умереть незаметно.
+                        session.drafts.flush()
                         session.applicationDidEnterBackground()
                     default:
                         break
@@ -78,7 +79,10 @@ final class AppSession: ObservableObject {
     }
 
     @Published private(set) var phase: Phase = .launching
-    @Published private(set) var me: APIUser?
+    @Published private(set) var me: APIUser? {
+        didSet { drafts.bind(me?.id) }
+    }
+    var drafts: Drafts { cache.drafts }
     @Published private(set) var chats: [ChatItem] = []
     var inbox: [ChatItem] {
         let visible = chats.filter { chatModels[$0.id]?.isInboxChat ?? !$0.official }
@@ -1494,7 +1498,7 @@ final class AppSession: ObservableObject {
             outgoingTypingTask?.cancel()
             outgoingTypingTask = nil
         }
-        Drafts.clear(chatID)
+        drafts.clear(chatID)
     }
 
     // MARK: - Ссылки-приглашения
@@ -1841,8 +1845,7 @@ final class AppSession: ObservableObject {
         pending.sort { $0.createdAt < $1.createdAt }
         let result = confirmed + pending
         messages[chatID] = result
-        cache.saveMessages(result, for: chatID)
-        persistHandledEnvelopes()
+        cache.saveMessages(result, for: chatID, handled: handledEnvelopeIDs)
         NexusDiagnostics.record(.messageHistoryMerged, fields: [
             .chatID: chatID,
             .count: String(newMessages),
@@ -2152,8 +2155,8 @@ final class AppSession: ObservableObject {
                                   forwardedFrom: forwardedFrom,
                                   forwardedVerified: forwardedVerified)
         messages[chatID, default: []].append(pending)
-        Drafts.clear(chat.id)
-        Drafts.clear(chatID)
+        // The composer clears its own draft synchronously. A delayed send or
+        // forward must never erase the next message being typed.
         Haptics.tap()
         NexusDiagnostics.record(.messageSendStarted, fields: [
             .chatID: chatID,
@@ -4144,11 +4147,10 @@ final class AppSession: ObservableObject {
                 ))
                 list.sort { $0.seq < $1.seq }
                 messages[chatId] = list
-                cache.saveMessages(list, for: chatId)
                 noteResolved(incoming.id, chatId: chatId)
                 noteHandledEnvelope(incoming.id)
                 noteProcessed(incoming, chatId: chatId)
-                persistHandledEnvelopes()
+                cache.saveMessages(list, for: chatId, handled: handledEnvelopeIDs)
                 NexusDiagnostics.record(.messageReceived, fields: [
                     .chatID: chatId,
                     .messageID: incoming.id,

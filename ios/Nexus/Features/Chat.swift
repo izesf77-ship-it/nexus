@@ -273,7 +273,7 @@ struct DialogueView: View {
                         await session.sendMedia(items, caption: caption, to: chat, onQueued: {
                             if editingMessage == nil && draft == original {
                                 draft = ""
-                                Drafts.clear(chat.id)
+                                session.drafts.clear(chat.id)
                             }
                         })
                     }
@@ -281,7 +281,7 @@ struct DialogueView: View {
             }
         }
         .task {
-            draft = Drafts.text(for: chat.id)
+            if editingMessage == nil { draft = session.drafts.text(for: chat.id) }
             await session.loadMessages(for: chat)
             guard !Task.isCancelled else { return }
             isLoading = false
@@ -296,7 +296,7 @@ struct DialogueView: View {
             }
         }
         .onChange(of: draft) { _, value in
-            Drafts.save(value, for: chat.id)
+            if editingMessage == nil { session.drafts.save(value, for: chat.id) }
             // Исходящее «печатает…»: кадры троттлятся в сессии, а после
             // четырёх секунд тишины приходит явная остановка. Восстановленный
             // черновик без фокуса — не набор текста, поэтому старт только по
@@ -324,6 +324,7 @@ struct DialogueView: View {
             if let message { session.error = message }
         }
         .onDisappear {
+            session.drafts.flush()
             guard review == nil, !showCamera, !showFiles, !showPhotoPicker else { return }
             if voice.isActive { voice.cancel() }
             // Эфемерное состояние диалога не должно пережить сам экран:
@@ -750,8 +751,7 @@ struct DialogueView: View {
                            title: "Редактирование",
                            text: editingMessage.text) {
                     self.editingMessage = nil
-                    draft = ""
-                    Drafts.clear(chat.id)
+                    draft = session.drafts.text(for: chat.id)
                 }
             } else if let replyTarget {
                 contextBar(icon: "arrowshape.turn.up.left",
@@ -1037,7 +1037,7 @@ struct DialogueView: View {
         guard !drafts.isEmpty else { return }
         let caption = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         draft = ""
-        Drafts.clear(chat.id)
+        session.drafts.clear(chat.id)
         Task { await session.sendMedia(drafts, caption: caption, to: chat) }
     }
 
@@ -1084,8 +1084,7 @@ struct DialogueView: View {
 
         if let editingMessage {
             self.editingMessage = nil
-            draft = ""
-            Drafts.clear(chat.id)
+            draft = session.drafts.text(for: chat.id)
             Task { _ = await session.edit(editingMessage, text: text, in: chat) }
             return
         }
@@ -1093,7 +1092,7 @@ struct DialogueView: View {
         let reply = replyTarget?.id
         replyTarget = nil
         draft = ""
-        Drafts.clear(chat.id)
+        session.drafts.clear(chat.id)
         Task { await session.send(text, to: chat, replyTo: reply) }
     }
 
@@ -1106,6 +1105,7 @@ struct DialogueView: View {
     }
 
     private func beginReply(_ message: ChatMessage) {
+        if editingMessage != nil { draft = session.drafts.text(for: chat.id) }
         editingMessage = nil
         replyTarget = message
         inputFocused = true

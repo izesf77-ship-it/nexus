@@ -388,8 +388,8 @@ struct NXSettingsScreen: View {
                             .background(p.card, in: RoundedRectangle(cornerRadius: 16))
                         NXRecoveryExportButton(username: me?.username ?? "", keyText: key.text)
                         Button(copied ? "Скопировано" : "Скопировать ключ") {
-                            UIPasteboard.general.string = key.text
-                            copied = true
+                            copied = AndroidBridge.copyRecovery(key.text)
+                            if !copied { recoveryWarning = "Не удалось скопировать ключ" }
                         }.foregroundStyle(p.accent)
                     }
                     if let recoveryWarning {

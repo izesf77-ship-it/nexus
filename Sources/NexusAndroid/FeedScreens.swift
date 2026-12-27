@@ -955,7 +955,9 @@ struct FeedComposer: View {
 
     @Environment(\.nx) var p
 
-    @State var text = UserDefaults.standard.string(forKey: "feed.draft") ?? ""
+    @State var text = ""
+    @State private var draftOwner: String?
+    @Environment(\.scenePhase) private var composePhase
     @State private var images: [Data] = []
     @State private var video: FeedVideoDraft?
     @State private var picking = false
@@ -989,10 +991,11 @@ struct FeedComposer: View {
                         }
                         TextEditor(text: $text)
                             .font(.system(size: 17))
+                            .disabled(posting)
                             .frame(minHeight: 170)
                             .onChange(of: text) { _, value in
                                 if value.count > limit { text = String(value.prefix(limit)) }
-                                UserDefaults.standard.set(text, forKey: "feed.draft")
+                                session.updatePostDraft(text, owner: draftOwner)
                             }
                     }
 
@@ -1095,6 +1098,14 @@ struct FeedComposer: View {
             }
             .toolbar(.hidden, for: .navigationBar)
         }
+        .onAppear {
+            draftOwner = session.me?.id
+            text = session.postDraft()
+        }
+        .onChange(of: composePhase) { _, phase in
+            if phase != .active { session.flushDrafts() }
+        }
+        .onDisappear { session.flushDrafts() }
     }
 
     private var composeBar: some View {
@@ -1118,6 +1129,8 @@ struct FeedComposer: View {
         let ok = await store.create(text: text, images: images, video: video)
         posting = false
         if ok {
+            guard draftOwner == session.me?.id else { return }
+            session.updatePostDraft("", owner: draftOwner)
             video = nil
             images = []
             text = ""

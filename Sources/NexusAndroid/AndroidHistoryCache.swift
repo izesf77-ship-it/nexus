@@ -120,16 +120,19 @@ struct AndroidHistoryCache {
         return result
     }
 
-    func saveDrafts(_ drafts: [String: String]) {
+    @discardableResult func saveDrafts(_ drafts: [String: String]) -> Bool {
         if drafts.isEmpty {
-            try? FileManager.default.removeItem(at: draftsURL)
-            return
+            if FileManager.default.fileExists(atPath: draftsURL.path) {
+                do { try FileManager.default.removeItem(at: draftsURL) } catch { return false }
+            }
+            return true
         }
         guard let nonce = Self.randomNonce(), let data = try? JSONEncoder().encode(drafts),
-              let body = primitives.chachaSeal(key: key, nonce: nonce, aad: draftContext, plaintext: data) else { return }
+              let body = primitives.chachaSeal(key: key, nonce: nonce, aad: draftContext, plaintext: data) else { return false }
         var file = nonce
         file.append(body)
-        try? file.write(to: draftsURL, options: [.atomic])
+        do { try file.write(to: draftsURL, options: [.atomic]); return true }
+        catch { return false }
     }
 
     private static let maxChats = 100

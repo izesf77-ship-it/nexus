@@ -115,8 +115,14 @@ open class MainActivity: AppCompatActivity {
         NexusPush.consume(this, intent)?.let { AppDelegate.shared.onPushTap(it) }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) RecoveryClipboard.clearIfExpired(this)
+    }
+
     override fun onResume() {
         super.onResume()
+        RecoveryClipboard.clearIfExpired(this)
         AppDelegate.shared.onResume()
     }
 

@@ -43,6 +43,16 @@ enum AndroidBridge {
         #endif
     }
 
+    static func copyRecovery(_ value: String) -> Bool {
+        #if os(Android)
+        guard let media else { return false }
+        let result: Bool? = try? media.copyRecovery(value)
+        return result == true
+        #else
+        return false
+        #endif
+    }
+
     static func pushToken() -> String {
         #if os(Android)
         guard let media else { return "" }
