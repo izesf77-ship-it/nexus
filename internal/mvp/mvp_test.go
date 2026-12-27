@@ -395,7 +395,7 @@ func TestMVPBackendChain(t *testing.T) {
 
 	// Offline recovery: A sends 3 while B disconnected; sync returns them in order.
 	for i := 0; i < 3; i++ {
-		send(a1.Token, a1.ID, uuid.NewString(), "bb"+string(rune('0'+i)))
+		send(a1.Token, a1.ID, uuid.NewString(), "bb0"+string(rune('0'+i)))
 	}
 	e.do(http.MethodGet, "/v1/sync?since_seq=1", b1.Token, b1.ID, nil, http.StatusOK, &sync)
 	if len(sync.Events) != 3 || sync.Events[0].Seq != 2 || sync.Events[2].Seq != 4 {

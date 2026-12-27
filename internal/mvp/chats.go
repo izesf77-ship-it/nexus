@@ -508,6 +508,10 @@ func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request, c session.C
 		writeError(w, http.StatusBadRequest, "invalid_payload", "payload must be 1..262144 bytes")
 		return
 	}
+	if req.Type == "mls_application" && !applicationEnvelope.Match(req.Payload) {
+		writeError(w, http.StatusBadRequest, "invalid_payload", "expected an encrypted message envelope")
+		return
+	}
 	// A reply may only point at a live message in the same chat. Without this
 	// check an id from another conversation would be accepted by the foreign
 	// key and the quote would dangle.
