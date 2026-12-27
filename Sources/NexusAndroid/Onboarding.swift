@@ -134,7 +134,7 @@ struct NXOnboardingScreen: View {
             Text("Username увидят собеседники. Email нужен только для подтверждения и восстановления — его не показывает поиск.")
                 .font(.system(size: 13)).foregroundStyle(p.textSecondary).lineSpacing(3).padding(.top, -6)
 
-            field("Username", text: $username, hint: "anna", isEmail: false).padding(.top, 8)
+            field("Username", text: $username, hint: "anna_01", isEmail: false).padding(.top, 8)
             Text(username.isEmpty ? "Латиница, цифры и _, от 5 символов" :
                     (usernameValid ? "Формат подходит — свободен ли он, сервер скажет при создании" :
                      "Только латиница в нижнем регистре, цифры и _"))

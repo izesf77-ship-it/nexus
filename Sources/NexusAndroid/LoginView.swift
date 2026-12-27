@@ -125,7 +125,7 @@ struct LoginView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Username").font(.system(size: 13, weight: .medium)).foregroundStyle(p.textSecondary)
             fieldBox(active: focus == .username) {
-                TextField("anna", text: $username)
+                TextField("anna_01", text: $username)
                     .textInputAutocapitalization(.never).keyboardType(.asciiCapable)
                     .autocorrectionDisabled().focused($focus, equals: .username)
                     .submitLabel(.next).onSubmit { focus = .key }

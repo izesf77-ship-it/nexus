@@ -230,7 +230,7 @@ struct OnboardingView: View {
 
             VStack(spacing: 14) {
                 inputField("Username",
-                           placeholder: "anna",
+                           placeholder: "anna_01",
                            text: $username,
                            field: .username,
                            keyboard: .asciiCapable,
@@ -325,7 +325,7 @@ struct OnboardingView: View {
 
             VStack(spacing: 14) {
                 inputField("Username",
-                           placeholder: "anna",
+                           placeholder: "anna_01",
                            text: $username,
                            field: .username,
                            keyboard: .asciiCapable,
