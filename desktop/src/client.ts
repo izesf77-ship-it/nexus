@@ -36,6 +36,7 @@ import type {CallBridge} from './callTypes';
 export type PresencePrivacy={privacy:'all'|'contacts'|'nobody';allow:string[];never:string[]};
 export type PresenceSnapshot={presence:{userId:string;status:'online'|'offline';lastSeenAt?:string;lastSeenCoarse?:'recently'|'today'|'week'|'long_ago';expiresAt:number}|null;typing:{userId:string;kind:'text'|'voice'|'photo';expiresAt:number}|null};
 export type NexusClient = CallBridge & {
+  onNotificationOpen?(callback:(target:{owner:string;chatId:string;messageId:string})=>void):()=>void;
  presenceSnapshot?(chatId:string|null):Promise<PresenceSnapshot>;
  sendTyping?(chatId:string,kind:'text'|'voice'|'photo'|'none'):Promise<boolean>;
  getPresencePrivacy?():Promise<PresencePrivacy>;

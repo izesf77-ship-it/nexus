@@ -1,6 +1,6 @@
 import {IncomingStickerPack} from './StickerPackPanel';
 import {RichText} from './MessageRichText';
-import {useEffect,useRef,useState,useMemo, type FormEvent, type KeyboardEvent} from 'react';
+import {useEffect,useLayoutEffect,useRef,useState,useMemo, type FormEvent, type KeyboardEvent} from 'react';
 import type {Chat, Message, Session, User,GroupMember,Reaction} from './client';
 import {desktopClient as client} from './client';
 import {demoChats,demoHistory,demoSession} from './demo';
@@ -106,8 +106,62 @@ export function App(){
  async function refreshMessages(id:string,gen:number){if(!client||!online)return;try{const m=await client.messages(id);if(gen===generation.current){setMessages(m);setError('');}}catch(e){if(gen===generation.current){setError(displayErr(e));setMessages([])}}finally{if(gen===generation.current)setChatLoading(false)}}
  useEffect(()=>{const gen=++generation.current;setDraft('');draftRef.current='';draftChanged.current=false;draftChat.current=selected;setOlder([]);setOlderCursor(null);setMoreHistory(true);setReply(null);setMessages([]);setAttachment(null);setRecording(false);setVideoRecording(false);setStickerPicker(false);setContextMessage(null);setSearchChat(false);setMessageQuery('');if(!selected)return;if(preview){setMessages(history[selected]||[]);setChatLoading(false);return}if(online){if(client?.getDraft)void client.getDraft(selected).then(text=>{if(gen===generation.current&&!draftChanged.current){draftRef.current=text;setDraft(text)}}).catch(()=>{});setChatLoading(true);void refreshMessages(selected,gen).then(()=>{if(gen===generation.current)void refreshChats()});const t=setInterval(()=>void refreshMessages(selected,gen),5000);return()=>{clearInterval(t);if(draftTimer.current){clearTimeout(draftTimer.current);draftTimer.current=undefined;if(client?.saveDraft&&draftChanged.current)void client.saveDraft(selected,draftRef.current).catch(()=>{})}}}},[selected,online,preview]);
  useEffect(()=>{if(preview&&selected)setMessages(history[selected]||[])},[history,selected,preview]);
- useEffect(()=>{if(!online||!selected||section!=='chats'||!client?.markRead)return;const mark=()=>{if(document.visibilityState!=='visible'||!document.hasFocus()||!feedRef.current?.getClientRects().length)return;const seq=Math.max(0,...messages.filter(x=>x.chatId===selected&&!x.mine&&x.status==='sent'&&Number.isSafeInteger(x.seq)).map(x=>x.seq||0));if(seq>(readSeen.current.get(selected)||0)){readSeen.current.set(selected,seq);void client!.markRead(selected,seq).then(ok=>{if(!ok)readSeen.current.delete(selected)}).catch(()=>readSeen.current.delete(selected))}};mark();window.addEventListener('focus',mark);document.addEventListener('visibilitychange',mark);return()=>{window.removeEventListener('focus',mark);document.removeEventListener('visibilitychange',mark)}},[messages,selected,online,section,phoneList]);
- useEffect(()=>{if(feedRef.current)feedRef.current.scrollTop=feedRef.current.scrollHeight},[selected,messages.length]);
+ useEffect(()=>{if(!online||!selected||section!=='chats'||!client?.markRead)return;const mark=()=>{const pane=feedRef.current;
+ if(document.visibilityState!=='visible'||!document.hasFocus()||!pane?.getClientRects().length||
+    pane.scrollHeight-pane.scrollTop-pane.clientHeight>64||messageQuery)return;const seq=Math.max(0,...messages.filter(x=>x.chatId===selected&&!x.mine&&x.status==='sent'&&Number.isSafeInteger(x.seq)).map(x=>x.seq||0));if(seq>(readSeen.current.get(selected)||0)){readSeen.current.set(selected,seq);void client!.markRead(selected,seq).then(ok=>{if(!ok)readSeen.current.delete(selected)}).catch(()=>readSeen.current.delete(selected))}};
+ const pane=feedRef.current;
+ mark();pane?.addEventListener('scroll',mark,{passive:true});window.addEventListener('focus',mark);document.addEventListener('visibilitychange',mark);return()=>{pane?.removeEventListener('scroll',mark);window.removeEventListener('focus',mark);document.removeEventListener('visibilitychange',mark)}},[messages,selected,online,section,phoneList,messageQuery]);
+ // Preserve position while reading older history. A desktop notification
+ // targets exactly one message and never overrides a later manual navigation.
+ const followLatest=useRef(true);
+ const [jump,setJump]=useState<{owner:string;chatId:string;messageId:string}|null>(null);
+ useEffect(()=>{
+  if(!online||!session.cryptoReady||!client?.onNotificationOpen)return;
+  const api=client;
+  let active=true, request=0;
+  const unsubscribe=client.onNotificationOpen(target=>{
+   if(!target.owner||target.owner!==session.user?.id||recording||videoRecording||busy||
+      currentBatch.current||document.querySelector('[aria-modal="true"]'))return;
+   const token=++request;
+   function open(list:Chat[]){
+    if(!active||token!==request)return;
+    const chat=list.find(c=>c.id===target.chatId);
+    if(!chat)return;
+    setChats(list);
+    setSearchChat(false);setMessageQuery('');
+    chooseChat(chat);
+    setJump(target);
+    if(selected===chat.id)void refreshMessages(chat.id,generation.current);
+   }
+   if(chats.some(c=>c.id===target.chatId))open(chats);
+   else void api.listChats().then(open).catch(()=>{});
+  });
+  return()=>{active=false;unsubscribe()};
+ },[online,session.cryptoReady,session.user?.id,selected,section,chats,recording,videoRecording,busy]);
+ useLayoutEffect(()=>{followLatest.current=true},[selected,section,phoneList]);
+ const lastMessage=messages[messages.length-1];
+ useLayoutEffect(()=>{
+  const el=feedRef.current;
+  if(!el||section!=='chats')return;
+  if(followLatest.current||lastMessage?.mine)el.scrollTop=el.scrollHeight;
+ },[selected,lastMessage?.id,section,phoneList]);
+ useLayoutEffect(()=>{
+  if(!jump)return;
+  if(!online||selected!==jump.chatId||session.user?.id!==jump.owner||section!=='chats'){
+   setJump(null);return;
+  }
+  const el=feedRef.current;
+  const item=el&&Array.from(el.querySelectorAll<HTMLElement>('[data-message-id]')).find(row=>row.dataset.messageId===jump.messageId);
+  if(!item||!el)return;
+  item.scrollIntoView({block:'center',behavior:'instant'});
+  followLatest.current=el.scrollHeight-el.scrollTop-el.clientHeight<64;
+  setJump(null);
+ },[jump,messages,selected,session.user?.id,online,section]);
+ useEffect(()=>{
+  if(!jump)return;
+  const timeout=window.setTimeout(()=>setJump(null),8000);
+  return()=>clearTimeout(timeout);
+ },[jump]);
  async function signIn(e:FormEvent){e.preventDefault();if(!client){setError('Откройте установленное приложение Nexus Desktop, а не браузер.');return}if(!username.trim()||!recoveryKey.trim())return;setBusy(true);setError('');const key=recoveryKey;setRecoveryKey('');try{const s=await client.signIn({username:username.trim().toLowerCase(),recoveryKey:key});if(!s.authenticated)throw new Error(s.notice||'Не удалось открыть сессию');setSession(s);setSection('chats')}catch(e){setError(displayErr(e))}finally{setBusy(false)}}
  function startPreview(){setPreview(true);setSession(demoSession);setChats(demoChats);setSelected('team');setHistory(demoHistory);setSection('chats');setError('');setPhoneList(false)}
  async function signOut(){diagnosticGesture.close();setBusy(true);fileTarget.current=null;discardAttachmentBatch();try{if(online&&client){if(draftTimer.current){clearTimeout(draftTimer.current);draftTimer.current=undefined;if(selected&&client.saveDraft)await client.saveDraft(selected,draftRef.current)}await client.signOut();}setSession(emptySession);setPreview(false);setChats([]);setMessages([]);setSelected(null);setDetails(false);setNewChat(false);setAttachment(null);setRecording(false);setVideoRecording(false);setStickerPicker(false);setContextMessage(null);setPreviewChatId(null);setPreviewMessages([]);setError('');setDraft('');readSeen.current.clear();setDevices([]);setContactProfile(null);setContactsPanel(false);setGallery(null);setForward(null);setForwardTarget('');setIncludeStickerPack(false);setRecoveryPresentation(false)}catch(e){setError(displayErr(e))}finally{setBusy(false)}}
@@ -182,7 +236,7 @@ export function App(){
     {contactProfile?<ContactPanel key={contactProfile.id} client={client} preview={preview} user={contactProfile} onClose={()=>setContactProfile(null)} onMessage={u=>void messageContact(u)} onChanged={()=>void refreshChats()}/> : section==='chats'?(activeChat?<>
      <div className="chat-header"><button className="mobile-back" aria-label="Назад к чатам" onClick={()=>setPhoneList(true)}><Icon name="arrow"/></button><button className="chat-person" onClick={()=>{const peer=activeChat.peer||(preview&&activeChat.kind==='direct'?{id:activeChat.id,username:'demo',displayName:activeChat.title}:null);if(peer)setContactProfile(peer);else setDetails(d=>!d)}}><Avatar title={activeChat.title} id={activeChat.id} kind={activeChat.kind} user={!preview?activeChat.peer:undefined}/><div><h2>{activeChat.title}<Verified value={activeChat.verified}/></h2><span className="chat-subtitle">{!preview&&session.cryptoReady&&activeChat.canSend===true&&activeChat.kind!=='official'&&activeChat.kind!=='system'&&<Icon name="lock" size={12}/>} {preview?'Демонстрационная переписка':activeChat.kind==='group'?'Групповой чат':activeChat.kind==='saved'?'Личные заметки':activeChat.kind==='official'||activeChat.kind==='system'?'Официальный канал':session.cryptoReady&&activeChat.canSend===true?'Сквозное шифрование':'Личный чат'}{presenceText&&<span className="active-presence" role="status"> · {presenceText}</span>}</span></div></button><div className="chat-actions">{chatStyle.available&&<ButtonIcon name="palette" label="Оформление чата" disabled={!chatStyle.loaded} onClick={()=>setChatStyleDialog(activeChat.id)}/>}<ButtonIcon name="search" label="Поиск сообщений" onClick={()=>{setSearchChat(v=>!v);setMessageQuery('')}} active={searchChat}/><ButtonIcon name="more" label="Информация о чате" onClick={()=>setDetails(v=>!v)} active={details}/></div></div>
      {searchChat&&<div className="message-search"><Icon name="search" size={17}/><input autoFocus aria-label="Найти сообщение" placeholder="Поиск в переписке" value={messageQuery} onChange={e=>setMessageQuery(e.target.value)}/><small>{shownMessages.length} совп.</small><ButtonIcon name="close" label="Закрыть поиск" onClick={()=>{setSearchChat(false);setMessageQuery('')}}/></div>}
-     <div className={'messages '+chatAppearanceClasses(chatStyle.config)} style={chatAppearanceStyle(chatStyle.config,activeTheme||null,theme==='dark',wallpaper)} ref={feedRef}><div className="message-flow">{online&&client?.loadOlder&&moreHistory&&timeline.some(m=>(m.seq||0)>1)&&<button className="secondary history-load" disabled={loadingOlder} onClick={()=>void loadPrevious()}>{loadingOlder?'Загрузка…':'Загрузить предыдущие сообщения'}</button>}<div className="chat-safety"><Icon name={preview?'info':session.cryptoReady?'lock':'info'} size={15}/>{preview?'Демо-режим без шифрования':session.cryptoReady?(activeChat.kind==='saved'?'Избранное защищено ключом аккаунта. Историю можно восстановить на другом своём устройстве.':'Защищённые сообщения обрабатываются на этом устройстве'):'Криптографическое хранилище недоступно'}</div>{chatLoading?<div className="empty-messages">Загрузка сообщений…</div>:!shownMessages.length?<div className="empty-messages">{messageQuery?'Ничего не найдено':'Нет доступных сообщений на этом устройстве.'}</div>:shownMessages.map((m,i)=><div className={'message-item '+(adjacentMessages(shownMessages[i-1],m)?'continued':'new-group')} key={m.id}>{(i===0||dayLabel(m.createdAt)!==dayLabel(shownMessages[i-1].createdAt))&&<div className="date-divider"><span>{dayLabel(m.createdAt)}</span></div>}<div className={'message-row '+(m.mine?'out':'in')+(adjacentMessages(shownMessages[i-1],m)?' group-continued':' group-first')+(adjacentMessages(m,shownMessages[i+1])?' group-next':' group-last')}>
+     <div className={'messages '+chatAppearanceClasses(chatStyle.config)} style={chatAppearanceStyle(chatStyle.config,activeTheme||null,theme==='dark',wallpaper)} ref={feedRef} onScroll={e=>{const el=e.currentTarget;followLatest.current=el.scrollHeight-el.scrollTop-el.clientHeight<64}}><div className="message-flow">{online&&client?.loadOlder&&moreHistory&&timeline.some(m=>(m.seq||0)>1)&&<button className="secondary history-load" disabled={loadingOlder} onClick={()=>void loadPrevious()}>{loadingOlder?'Загрузка…':'Загрузить предыдущие сообщения'}</button>}<div className="chat-safety"><Icon name={preview?'info':session.cryptoReady?'lock':'info'} size={15}/>{preview?'Демо-режим без шифрования':session.cryptoReady?(activeChat.kind==='saved'?'Избранное защищено ключом аккаунта. Историю можно восстановить на другом своём устройстве.':'Защищённые сообщения обрабатываются на этом устройстве'):'Криптографическое хранилище недоступно'}</div>{chatLoading?<div className="empty-messages">Загрузка сообщений…</div>:!shownMessages.length?<div className="empty-messages">{messageQuery?'Ничего не найдено':'Нет доступных сообщений на этом устройстве.'}</div>:shownMessages.map((m,i)=><div className={'message-item '+(adjacentMessages(shownMessages[i-1],m)?'continued':'new-group')} data-message-id={m.id} key={m.id}>{(i===0||dayLabel(m.createdAt)!==dayLabel(shownMessages[i-1].createdAt))&&<div className="date-divider"><span>{dayLabel(m.createdAt)}</span></div>}<div className={'message-row '+(m.mine?'out':'in')+(adjacentMessages(shownMessages[i-1],m)?' group-continued':' group-first')+(adjacentMessages(m,shownMessages[i+1])?' group-next':' group-last')}>
        {!m.mine&&activeChat.kind==='group'&&<button className="avatar-link" aria-label={`Профиль ${m.senderName||'Участник'}`} onClick={()=>setContactProfile({id:m.senderId,username:'',displayName:m.senderName,verified:m.senderVerified})}><Avatar title={m.senderName||'Участник'} id={m.senderId} small/></button>}<div className={'bubble '+(m.status==='encrypted'?'encrypted':'')} onContextMenu={e=>{e.preventDefault();if(m.status==='sent'&&!m.deletedAt)setContextMessage(m)}}>{!m.mine&&activeChat.kind==='group'&&<button className="bubble-sender profile-link" onClick={()=>setContactProfile({id:m.senderId,username:'',displayName:m.senderName,verified:m.senderVerified})}>{m.senderName||'Участник'}<Verified value={m.senderVerified}/></button>}{m.forwardedFrom&&<div className="forwarded-label">Переслано из {m.forwardedFrom}</div>}{m.replyTo&&<div className="reply-quote"><b>Ответ</b><span>{timeline.find(x=>x.id===m.replyTo&&x.status==='sent')?.text||'Исходное сообщение недоступно'}</span></div>}{m.media&&!preview&&client?.downloadAttachment&&<AttachmentCard media={m.media} onDownload={()=>client!.downloadAttachment(m.chatId,m.id)}/>}{m.stickerPack&&!preview&&client&&<IncomingStickerPack client={client} message={m} onOpen={()=>setStickerPicker(true)}/>}<div className="message-body-text"><div className="message-text">{m.status==='encrypted'?<><Icon name="lock" size={14}/> {m.text||'Зашифрованное сообщение недоступно на устройстве'}</>:<RichText text={m.text} allowLinks={!preview}/>}</div><div className="message-meta">{m.editedAt&&<span className="edited-marker">изм.</span>}<time>{showTime(m.createdAt)}</time>{m.mine&&m.status==='sent'&&<Receipt preview={preview} value={m.receipt}/>}</div></div>{m.reactions?.length?<div className="reaction-list">{m.reactions.map(r=><button key={r.emoji} className={r.me?'active':''} onClick={()=>void reactTo(m,r.emoji)}>{r.emoji} {r.count}</button>)}</div>:null}</div></div></div>)}</div></div>
      {error&&<div role="alert" className="error-bar">{error}<button onClick={()=>setError('')} aria-label="Закрыть ошибку"><Icon name="close" size={17}/></button></div>}
      <div className="composer-area">{reply&&<div className="reply-compose"><Icon name="reply" size={19}/><div><b>Ответ {reply.senderName||'на сообщение'}</b><span>{reply.text||reply.media?.name||'Вложение'}</span></div><ButtonIcon name="close" label="Отменить ответ" onClick={()=>setReply(null)}/></div>}{!canSend&&<div className="blocked-composer"><Icon name="lock" size={16}/>{activeChat.kind==='saved'?'Избранное недоступно: при обновлении войдите заново с ключом восстановления.':session.cryptoReady?'В этом чате отправка недоступна на данном устройстве.':'Отправка недоступна до безопасной настройки MLS.'}</div>}

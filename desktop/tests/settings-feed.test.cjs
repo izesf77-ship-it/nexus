@@ -49,3 +49,25 @@ test('wallpaper appearance rejects wrong MIME, alternate preset, missing JPEG di
  assert.deepEqual(validateChatAppearance({...base,photo}),{...base,photo});
  assert.throws(()=>validateChatAppearance({...base,presetId:'sky',photo}),/фото/);
 });
+
+test('notification opens a verified target only under the original account and device',()=>{
+ let clicked, focused=0;
+ const opened=[],core={user:{id:U_ID},device:{id:'device-one'}};
+ class Notice{
+  static isSupported(){return true}
+  on(name,callback){if(name==='click')clicked=callback}
+  show(){}
+ }
+ const platform=createPlatform({
+  getCore:()=>core,Notification:Notice,getWindow:()=>({focus:()=>focused++}),
+  openMessage:target=>opened.push(target)
+ });
+ assert.equal(platform.notify([{chatId:C_ID,messageId:U_ID,seq:7,text:'private'}]),true);
+ clicked();
+ assert.deepEqual(opened,[{owner:U_ID,chatId:C_ID,messageId:U_ID}]);
+ core.user=null;clicked();
+ core.user={id:C_ID};clicked();
+ core.user={id:U_ID};core.device={id:'device-two'};clicked();
+ assert.equal(focused,4);
+ assert.equal(opened.length,1);
+});

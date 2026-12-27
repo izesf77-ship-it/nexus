@@ -2,6 +2,12 @@
 const {contextBridge,ipcRenderer}=require('electron');
 contextBridge.exposeInMainWorld('nexus',Object.freeze({
  status:()=>ipcRenderer.invoke('nexus:status'),
+ onNotificationOpen:callback=>{
+  if(typeof callback!=='function')throw TypeError('Expected listener');
+  const listener=(_event,{owner,chatId,messageId})=>callback({owner,chatId,messageId});
+  ipcRenderer.on('nexus:openMessage',listener);
+  return ()=>ipcRenderer.removeListener('nexus:openMessage',listener);
+ },
  signIn:({username,recoveryKey})=>ipcRenderer.invoke('nexus:signIn',{username,recoveryKey}),
  signOut:()=>ipcRenderer.invoke('nexus:signOut'),
  listChats:()=>ipcRenderer.invoke('nexus:listChats'),

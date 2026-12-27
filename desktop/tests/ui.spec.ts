@@ -122,5 +122,30 @@ test('composer waits for IME commit and ignores repeated Enter',async({isolatedP
  await expect(input).toHaveValue('Тест ввода\n');
  await input.press('Enter');
  await expect(input).toHaveValue('');
- await expect(page.getByText('Тест ввода',{exact:true})).toHaveCount(1);
+ await expect(page.locator('.message-flow').getByText('Тест ввода',{exact:true})).toHaveCount(1);
+});
+
+test('notification opens the matching message without marking later messages read',async({isolatedPage:page})=>{
+ await page.addInitScript(({chats,messages})=>{
+  const w=window as any;
+  w.marks=[];
+  w.nexus={
+   status:async()=>({authenticated:true,cryptoReady:true,user:{id:'me',username:'alice',displayName:'Алиса'}}),
+   onNotificationOpen:(fn:any)=>{w.openNotice=fn;return()=>{delete w.openNotice}},
+   listChats:async()=>chats,
+   messages:async(id:string)=>id==='roomA'?Array.from({length:80},(_,i)=>({...messages[0],id:'m'+i,seq:i+1,text:'Строка '+i})):[],
+   markRead:async(_id:string,seq:number)=>{w.marks.push(seq);return true},
+  };
+ },{chats:fixtureChats,messages:fixtureMessages});
+ await page.goto('/');
+ await page.getByRole('button',{name:'Открыть чат Без ключей'}).click();
+ const click=(owner:string)=>page.evaluate(owner=>(window as any).openNotice({owner,chatId:'roomA',messageId:'m10'}),owner);
+ await click('another-account');
+ await expect(page.locator('[data-message-id="m10"]')).toHaveCount(0);
+ await click('me');
+ await expect(page.locator('[data-message-id="m10"]')).toBeInViewport();
+ await expect(page.locator('[data-message-id="m79"]')).not.toBeInViewport();
+ expect(await page.evaluate(()=>(window as any).marks)).toEqual([]);
+ await page.locator('.messages').evaluate(el=>{el.scrollTop=el.scrollHeight});
+ await expect.poll(()=>page.evaluate(()=>(window as any).marks)).toEqual([80]);
 });

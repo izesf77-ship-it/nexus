@@ -19,7 +19,12 @@ const root=path.resolve(__dirname,'..');
 const page=path.join(root,'dist','index.html');
 const allowedUrl=pathToFileURL(page).href;
 let window=null, core=null, microphoneUntil=0,videoUntil=0;
-const platform=createPlatform({getCore:()=>core,getWindow:()=>window,Notification});
+const platform=createPlatform({getCore:()=>core,getWindow:()=>window,Notification,
+ openMessage(target) {
+  const view=window?.webContents;
+  if(view&&!view.isDestroyed()&&view.getURL()===allowedUrl)view.send('nexus:openMessage',target);
+ }
+});
 const executable=process.platform==='win32'?'nexus-desktop-crypto.exe':'nexus-desktop-crypto';
 const cryptoPath=app.isPackaged?path.join(process.resourcesPath,'native',executable):path.join(root,'native','target','release',executable);
 app.setName('Nexus Desktop');
