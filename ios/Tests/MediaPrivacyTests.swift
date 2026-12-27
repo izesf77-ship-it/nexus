@@ -42,4 +42,40 @@ final class MediaPrivacyTests: XCTestCase {
             XCTAssertFalse(fm.fileExists(atPath: staging.path))
         }
     }
+
+    func testMediaCipherRoundTripAndDeterministicResume() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let plainURL = directory.appendingPathComponent("plain.bin")
+        let length: Int = 2 * 1024 * 1024 + 321
+        var plain = Data(capacity: length)
+        for index in 0..<length {
+            plain.append(UInt8(index % 251))
+        }
+        try plain.write(to: plainURL)
+
+        let key = NXMediaCipher.randomKey()
+        let prefix = NXMediaCipher.randomNoncePrefix()
+        let first = directory.appendingPathComponent("first.nxmf")
+        let second = directory.appendingPathComponent("second.nxmf")
+        let result = try NXMediaCipher.encrypt(fileAt: plainURL, mediaId: "m-1", to: first,
+                                               key: key, noncePrefix: prefix)
+        let repeated = try NXMediaCipher.encrypt(fileAt: plainURL, mediaId: "m-1", to: second,
+                                                 key: key, noncePrefix: prefix)
+        XCTAssertEqual(result.sha256, repeated.sha256,
+                       "повторное шифрование тем же ключом должно совпадать: на этом держится resume")
+        XCTAssertEqual(result.plaintextSize, Int64(plain.count))
+
+        let output = directory.appendingPathComponent("output.bin")
+        try NXMediaCipher.decrypt(fileAt: first, mediaId: "m-1", key: key,
+                                  noncePrefix: prefix, to: output)
+        XCTAssertEqual(try Data(contentsOf: output), plain)
+
+        XCTAssertThrowsError(try NXMediaCipher.decrypt(fileAt: first, mediaId: "m-2", key: key,
+                                                       noncePrefix: prefix, to: output),
+                             "AAD привязывает блоки к mediaId")
+    }
 }
