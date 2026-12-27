@@ -340,14 +340,16 @@ jobs:
             name="${pair%%:*}"
             apk="${pair#*:}"
             echo "== $name: $apk"
-            "$APKSIGNER" verify --print-certs "$apk" | head -6
-            CERT=$("$APKSIGNER" verify --print-certs "$apk" | grep -m1 "certificate DN")
-            case "$CERT" in
-              *"CN=Android Debug"*) echo "::error::$name APK is signed with the debug key: $CERT"; exit 1;;
-              *"CN=Nexus"*) echo "release certificate ($name): $CERT";;
-              *) echo "::error::unexpected signing certificate for $name: $CERT"; exit 1;;
-            esac
-            "$APKSIGNER" verify "$apk" || { echo "::error::$name signature does not verify"; exit 1; }
+            # Public SHA-256 fingerprint shared by the released Nexus 57 and 58 APKs.
+            # A matching certificate display name alone does not identify a publisher.
+            expected="5e37803337001295634097ce9dcb6c3ae384f1c6702b4a582e3f4b8e7c481479"
+            report=$("$APKSIGNER" verify --print-certs "$apk")
+            fingerprints=$(awk '/certificate SHA-256 digest:/ {print tolower($NF)}' <<<"$report" | sort -u)
+            if [[ "$fingerprints" != "$expected" ]]; then
+              echo "::error::Missing or unexpected signing certificate for $name"
+              exit 1
+            fi
+            echo "release certificate ($name): $fingerprints"
           done
 
           "$AAPT2" dump badging /tmp/nexus-universal.apk | head -10
