@@ -15,7 +15,26 @@ concurrency:
   group: nexus-desktop-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Audit the renderer and packaging dependencies
+        working-directory: desktop
+        run: npm audit --audit-level=high
+      - uses: taiki-e/install-action@cargo-audit
+      - name: Audit both the workspace and the packaged native helper
+        run: |
+          cargo audit
+          cargo audit --file desktop/native/Cargo.lock
   windows:
+    needs: dependencies
     runs-on: windows-2025
     timeout-minutes: 45
     env:
