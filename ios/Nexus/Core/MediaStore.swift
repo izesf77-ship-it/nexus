@@ -12,10 +12,13 @@ import UIKit
 
 enum MediaOutbox {
     static let directory: URL = {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        var base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("nexus", isDirectory: true)
             .appendingPathComponent("outbox", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? base.setResourceValues(values)
         return base
     }()
 
@@ -45,13 +48,14 @@ enum MediaOutbox {
     }
 
     static func remove(_ path: String?) {
-        guard let path, !path.isEmpty else { return }
+        guard let path, !path.isEmpty,
+              URL(fileURLWithPath: path).standardizedFileURL.deletingLastPathComponent().path == directory.standardizedFileURL.path else { return }
         try? FileManager.default.removeItem(atPath: path)
     }
 
     static func protect(_ url: URL) {
         let attributes: [FileAttributeKey: Any] = [
-            .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
+            .protectionKey: FileProtectionType.completeUnlessOpen
         ]
         try? FileManager.default.setAttributes(attributes, ofItemAtPath: url.path)
     }
@@ -84,6 +88,7 @@ final class MediaStore: ObservableObject {
             .appendingPathComponent("nexus-media", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         self.directory = base
+        Self.removeInterruptedDownloads(in: base)
     }
 
     func attach(_ api: APIClient) {
@@ -91,28 +96,29 @@ final class MediaStore: ObservableObject {
     }
 
     func cachedFile(for media: NXMedia) -> URL? {
-        let url = cacheURL(for: media)
+        guard let url = cacheURL(for: media) else { return nil }
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     func file(for media: NXMedia) async throws -> URL {
+        guard let name = media.cacheName else { throw NXMediaError.missingFile }
         if let cached = cachedFile(for: media) { return cached }
-        if let existing = tasks[media.mediaId] {
+        if let existing = tasks[name] {
             return try await existing.value
         }
         let task = Task<URL, Error> { [weak self] in
             guard let self else { throw NXMediaError.missingFile }
             return try await self.download(media)
         }
-        tasks[media.mediaId] = task
-        defer { tasks[media.mediaId] = nil }
+        tasks[name] = task
+        defer { if tasks[name] == task { tasks[name] = nil } }
         return try await task.value
     }
 
     /// A file this device sent can be shown immediately: move the plaintext
     /// from the outbox into the cache instead of downloading it back.
     func adopt(_ source: URL, for media: NXMedia) {
-        let destination = cacheURL(for: media)
+        guard let destination = cacheURL(for: media) else { return }
         try? FileManager.default.removeItem(at: destination)
         do {
             try FileManager.default.moveItem(at: source, to: destination)
@@ -122,11 +128,23 @@ final class MediaStore: ObservableObject {
         }
     }
 
-    func cacheURL(for media: NXMedia) -> URL {
-        directory.appendingPathComponent("\(media.mediaId).\(media.fileExtension)")
+    private static func removeInterruptedDownloads(in directory: URL) {
+        if let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            for file in files where file.lastPathComponent.hasPrefix(".nx-open-") {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+    }
+
+    private func cacheURL(for media: NXMedia) -> URL? {
+        guard let name = media.cacheName else { return nil }
+        return directory.appendingPathComponent(name)
     }
 
     func clear() {
+        for task in tasks.values { task.cancel() }
+        tasks.removeAll()
+        progress.removeAll()
         guard let items = try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: nil) else { return }
         for item in items { try? FileManager.default.removeItem(at: item) }
@@ -142,16 +160,20 @@ final class MediaStore: ObservableObject {
     }
 
     private func download(_ media: NXMedia) async throws -> URL {
+        try Task.checkCancellation()
         guard let api, let attachment = media.attachmentId else {
             throw NXMediaError.missingFile
         }
         progress[media.mediaId] = 0.05
-        defer { progress[media.mediaId] = nil }
+        defer { if !Task.isCancelled { progress[media.mediaId] = nil } }
         let encrypted = try await api.downloadAttachment(id: attachment)
         defer { try? FileManager.default.removeItem(at: encrypted) }
+        try Task.checkCancellation()
         progress[media.mediaId] = 0.45
 
-        let destination = cacheURL(for: media)
+        guard let destination = cacheURL(for: media) else { throw NXMediaError.missingFile }
+        let staging = directory.appendingPathComponent(".nx-open-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: staging) }
         let mediaId = media.mediaId
         let key = media.key
         let prefix = media.noncePrefix
@@ -162,8 +184,13 @@ final class MediaStore: ObservableObject {
                 guard actual == expected else { throw NXMediaError.hashMismatch }
             }
             try NXMediaCipher.decrypt(fileAt: encrypted, mediaId: mediaId,
-                                      key: key, noncePrefix: prefix, to: destination)
+                                      key: key, noncePrefix: prefix, to: staging)
         }.value
+        // Cache publication and sign-out are serialized on MainActor.
+        try Task.checkCancellation()
+        if !FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.moveItem(at: staging, to: destination)
+        }
         progress[media.mediaId] = 1
         return destination
     }

@@ -913,6 +913,7 @@ final class AppSession: ObservableObject {
             let recoveredBridge = try CryptoBridge(deviceId: recovered.deviceId, keys: KeychainSecretStore())
             crypto = recoveredBridge
             noteFreshCryptoState(recoveredBridge)
+            stopMediaTransfers()
             cache.clear()
             messages = [:]
             chats = []
@@ -988,6 +989,7 @@ final class AppSession: ObservableObject {
         identity = fresh
         crypto = bridge
         noteFreshCryptoState(bridge)
+        stopMediaTransfers()
         cache.clear()
         messages = [:]
         chats = []
@@ -1067,7 +1069,14 @@ final class AppSession: ObservableObject {
         error = "Сессия истекла, войдите заново"
     }
 
+    private func stopMediaTransfers() {
+        for task in uploadTasks.values { task.cancel() }
+        uploadTasks.removeAll()
+        MediaStore.shared.clear()
+    }
+
     private func clearLocalSession() async {
+        stopMediaTransfers()
         AppearanceSync.shared.isSignedIn = false
         realtime?.stop()
         realtime = nil
@@ -2778,6 +2787,7 @@ final class AppSession: ObservableObject {
                 clientMsgId: clientMsgId,
                 type: "mls_application",
                 payload: CiphertextPayload(ciphertextHex: ciphertext.hexString))
+            try Task.checkCancellation()
             update(clientMsgId, in: chat.id) { message in
                 message.id = result.messageId
                 message.seq = result.chatSeq
@@ -2902,7 +2912,6 @@ final class AppSession: ObservableObject {
                                                    chunkSize: chunkSize,
                                                    totalChunks: total,
                                                    sha256: media.cipherSHA256,
-                                                   mime: media.mime,
                                                    kind: media.kind.uploadKind)
             uploadId = started.uploadId
             media.uploadId = uploadId
@@ -4353,9 +4362,10 @@ final class AppSession: ObservableObject {
 
     // MARK: - Локальные данные
 
-    var cacheBytes: Int64 { cache.diskBytes() + Int64(ChatBackgroundStore.shared.storageBytes()) }
+    var cacheBytes: Int64 { cache.diskBytes() + MediaStore.shared.bytes() + Int64(ChatBackgroundStore.shared.storageBytes()) }
 
     func clearLocalData() {
+        MediaStore.shared.clear()
         cache.clear()
         ChatBackgroundStore.shared.clearAllPhotos()
         Haptics.success()

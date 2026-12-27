@@ -771,7 +771,12 @@ actor APIClient {
 
     init(baseURL: URL) {
         self.baseURL = baseURL
-        let cfg = URLSessionConfiguration.default
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieStorage = nil
+        cfg.urlCredentialStorage = nil
         cfg.timeoutIntervalForRequest = 20
         // swift-corelibs-foundation (Linux, Android) exposes this read-only.
         // The behaviour it turns off is the same either way: a request that
@@ -1349,7 +1354,7 @@ actor APIClient {
     // MARK: вложения
 
     func initUpload(chatId: String, size: Int64, chunkSize: Int, totalChunks: Int,
-                    sha256: Data, mime: String, kind: String) async throws -> UploadInit {
+                    sha256: Data, kind: String) async throws -> UploadInit {
         struct Body: Encodable {
             let chatId: String
             let size: Int64
@@ -1369,7 +1374,7 @@ actor APIClient {
                                  body: Body(chatId: chatId, size: size, chunkSize: chunkSize,
                                             totalChunks: totalChunks,
                                             sha256: sha256.base64EncodedString(),
-                                            mime: mime, kind: kind))
+                                            mime: "application/octet-stream", kind: kind))
     }
 
     /// What the server already has, so a retry after a broken connection can

@@ -122,6 +122,17 @@ struct NXMedia: Codable, Equatable, Identifiable, Sendable {
         return min(1.9, max(0.55, CGFloat(width) / CGFloat(height)))
     }
 
+    // Never use a peer's raw identifier as a path. Distinguish files even
+    // when the sender happens to reuse an identifier for different uploads.
+    var cacheName: String? {
+        guard !mediaId.isEmpty, mediaId.utf8.count <= 128,
+              mediaId.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
+                  || (97...122).contains($0) || $0 == 45 || $0 == 95 }),
+              cipherSHA256.count == 32 else { return nil }
+        let digest = cipherSHA256.base64EncodedString().replacingOccurrences(of: "/", with: "_")
+        return mediaId + "-" + digest + "." + fileExtension
+    }
+
     var fileExtension: String {
         let raw = (name as NSString).pathExtension.lowercased()
         let clean = raw.filter { $0.isLetter || $0.isNumber }

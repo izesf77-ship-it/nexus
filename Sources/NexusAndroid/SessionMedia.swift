@@ -99,7 +99,8 @@ extension Session {
             // Отправленный файл уже лежит расшифрованным: переносим его
             // из outbox в кэш, чтобы пузырь не скачивал сам себя.
             if let path = media.localPath {
-                AndroidMediaStore.shared.adopt(URL(fileURLWithPath: path), for: media)
+                try Task.checkCancellation()
+                await AndroidMediaStore.shared.adopt(URL(fileURLWithPath: path), for: media)
                 media.localPath = nil
             }
             AndroidMediaStore.shared.removeOutbox(media.cipherPath)
@@ -340,7 +341,6 @@ extension Session {
                                                    chunkSize: chunkSize,
                                                    totalChunks: total,
                                                    sha256: media.cipherSHA256,
-                                                   mime: media.mime,
                                                    kind: media.kind.uploadKind)
             uploadId = started.uploadId
             media.uploadId = uploadId

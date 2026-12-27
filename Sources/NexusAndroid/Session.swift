@@ -743,6 +743,9 @@ public final class Session {
     /// прийти и примениться к уже signedOut-сессии.
     @MainActor
     public func signOut() {
+        for task in uploadTasks.values { task.cancel() }
+        uploadTasks.removeAll()
+        AndroidMediaStore.shared.clear()
         AndroidBridge.cancelRecoveryDocument()
         publishingPackages = nil
         presenceEvents.stop()

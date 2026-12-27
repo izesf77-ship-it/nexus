@@ -179,6 +179,12 @@ enum NXMediaCipher {
         guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
             throw NXMediaError.corrupt("не удалось создать файл")
         }
+        var completed = false
+        defer { if !completed { try? FileManager.default.removeItem(at: destination) } }
+        #if os(iOS)
+        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen],
+                                              ofItemAtPath: destination.path)
+        #endif
         let output = try FileHandle(forWritingTo: destination)
         defer { try? output.close() }
 
@@ -200,7 +206,11 @@ enum NXMediaCipher {
             try output.write(contentsOf: plain)
             progress?(Double(index + 1) / Double(count))
         }
+        guard (try input.read(upToCount: 1) ?? Data()).isEmpty else {
+            throw NXMediaError.corrupt("лишние данные в конце файла")
+        }
         try output.synchronize()
+        completed = true
     }
 
     static func sha256(fileAt url: URL) throws -> Data {

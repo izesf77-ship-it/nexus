@@ -16,7 +16,7 @@ final class AndroidMediaStore {
     static let shared = AndroidMediaStore()
 
     private var api: APIClient?
-    private var tasks: [String: Task<URL, Error>] = [:]
+    @MainActor private var tasks: [String: Task<URL, Error>] = [:]
     private let cacheDirectory: URL
     let outboxDirectory: URL
 
@@ -26,6 +26,7 @@ final class AndroidMediaStore {
         cacheDirectory = root.appendingPathComponent("media-cache", isDirectory: true)
         outboxDirectory = root.appendingPathComponent("outbox", isDirectory: true)
         try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        Self.removeInterruptedDownloads(in: cacheDirectory)
         try? FileManager.default.createDirectory(at: outboxDirectory, withIntermediateDirectories: true)
     }
 
@@ -44,44 +45,53 @@ final class AndroidMediaStore {
         outboxDirectory.appendingPathComponent("\(mediaId).nxmf")
     }
 
-    func cacheURL(for media: NXMedia) -> URL {
-        cacheDirectory.appendingPathComponent("\(media.mediaId).\(media.fileExtension)")
+    private static func removeInterruptedDownloads(in directory: URL) {
+        if let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            for file in files where file.lastPathComponent.hasPrefix(".nx-open-") {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+    }
+
+    private func cacheURL(for media: NXMedia) -> URL? {
+        guard let name = media.cacheName else { return nil }
+        return cacheDirectory.appendingPathComponent(name)
     }
 
     func downloadedURL(_ media: NXMedia) -> URL? {
-        let url = cacheURL(for: media).standardizedFileURL
-        guard tasks[media.mediaId] == nil,
-              url.deletingLastPathComponent().path == cacheDirectory.standardizedFileURL.path,
-              !media.mediaId.contains("/"), !media.fileExtension.contains("/") else { return nil }
-        return url
+        cacheURL(for: media)
     }
 
     func cachedFile(for media: NXMedia) -> URL? {
         // Своё же отправленное сообщение показываем из outbox, не скачивая
         // файл обратно: он уже расшифрован на этом устройстве.
-        if let path = media.localPath, FileManager.default.fileExists(atPath: path) {
+        if let path = media.localPath,
+           URL(fileURLWithPath: path).standardizedFileURL.deletingLastPathComponent().path == outboxDirectory.standardizedFileURL.path,
+           FileManager.default.fileExists(atPath: path) {
             return URL(fileURLWithPath: path)
         }
-        let url = cacheURL(for: media)
+        guard let url = cacheURL(for: media) else { return nil }
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    func file(for media: NXMedia) async throws -> URL {
+    @MainActor func file(for media: NXMedia) async throws -> URL {
+        guard let name = media.cacheName else { throw NXMediaError.missingFile }
         if let cached = cachedFile(for: media) { return cached }
-        if let existing = tasks[media.mediaId] {
+        if let existing = tasks[name] {
             return try await existing.value
         }
         let task = Task<URL, Error> { [weak self] in
             guard let self else { throw NXMediaError.missingFile }
             return try await self.download(media)
         }
-        tasks[media.mediaId] = task
-        defer { tasks[media.mediaId] = nil }
+        tasks[name] = task
+        defer { if tasks[name] == task { tasks[name] = nil } }
         return try await task.value
     }
 
-    func adopt(_ source: URL, for media: NXMedia) {
-        let destination = cacheURL(for: media)
+    @MainActor func adopt(_ source: URL, for media: NXMedia) {
+        guard !Task.isCancelled else { return }
+        guard let destination = cacheURL(for: media) else { return }
         try? FileManager.default.removeItem(at: destination)
         do {
             try FileManager.default.moveItem(at: source, to: destination)
@@ -90,19 +100,32 @@ final class AndroidMediaStore {
         }
     }
 
+    @MainActor func clear() {
+        for task in tasks.values { task.cancel() }
+        tasks.removeAll()
+        if let files = try? FileManager.default.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil) {
+            for file in files { try? FileManager.default.removeItem(at: file) }
+        }
+    }
+
     func removeOutbox(_ path: String?) {
-        guard let path, !path.isEmpty else { return }
+        guard let path, !path.isEmpty,
+              URL(fileURLWithPath: path).standardizedFileURL.deletingLastPathComponent().path == outboxDirectory.standardizedFileURL.path else { return }
         try? FileManager.default.removeItem(atPath: path)
     }
 
-    private func download(_ media: NXMedia) async throws -> URL {
+    @MainActor private func download(_ media: NXMedia) async throws -> URL {
+        try Task.checkCancellation()
         guard let api, let attachment = media.attachmentId else {
             throw NXMediaError.missingFile
         }
         let encrypted = try await api.downloadAttachment(id: attachment)
         defer { try? FileManager.default.removeItem(at: encrypted) }
+        try Task.checkCancellation()
 
-        let destination = cacheURL(for: media)
+        guard let destination = cacheURL(for: media) else { throw NXMediaError.missingFile }
+        let staging = cacheDirectory.appendingPathComponent(".nx-open-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: staging) }
         let mediaId = media.mediaId
         let key = media.key
         let prefix = media.noncePrefix
@@ -113,8 +136,13 @@ final class AndroidMediaStore {
                 guard actual == expected else { throw NXMediaError.hashMismatch }
             }
             try NXMediaCipher.decrypt(fileAt: encrypted, mediaId: mediaId,
-                                      key: key, noncePrefix: prefix, to: destination)
+                                      key: key, noncePrefix: prefix, to: staging)
         }.value
+        // Cache publication and sign-out are serialized on MainActor.
+        try Task.checkCancellation()
+        if !FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.moveItem(at: staging, to: destination)
+        }
         return destination
     }
 }
