@@ -95,6 +95,7 @@ contextBridge.exposeInMainWorld('nexus',Object.freeze({
  feedPutPreferences:p=>ipcRenderer.invoke('nexus:feedPutPreferences',p),
  feedFeedback:p=>ipcRenderer.invoke('nexus:feedFeedback',p),
  feedPin:(id,on)=>ipcRenderer.invoke('nexus:feedPin',id,on),
+ searchLocal:(owner,q,offset,saved)=>ipcRenderer.invoke('nexus:searchLocal',owner,q,offset,saved),
  previewChat:c=>ipcRenderer.invoke('nexus:previewChat',c),
  listStickerPacks:()=>ipcRenderer.invoke('nexus:listStickerPacks'),
  getStickerPackItem:(pack,item)=>ipcRenderer.invoke('nexus:getStickerPackItem',pack,item),

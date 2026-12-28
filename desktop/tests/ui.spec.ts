@@ -149,3 +149,17 @@ test('notification opens the matching message without marking later messages rea
  await page.locator('.messages').evaluate(el=>{el.scrollTop=el.scrollHeight});
  await expect.poll(()=>page.evaluate(()=>(window as any).marks)).toEqual([80]);
 });
+
+test('local history search opens matching message and keeps the query',async({isolatedPage:page})=>{
+ await demo(page);
+ const field=page.getByRole('textbox',{name:'Поиск по чатам'});
+ await field.fill('материалы');
+ const results=page.getByRole('region',{name:'Поиск по сообщениям'});
+ await expect(results.locator('mark')).toHaveText('материалы');
+ await results.getByRole('button',{name:'Избранное'}).click();
+ await expect(results.locator('.local-hit')).toHaveCount(0);
+ await results.getByRole('button',{name:'Избранное'}).click();
+ await results.locator('.local-hit').click();
+ await expect(page.locator('[data-message-id="w1"]')).toBeInViewport();
+ await expect(field).toHaveValue('материалы');
+});

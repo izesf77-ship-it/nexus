@@ -27,3 +27,26 @@ test('chat preview reads confirmed isolated cache, never sends read/requests or 
   core.resetMemory();await assert.rejects(core.previewChat(chat));
   assert.equal(operations,0);
 });
+
+test('search is account-scoped, offline and limited to confirmed live text and captions',async()=>{
+ let operations=0;
+ const stop=()=>{operations++;throw Error('no external operation')};
+ const c=createNexusCore({appDataPath:require('node:os').tmpdir(),safeStorage:{},cryptoAdapter:stop,fetchImpl:stop});
+ c.user={id:'owner'};c.ready=true;
+ c.chats=new Map([[chat,{id:chat,type:'direct',unread_count:3}]]);
+ const row={chatId:chat,id:'one',text:'Фото Билет',status:'sent',seq:3,_media:{key:'NEVER'},createdAt:'2026-01-02'};
+ c.cache={groups:{[chat]:{items:[row,{...row,chatId:other},{...row,deletedAt:'yesterday'},{...row,status:'encrypted'}]},
+                  [other]:{items:[{...row,chatId:other}]}}};
+ const result=await c.searchLocal('owner','  биЛЕт ');
+ assert.equal(result.total,1);
+ assert.equal(result.hits[0].caption,true);
+ assert.equal(JSON.stringify(result).includes('NEVER'),false);
+ assert.equal(c.chats.get(chat).unread_count,3);
+ assert.equal((await c.searchLocal('owner','Билет',0,true)).total,0);
+ await assert.rejects(c.searchLocal('another','Билет'));
+ await assert.rejects(c.searchLocal('owner','a'.repeat(257)));
+ c.cache.groups[chat].blocked=true;
+ assert.equal((await c.searchLocal('owner','билет')).total,0);
+ c.resetMemory();await assert.rejects(c.searchLocal('owner','билет'));
+ assert.equal(operations,0);
+});

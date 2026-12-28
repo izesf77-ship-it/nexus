@@ -123,6 +123,7 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
   handle('nexus:feedPutPreferences',async(event,data)=>{validate(event);const p=object(data);if(!Array.isArray(p.interests)||p.interests.length>30)throw Error('Некорректные интересы');return method('feedPutPreferences',{interests:p.interests.map(x=>text(x,64,'interest')),recommendations:boolean(p.recommendations),autoplay:text(p.autoplay,16,'autoplay')})});
   handle('nexus:feedFeedback',async(event,data)=>{validate(event);const p=object(data);if(!['post','author','channel','topic'].includes(p.targetType)||!['not_interested','less','more','mute','report'].includes(p.kind))throw Error('Неподдерживаемое действие');return method('feedFeedback',{targetType:p.targetType,targetId:id(p.targetId),kind:p.kind,note:optional(p.note,1000)})});
   handle('nexus:feedPin',async(event,p,on)=>{validate(event);return method('feedPin',id(p),boolean(on))});
+  handle('nexus:searchLocal',async(event,owner,q,offset,saved)=>{validate(event);return method('searchLocal',id(owner),text(q,256,'поиск'),offset,saved===true)});
   handle('nexus:previewChat',async(event,chat)=>{validate(event);return method('previewChat',id(chat))});
   handle('nexus:listStickerPacks',async event=>{validate(event);return method('listStickerPacks')});
   handle('nexus:getStickerPackItem',async(event,pack,item)=>{validate(event);return method('getStickerPackItem',text(pack,64,'pack'),text(item,96,'item'))});
