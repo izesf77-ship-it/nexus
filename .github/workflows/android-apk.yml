@@ -104,9 +104,20 @@ jobs:
           python3 --version
           java -version 2>&1 | head -2
 
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.9.4'
+          cache-disabled: true
       - name: Install Skip
         run: |
-          brew install skip || brew install skiptools/skip/skip
+          # macOS Intel runners ship Java 21. The Homebrew cask pulls an ARM-only JDK.
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/skiptools/skip/releases/download/1.9.29/skip-macos.zip -o skip-macos.zip
+          echo "b051cce98327a7ebfd227eab89e8c74724bd86e52c555d3b1308c5ae692deb6d  skip-macos.zip" | shasum -a 256 -c -
+          unzip -q skip-macos.zip
+          export PATH="$RUNNER_TEMP/skip.artifactbundle/bin:$PATH"
+          echo "$RUNNER_TEMP/skip.artifactbundle/bin" >> "$GITHUB_PATH"
+          gradle --version
           skip version
 
       - name: Install Android SDK and NDK
@@ -146,7 +157,13 @@ jobs:
         run: |
           # Skip installs the host toolchain with swiftly, then the SDK bundle
           # that matches it. swiftly is not preinstalled on the runner.
-          brew install swiftly || brew upgrade swiftly
+          if ! command -v swiftly >/dev/null; then
+            curl -fsSL --retry 3 https://download.swift.org/swiftly/darwin/swiftly.pkg -o "$RUNNER_TEMP/swiftly.pkg"
+            pkgutil --check-signature "$RUNNER_TEMP/swiftly.pkg"
+            installer -pkg "$RUNNER_TEMP/swiftly.pkg" -target CurrentUserHomeDirectory
+            export PATH="$HOME/.swiftly/bin:$PATH"
+            echo "$HOME/.swiftly/bin" >> "$GITHUB_PATH"
+          fi
           # swiftly needs its config before it can install anything; the
           # toolchain itself is installed by Skip, so skip that here.
           if [ ! -f "$HOME/.swiftly/config.json" ]; then
