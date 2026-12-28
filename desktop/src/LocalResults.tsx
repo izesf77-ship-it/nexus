@@ -34,8 +34,8 @@ export function LocalResults({owner,query,chats,demo,onOpen}:Props) {
  function move(next:number){setPage(undefined);setOffset(next)}
  return <section className="local-hits" aria-label="Поиск по сообщениям">
   <header>На этом устройстве<button aria-pressed={saved} onClick={()=>{move(0);setSaved(!saved)}}>Избранное</button></header>
-  {failed?<p role="status">Локальная история недоступна</p>:!page?<p role="status">Поиск…</p>:
-   !visible?.length?<p role="status">В сообщениях и подписях совпадений нет</p>:
+  {failed?<p aria-live="polite">Локальная история недоступна</p>:!page?<p aria-live="polite">Поиск…</p>:
+   !visible?.length?<p aria-live="polite">В сообщениях и подписях совпадений нет</p>:
    visible.map(hit=>{
     const chat=ids.get(hit.chatId)!;
     const start=hit.snippet.toLowerCase().indexOf(query.toLowerCase());

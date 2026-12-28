@@ -171,7 +171,7 @@ export function App(){
  useEffect(()=>{if(!online||!session.cryptoReady||!client?.syncUpdates)return;let stopped=false;let inFlight=false;const poll=async()=>{if(inFlight||stopped)return;inFlight=true;try{const update=await client!.syncUpdates();if(!stopped&&update.changedChatIds.length){await refreshChats();if(selected&&update.changedChatIds.includes(selected))await refreshMessages(selected,generation.current)}}catch{/* ordinary history polling remains active if queue ACK fails */}finally{inFlight=false}};void poll();const timer=setInterval(()=>void poll(),8000);return()=>{stopped=true;clearInterval(timer)}},[online,session.cryptoReady,selected]);
  const localQuery=query.trim();
  const localEnabled=!!localQuery&&(preview||!!client?.searchLocal)&&filter==='all';
- const filteredChats=useMemo(()=>chats.filter(c=>(`${c.title} ${c.peer?.username||''} ${c.lastText||''}`).toLowerCase().includes(query.toLowerCase())&&(filter==='all'||filter==='unread'&&c.unread>0||filter==='groups'&&c.kind==='group')).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)),[chats,query,filter]);
+ const filteredChats=useMemo(()=>chats.filter(c=>(`${c.title} ${c.peer?.username||''} ${localEnabled?'':c.lastText||''}`).toLowerCase().includes(query.toLowerCase())&&(filter==='all'||filter==='unread'&&c.unread>0||filter==='groups'&&c.kind==='group')).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)),[chats,query,filter,localEnabled]);
  const timeline=useMemo(()=>{
   if(!older.length)return messages;
   const recent=new Set(messages.map(m=>m.id));
