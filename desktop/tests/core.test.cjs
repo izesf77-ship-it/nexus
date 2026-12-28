@@ -194,3 +194,18 @@ test('RFC 8439 ChaCha20-Poly1305 KAT: exact bytes, strict input, tag/AAD/key rej
  const empty=aead.seal(key,nonce,aad,Buffer.alloc(0));
  assert.equal(empty.length,16);assert.equal(aead.open(key,nonce,aad,empty).length,0);
 });
+
+test('mobile attachment receipts from older clients use the NXMF length instead of the original file length',()=>{
+  for(const size of [11,(1<<20)-1,1<<20,(1<<20)+37]){
+    const plain=Buffer.alloc(size,0x33);
+    const enc=encodeNXMF(plain,'old-mobile');
+    const wire={id:'old-mobile',attachment:'old-attachment',kind:'photo',name:'photo.jpg',
+      mime:'image/jpeg',size:enc.cipher.length,key:enc.key.toString('base64'),
+      nonce:enc.prefix.toString('base64'),sha256:enc.sha256.toString('base64')};
+    assert.deepEqual(decodeNXMF(enc.cipher,wire),plain);
+    assert.deepEqual(decodeNXMF(enc.cipher,{...wire,size}),plain);
+    assert.throws(()=>decodeNXMF(enc.cipher,{...wire,size:wire.size-1}));
+    assert.throws(()=>decodeNXMF(enc.cipher,{...wire,size:size+1}));
+    assert.throws(()=>decodeNXMF(enc.cipher.subarray(0,-1),wire));
+  }
+});
