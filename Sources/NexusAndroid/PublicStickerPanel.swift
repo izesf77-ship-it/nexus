@@ -17,7 +17,7 @@ struct NXStickerSurface: View {
     private static let bridge: AnyDynamicObject? = try? AnyDynamicObject(forStaticsOfClassName:"nexus.android.StickerBridge")
     var body: some View {
         Group {
-            if let img = NXImageTools.image(rendered ?? bytes) {
+            if let img = NXImageTools.image(from:rendered ?? bytes) {
                 img.resizable().scaledToFit()
             } else { Color.clear }
         }.frame(width:size,height:size)
@@ -33,6 +33,14 @@ struct NXStickerSurface: View {
                 if let frame, !frame.isEmpty,let next=Data(base64Encoded:frame) { rendered=next }
             }
         }
+    }
+    #elseif canImport(NexusCore)
+    // Skip also compiles an Apple host pass without the iOS app target.
+    var body: some View {
+        Group {
+            if let img = NXImageTools.image(from:bytes) { img.resizable().scaledToFit() }
+            else { Color.clear }
+        }.frame(width:size,height:size)
     }
     #else
     var body: some View { NXStickerRasterView(data:bytes,size:size,play:animations) }

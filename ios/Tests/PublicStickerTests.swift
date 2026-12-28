@@ -4,6 +4,18 @@ import UIKit
 @testable import Nexus
 
 final class PublicStickerTests: XCTestCase {
+    // Created by electron/public-stickers.cjs with an artificial recovery seed.
+    func testDesktopSealedPreferences() throws {
+        let user = "01J8Z9K3M4N5P6Q7R8S9T0V1W2"
+        let box = try XCTUnwrap(Data(base64Encoded:"xJ27KN7IvEllooOKAooKr0B+DMzORZJB5C21y9lYFPTdmlYEGzUpfBK3NGktSusyzMB+2RQqsB7BJk8psYsDmSVrmHNl8fx0+ltLp8Ypc1XoogOVtgipWe9E3w1vQCN2fiGa76WJd4MAVg2IDU7jCHrR7QfOlDOw3pxx72xI9snOeKdhPadSmiOhA2itIe+5t4JoIz7Zm0aLT3kPPw=="))
+        let crypto = CryptoKitPrimitives()
+        let key = try XCTUnwrap(NXStickerPackCrypto.deriveAccountKey(seed:Data(repeating:42,count:32),userID:user,crypto:crypto))
+        let plain = try XCTUnwrap(crypto.chachaOpen(key:key,nonce:Data(box.prefix(12)),aad:Data(("nexus-sticker-library-v1|"+user).utf8),sealed:Data(box.dropFirst(12))))
+        let value = try JSONDecoder().decode(NXPublicPrefs.self,from:plain).validated()
+        XCTAssertEqual(value.installed, ["builtin-public-ru-daily"])
+        XCTAssertEqual(value.order, value.installed)
+        XCTAssertEqual(value.favorites, ["nx-662c3018a9a4f2722f661cebe89045f1"])
+    }
     func testLibraryConflictAndSearch() throws {
         let start=NXPublicPrefs(installed:["a"],favorites:["a"],order:["a"])
         let latest=NXPublicPrefs(installed:["a","b"],favorites:["a","b"],order:["a","b"])
