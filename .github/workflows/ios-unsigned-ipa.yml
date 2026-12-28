@@ -283,7 +283,14 @@ jobs:
                                      name, device.get("udid", ""), label))
 
           candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+          # Try distinct runtimes before repeating a failed system migration.
+          # 26.5 failed during first boot in the previous hosted run.
+          candidates.sort(key=lambda item: item[0][:2] == (26, 5))
+          seen = set()
           for version, booted, name, udid, label in candidates:
+              if version in seen:
+                  continue
+              seen.add(version)
               print(f"{udid}\t{name}\t{label}")
           ')"
 
