@@ -147,6 +147,18 @@ struct NXMedia: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
+    /// The API counts encrypted NXMF bytes. The message and the receiver
+    /// need the original file length, including after a resumed upload.
+    mutating func completeAttachment(id: String, storedBytes: Int64, storedDigest: String,
+                                     encryptedBytes: Int64) throws {
+        guard !id.isEmpty, size > 0, encryptedBytes > size,
+              storedBytes == encryptedBytes, cipherSHA256.count == 32,
+              Data(base64Encoded: storedDigest) == cipherSHA256 else {
+            throw NXMediaError.hashMismatch
+        }
+        attachmentId = id
+    }
+
     /// The descriptor that goes inside the encrypted payload. Local paths and
     /// the upload id are deliberately absent: the recipient does not need them
     /// and a leaked upload id would only help an attacker poll the server.

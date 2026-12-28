@@ -2897,8 +2897,8 @@ final class AppSession: ObservableObject {
                 // The blob was assembled before the connection broke. Complete
                 // again to recover its attachment id without re-uploading.
                 let receipt = try await api.completeUpload(uploadId: existing)
-                media.attachmentId = receipt.attachmentId
-                media.size = receipt.size
+                try media.completeAttachment(id: receipt.attachmentId, storedBytes: receipt.size,
+                                             storedDigest: receipt.sha256, encryptedBytes: cipherSize)
                 update(clientMsgId, in: chat.id) { $0.media = media; $0.uploadProgress = 1 }
                 return media
             default:
@@ -2929,8 +2929,8 @@ final class AppSession: ObservableObject {
         }
 
         let receipt = try await api.completeUpload(uploadId: uploadId)
-        media.attachmentId = receipt.attachmentId
-        media.size = receipt.size
+        try media.completeAttachment(id: receipt.attachmentId, storedBytes: receipt.size,
+                                     storedDigest: receipt.sha256, encryptedBytes: cipherSize)
         update(clientMsgId, in: chat.id) { $0.media = media; $0.uploadProgress = 1 }
         return media
     }

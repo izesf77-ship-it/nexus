@@ -28,6 +28,24 @@ final class MediaPrivacyTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: received), content)
     }
 
+    func testUploadReceiptChecksContainerAndPreservesOriginalLength() throws {
+        let hash = Data(repeating: 3, count: 32)
+        var file = NXMedia(mediaId: "test-id", kind: .document, name: "test.txt",
+                           mime: "text/plain", size: 11, cipherSHA256: hash)
+        let digest = hash.base64EncodedString()
+        XCTAssertThrowsError(try file.completeAttachment(id: "attachment", storedBytes: 11,
+                                                        storedDigest: digest, encryptedBytes: 56))
+        XCTAssertThrowsError(try file.completeAttachment(id: "attachment", storedBytes: 56,
+                                                        storedDigest: "invalid", encryptedBytes: 56))
+        XCTAssertNil(file.attachmentId)
+        for _ in 0..<2 {
+            try file.completeAttachment(id: "attachment", storedBytes: 56, storedDigest: digest,
+                                        encryptedBytes: 56)
+            XCTAssertEqual(file.wire.attachment, "attachment")
+            XCTAssertEqual(file.wire.size, 11)
+        }
+    }
+
     func testCacheNamesSeparateAttachmentsAndRejectPaths() throws {
         var media = NXMedia(mediaId: "media-123", kind: .document, name: "test.txt",
                             mime: "text/plain", size: 23, cipherSHA256: Data(repeating: 1, count: 32))

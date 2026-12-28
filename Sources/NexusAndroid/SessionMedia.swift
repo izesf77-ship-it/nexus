@@ -326,8 +326,8 @@ extension Session {
                 received = Set(state.receivedChunks)
             case "complete":
                 let receipt = try await api.completeUpload(uploadId: existing)
-                media.attachmentId = receipt.attachmentId
-                media.size = receipt.size
+                try media.completeAttachment(id: receipt.attachmentId, storedBytes: receipt.size,
+                                             storedDigest: receipt.sha256, encryptedBytes: cipherSize)
                 setProgress(clientMsgId, 1)
                 return media
             default:
@@ -355,8 +355,8 @@ extension Session {
         }
 
         let receipt = try await api.completeUpload(uploadId: uploadId)
-        media.attachmentId = receipt.attachmentId
-        media.size = receipt.size
+        try media.completeAttachment(id: receipt.attachmentId, storedBytes: receipt.size,
+                                     storedDigest: receipt.sha256, encryptedBytes: cipherSize)
         setProgress(clientMsgId, 1)
         return media
     }
