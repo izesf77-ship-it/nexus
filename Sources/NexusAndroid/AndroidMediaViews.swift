@@ -22,6 +22,7 @@ struct NXMediaThumbView: View {
     /// Сколько места реально оставила лента: ширина пузыря не может быть
     /// больше неё даже на узком устройстве.
     var availableWidth: CGFloat = 230
+    var stickerRef:NXStickerPackRef? = nil
 
     @Environment(\.nx) var p
     @State var data: Data?
@@ -31,7 +32,9 @@ struct NXMediaThumbView: View {
 
     var body: some View {
         Group {
-            if let image = data.flatMap(NXImageTools.image) {
+            if isSticker, let data {
+                NXStickerSurface(bytes:data,size:size.width)
+            } else if let image = data.flatMap(NXImageTools.image) {
                 image
                     .resizable()
                     .scaledToFill()
@@ -67,6 +70,14 @@ struct NXMediaThumbView: View {
     }
 
     private func load() async {
+        if isSticker, let ref=stickerRef,ref.id.hasPrefix("builtin-public-") {
+            data=media.thumbnail
+            if let url=try? await session.mediaFile(for:media),
+               let bytes=try? Data(contentsOf:url),NXStickerStill.valid(bytes,mime:"image/png") {
+                data=await session.stickerLibrary?.upgrade(bytes,ref:ref) ?? bytes
+            }
+            return
+        }
         if let thumb = media.thumbnail {
             data = thumb
             return

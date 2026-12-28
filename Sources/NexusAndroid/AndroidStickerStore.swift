@@ -17,11 +17,10 @@
 //  (`StickerBridge`/`StickerRenderer`), потому что нативный Swift не может
 //  работать с android.graphics.Bitmap.
 //
-//  Файлы: `nexus/stickers/<id>.png` (встроенные, генерируются лениво при
-//  первом обращении) и `nexus/stickers/<id>.jpg` (пользовательские фото,
-//  квадрат 512×512). Состояние — `nexus/stickers/state.json`.
-//
-//  Анимированных стикеров (Lottie/TGS/WebP) нет: формат статичный PNG/JPEG.
+//  Приватные файлы и ключи наборов изолированы по аккаунтам, зашифрованы
+//  на диске тем же механизмом, что используется для защищённых вложений.
+//  У старого state.json не было владельца. Он не импортируется при входе.
+//  Публичные наборы используют отдельный каталог NXPublicLibrary.
 //
 
 import Foundation
@@ -39,9 +38,9 @@ struct AndroidSticker: Identifiable, Codable, Equatable, Hashable {
     let id: String
     let addedAt: Date
 
-    /// Встроенный — сгенерированный PNG; пользовательский — JPEG из фото.
+    /// Встроенные плитки общедоступны. Приватные файлы всегда зашифрованы.
     var isBuiltIn: Bool { AndroidStickerCatalog.isBuiltIn(id) }
-    var fileName: String { id + (isBuiltIn ? ".png" : ".jpg") }
+    var fileName: String { id + (isBuiltIn ? ".png" : ".bin") }
 }
 
 /// Набор стикеров. `cover` — первый стикер набора (вычисляется, в JSON не
@@ -163,7 +162,6 @@ enum AndroidStickerBridge {
 /// могут создать экземпляр с временным каталогом: `init(root:)`.
 @Observable
 final class AndroidStickerStore {
-    static let shared = AndroidStickerStore()
 
     private(set) var customPacks: [AndroidStickerPack] = []
     /// Наборы, сохранённые из чужих сообщений/коллекций. Read-only: их
@@ -171,6 +169,14 @@ final class AndroidStickerStore {
     private(set) var savedPacks: [AndroidStickerPack] = []
     private(set) var favoriteIDs: [String] = []
     private(set) var recentIDs: [String] = []
+
+    private(set) var recentPublic: [String] = []
+    func usedPublic(_ id: String) {
+        recentPublic.removeAll { $0 == id }
+        recentPublic.insert(id, at: 0)
+        recentPublic = Array(recentPublic.prefix(Self.maxRecents))
+        persist()
+    }
 
     static let maxRecents = 24
     static let defaultPackID = "custom-mine"
@@ -195,28 +201,43 @@ final class AndroidStickerStore {
         }
     }
 
-    private let minePackIDKey = "sticker.minePackID"
     /// id набора «Мои стикеры». Обычно legacy `custom-mine`; после первой
     /// публикации — его серверный UUID.
     private var minePackID: String
-    private let stateFileName = "state.json"
+    private let stateFileName = "collection.bin"
+    private let storageKey: Data?
     private let directory: URL
     private let fm = FileManager.default
 
-    /// - Parameter root: каталог файлов и state.json. nil —
-    ///   `<app>/nexus/stickers` (NexusPaths.appDirectory()).
-    init(root: URL? = nil) {
-        self.minePackID = UserDefaults.standard.string(forKey: "sticker.minePackID")
-            ?? AndroidStickerStore.defaultPackID
-        if let root {
-            directory = root
+    init(owner: String? = nil, seed: Data? = nil, root: URL? = nil) {
+        self.minePackID = Self.defaultPackID
+        // Never associate the old unscoped directory with a later login.
+        let rootDir = root ?? (try? NexusPaths.appDirectory())
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        let base = rootDir.appendingPathComponent("stickers-v4", isDirectory: true)
+        if let owner, !owner.isEmpty, let seed, seed.count == 32,
+           let digest = NXMediaCipher.sha256(data: Data(owner.utf8)) {
+            let folder = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+            directory = base.appendingPathComponent(folder, isDirectory: true)
+            storageKey = RustPrimitives().hkdfSHA256(ikm: seed, salt: digest,
+                info: Data("nexus.android.sticker-files.v1".utf8), count: 32)
         } else {
-            let app = (try? NexusPaths.appDirectory())
-                ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            directory = app.appendingPathComponent("stickers", isDirectory: true)
+            directory = base.appendingPathComponent("public", isDirectory: true)
+            storageKey = nil
         }
         try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
         load()
+    }
+
+    private func protect(_ bytes: Data, at url: URL) throws {
+        guard let storageKey, let sealed = NXMediaCipher.sealData(bytes, key: storageKey,
+                  aad: Data(url.lastPathComponent.utf8)) else { throw SyncError.unreadable }
+        try sealed.write(to: url, options: .atomic)
+    }
+
+    private func readProtected(_ url: URL) -> Data? {
+        guard let storageKey, let file = try? Data(contentsOf: url) else { return nil }
+        return NXMediaCipher.openData(file, key: storageKey, aad: Data(url.lastPathComponent.utf8))
     }
 
     // MARK: Файлы
@@ -237,7 +258,8 @@ final class AndroidStickerStore {
     func data(for sticker: AndroidSticker) -> Data? {
         let file = url(for: sticker)
         guard fm.fileExists(atPath: file.path) else { return nil }
-        return try? Data(contentsOf: file)
+        if sticker.isBuiltIn { return try? Data(contentsOf: file) }
+        return readProtected(file)
     }
 
     @discardableResult
@@ -328,7 +350,6 @@ final class AndroidStickerStore {
         if removed.id == minePackID {
             let fresh = UUID().uuidString.lowercased()
             minePackID = fresh
-            UserDefaults.standard.set(fresh, forKey: minePackIDKey)
         }
         let removedIDs = Set(removed.stickers.map(\.id))
         let stillUsed = Set((customPacks + savedPacks).flatMap { $0.stickers.map(\.id) })
@@ -344,12 +365,12 @@ final class AndroidStickerStore {
 
     // MARK: Стикеры
 
-    /// Добавляет фото-стикер в пользовательский набор (квадрат 512×512 JPEG).
+    /// Добавляет фото-стикер в пользовательский набор (прозрачный PNG 512×512).
     /// `packID == nil` — в «Мои стикеры» (создаётся при необходимости).
     /// Встроенный набор фотографиями не наполняется — nil. Сохранённые чужие
     /// наборы read-only.
     @discardableResult
-    func add(data: Data, to packID: String? = nil) -> AndroidSticker? {
+    func add(png: Data, to packID: String? = nil) -> AndroidSticker? {
         let targetID = packID ?? minePackID
         guard !AndroidStickerCatalog.isBuiltIn(targetID) else { return nil }
         let index: Int
@@ -361,10 +382,18 @@ final class AndroidStickerStore {
         } else {
             return nil
         }
-        guard let jpeg = NXImageTools.squareJPEG(from: data, side: 512, quality: 90) else { return nil }
+        guard NXStickerStill.valid(png, mime: "image/png"),
+              customPacks[index].stickers.count < NXStickerPackLimits.maxStickers else { return nil }
+        var used = png.count
+        for item in customPacks[index].stickers {
+            guard let existing = data(for: item) else { return nil }
+            if existing == png { return item }
+            used += existing.count
+        }
+        guard used <= NXStickerPackLimits.maxStickerTotalBytes else { return nil }
         let sticker = AndroidSticker(id: UUID().uuidString.lowercased(), addedAt: Date())
         do {
-            try jpeg.write(to: directory.appendingPathComponent(sticker.fileName), options: .atomic)
+            try protect(png, at: directory.appendingPathComponent(sticker.fileName))
         } catch {
             return nil
         }
@@ -453,8 +482,7 @@ final class AndroidStickerStore {
         guard let token = pack.shareToken, token.count >= NXStickerPackLimits.minTokenLength else { return nil }
         var items: [NXStickerPackItem] = []
         for sticker in pack.stickers where !sticker.isBuiltIn {
-            let file = url(for: sticker)
-            guard let data = try? Data(contentsOf: file), !data.isEmpty,
+            guard let data = data(for: sticker), !data.isEmpty,
                   data.count <= NXStickerPackLimits.maxStickerBytes else { continue }
             let mime = data.starts(with: [0x89, 0x50, 0x4E, 0x47]) ? "image/png" : "image/jpeg"
             items.append(NXStickerPackItem(id: sticker.id, mime: mime, data: data))
@@ -520,8 +548,7 @@ final class AndroidStickerStore {
             pack.id = fresh
             if oldID == minePackID || oldID == Self.defaultPackID {
                 minePackID = fresh
-                UserDefaults.standard.set(fresh, forKey: minePackIDKey)
-            }
+                }
         }
         if pack.packKey == nil || pack.packKey?.count != NXStickerPackLimits.packKeyLength {
             pack.packKey = NXStickerPackCrypto.newPackKey()
@@ -601,7 +628,9 @@ final class AndroidStickerStore {
                           packKey: Data?,
                           token: String?,
                           serverAvailable: Bool) -> AndroidStickerPack? {
-        guard let manifest = raw.validated() else { return nil }
+        guard let manifest = raw.validated(),
+              manifest.stickers.allSatisfy({ NXStickerStill.valid($0.data, mime: $0.mime) }) else { return nil }
+        if !owner, let owned = customPacks.first(where: { $0.id == manifest.id }) { return owned }
         let all = customPacks + savedPacks
         let previous = all.first(where: { $0.id == manifest.id })
         let previousIDs = Set(previous?.stickers.map(\.id) ?? [])
@@ -617,7 +646,7 @@ final class AndroidStickerStore {
             let localID = NXStickerPackCrypto.importedStickerID(packID: manifest.id, sourceID: item.id)
             let sticker = AndroidSticker(id: localID, addedAt: addedAtByID[localID] ?? Date())
             do {
-                try item.data.write(to: directory.appendingPathComponent(sticker.fileName), options: .atomic)
+                try protect(item.data, at: directory.appendingPathComponent(sticker.fileName))
             } catch {
                 continue
             }
@@ -668,7 +697,7 @@ final class AndroidStickerStore {
             for id in removed where !stillKnown.contains(id) {
                 favoriteIDs.removeAll { $0 == id }
                 recentIDs.removeAll { $0 == id }
-                try? fm.removeItem(at: directory.appendingPathComponent(id + ".jpg"))
+                try? fm.removeItem(at: directory.appendingPathComponent(id + ".bin"))
             }
         }
         persist()
@@ -801,6 +830,8 @@ final class AndroidStickerStore {
         var recentIDs: [String]
         /// Появилось в версии 3; старые state.json (v2) декодируются с nil.
         var savedPacks: [AndroidStickerPack]?
+        var minePackID: String?
+        var recentPublic: [String]?
     }
 
     private var stateURL: URL { directory.appendingPathComponent(stateFileName) }
@@ -815,12 +846,14 @@ final class AndroidStickerStore {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: stateURL),
+        guard let data = readProtected(stateURL),
               let state = try? JSONDecoder().decode(StickerState.self, from: data) else { return }
         // Стикер без файла (чистка/переустановка) не показываем; пустой
         // пользовательский набор оставляем — в него можно добавить фото.
         // Потерянные стикеры синхронизируемого набора помечаем revision = 0:
         // при следующей синхронизации сервер отдаст набор заново.
+        minePackID = state.minePackID ?? Self.defaultPackID
+        recentPublic = state.recentPublic ?? []
         customPacks = state.customPacks.map { restoredPack($0, savedCollection: false) }
         savedPacks = (state.savedPacks ?? []).map { restoredPack($0, savedCollection: true) }
             .filter { pack in !customPacks.contains(where: { $0.id == pack.id }) }
@@ -863,14 +896,14 @@ final class AndroidStickerStore {
     }
 
     private func persist() {
-        let state = StickerState(version: 3,
+        let state = StickerState(version: 4,
                                  customPacks: customPacks,
                                  favoriteIDs: favoriteIDs,
                                  recentIDs: recentIDs,
-                                 savedPacks: savedPacks)
+                                 savedPacks: savedPacks, minePackID: minePackID, recentPublic: recentPublic)
         do {
             let data = try JSONEncoder().encode(state)
-            try data.write(to: stateURL, options: .atomic)
+            try protect(data, at: stateURL)
         } catch {
             NexusLog.error("sticker: состояние не сохранено: \(error.localizedDescription)")
         }

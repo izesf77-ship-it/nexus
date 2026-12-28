@@ -35,6 +35,7 @@ targets:
     sources:
       - path: Nexus
       - path: ../Sources/NexusAndroid/PersonalHub.swift
+      - path: ../Sources/NexusAndroid/PublicStickerPanel.swift
       - path: ../Sources/NexusAndroid/LocalSearch.swift
       - path: ../Sources/NexusAndroid/LocalSearchPanel.swift
       - path: ../Sources/NexusAndroid/ProfileGallery.swift

@@ -23,6 +23,9 @@ package nexus.android
 class StickerBridge private constructor() {
     // Skip Reflector uses companionObjectInstance for Swift static calls.
     companion object {
+        @JvmStatic fun startWebp(key:String,data:String,side:Int):Boolean=StickerMotion.start(key,data,side)
+        @JvmStatic fun readWebp(key:String):String=StickerMotion.read(key)
+        @JvmStatic fun stopWebp(key:String):Boolean=StickerMotion.stop(key)
         /**
          * Рисует PNG 512×512 (или side из допустимого диапазона): однотонный фон
          * `backgroundHex` (RRGGBB) и эмодзи по центру. true — файл записан.

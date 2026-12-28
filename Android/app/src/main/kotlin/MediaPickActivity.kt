@@ -96,9 +96,12 @@ class MediaPickActivity : AppCompatActivity() {
                                 }
                             }
                         }
-                        val jpeg = File.createTempFile("feed-", ".jpg", cacheDir)
+                        val sticker = request.startsWith("stickers-")
+                        val jpeg = File.createTempFile("feed-", if (sticker) ".png" else ".jpg", cacheDir)
                         photos.add(jpeg)
-                        if (profile) {
+                        if (sticker) {
+                            check(MediaBridge.squarePng(raw.absolutePath, jpeg.absolutePath, 512))
+                        } else if (profile) {
                             check(MediaBridge.profileJpeg(raw.absolutePath, jpeg.absolutePath))
                         } else {
                             check(MediaBridge.resizeJpeg(raw.absolutePath, jpeg.absolutePath, 2048, 82))

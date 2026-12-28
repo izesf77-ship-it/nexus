@@ -171,6 +171,14 @@ enum NXMediaDrafts {
                             duration: nil, waveform: nil, thumbnail: thumb)
     }
 
+    static func publicSticker(_ png:Data) -> NXMediaDraft? {
+        guard NXStickerStill.valid(png,mime:"image/png"), let size=NXImageTools.dimensions(of:png) else { return nil }
+        let url=AndroidMediaStore.shared.outboxURL(name:"Стикер.png")
+        do { try png.write(to:url,options:.atomic) } catch { return nil }
+        return NXMediaDraft(kind:.sticker,name:"Стикер.png",mime:"image/png",localURL:url,
+                            width:size.width,height:size.height,duration:nil,waveform:nil,
+                            thumbnail:NXImageTools.thumbnailPNG(from:png,maxDimension:240,limit:NXMediaLimits.thumbnailBytes))
+    }
     static func sticker(data: Data) -> NXMediaDraft? {
         guard let png = NXImageTools.squarePNG(from: data, side: 512) else { return nil }
         let url = AndroidMediaStore.shared.outboxURL(name: "Стикер.png")

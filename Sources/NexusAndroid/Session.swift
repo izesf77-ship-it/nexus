@@ -272,6 +272,11 @@ public final class Session {
     /// Seed аккаунта для стикерной синхронизации (запечатывание packKey).
     /// Только чтение; на диск не попадает — как и сам accountSeed.
     public var stickerAccountSeed: Data? { accountSeed }
+    private(set) var stickerStore = AndroidStickerStore()
+    var stickerLibrary: NXPublicLibrary? {
+        guard let userID = me?.id else { return nil }
+        return NXPublicLibrary(api: api, owner: userID, seed: stickerAccountSeed, crypto: RustPrimitives())
+    }
     private var deviceId: String
     private var groupUpdates = AndroidGroupUpdates()
     private var notesHistory: SavedHistory?
@@ -680,6 +685,7 @@ public final class Session {
         let committed = await MainActor.run { () -> Bool in
             guard self.authEpoch.isCurrent(attempt) else { return false }
             self.accountSeed = seed
+            self.stickerStore = AndroidStickerStore(owner: user.id, seed: seed)
             self.groupUpdates = AndroidGroupUpdates()
             self.crypto = bridge
             self.notesHistory = SavedHistory(seed: seed, owner: user.id, primitives: RustPrimitives())
@@ -782,6 +788,7 @@ public final class Session {
         NexusDiagnostics.record(.sessionSignedOut, fields: [.userID: me?.id ?? ""])
         isWorking = false
         accountSeed = nil
+        stickerStore = AndroidStickerStore()
         notesHistory = nil
         crypto = nil
         groupUpdates = AndroidGroupUpdates()
@@ -2741,6 +2748,7 @@ public final class Session {
     private func rollbackUnfinishedSignIn(attempt: UInt64) {
         guard authEpoch.isCurrent(attempt) else { return }
         accountSeed = nil
+        stickerStore = AndroidStickerStore()
         notesHistory = nil
         crypto = nil
         groupUpdates = AndroidGroupUpdates()

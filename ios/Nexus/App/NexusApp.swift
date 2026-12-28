@@ -80,7 +80,7 @@ final class AppSession: ObservableObject {
 
     @Published private(set) var phase: Phase = .launching
     @Published private(set) var me: APIUser? {
-        didSet { drafts.bind(me?.id) }
+        didSet { drafts.bind(me?.id); if oldValue?.id != me?.id { StickerStore.bind(me?.id) } }
     }
     var drafts: Drafts { cache.drafts }
     @Published private(set) var chats: [ChatItem] = []
@@ -2599,6 +2599,10 @@ final class AppSession: ObservableObject {
 
     /// Seed аккаунта для запечатывания packKey. На iOS он лежит в Keychain;
     /// nil — аккаунт ещё не привязан или ключ недоступен.
+    var stickerLibrary: NXPublicLibrary? {
+        guard let userId else { return nil }
+        return NXPublicLibrary(api:api,owner:userId,seed:stickerAccountSeed,crypto:CryptoKitPrimitives())
+    }
     private var stickerAccountSeed: Data? {
         DeviceIdentity.storedAccountKey()?.rawRepresentation
     }

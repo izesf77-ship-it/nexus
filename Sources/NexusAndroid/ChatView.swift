@@ -88,6 +88,7 @@ struct ChatView: View {
     @State private var review: NXAttachmentBatch?
     @State private var preparingAttachments = false
     @State var recorder = AndroidVoiceRecorder()
+    @State private var privateStickers = false
     @State var showStickers = false
     @State private var showEmoji = false
     @State private var searching = false
@@ -201,6 +202,23 @@ struct ChatView: View {
     /// Полный пикер здесь не нужен — он превратил бы панель в клавиатуру.
     static let reactions = ["👍", "❤️", "🔥", "😂", "😮", "🙏"]
 
+    private func stickerCatalog(_ library:NXPublicLibrary,initial:String?) -> some View {
+        NXPublicStickerPanel(library:library,initial:initial,accent:p.accent,ink:p.text,muted:p.textSecondary,
+            background:p.bg,field:p.field,personal:{
+                if initial != nil {
+                    stickerPackRef=nil
+                    DispatchQueue.main.asyncAfter(deadline:.now()+0.35) {
+                        privateStickers=true;showStickers=true
+                    }
+                } else { privateStickers=true }
+            },emoji:{ icon in session.updateComposer(session.composer + icon) },send:{ bytes,ref in
+                Task { @MainActor in
+                    guard session.stickerLibrary?.owner==library.owner, session.openChat?.id==chat.id,let file=NXMediaDrafts.publicSticker(bytes) else { return }
+                    await session.sendMedia([file],stickerPack:ref)
+                }
+            })
+    }
+
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
@@ -288,18 +306,29 @@ struct ChatView: View {
                     NXPhotoViewer(source: .chat(session, media)) { showPhoto = false }
                 }
             }
+            .onChange(of:showStickers) { _, shown in
+                if !shown { privateStickers=false;pendingStickerPackID=nil }
+            }
             .sheet(isPresented: $showStickers) {
-                AndroidStickerPicker(initialPackID: pendingStickerPackID,
+                if let library=session.stickerLibrary, !privateStickers, pendingStickerPackID == nil {
+                    stickerCatalog(library, initial:nil)
+                } else {
+                AndroidStickerPicker(session: session, initialPackID: pendingStickerPackID,
                                      onSync: { await session.syncStickerPacks() },
                                      onDeletePack: { pack in await session.removeStickerPack(pack) }) { data, pack in
                     showStickers = false
                     Task { await session.sendSticker(data: data, pack: pack) }
                 }
+                }
             }
             .sheet(item: $stickerPackRef) { ref in
+                if ref.builtIn,ref.id.hasPrefix("builtin-public-"),let library=session.stickerLibrary {
+                    stickerCatalog(library,initial:ref.id)
+                } else {
                 AndroidStickerPackSheet(ref: ref, session: session) { packID in
                     pendingStickerPackID = packID
                     afterDismissal { showStickers = true }
+                }
                 }
             }
         }
@@ -768,7 +797,7 @@ struct ChatView: View {
                             .foregroundStyle(mine ? p.bubbleOutText.opacity(0.76) : p.bubbleInText.opacity(0.76))
                     }
                     if let media = message.media {
-                        mediaBody(media, mine: mine,
+                        mediaBody(media, stickerRef: message.stickerPack, mine: mine,
                                   availableWidth: NXChatBubbleLayout.mediaAvailableWidth(listWidth: listWidth))
                             .overlay(alignment: .bottomTrailing) {
                                 if isSticker && message.text.isEmpty {
@@ -931,13 +960,13 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    func mediaBody(_ media: NXMedia, mine: Bool, availableWidth: CGFloat) -> some View {
+    func mediaBody(_ media: NXMedia, stickerRef: NXStickerPackRef?, mine: Bool, availableWidth: CGFloat) -> some View {
         switch media.kind {
         case .photo:
             NXMediaThumbView(session: session, media: media, mine: mine,
                              availableWidth: availableWidth)
         case .sticker:
-            NXMediaThumbView(session: session, media: media, mine: mine, availableWidth: availableWidth)
+            NXMediaThumbView(session: session, media: media, mine: mine, availableWidth: availableWidth, stickerRef: stickerRef)
         case .voice:
             NXVoiceBubbleView(session: session, media: media, mine: mine,
                               availableWidth: availableWidth)

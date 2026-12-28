@@ -77,6 +77,8 @@ let package = Package(
             "Core/Media.swift",
             "Core/MediaCipher.swift",
             "Core/StickerPacks.swift",
+            "Core/StickerStill.swift",
+            "Core/PublicStickerCatalog.swift",
             "Core/Log.swift",
             "Core/RecoveryTypes.swift",
             "Core/RecoveryKeyCodec.swift",

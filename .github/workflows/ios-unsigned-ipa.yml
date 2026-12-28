@@ -575,3 +575,21 @@ jobs:
             build.log
           if-no-files-found: error
           retention-days: 30
+
+      - name: Export sticker simulator screenshots
+        if: always() && inputs.skip_simulator_tests != true
+        shell: bash
+        run: |
+          mkdir -p sticker-shots
+          for result in build/NexusTests-*.xcresult; do
+            [ -d "$result" ] || continue
+            folder="$(mktemp -d)/attachments"
+            xcrun xcresulttool export attachments --path "$result" --output-path "$folder" || continue
+            find "$folder" -type f \( -name '*.png' -o -name '*.jpg' -o -name '*.jpeg' -o -name 'manifest.json' \) -exec cp {} sticker-shots/ \;
+          done
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.skip_simulator_tests != true
+        with:
+          name: nexus-sticker-simulator
+          path: sticker-shots/
+          if-no-files-found: warn

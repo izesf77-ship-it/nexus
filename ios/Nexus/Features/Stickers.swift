@@ -80,7 +80,16 @@ struct StickerPack: Identifiable, Codable, Equatable {
 /// через @ObservedObject. Методы вызываются с главного потока (UI), тесты
 /// создают отдельный экземпляр с временным каталогом.
 final class StickerStore: ObservableObject {
-    static let shared = StickerStore()
+    private(set) static var shared = StickerStore(directory:FileManager.default.temporaryDirectory.appendingPathComponent("stickers-signed-out"),defaults:UserDefaults(suiteName:"nx.stickers.none")!)
+    static func bind(_ user:String?) {
+        guard let user,let digest=NXMediaCipher.sha256(data:Data(user.utf8)),
+              let root=try? NexusPaths.appDirectory() else {
+            shared=StickerStore(directory:FileManager.default.temporaryDirectory.appendingPathComponent("stickers-signed-out"),defaults:UserDefaults(suiteName:"nx.stickers.none")!)
+            return
+        }
+        let scope=digest.map { String(format:"%02x",$0) }.joined()
+        shared=StickerStore(directory:root.appendingPathComponent("stickers-v4/"+scope),defaults:UserDefaults(suiteName:"nx.stickers."+scope)!)
+    }
 
     /// Пользовательские наборы в порядке создания.
     @Published private(set) var customPacks: [StickerPack] = []
@@ -295,7 +304,7 @@ final class StickerStore: ObservableObject {
               let data = square.jpegData(compressionQuality: 0.9) else { return nil }
         let sticker = Sticker(id: UUID().uuidString.lowercased(), addedAt: Date())
         do {
-            try data.write(to: directory.appendingPathComponent(sticker.fileName), options: .atomic)
+            try data.write(to: directory.appendingPathComponent(sticker.fileName), options: [.atomic,.completeFileProtection])
         } catch {
             return nil
         }
@@ -570,7 +579,7 @@ final class StickerStore: ObservableObject {
             let localID = NXStickerPackCrypto.importedStickerID(packID: manifest.id, sourceID: item.id)
             let sticker = Sticker(id: localID, addedAt: addedAtByID[localID] ?? Date())
             do {
-                try item.data.write(to: directory.appendingPathComponent(sticker.fileName), options: .atomic)
+                try item.data.write(to: directory.appendingPathComponent(sticker.fileName), options: [.atomic,.completeFileProtection])
             } catch {
                 continue
             }
@@ -859,7 +868,7 @@ final class StickerStore: ObservableObject {
                                  savedPacks: savedPacks)
         do {
             let data = try JSONEncoder().encode(state)
-            try data.write(to: stateURL, options: .atomic)
+            try data.write(to: stateURL, options: [.atomic,.completeFileProtection])
         } catch {
             NexusLog.error("sticker: состояние не сохранено: \(error.localizedDescription)")
         }
@@ -895,7 +904,7 @@ struct StickerPicker: View {
     let onDeletePack: ((StickerPack) async -> Bool)?
 
     @State private var path: [String]
-    @State private var photoItem: PhotosPickerItem?
+    @State private var photoItems: [PhotosPickerItem] = []
     @State private var photoTargetPackID: String?
     @State private var showPhotoPicker = false
     @State private var editorRequest: StickerPackEditorRequest?
@@ -952,13 +961,13 @@ struct StickerPicker: View {
                     }
                 }
         }
-        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
-        .onChange(of: photoItem) { _, item in
-            guard let item else { return }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems, maxSelectionCount: 10, matching: .images)
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
             let target = photoTargetPackID
-            photoItem = nil
+            photoItems = []
             Task { @MainActor in
-                await addPhoto(from: item, to: target)
+                for item in items.reversed() where store === StickerStore.shared { await addPhoto(from:item,to:target) }
             }
         }
         .sheet(item: $editorRequest) { request in
@@ -1156,8 +1165,8 @@ struct StickerPicker: View {
     @MainActor
     private func addPhoto(from item: PhotosPickerItem, to packID: String?) async {
         do {
-            guard let data = try await item.loadTransferable(type: Data.self),
-                  let image = UIImage(data: data) else {
+            guard let input = try await item.loadTransferable(type: NXStickerInput.self),
+                  let image = NXStickerRaster(input.bytes,importingPhoto:true)?.image(), store === StickerStore.shared else {
                 errorMessage = "Не удалось прочитать выбранное фото"
                 return
             }
@@ -1866,37 +1875,22 @@ struct StickerImage: View {
 /// лежит в MLS-конверте и кэше истории, файл скачивается MediaStore и
 /// расшифровывается как обычное вложение. Здесь он только показывается.
 struct StickerBubble: View {
+    @EnvironmentObject private var session: AppSession
     let media: NXMedia
-
-    @State private var image: UIImage?
-
-    private let side: CGFloat = 150
-
+    var ref:NXStickerPackRef? = nil
+    @State private var data: Data?
     var body: some View {
         Group {
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-            } else if let thumb = media.thumbnailImage {
-                Image(uiImage: thumb)
-                    .resizable()
-                    .scaledToFit()
-                    .blur(radius: 2)
-            } else {
-                ProgressView()
-            }
+            if let data { NXStickerSurface(bytes:data,size:150) }
+            else if let thumb=media.thumbnailImage { Image(uiImage:thumb).resizable().scaledToFit() }
+            else { ProgressView() }
         }
-        .frame(width: side, height: side)
-        .task(id: media.mediaId) {
-            if let path = media.localPath, let local = UIImage(contentsOfFile: path) {
-                image = local
-                return
-            }
-            if let file = try? await MediaStore.shared.file(for: media),
-               let loaded = UIImage(contentsOfFile: file.path) {
-                image = loaded
-            }
+        .frame(width:150,height:150)
+        .task(id:media.mediaId) {
+            var bytes=media.localPath.flatMap { NXStickerRaster.read(URL(fileURLWithPath:$0)) }
+            if bytes==nil,let file=try? await MediaStore.shared.file(for:media) { bytes=NXStickerRaster.read(file) }
+            guard let bytes else { return }
+            data=await session.stickerLibrary?.upgrade(bytes,ref:ref) ?? bytes
         }
     }
 }

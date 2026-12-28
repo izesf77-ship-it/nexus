@@ -31,7 +31,7 @@ struct AndroidStickerPackSheet: View {
     @State var errorMessage: String?
     @State var confirmRemove = false
 
-    private var store: AndroidStickerStore { .shared }
+    private var store: AndroidStickerStore { session.stickerStore }
     private var crypto: CryptoPrimitives { RustPrimitives() }
 
     private var cleanRef: NXStickerPackRef? { ref.validated() }
@@ -112,7 +112,7 @@ struct AndroidStickerPackSheet: View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(p.field)
                 if let cover = localPack?.cover {
-                    AndroidStickerImage(url: store.url(for: cover), size: 60)
+                    AndroidStickerImage(store: store, sticker: cover, size: 60)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 } else if let first = manifest?.stickers.first, let image = NXImageTools.image(from: first.data) {
                     image
@@ -160,7 +160,7 @@ struct AndroidStickerPackSheet: View {
                 ForEach(Array(chunked(Array(localPack.stickers.prefix(40))).enumerated()), id: \.offset) { _, row in
                     HStack(spacing: 8) {
                         ForEach(row) { sticker in
-                            AndroidStickerImage(url: store.url(for: sticker), size: 66)
+                            AndroidStickerImage(store: store, sticker: sticker, size: 66)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         if row.count < 4 { Spacer(minLength: 0) }
@@ -169,7 +169,7 @@ struct AndroidStickerPackSheet: View {
             }
         } else if let manifest, !manifest.stickers.isEmpty {
             VStack(spacing: 8) {
-                ForEach(Array(chunked(Array(manifest.stickers.prefix(40))).enumerated()), id: \.offset) { _, row in
+                ForEach(Array(chunked(manifest.stickers).enumerated()), id: \.offset) { _, row in
                     HStack(spacing: 8) {
                         ForEach(row, id: \.id) { item in
                             AndroidStickerBytesImage(data: item.data, size: 66)
@@ -330,6 +330,10 @@ struct AndroidStickerPackSheet: View {
                 errorMessage = "Не удалось расшифровать набор"
                 return
             }
+            guard opened.stickers.allSatisfy({ NXStickerStill.valid($0.data, mime: $0.mime) }) else {
+                errorMessage = "Недопустимый формат стикеров"
+                return
+            }
             manifest = opened
             errorMessage = nil
         } catch let error as APIError where error.code == "not_found" {
@@ -361,7 +365,11 @@ struct AndroidStickerPackSheet: View {
                     return
                 }
                 loaded = opened
-                manifest = opened
+                guard opened.stickers.allSatisfy({ NXStickerStill.valid($0.data, mime: $0.mime) }) else {
+                errorMessage = "Недопустимый формат стикеров"
+                return
+            }
+            manifest = opened
             }
             guard let manifest = loaded, manifest.id == clean.id else {
                 errorMessage = "Набор повреждён"

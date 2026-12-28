@@ -242,7 +242,7 @@ struct MediaContent: View {
                     onOpen(.document(media))
                 }
             case .sticker:
-                StickerBubble(media: media)
+                StickerBubble(media: media,ref:message.stickerPack)
             }
 
             if message.status == .sending {

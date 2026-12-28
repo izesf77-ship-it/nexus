@@ -35,8 +35,8 @@ enum AndroidPhotoPicker {
         }
     }
 
-    static func pickFeedImages(maximum: Int = 4, profile: Bool = false, crop: Bool = false, _ completion: @escaping ([Data], String?) -> Void) {
-        let request = "feed-" + UUID().uuidString
+    static func pickFeedImages(maximum: Int = 4, profile: Bool = false, crop: Bool = false, stickers: Bool = false, _ completion: @escaping ([Data], String?) -> Void) {
+        let request = (stickers ? "stickers-" : "feed-") + UUID().uuidString
         guard AndroidBridge.pickFeedImages(request, maximum: maximum, profile: profile, crop: crop) else {
             completion([], "Не удалось открыть галерею")
             return

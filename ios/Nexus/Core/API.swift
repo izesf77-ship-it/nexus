@@ -1595,7 +1595,7 @@ actor APIClient {
         if authenticated, let token {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        if let deviceId {
+        if (authenticated || !path.hasPrefix("/v1/stickers/")), let deviceId {
             req.setValue(deviceId, forHTTPHeaderField: "X-Device-Id")
         }
         req.setValue(UUID().uuidString, forHTTPHeaderField: "X-Request-Id")

@@ -29,7 +29,8 @@ import NexusCore
 /// Картинка стикера из локального файла. Файл маленький (512²), поэтому
 /// читаем его напрямую; сетевого кеша у стикеров нет.
 struct AndroidStickerImage: View {
-    let url: URL
+    let store: AndroidStickerStore
+    let sticker: AndroidSticker
     let size: CGFloat
 
     @Environment(\.nx) var p
@@ -53,13 +54,14 @@ struct AndroidStickerImage: View {
         }
         .frame(width: size, height: size)
         .clipped()
-        .task(id: url.path) {
-            data = try? Data(contentsOf: url)
+        .task(id: sticker.id) {
+            data = store.data(for: sticker)
         }
     }
 }
 
 struct AndroidStickerPicker: View {
+    let session: Session
     let onPick: (Data, AndroidStickerPack?) -> Void
     /// Синхронизация коллекции с аккаунтом (UserSavedPacks) при открытии.
     let onSync: (() async -> Void)?
@@ -78,12 +80,13 @@ struct AndroidStickerPicker: View {
     @State var pendingDeletePackID: String?
     @State var errorMessage: String?
 
-    private var store: AndroidStickerStore { .shared }
+    private var store: AndroidStickerStore { session.stickerStore }
 
-    init(initialPackID: String? = nil,
+    init(session: Session, initialPackID: String? = nil,
          onSync: (() async -> Void)? = nil,
          onDeletePack: ((AndroidStickerPack) async -> Bool)? = nil,
          onPick: @escaping (Data, AndroidStickerPack?) -> Void) {
+        self.session = session
         self.onSync = onSync
         self.onDeletePack = onDeletePack
         self.onPick = onPick
@@ -241,7 +244,7 @@ struct AndroidStickerPicker: View {
                         Button {
                             pick(sticker)
                         } label: {
-                            AndroidStickerImage(url: store.url(for: sticker), size: 58)
+                            AndroidStickerImage(store: store, sticker: sticker, size: 58)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .buttonStyle(.plain)
@@ -262,7 +265,7 @@ struct AndroidStickerPicker: View {
                 } label: {
                     HStack(spacing: 12) {
                         if let cover = pack.cover {
-                            AndroidStickerImage(url: store.url(for: cover), size: 52)
+                            AndroidStickerImage(store: store, sticker: cover, size: 52)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         } else {
                             ZStack {
@@ -467,16 +470,21 @@ struct AndroidStickerPicker: View {
 
     private func addPhotoButton(_ pack: AndroidStickerPack) -> some View {
         Button {
-            AndroidPhotoPicker.pickImage { data in
-                if store.add(data: data, to: pack.id) == nil {
-                    errorMessage = "Не удалось сохранить стикер"
+            let account = store
+            AndroidPhotoPicker.pickFeedImages(maximum: 10, stickers: true) { photos, problem in
+                guard account === session.stickerStore else { return }
+                if let problem { errorMessage = problem; return }
+                for photo in photos.reversed() {
+                    if account.add(png: photo, to: pack.id) == nil {
+                        errorMessage = "Часть файлов не добавлена. До 100 стикеров и 5 МБ на набор."
+                    }
                 }
             }
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "photo")
                     .font(.system(size: 13, weight: .semibold))
-                Text("Добавить из фото")
+                Text("Добавить до 10 изображений")
                     .font(.system(size: 13.5, weight: .semibold))
             }
             .foregroundStyle(p.accent)
@@ -492,7 +500,7 @@ struct AndroidStickerPicker: View {
             Button {
                 pick(sticker)
             } label: {
-                AndroidStickerImage(url: store.url(for: sticker), size: 64)
+                AndroidStickerImage(store: store, sticker: sticker, size: 64)
                     .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
             }
             .buttonStyle(.plain)

@@ -64,6 +64,7 @@ struct DialogueView: View {
     @State private var editingMessage: ChatMessage?
     @State private var forwardTarget: ChatMessage?
     @State private var deleteTarget: ChatMessage?
+    @State private var privateStickers = false
     @State private var showStickers = false
     /// Набор стикера, по которому тапнули в ленте: открывает окно набора.
     @State private var stickerPackRef: NXStickerPackRef?
@@ -117,6 +118,23 @@ struct DialogueView: View {
             return (label, NXColor.textSecondary, false)
         }
         return nil
+    }
+
+    private func stickerCatalog(_ library:NXPublicLibrary,initial:String?) -> some View {
+        NXPublicStickerPanel(library:library,initial:initial,accent:NXColor.accent,ink:NXColor.text,muted:NXColor.textSecondary,
+            background:NXColor.bg,field:NXColor.field,personal:{
+                if initial != nil {
+                    stickerPackRef=nil
+                    DispatchQueue.main.asyncAfter(deadline:.now()+0.35) {
+                        privateStickers=true;showStickers=true
+                    }
+                } else { privateStickers=true }
+            },emoji:{ icon in draft += icon },send:{ bytes,ref in
+                Task { @MainActor in
+                    guard session.stickerLibrary?.owner==library.owner, let file=NXStickerRaster.draft(bytes,mime:"image/png") else { return }
+                    await session.sendMedia([file],caption:"",to:chat,stickerPack:ref)
+                }
+            })
     }
 
     var body: some View {
@@ -173,7 +191,12 @@ struct DialogueView: View {
                           sourceTitle: source.title,
                           sourceVerified: source.verified)
         }
-        .sheet(isPresented: $showStickers) {
+        .sheet(isPresented: $showStickers, onDismiss: {
+                privateStickers=false;pendingStickerPackID=nil
+            }) {
+                if let library=session.stickerLibrary, !privateStickers, pendingStickerPackID == nil {
+                    stickerCatalog(library, initial:nil)
+                } else {
             StickerPicker(initialPackID: pendingStickerPackID,
                           onSync: { await session.syncStickerPacks() },
                           onDeletePack: { pack in await session.removeStickerPack(pack) }) { sticker in
@@ -183,8 +206,12 @@ struct DialogueView: View {
                 let url = StickerStore.shared.url(for: sticker)
                 Task { await session.sendSticker(url, to: chat, pack: pack) }
             }
-        }
+                }
+            }
         .sheet(item: $stickerPackRef) { ref in
+                if ref.builtIn,ref.id.hasPrefix("builtin-public-"),let library=session.stickerLibrary {
+                    stickerCatalog(library,initial:ref.id)
+                } else {
             StickerPackSheet(ref: ref,
                              api: session.api,
                              accountSeed: DeviceIdentity.storedAccountKey()?.rawRepresentation,
@@ -199,6 +226,7 @@ struct DialogueView: View {
                                      showStickers = true
                                  }
                              })
+                }
         }
         .confirmationDialog("Удалить сообщение?",
                             isPresented: Binding(get: { deleteTarget != nil },

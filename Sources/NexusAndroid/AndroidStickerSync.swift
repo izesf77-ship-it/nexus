@@ -25,7 +25,7 @@ extension Session {
     /// локально, а окно набора честно покажет недоступность.
     func stickerPackRef(for pack: AndroidStickerPack?) async -> NXStickerPackRef? {
         guard let pack else { return nil }
-        let store = AndroidStickerStore.shared
+        let store = stickerStore
         if pack.isOwnedCustomPack, let userID = me?.id {
             let name = me?.displayName ?? me?.username
             if let published = try? await store.publishPack(pack.id,
@@ -45,7 +45,7 @@ extension Session {
     /// подтягиваются из UserSavedPacks.
     public func syncStickerPacks() async {
         guard let userID = me?.id else { return }
-        _ = await AndroidStickerStore.shared.syncSavedPacks(api: api,
+        _ = await stickerStore.syncSavedPacks(api: api,
                                                             accountSeed: stickerAccountSeed,
                                                             userID: userID,
                                                             crypto: stickerCrypto)
@@ -55,7 +55,7 @@ extension Session {
     /// аккаунта, свой — вместе с серверной копией. Локальная копия удаляется
     /// только после успеха (или если сервер уже не знает набор).
     public func removeStickerPack(_ pack: AndroidStickerPack) async -> Bool {
-        let store = AndroidStickerStore.shared
+        let store = stickerStore
         guard !pack.builtIn else { return false }
         do {
             if pack.isSavedCollectionPack {
