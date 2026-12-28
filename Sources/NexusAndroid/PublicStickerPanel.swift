@@ -149,7 +149,7 @@ struct NXPublicStickerPanel: View {
         #if canImport(NexusCore)
         background.opacity(0.94)
         #else
-        Rectangle().fill(.ultraThinMaterial).overlay { background.opacity(0.36) }
+        Rectangle().fill(.ultraThinMaterial).overlay { background.opacity(0.76) }
         #endif
     }
 
@@ -235,6 +235,8 @@ struct NXPublicStickerPanel: View {
                     .accessibilityLabel("Мои стикеры и управление наборами")
             }.padding(.horizontal,9)
         }.padding(.bottom,8)
+            .foregroundStyle(ink)
+            .buttonStyle(.plain)
     }
 
     @ViewBuilder private func content(width:CGFloat)->some View {
@@ -332,25 +334,32 @@ struct NXPublicStickerPanel: View {
                 }
                 if !stars.isEmpty {
                     sectionName("Избранные стикеры")
-                    rows(stars,side)
+                    rows(stars,side,section:"favorites")
                 }
                 sectionName("Недавние")
-                rows(history,side,create:true)
+                rows(history,side,section:"recent",create:true)
                 ForEach(sets.isEmpty ? Array(packs.prefix(2)) : sets) { pack in
                     Button { navigate(pack.id) } label: { sectionName(pack.title+"  ›") }
-                    rows(pack.stickers,side)
+                    rows(pack.stickers,side,section:pack.id)
                 }
                 Button("Все наборы") { navigate("Каталог") }.foregroundStyle(accent).padding(12)
             }.padding(.horizontal,10).padding(.bottom,68)
         }
     }
 
-    private func rows(_ list:[NXPublicSticker],_ side:CGFloat,create:Bool=false)->some View {
+    // LazyVStack flattens nested ForEach views. Offsets alone collide across packs.
+    private struct GridRow: Identifiable {
+        let id: String
+        let start: Int
+    }
+
+    private func rows(_ list:[NXPublicSticker],_ side:CGFloat,section:String,create:Bool=false)->some View {
         let count=list.count+(create ? 1 : 0)
-        return ForEach(Array(stride(from:0,to:count,by:5)),id:\.self) { start in
+        let keys = stride(from:0,to:count,by:5).map { GridRow(id:section + ":" + String($0),start:$0) }
+        return ForEach(keys) { row in
             HStack(spacing:2) {
                 ForEach(0..<5,id:\.self) { column in
-                    let i=start+column-(create ? 1 : 0)
+                    let i=row.start+column-(create ? 1 : 0)
                     if i<0 {
                         Button(action:personal) {
                             VStack(spacing:1) {
@@ -434,7 +443,7 @@ struct NXPublicStickerPanel: View {
                         .font(.subheadline.weight(.semibold)).foregroundStyle(muted)
                 }
                 if ready && list.isEmpty { Text("Здесь пока пусто").foregroundStyle(muted).padding(30) }
-                rows(list,side)
+                rows(list,side,section:"results")
             }.padding(.horizontal,10).padding(.bottom,70)
         }.id(selected+term+tab)
     }
