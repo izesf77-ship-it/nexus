@@ -64,13 +64,12 @@ struct DialogueView: View {
     @State private var editingMessage: ChatMessage?
     @State private var forwardTarget: ChatMessage?
     @State private var deleteTarget: ChatMessage?
-    @State private var privateStickers = false
     @State private var showStickers = false
     /// Набор стикера, по которому тапнули в ленте: открывает окно набора.
     @State private var stickerPackRef: NXStickerPackRef?
     /// Набор, на который нужно сразу перейти в панели стикеров.
     @State private var pendingStickerPackID: String?
-    @State private var showEmoji = false
+    @State private var dock = 0
     @State private var showGroupInfo = false
     @State private var members: [String: APIChatMember] = [:]
     @FocusState private var inputFocused: Bool
@@ -126,43 +125,75 @@ struct DialogueView: View {
                 if initial != nil {
                     stickerPackRef=nil
                     DispatchQueue.main.asyncAfter(deadline:.now()+0.35) {
-                        privateStickers=true;showStickers=true
+                        showStickers=true
                     }
-                } else { privateStickers=true }
+                } else { dock=0;showStickers=true }
             },emoji:{ icon in draft += icon },send:{ bytes,ref in
                 Task { @MainActor in
                     guard session.stickerLibrary?.owner==library.owner, let file=NXStickerRaster.draft(bytes,mime:"image/png") else { return }
                     await session.sendMedia([file],caption:"",to:chat,stickerPack:ref)
                 }
-            })
+            }, inline:initial == nil, resize:{ level in dock = level < 0 ? max(0,dock-1) : level })
+    }
+
+    private func toggleStickers() {
+        if dock != 0 {
+            dock=0
+            inputFocused=true
+        } else {
+            inputFocused=false
+            showAttachments=false
+            if session.stickerLibrary == nil { showStickers=true }
+            else { dock=1 }
+        }
+    }
+
+    private var dockChevron: some View {
+        Button { dock = dock==2 ? 1 : 2 } label: {
+            Image(systemName:dock==2 ? "chevron.down" : "chevron.up")
+                .font(.system(size:17,weight:.medium)).foregroundStyle(NXColor.text)
+                .frame(width:44,height:44).background(NXColor.card.opacity(0.94),in:Circle())
+                .overlay { Circle().stroke(NXColor.hairline,lineWidth:1) }
+        }.buttonStyle(.plain)
+        .accessibilityLabel(Text(dock==2 ? "Свернуть стикеры" : "Развернуть стикеры"))
+    }
+
+    @ViewBuilder private func stickerKeyboard(_ height: CGFloat) -> some View {
+        if dock != 0, let library=session.stickerLibrary {
+            stickerCatalog(library,initial:nil)
+                .frame(height:dock==2 ? nil : min(360,max(242,height*0.39),height*0.68))
+                .frame(maxWidth:.infinity)
+                .layoutPriority(1)
+                .transition(.move(edge:.bottom).combined(with:.opacity))
+        }
     }
 
     var body: some View {
         ZStack {
             NXChatBackdrop(config: background, photo: backgrounds.image(for: background))
 
+            GeometryReader { area in
             VStack(spacing: 0) {
-                header
+                if dock != 2 { header }
                 transcript
-                if showEmoji {
-                    EmojiPanel { emoji in
-                        draft += emoji
-                        Haptics.tap()
-                    } onClose: {
-                        showEmoji = false
-                    }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
+                    .frame(height:dock==2 ? 0 : nil).clipped()
+                    .accessibilityHidden(dock==2)
                 if showAttachments {
                     AttachmentPanel(
             onPhotos: { showAttachments = false; showPhotoPicker = true },
             onCamera: { showAttachments = false; showCamera = true },
             onFile: { inputFocused = false; showAttachments = false; showFiles = true },
-            onStickers: { showAttachments = false; showStickers = true }
+            onStickers: toggleStickers
                     )
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                composer
+                composer.layoutPriority(2)
+                stickerKeyboard(area.size.height)
+            }
+            .animation(NXMotion.enabled(NXMotion.smooth),value:dock)
+            .onChange(of:inputFocused) { _, focused in
+                if focused { dock=0;showAttachments=false }
+            }
             }
         }
         .background(NXChatPopBridge().allowsHitTesting(false))
@@ -192,11 +223,8 @@ struct DialogueView: View {
                           sourceVerified: source.verified)
         }
         .sheet(isPresented: $showStickers, onDismiss: {
-                privateStickers=false;pendingStickerPackID=nil
+                pendingStickerPackID=nil
             }) {
-                if let library=session.stickerLibrary, !privateStickers, pendingStickerPackID == nil {
-                    stickerCatalog(library, initial:nil)
-                } else {
             StickerPicker(initialPackID: pendingStickerPackID,
                           onSync: { await session.syncStickerPacks() },
                           onDeletePack: { pack in await session.removeStickerPack(pack) }) { sticker in
@@ -206,7 +234,6 @@ struct DialogueView: View {
                 let url = StickerStore.shared.url(for: sticker)
                 Task { await session.sendSticker(url, to: chat, pack: pack) }
             }
-                }
             }
         .sheet(item: $stickerPackRef) { ref in
                 if ref.builtIn,ref.id.hasPrefix("builtin-public-"),let library=session.stickerLibrary {
@@ -618,7 +645,7 @@ struct DialogueView: View {
                 // одновременно с ними. Тап по полю ввода снова фокусирует
                 // TextField штатным образом.
                 .simultaneousGesture(TapGesture().onEnded {
-                    if inputFocused { inputFocused = false }
+                    if inputFocused { inputFocused = false }; dock=0
                 })
                 .onChange(of: lines.last?.id) { _, _ in
                     if highlight == nil && (focusID == nil || focusHandled), case .call? = lines.last { proxy.scrollTo("bottom", anchor: .bottom) }
@@ -884,11 +911,11 @@ struct DialogueView: View {
                 Button {
                     inputFocused = false
                     withAnimation(NXMotion.enabled(NXMotion.quick)) {
-                        showEmoji = false
+                        dock = 0
                         showAttachments.toggle()
                     }
                 } label: {
-                    Image(systemName: "plus")
+                    Image(systemName: dock==0 ? "plus" : "paperclip")
                         .font(.system(size: 19, weight: .medium))
                         .foregroundStyle(NXColor.accent)
                         .frame(width: 36, height: 36)
@@ -899,30 +926,11 @@ struct DialogueView: View {
                 .contentShape(Rectangle())
                 .accessibilityLabel("Прикрепить")
 
-                // Стикеры и видеокружок — отдельные кнопки рядом с полем ввода,
-                // а не только внутри меню «+».
-                Button {
-                    inputFocused = false
-                    withAnimation(NXMotion.enabled(NXMotion.quick)) {
-                        showEmoji = false
-                        showAttachments = false
-                        showStickers = true
-                    }
-                } label: {
-                    Image(systemName: "square.grid.2x2")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(NXColor.accent)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Стикеры")
-
-                if draft.isEmpty && editingMessage == nil {
+                if dock==0 && draft.isEmpty && editingMessage == nil {
                     Button {
                         inputFocused = false
                         withAnimation(NXMotion.enabled(NXMotion.quick)) {
-                            showEmoji = false
+                            dock = 0
                             showAttachments = false
                             showStickers = false
                         }
@@ -950,19 +958,12 @@ struct DialogueView: View {
                     .padding(.leading, 12)
                     .padding(.vertical, 9)
 
-                Button {
-                    inputFocused = showEmoji
-                    withAnimation(NXMotion.enabled(NXMotion.quick)) {
-                        showEmoji.toggle()
-                    }
-                } label: {
-                    Image(systemName: showEmoji ? "keyboard" : "face.smiling")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(showEmoji ? NXColor.accent : NXColor.textSecondary)
-                        .frame(width: 40, height: 44)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(showEmoji ? "Клавиатура" : "Эмодзи")
+                Button(action:toggleStickers) {
+                    Image(systemName:dock != 0 ? "keyboard" : "face.smiling")
+                        .font(.system(size:20,weight:.medium))
+                        .foregroundStyle(dock != 0 ? NXColor.accent : NXColor.textSecondary)
+                        .frame(width:40,height:44)
+                }.buttonStyle(.plain).accessibilityLabel(Text(dock != 0 ? "Клавиатура" : "Стикеры"))
 
                 if canSend {
                     Button(action: send) {
@@ -977,7 +978,7 @@ struct DialogueView: View {
                     .buttonStyle(.plain)
                     .transition(.scale.combined(with: .opacity))
                     .accessibilityLabel(editingMessage == nil ? "Отправить" : "Сохранить правку")
-                } else {
+                } else if dock==0 {
                     micButton
                 }
             }
@@ -987,6 +988,7 @@ struct DialogueView: View {
                     .stroke(NXColor.hairline, lineWidth: 1)
             }
             .animation(NXMotion.enabled(NXMotion.quick), value: canSend)
+            if dock != 0 { dockChevron }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)

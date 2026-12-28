@@ -88,9 +88,8 @@ struct ChatView: View {
     @State private var review: NXAttachmentBatch?
     @State private var preparingAttachments = false
     @State var recorder = AndroidVoiceRecorder()
-    @State private var privateStickers = false
     @State var showStickers = false
-    @State private var showEmoji = false
+    @State private var dock = 0
     @State private var searching = false
     @State private var searchText = ""
     @State private var hit = 0
@@ -145,7 +144,7 @@ struct ChatView: View {
             do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
             guard NXChatBack.owner == token, scope == callScope,
                   session.openChat?.id == chatKey, !leaving, !callActive,
-                  headerPanel == nil, !showStickers, !showAttach, !showEmoji,
+                  headerPanel == nil, !showStickers, !showAttach, dock==0,
                   !showPhoto, !showForward, session.actionTarget == nil else { return }
             pendingSheet = nil
             present()
@@ -158,7 +157,7 @@ struct ChatView: View {
         if headerPanel != nil { headerPanel = nil }
         else if session.actionTarget != nil { session.actionTarget = nil }
         else if showAttach { showAttach = false }
-        else if showEmoji { showEmoji = false }
+        else if dock != 0 { dock -= 1 }
         else if searching { searching = false; searchText = ""; hit = 0 }
         else if recorder.isActive { recorder.cancel() }
         else if session.editing != nil { session.cancelEdit() }
@@ -208,15 +207,46 @@ struct ChatView: View {
                 if initial != nil {
                     stickerPackRef=nil
                     DispatchQueue.main.asyncAfter(deadline:.now()+0.35) {
-                        privateStickers=true;showStickers=true
+                        showStickers=true
                     }
-                } else { privateStickers=true }
+                } else { dock=0;showStickers=true }
             },emoji:{ icon in session.updateComposer(session.composer + icon) },send:{ bytes,ref in
                 Task { @MainActor in
                     guard session.stickerLibrary?.owner==library.owner, session.openChat?.id==chat.id,let file=NXMediaDrafts.publicSticker(bytes) else { return }
                     await session.sendMedia([file],stickerPack:ref)
                 }
-            })
+            }, inline:initial == nil, resize:{ level in dock = level < 0 ? max(0,dock-1) : level })
+    }
+
+    private func toggleStickers() {
+        if dock != 0 {
+            dock=0
+            composerFocused=true
+        } else {
+            composerFocused=false
+            showAttach=false
+            if session.stickerLibrary == nil { showStickers=true }
+            else { dock=1 }
+        }
+    }
+
+    private var dockChevron: some View {
+        Button { dock = dock==2 ? 1 : 2 } label: {
+            Image(systemName:dock==2 ? "chevron.down" : "chevron.up")
+                .font(.system(size:17,weight:.medium)).foregroundStyle(p.text)
+                .frame(width:44,height:44).background(p.card.opacity(0.94),in:Circle())
+                .overlay { Circle().stroke(p.hairline,lineWidth:1) }
+        }.buttonStyle(.plain)
+        .accessibilityLabel(Text(dock==2 ? "Свернуть стикеры" : "Развернуть стикеры"))
+    }
+
+    @ViewBuilder private func stickerKeyboard(_ height: CGFloat) -> some View {
+        if dock != 0, let library=session.stickerLibrary {
+            stickerCatalog(library,initial:nil)
+                .frame(height:dock==2 ? nil : min(360,max(242,height*0.39),height*0.68))
+                .frame(maxWidth:.infinity)
+                .transition(.move(edge:.bottom).combined(with:.opacity))
+        }
     }
 
     var body: some View {
@@ -225,14 +255,21 @@ struct ChatView: View {
                 NXChatWallpaper(style: style,
                     preset: NXBackgroundStore.shared.preset(for: chat.id, fallback: session.appearance.wallpaper))
 
+                GeometryReader { area in
                 VStack(spacing: 0) {
-                    chatHeader
-                    if searching { searchBar }
-                    messageList
+                    if dock != 2 {
+                        chatHeader
+                        if searching { searchBar }
+                    }
+                    messageList.frame(height:dock==2 ? 0 : nil).clipped()
+                        .accessibilityHidden(dock==2)
                     if !isSystem {
                         Divider().overlay(p.hairline)
                         composerArea
+                        stickerKeyboard(area.size.height)
                     }
+                }
+                .animation(animations ? .easeOut(duration:0.22) : nil,value:dock)
                 }
 
                 if let target = session.actionTarget {
@@ -307,18 +344,14 @@ struct ChatView: View {
                 }
             }
             .onChange(of:showStickers) { _, shown in
-                if !shown { privateStickers=false;pendingStickerPackID=nil }
+                if !shown { pendingStickerPackID=nil }
             }
             .sheet(isPresented: $showStickers) {
-                if let library=session.stickerLibrary, !privateStickers, pendingStickerPackID == nil {
-                    stickerCatalog(library, initial:nil)
-                } else {
                 AndroidStickerPicker(session: session, initialPackID: pendingStickerPackID,
                                      onSync: { await session.syncStickerPacks() },
                                      onDeletePack: { pack in await session.removeStickerPack(pack) }) { data, pack in
                     showStickers = false
                     Task { await session.sendSticker(data: data, pack: pack) }
-                }
                 }
             }
             .sheet(item: $stickerPackRef) { ref in
@@ -339,7 +372,7 @@ struct ChatView: View {
         .background(p.bg.ignoresSafeArea())
         .simultaneousGesture(backSwipeGesture)
         .onChange(of: composerFocused) { _, focused in
-            if focused { showEmoji = false; showAttach = false } else if !recorder.isActive { signal(nil) }
+            if focused { dock = 0; showAttach = false } else if !recorder.isActive { signal(nil) }
             AndroidInlineVideo.hideAll()
         }
         .onChange(of: session.actionTarget?.id) { _, _ in AndroidInlineVideo.hideAll() }
@@ -492,7 +525,7 @@ struct ChatView: View {
         pendingSheet = nil
         composerFocused = false
         showAttach = false
-        showEmoji = false
+        dock = 0
     }
 
     private var chatHeader: some View {
@@ -677,7 +710,7 @@ struct ChatView: View {
                     // самому полю ввода остаётся в composer и снова её поднимает.
                     composerFocused = false
                     showAttach = false
-                    showEmoji = false
+                    dock = 0
                     AndroidInlineVideo.hideAll()
                 })
                 .simultaneousGesture(
@@ -1067,18 +1100,9 @@ struct ChatView: View {
                     session.cancelEdit()
                 }
             }
-            if showEmoji && !recorder.isActive {
-                NXEmojiPanel(pick: { emoji in
-                    session.updateComposer(session.composer + emoji)
-                    signal("text")
-                },
-                             stickers: { showEmoji = false; showStickers = true },
-                             close: { showEmoji = false; composerFocused = true })
-            }
             if showAttach && !recorder.isActive {
                 NXAttachmentPanel(p: p, pick: pickAttachments, stickers: {
-                    showAttach = false
-                    showStickers = true
+                    toggleStickers()
                 })
             }
             NXComposerInput(session: session) { input, hasText in composerBar(input, hasText: hasText) }
@@ -1128,30 +1152,17 @@ struct ChatView: View {
         HStack(spacing: 0) {
             Button {
                 composerFocused = false
-                showEmoji = false
+                dock = 0
                 showAttach.toggle()
             } label: {
                 Image(systemName: "nx.plus").font(.system(size: 19, weight: .medium))
                     .foregroundStyle(p.accent).frame(width: 44, height: 44)
                     .rotationEffect(.degrees(showAttach ? 45 : 0))
             }.buttonStyle(.plain).accessibilityLabel("Прикрепить")
-            // On narrow phones keep room for the label and the send button.
-            // Stickers remain available in the attachment and emoji panels.
-            if listWidth >= 375 || session.editing != nil || !input.wrappedValue.isEmpty {
+            if dock==0 && session.editing == nil && input.wrappedValue.isEmpty {
                 Button {
                     composerFocused = false
-                    showEmoji = false
-                    showAttach = false
-                    showStickers = true
-                } label: {
-                    Image(systemName: "nx.grid").font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(p.accent).frame(width: 44, height: 44)
-                }.buttonStyle(.plain).accessibilityLabel("Стикеры")
-            }
-            if session.editing == nil && input.wrappedValue.isEmpty {
-                Button {
-                    composerFocused = false
-                    showEmoji = false
+                    dock = 0
                     showAttach = false
                     AndroidInlineVideo.hideAll()
                     AndroidVideoNotes.record(onFinish: { url, duration in
@@ -1192,19 +1203,17 @@ struct ChatView: View {
                                          showsSend: false)
             } else {
                 composerField(input)
-                Button {
-                    showAttach = false
-                    composerFocused = showEmoji
-                    showEmoji.toggle()
-                } label: {
-                    Image(systemName: showEmoji ? "keyboard" : "nx.smile")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(showEmoji ? p.accent : p.textSecondary)
-                        .frame(width: 40, height: 44)
-                }.buttonStyle(.plain).accessibilityLabel(Text(showEmoji ? "Клавиатура" : "Эмодзи"))
+                Button(action:toggleStickers) {
+                    Image(systemName:dock != 0 ? "keyboard" : "nx.smile")
+                        .font(.system(size:20,weight:.medium))
+                        .foregroundStyle(dock != 0 ? p.accent : p.textSecondary)
+                        .frame(width:40,height:44)
+                }.buttonStyle(.plain).accessibilityLabel(Text(dock != 0 ? "Клавиатура" : "Стикеры"))
             }
             if session.isSending && !recorder.isActive {
                 ProgressView().tint(p.accent).frame(width: 44, height: 44)
+            } else if dock != 0 && !hasText {
+                EmptyView()
             } else if recorder.isActive || !hasText {
                 AndroidVoiceMicButton(recorder: recorder,
                                       onTake: { take in sendVoiceTake(take) })
@@ -1233,6 +1242,7 @@ struct ChatView: View {
         HStack(alignment: .bottom, spacing: 7) {
             if !recorder.isActive { composerTools(input) }
             composerCapsule(input, hasText: hasText)
+            if dock != 0 { dockChevron }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -1244,7 +1254,7 @@ struct ChatView: View {
             signal(active ? "voice" : nil)
             if active {
                 showAttach = false
-                showEmoji = false
+                dock = 0
                 composerFocused = false
                 AndroidInlineVideo.hideAll()
             }
@@ -1313,7 +1323,7 @@ struct ChatView: View {
 
             attachRow(title: "Найти сообщение", icon: "magnifyingglass") {
                 headerPanel = nil
-                showEmoji = false
+                dock = 0
                 searching = true
             }
             if let preferenceError { Text(preferenceError).foregroundStyle(p.danger) }

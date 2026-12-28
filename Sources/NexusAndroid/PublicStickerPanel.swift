@@ -79,12 +79,16 @@ struct NXPublicStickerPanel: View {
     let personal:()->Void
     let emoji:(String)->Void
     let send:(Data,NXStickerPackRef)->Void
+    var inline = false
+    var resize: (Int)->Void = { _ in }
+    @FocusState private var searching: Bool
+    @State private var showSuggestions = true
     @Environment(\.dismiss) private var dismiss
     @State private var catalog=NXPublicCatalog()
     @State private var prefs=NXPublicPrefs()
     @State private var recent:[String]=[]
     @State private var tab="Стикеры"
-    @State private var selected="Каталог"
+    @State private var selected="Лента"
     @State private var category="Все"
     @State private var query=""
     @State private var notice=""
@@ -114,48 +118,149 @@ struct NXPublicStickerPanel: View {
     }
 
     var body: some View {
-        VStack(spacing:8) {
-            HStack(spacing:4) {
-                ForEach(["Эмодзи","Стикеры","GIF"],id:\.self) { name in
-                    pill(name,tab==name) { tab=name;query="";selected="Каталог" }
+        VStack(spacing:6) {
+            rail
+            if tab != "Эмодзи" {
+                search
+                if !notice.isEmpty {
+                    Button { reload+=1 } label: {
+                        Text(notice).font(.caption).foregroundStyle(muted).padding(.horizontal,12)
+                    }
                 }
+            }
+            GeometryReader { area in
+                content(width:area.size.width)
+                    .frame(width:area.size.width,height:area.size.height)
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(ink)
+        .background { glass }
+        .clipShape(RoundedRectangle(cornerRadius:22))
+        .overlay(alignment:.bottom) { switcher }
+        .task(id:reload) { await refresh() }
+        .onChange(of:searching) { _, value in if value { resize(2) } }
+        .sheet(item:$preview) { item in
+            previewMenu(item)
+        }
+    }
+
+    @ViewBuilder private var glass:some View {
+        #if canImport(NexusCore)
+        background.opacity(0.94)
+        #else
+        Rectangle().fill(.ultraThinMaterial).overlay { background.opacity(0.36) }
+        #endif
+    }
+
+    private func navigate(_ page:String) {
+        searching=false
+        query=""
+        tab="Стикеры"
+        selected=page
+        info=false
+        category="Все"
+    }
+
+    private func railButton(_ icon:String,_ title:String,_ page:String)->some View {
+        Button { navigate(page) } label: {
+            Image(systemName:icon).font(.system(size:18,weight:.medium))
+                .foregroundStyle(selected==page && tab=="Стикеры" ? accent : muted)
+                .frame(width:40,height:42)
+                .background(selected==page && tab=="Стикеры" ? accent.opacity(0.13) : Color.clear,in:Circle())
+        }.accessibilityLabel(Text(title))
+    }
+
+    private var rail:some View {
+        VStack(spacing:1) {
+            Capsule().fill(muted.opacity(0.45)).frame(width:34,height:4).padding(.top,5)
+            HStack(spacing:0) {
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack(spacing:2) {
+                        railButton("plus.circle","Каталог","Каталог")
+                        railButton("square.grid.2x2","Все стикеры","Лента")
+                        railButton("bookmark","Избранное","Избранное")
+                        railButton("clock","Недавние","Недавние")
+                        ForEach(railPacks) { pack in
+                            Button { navigate(pack.id) } label: {
+                                cover(pack,30).frame(width:42,height:42)
+                                    .background(selected==pack.id ? accent.opacity(0.16) : Color.clear,in:RoundedRectangle(cornerRadius:11))
+                            }.accessibilityLabel(Text(pack.title))
+                        }
+                    }.padding(.horizontal,7)
+                }
+                if busy { ProgressView().padding(.horizontal,5) }
+                if !inline {
+                    Button { dismiss() } label: { Image(systemName:"xmark").frame(width:40,height:42) }
+                        .accessibilityLabel("Закрыть")
+                }
+            }.frame(height:42)
+        }
+        .background(ink.opacity(0.035))
+        .simultaneousGesture(DragGesture(minimumDistance:16).onEnded { v in
+            let dy=v.translation.height
+            guard inline, abs(dy)>36,abs(dy)>abs(v.translation.width)*1.4 else { return }
+            searching=false
+            resize(dy<0 ? 2 : -1)
+        })
+    }
+
+    private var railPacks:[NXPublicPack] {
+        let local=installed
+        return local + Array(packs.filter { !prefs.installed.contains($0.id) }.prefix(max(0,7-local.count)))
+    }
+
+    private var switcher: some View {
+        ZStack {
+            HStack(spacing:0) {
+                ForEach(["GIF","Стикеры","Эмодзи"],id:\.self) { name in
+                    Button { navigate("Лента");tab=name } label: {
+                        Text(name).font(.system(size:14,weight:.semibold)).lineLimit(1)
+                            .padding(.horizontal,11).frame(height:37)
+                            .background(tab==name ? ink.opacity(0.14) : Color.clear,in:Capsule())
+                    }.accessibilityLabel(Text(name))
+                }
+            }.padding(3).background { glass }.clipShape(Capsule())
+                .overlay { Capsule().stroke(ink.opacity(0.12),lineWidth:1) }
+            HStack {
                 Spacer()
-                Button { dismiss() } label: { Image(systemName:"xmark").frame(width:38,height:42).foregroundStyle(muted) }
-                    .accessibilityLabel("Закрыть")
-            }.padding(.horizontal,12)
+                Button(action:personal) {
+                    #if canImport(NexusCore)
+                    Image(systemName:"nx.gear").font(.system(size:20))
+                    #else
+                    Image(systemName:"gearshape").font(.system(size:20))
+                    #endif
+                }.frame(width:44,height:44).background { glass }.clipShape(Circle())
+                    .overlay { Circle().stroke(ink.opacity(0.12),lineWidth:1) }
+                    .accessibilityLabel("Мои стикеры и управление наборами")
+            }.padding(.horizontal,9)
+        }.padding(.bottom,8)
+    }
+
+    @ViewBuilder private func content(width:CGFloat)->some View {
+        let side=min(90,max(34,(width-28)/5))
             if tab=="Эмодзи" {
                 ScrollView {
                     LazyVStack(spacing:12) {
                         ForEach(["😀😃😄😁😆😅","😂🤣🥲😊😇🙂","🙃😉😍🥰😘😜","🤪😎🥳🤩🧐🤓","😢😭😡🥺😴🤔","👍👎👏🙌🙏🤝","💜❤️💔💕🔥✨","🐱🐶🐹🐰🦊🐻","☕🍕🍰🍉🍓🍿","🌞🌙⭐🌈🎉🚀"],id:\.self) { line in
                             HStack {
                                 ForEach(line.map { String($0) },id:\.self) { icon in
-                                    Button { emoji(icon);dismiss() } label: {
+                                    Button { emoji(icon);if !inline { dismiss() } } label: {
                                         Text(icon).font(.system(size:29)).frame(maxWidth:.infinity,minHeight:44)
                                     }
                                 }
                             }
                         }
-                    }.padding(16)
+                    }.padding(16).padding(.bottom,60)
                 }
-            } else {
-                search
-                if tab=="Стикеры" { strip }
-                if !notice.isEmpty {
-                    Button { reload+=1 } label: {
-                        Text(notice).font(.caption).foregroundStyle(muted).padding(.horizontal,14)
-                    }
-                }
-                if busy { ProgressView() }
-                if selected=="Каталог" && term.isEmpty && tab=="Стикеры" { catalogBody }
-                else { results }
-            }
-        }
-        .buttonStyle(.plain)
-        .padding(.top,10)
-        .background(background)
-        .foregroundStyle(ink)
-        .task(id:reload) { await refresh() }
-        .sheet(item:$preview) { item in
+            } else if tab=="Стикеры" && term.isEmpty && selected=="Лента" {
+                feed(side)
+            } else if selected=="Каталог" && term.isEmpty && tab=="Стикеры" {
+                catalogBody
+            } else { results(side) }
+    }
+
+    private func previewMenu(_ item:NXPublicSticker)->some View {
             VStack(spacing:18) {
                 NXPublicTile(library:library,item:item,size:220,play:true)
                 Text(item.emoji.joined(separator:" ")).font(.title2)
@@ -166,16 +271,31 @@ struct NXPublicStickerPanel: View {
                 Button("Отправить") { preview=nil;pick(item) }
                 Button("Закрыть") { preview=nil }
             }.foregroundStyle(accent).padding(20)
-        }
     }
+
     private var search:some View {
-        HStack {
+        HStack(spacing:7) {
             Image(systemName:"magnifyingglass").foregroundStyle(muted)
-            TextField(tab=="GIF" ? "Поиск анимаций" : "Название, слово или эмодзи",text:$query)
-                .textInputAutocapitalization(.never).autocorrectionDisabled().font(.system(size:15))
-            if !query.isEmpty { Button { query="" } label: { Image(systemName:"xmark").foregroundStyle(muted) } }
-        }.padding(.horizontal,12).frame(height:42).background(field,in:RoundedRectangle(cornerRadius:15)).padding(.horizontal,14)
+            TextField("Поиск",text:$query).focused($searching)
+                .textInputAutocapitalization(.never).autocorrectionDisabled().font(.system(size:16))
+                .frame(maxWidth:searching || !query.isEmpty ? .infinity : 65)
+            if searching || !query.isEmpty {
+                Button { query=""; searching=false } label: {
+                    Image(systemName:"xmark").foregroundStyle(muted).frame(width:34,height:36)
+                }.accessibilityLabel("Очистить поиск")
+            } else {
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack(spacing:0) {
+                        ForEach(["❤️","👍","👎","🎉","👋","😂","😭","🔥","😎","🤔"],id:\.self) { e in
+                            Button { query=e } label: { Text(e).font(.system(size:17)).frame(width:35,height:36) }
+                        }
+                    }
+                }
+            }
+        }.padding(.horizontal,12).frame(height:37)
+            .background(ink.opacity(0.085),in:Capsule()).padding(.horizontal,12)
     }
+
     private func pill(_ name:String,_ on:Bool,_ act:@escaping ()->Void)->some View {
         Button(action:act) {
             Text(name).font(.system(size:14,weight:.semibold)).lineLimit(1)
@@ -183,21 +303,69 @@ struct NXPublicStickerPanel: View {
                 .background(on ? accent.opacity(0.13) : Color.clear,in:Capsule())
         }
     }
-    private var strip:some View {
-        ScrollView(.horizontal,showsIndicators:false) {
-            HStack(spacing:5) {
-                pill("Мои",false,personal)
-                ForEach(["Каталог","Недавние","Избранное"],id:\.self) { name in
-                    pill(name,selected==name && term.isEmpty) { selected=name;query="";info=false }
+    private func sectionName(_ text:String)->some View {
+        Text(text.uppercased()).font(.system(size:12,weight:.semibold))
+            .foregroundStyle(muted).multilineTextAlignment(.center)
+            .frame(maxWidth:.infinity).padding(.vertical,8)
+    }
+
+    private func feed(_ side:CGFloat)->some View {
+        let lookup=Dictionary(uniqueKeysWithValues:packs.flatMap(\.stickers).map { ($0.id,$0) })
+        let stars=prefs.favorites.compactMap { lookup[$0] }
+        let history=recent.compactMap { lookup[$0] }
+        let featured=packs.compactMap { $0.stickers.first }
+        let sets=installed
+        return ScrollView {
+            LazyVStack(spacing:3) {
+                if !ready && packs.isEmpty { ProgressView().padding(10) }
+                if showSuggestions && !featured.isEmpty {
+                    sectionName("Рекомендуемые").overlay(alignment:.trailing) {
+                        Button { showSuggestions=false } label: {
+                            Image(systemName:"xmark").font(.system(size:12)).foregroundStyle(muted).frame(width:36,height:32)
+                        }.accessibilityLabel("Скрыть рекомендации")
+                    }
+                    ScrollView(.horizontal,showsIndicators:false) {
+                        LazyHStack(spacing:5) {
+                            ForEach(featured) { s in cell(s,44) }
+                        }
+                    }.frame(height:47)
                 }
-                ForEach(installed) { p in
-                    Button { selected=p.id;query="";info=false } label: {
-                        cover(p,38).padding(3).background(selected==p.id ? accent.opacity(0.15) : Color.clear,in:RoundedRectangle(cornerRadius:12))
-                    }.accessibilityLabel(Text(p.title))
+                if !stars.isEmpty {
+                    sectionName("Избранные стикеры")
+                    rows(stars,side)
                 }
-            }.padding(.horizontal,12)
+                sectionName("Недавние")
+                rows(history,side,create:true)
+                ForEach(sets.isEmpty ? Array(packs.prefix(2)) : sets) { pack in
+                    Button { navigate(pack.id) } label: { sectionName(pack.title+"  ›") }
+                    rows(pack.stickers,side)
+                }
+                Button("Все наборы") { navigate("Каталог") }.foregroundStyle(accent).padding(12)
+            }.padding(.horizontal,10).padding(.bottom,68)
         }
     }
+
+    private func rows(_ list:[NXPublicSticker],_ side:CGFloat,create:Bool=false)->some View {
+        let count=list.count+(create ? 1 : 0)
+        return ForEach(Array(stride(from:0,to:count,by:5)),id:\.self) { start in
+            HStack(spacing:2) {
+                ForEach(0..<5,id:\.self) { column in
+                    let i=start+column-(create ? 1 : 0)
+                    if i<0 {
+                        Button(action:personal) {
+                            VStack(spacing:1) {
+                                Image(systemName:"plus").font(.system(size:19))
+                                Text("Создать").font(.system(size:10,weight:.medium)).lineLimit(1)
+                            }.frame(width:side,height:side)
+                                .background(ink.opacity(0.07),in:RoundedRectangle(cornerRadius:15))
+                        }.accessibilityLabel("Создать стикер")
+                    } else if i<list.count { cell(list[i],side) }
+                    else { Color.clear.frame(width:side,height:side) }
+                }
+            }
+        }
+    }
+
     @ViewBuilder private func cover(_ p:NXPublicPack,_ size:CGFloat)->some View {
         if let first=p.stickers.first(where:{ $0.id==p.cover }) {
             NXPublicTile(library:library,item:first,size:size,play:false)
@@ -239,7 +407,7 @@ struct NXPublicStickerPanel: View {
                             }
                         }.padding(12).background(field,in:RoundedRectangle(cornerRadius:20))
                     }
-                }.padding(.horizontal,14).padding(.bottom,40)
+                }.padding(.horizontal,14).padding(.bottom,70)
             }
         }
     }
@@ -256,7 +424,7 @@ struct NXPublicStickerPanel: View {
                 .background(accent.opacity(0.12),in:Capsule())
         }.disabled(busy)
     }
-    private var results:some View {
+    private func results(_ side:CGFloat)->some View {
         let list=matches
         return ScrollView {
             LazyVStack(spacing:12) {
@@ -266,13 +434,8 @@ struct NXPublicStickerPanel: View {
                         .font(.subheadline.weight(.semibold)).foregroundStyle(muted)
                 }
                 if ready && list.isEmpty { Text("Здесь пока пусто").foregroundStyle(muted).padding(30) }
-                ForEach(Array(stride(from:0,to:list.count,by:4)),id:\.self) { i in
-                    HStack(spacing:2) {
-                        ForEach(Array(list.dropFirst(i).prefix(4))) { item in cell(item) }
-                        if list.count-i<4 { Spacer() }
-                    }
-                }
-            }.padding(.horizontal,12).padding(.bottom,44)
+                rows(list,side)
+            }.padding(.horizontal,10).padding(.bottom,70)
         }.id(selected+term+tab)
     }
     private func details(_ p:NXPublicPack)->some View {
@@ -300,18 +463,12 @@ struct NXPublicStickerPanel: View {
             }
         }.padding(.vertical,6)
     }
-    private func cell(_ item:NXPublicSticker)->some View {
-        VStack(spacing:0) {
-            NXPublicTile(library:library,item:item,size:65,play:true)
-                .onTapGesture { pick(item) }
-                .onLongPressGesture(minimumDuration:0.35) { preview=item }
-                .accessibilityLabel(Text(item.emoji.joined()))
-            Button { favorite(item) } label: {
-                Image(systemName:prefs.favorites.contains(item.id) ? "heart.fill" : "heart")
-                    .font(.system(size:14)).foregroundStyle(prefs.favorites.contains(item.id) ? accent : muted)
-                    .frame(width:48,height:32)
-            }.disabled(busy).accessibilityLabel("Избранное")
-        }.frame(maxWidth:.infinity)
+    private func cell(_ item:NXPublicSticker,_ side:CGFloat)->some View {
+        NXPublicTile(library:library,item:item,size:side,play:true)
+            .id(item.id)
+            .onTapGesture { pick(item) }
+            .onLongPressGesture(minimumDuration:0.35) { preview=item }
+            .accessibilityLabel(Text(item.emoji.joined()))
     }
     private func move(_ from:Int,_ to:Int) {
         var next=prefs;next.order.swapAt(from,to);save(next)
@@ -330,8 +487,9 @@ struct NXPublicStickerPanel: View {
             do {
                 let bytes=try await library.asset(item,preview:true,offline:true)
                 library.record(item.id)
+                recent=library.recent()
                 send(bytes,ref)
-                dismiss()
+                if inline { searching=false;resize(1) } else { dismiss() }
             } catch { notice="Дождитесь загрузки стикера или обновите каталог" }
         }
     }
@@ -351,7 +509,9 @@ struct NXPublicStickerPanel: View {
     @MainActor private func refresh() async {
         prefs=library.cachedPrefs();recent=library.recent()
         if reload==0,let initial { selected=initial }
+        if let local=try? await library.catalog(offline:true) { catalog=local }
         do {
+            notice=""
             catalog=try await library.catalog()
             ready=true
             if current==nil && selected.hasPrefix("builtin-public-") { selected="Каталог";notice="Набор пока недоступен" }
