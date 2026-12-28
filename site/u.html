@@ -5,170 +5,36 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Открыть чат в Nexus</title>
 <meta name="description" content="Ссылка-приглашение Nexus: откройте чат с пользователем в приложении Nexus для Android или iOS.">
-<meta name="theme-color" content="#08090d">
+<meta name="theme-color" content="#ffffff">
 <meta name="robots" content="noindex">
 <link rel="icon" href="/assets/img/favicon.ico" sizes="any">
 <link rel="icon" href="/assets/img/favicon-32.png" type="image/png">
 <link rel="apple-touch-icon" href="/assets/img/apple-touch-icon.png">
-<link rel="stylesheet" href="/assets/css/style.css">
+<link rel="stylesheet" href="/assets/css/home.css">
+<link rel="stylesheet" href="/assets/css/documents.css">
+<script src="/assets/js/theme.js"></script>
 <style>
-  .invite {
-    min-height: 100vh;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    justify-items: center;
-    align-items: center;
-    padding: 96px 20px 64px;
-  }
-  .invite-card {
-    width: 100%;
-    max-width: 440px;
-    min-width: 0;
-    overflow: hidden;
-    text-align: center;
-    border-radius: 26px;
-    border: 1px solid var(--line);
-    background:
-      radial-gradient(130% 120% at 50% -10%, rgba(79, 70, 229, 0.22), transparent 60%),
-      rgba(255, 255, 255, 0.025);
-    padding: 34px 30px 30px;
-    box-shadow: 0 40px 90px rgba(0, 0, 0, 0.45);
-  }
-  .invite-logo {
-    width: 62px;
-    height: 62px;
-    margin: 0 auto 16px;
-    border-radius: 17px;
-    display: grid;
-    place-items: center;
-    background: linear-gradient(135deg, var(--indigo), var(--violet) 55%, var(--cyan));
-    color: #fff;
-    font-weight: 800;
-    font-size: 26px;
-    letter-spacing: -0.03em;
-  }
-  .invite h1 {
-    margin: 0 0 6px;
-    font-size: 24px;
-    letter-spacing: -0.025em;
-  }
-  .invite .handle {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 14.5px;
-    color: var(--accent);
-    background: rgba(139, 135, 255, 0.12);
-    border-radius: 999px;
-    padding: 4px 11px;
-    margin-bottom: 14px;
-  }
-  .invite p {
-    margin: 0 0 22px;
-    color: var(--muted);
-    font-size: 13.5px;
-    line-height: 1.65;
-  }
-  .invite-actions {
-    display: grid;
-    gap: 10px;
-  }
-  .invite-actions .btn {
-    width: 100%;
-    justify-content: center;
-    height: 50px;
-  }
-  .invite-qr {
-    margin: 24px auto 0;
-    width: 148px;
-    padding: 10px;
-    background: #fff;
-    border-radius: 14px;
-  }
-  .invite-qr img,
-  .invite-qr svg {
-    width: 100%;
-    height: auto;
-    display: block;
-  }
-  .invite-qr-caption {
-    font-size: 11.5px;
-    color: var(--dim);
-    margin-top: 10px;
-  }
-  .invite-foot {
-    margin-top: 22px;
-    padding-top: 18px;
-    border-top: 1px solid var(--line);
-    font-size: 11.5px;
-    color: var(--dim);
-    line-height: 1.6;
-  }
-  .invite-foot a {
-    color: var(--muted);
-    border-bottom: 1px solid var(--line-strong);
-  }
-  .copy-row {
-    display: grid;
-    gap: 8px;
-    margin-top: 18px;
-    min-width: 0;
-  }
-  .link-value {
-    background: var(--field, #0f1116);
-    border: 1px solid var(--line);
-    border-radius: 11px;
-    color: var(--text);
-    font-size: 11.5px;
-    line-height: 1.5;
-    padding: 10px 12px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    word-break: break-all;
-    text-align: left;
-    min-width: 0;
-  }
-  .copy-row button {
-    height: 42px;
-    padding: 0 14px;
-    border-radius: 11px;
-    border: 1px solid var(--line-strong);
-    background: rgba(255, 255, 255, 0.04);
-    color: var(--text);
-    font-size: 12.5px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .copy-row button:hover {
-    background: rgba(255, 255, 255, 0.08);
-  }
-  .invite-note {
-    margin-top: 14px;
-    font-size: 11.5px;
-    color: var(--dim);
-    line-height: 1.55;
-    min-height: 17px;
-  }
-  .invite-brand {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 11px;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: var(--dim);
-    margin-bottom: 18px;
-  }
-  .invite-brand img {
-    width: 20px;
-    height: 20px;
-    border-radius: 6px;
-  }
-</style>
+    body {min-height:100svh;background:var(--tint) url(/assets/img/alps.webp) 50% 70% / cover fixed}
+    .invite {min-height:100svh;display:grid;place-items:center;padding:30px 14px}
+    .invite-card {max-width:450px;width:100%;min-width:0;padding:32px clamp(18px,4vw,36px);background:color-mix(in srgb,var(--bg) 95%,transparent);backdrop-filter:blur(19px);border-radius:30px;text-align:center;box-shadow:0 25px 85px #082a6755;overflow-wrap:anywhere}
+    .invite-brand {display:flex;justify-content:center;align-items:center;gap:8px;font-weight:660}
+    .invite-brand img{width:26px}
+    .invite-logo {display:grid;place-items:center;margin:26px auto 16px;width:72px;height:72px;border-radius:50%;background:linear-gradient(140deg,#514ded,#8d47ea,#2a9ede);font-size:36px;font-weight:660;color:#fff}
+    h1 {font-size:28px;letter-spacing:-.04em}
+    .handle {margin:8px 0;font-weight:600;color:var(--link)}
+    p {font-size:15px}
+    .invite-actions {display:grid;gap:10px;margin:24px 0}
+    .invite-actions a+a {background:var(--tint);color:var(--link)}
+    .copy-row,.invite-qr-caption,.invite-note,.invite-foot{font-size:13px;color:var(--sub);line-height:1.7}
+    .copy-row button,.invite-foot a {color:var(--link);font-weight:560}
+    .invite-qr svg{display:block;width:135px;margin:18px auto 8px;padding:4px;background:white;border-radius:12px}
+    .invite-foot {border-top:1px solid var(--line);margin-top:18px;padding-top:18px}
+  </style>
 </head>
 <body>
 
-<div class="bg-fx" aria-hidden="true"></div>
-<div class="grain" aria-hidden="true"></div>
+
+
 
 <main class="invite">
   <div class="invite-card">
@@ -183,13 +49,13 @@
     <p id="lead">Откройте ссылку в приложении Nexus — чат с этим человеком появится автоматически.</p>
 
     <div class="invite-actions">
-      <a class="btn btn-primary" id="openApp" href="nexus://u/">
+      <a class="pill primary" id="openApp" href="nexus://u/">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 5.5h16v11H9l-5 4v-15z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
         Открыть в Nexus
       </a>
-      <a class="btn btn-ghost" href="/#download">
+      <a class="pill" href="/#download">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 20h16" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        Скачать для Android
+        Скачать Nexus
       </a>
     </div>
 

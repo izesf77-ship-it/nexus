@@ -6,12 +6,14 @@
 <title>История версий — Nexus</title>
 <meta name="description" content="Что менялось в каждой публичной сборке Nexus для Android: версии, даты и состав изменений.">
 <link rel="canonical" href="https://nexus.valhalla.zoomix-one.ru/changelog.html">
-<meta name="theme-color" content="#08090d">
+<meta name="theme-color" content="#ffffff">
 <link rel="icon" href="assets/img/favicon.ico" sizes="any">
 <link rel="icon" href="assets/img/favicon-32.png" type="image/png">
 <link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png">
 <link rel="preload" href="assets/fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="assets/css/style.css">
+<link rel="stylesheet" href="assets/css/home.css">
+<link rel="stylesheet" href="assets/css/documents.css">
+<script src="assets/js/theme.js"></script>
 <style>
   .rel {
     border-top: 1px solid var(--line);
@@ -34,34 +36,40 @@
 </head>
 <body>
 
-<div class="bg-fx" aria-hidden="true"></div>
-<div class="grain" aria-hidden="true"></div>
 
-<header class="nav" id="nav">
-  <div class="wrap nav-inner">
-    <a class="brand" href="/">
-      <img src="assets/img/icon-192.png" alt="" width="28" height="28">
-      NEXUS
-      <span class="brand-by">Zoomix</span>
-    </a>
-    <nav class="nav-links" aria-label="Основная навигация">
-      <a href="/#product">Продукт</a>
-      <a href="/#security">Безопасность</a>
-      <a href="/#company">Компания</a>
-      <a href="/#docs">Документы</a>
-      <a href="/#download">Загрузка</a>
+
+
+<header class="mast">
+  <div class="wrap topbar">
+    <a class="wordmark" href="index.html"><img src="assets/img/icon-192.png" alt="">Nexus</a>
+    <nav class="doc-nav" aria-label="Основное меню">
+      <a href="index.html#features">Возможности</a>
+      <a href="index.html#security">Безопасность</a>
+      <a href="index.html#download">Платформы</a>
+      <a href="index.html#faq">Вопросы</a>
     </nav>
-    <div class="nav-cta">
-      <a class="btn btn-primary btn-sm" href="/#download">Скачать</a>
-    </div>
+    <div class="actions"><a class="pill primary" href="index.html#download">Скачать</a></div>
   </div>
 </header>
 
-<main class="legal">
+<main id="main" class="legal">
   <div class="wrap">
-    <a class="back-link" href="/">← На главную</a>
+    <a class="back-link" href="index.html">← На главную</a>
     <h1>История версий</h1>
     <div class="updated">Публичные сборки Nexus. Каждая версия указывает дату, платформу и состав изменений.</div>
+
+    <div class="rel">
+      <div>
+        <h3>0.3.4 · 62</h3>
+        <div class="date">28 декабря 2026</div>
+        <div class="tagline">Android</div>
+      </div>
+      <ul>
+        <li><b>Панель стикеров.</b> Нажмите на смайлик в поле ввода. Потяните панель вверх, чтобы развернуть её. После отправки можно сразу выбрать ещё один стикер.</li>
+        <li><b>Поиск и избранное.</b> Ищите по слову или эмодзи. Удерживайте стикер, чтобы сохранить его или перейти к полному набору.</li>
+        <li><b>Другие платформы.</b> Обновлённая панель появилась в тестовых версиях для iOS (24902) и Windows (0.16.1).</li>
+      </ul>
+    </div>
 
     <div class="rel">
       <div>
@@ -179,7 +187,7 @@
       </ul>
     </div>
 
-    <p style="margin-top:36px"><a href="/#download">Скачать последнюю версию →</a></p>
+    <p style="margin-top:36px"><a href="index.html#download">Скачать последнюю версию →</a></p>
   </div>
 </main>
 

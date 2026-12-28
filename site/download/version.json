@@ -1,10 +1,29 @@
 {
-  "version": "0.3.2",
-  "build": "7",
-  "file": "nexus-android-0.3.2-build-7.apk",
-  "size_bytes": 116760163,
-  "size_human": "111 МБ",
-  "sha256": "55cd01c44c5eb568a18ae70961ac5719e9dc216e39fb4d0a91debeed56698117",
+  "file": "nexus-android-0.3.4-build-62-arm64-v8a.apk",
+  "version": "0.3.4",
+  "build": "62",
+  "size_bytes": 142094620,
+  "size_human": "136 МБ",
+  "sha256": "40ae04f68e7a9ff003f0d65f641fc5656a61f9ad9e6237fed34ce0865ed04e65",
   "abi": "arm64-v8a",
-  "min_sdk": 26
+  "min_sdk": 28,
+  "ios": {
+    "file": "nexus-dev-0.1.0-alpha.1-build-24902-06e18ec.ipa",
+    "version": "0.1.0-alpha.1",
+    "build": "24902",
+    "size_bytes": 20322967,
+    "size_human": "19 МБ",
+    "sha256": "bfa5a2b82d5a093d1ae971fd2529cb62001f11811f297509ecdcfd3daec21460",
+    "signature": "unsigned"
+  },
+  "windows": {
+    "file": "Nexus-Desktop-Setup-0.16.1-x64.exe",
+    "version": "0.16.1",
+    "build": "",
+    "size_bytes": 128474289,
+    "size_human": "123 МБ",
+    "sha256": "49b03f751a15cf63639cd6420bac3e1c4d1ed7221732c8d4228512c765db59a9",
+    "abi": "x64",
+    "signature": "unsigned"
+  }
 }
