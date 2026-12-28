@@ -72,7 +72,6 @@ jobs:
           swift --version
           rustc --version || true
           xcrun --sdk iphoneos --show-sdk-version
-          xcrun simctl list devices available | head -20
 
       - name: Verify checkout is the triggering commit
         run: |
@@ -459,6 +458,7 @@ jobs:
           echo "::warning::This IPA is built and verified, but no test ran against it: the simulator was skipped by dispatch input or this runner could not boot one. The Go suite and the unit tests in this run are still the gate for the code; only the on-device launch was missed."
 
       - name: Build unsigned device app
+        timeout-minutes: 30
         run: |
           set -euo pipefail
           cd ios
