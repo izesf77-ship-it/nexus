@@ -2889,10 +2889,14 @@ final class AppSession: ObservableObject {
         var uploadId = media.uploadId
         var received = Set<Int>()
 
-        if let existing = uploadId, let state = try? await api.uploadStatus(uploadId: existing) {
-            switch state.status {
+        if let existing = uploadId {
+            let state = try await UploadState.resumable(id: existing, bytes: cipherSize,
+                                                        chunkSize: chunkSize, count: total) {
+                try await self.api.uploadStatus(uploadId: existing)
+            }
+            switch state?.status {
             case "open":
-                received = Set(state.receivedChunks)
+                received = Set(state?.receivedChunks ?? [])
             case "complete":
                 // The blob was assembled before the connection broke. Complete
                 // again to recover its attachment id without re-uploading.
@@ -4618,5 +4622,26 @@ enum MLSGroupRoster {
     /// пустая строка: «участники: » не объясняет человеку ничего.
     static func description(_ members: [String]) -> String {
         members.isEmpty ? "пусто" : members.joined(separator: ", ")
+    }
+}
+
+extension UploadState {
+    /// A vanished upload must start again. On a network or authorization
+    /// failure keep the current ID and stop before sending any more bytes.
+    @MainActor static func resumable(id: String, bytes: Int64, chunkSize: Int, count: Int,
+                                     lookup: () async throws -> UploadState) async throws -> UploadState? {
+        let state: UploadState
+        do {
+            state = try await lookup()
+        } catch let error as APIError where error.code == "not_found" {
+            return nil
+        }
+        guard state.status == "open" || state.status == "complete" else { return nil }
+        guard state.uploadId == id, state.size == bytes,
+              state.chunkSize == chunkSize, state.totalChunks == count,
+              state.receivedChunks.allSatisfy({ $0 > 0 && $0 <= count }) else {
+            throw NXMediaError.hashMismatch
+        }
+        return state
     }
 }

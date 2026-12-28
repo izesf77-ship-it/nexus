@@ -11,6 +11,29 @@ import XCTest
 
 final class Stage18MediaTests: XCTestCase {
 
+    @MainActor func testResumeAfterAnInterruptedUpload() async throws {
+        let open = UploadState(uploadId: "a", status: "open", size: 90, chunkSize: 64,
+                               totalChunks: 2, receivedChunks: [1], mime: "binary", kind: "file")
+        let current = try await UploadState.resumable(id: "a", bytes: 90, chunkSize: 64, count: 2) { open }
+        XCTAssertEqual(current?.receivedChunks, [1])
+        let missing = try await UploadState.resumable(id: "a", bytes: 90, chunkSize: 64, count: 2) {
+            throw APIError(code: "not_found", detail: nil)
+        }
+        XCTAssertNil(missing)
+        do {
+            _ = try await UploadState.resumable(id: "a", bytes: 90, chunkSize: 64, count: 2) {
+                throw URLError(.timedOut)
+            }
+            XCTFail("Timeout must not discard a resumable upload")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .timedOut)
+        }
+        do {
+            _ = try await UploadState.resumable(id: "b", bytes: 90, chunkSize: 64, count: 2) { open }
+            XCTFail("An unrelated upload cannot provide the chunk list")
+        } catch NXMediaError.hashMismatch {}
+    }
+
     private var directory: URL!
 
     override func setUp() {
