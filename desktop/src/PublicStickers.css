@@ -25,3 +25,32 @@
 .nx-incoming img{height:160px}
 @media (prefers-reduced-motion:no-preference){.nx-grid button:hover{transform:scale(1.055)}}
 @media (prefers-reduced-motion:reduce){.nx-library button,.nx-incoming{transition:none}}
+
+/* Attached keyboard. Keep the composer available and scroll the content separately. */
+.nx-dock{container-type:inline-size;max-width:900px;margin:9px auto 0;border-radius:22px;overflow:hidden;background:color-mix(in srgb,var(--field) 65%,var(--surface));border:1px solid var(--line);backdrop-filter:blur(24px)}
+.nx-dock .nx-library{position:relative;display:flex;flex-direction:column;gap:7px;height:min(44vh,450px);max-height:calc(100dvh - 240px);padding:6px 12px 0}
+.nx-dock .nx-expanded{height:calc(100dvh - 240px)}
+.nx-tools,.nx-tabs,.nx-dock .nx-tools button,.nx-dock .nx-tabs>button,.nx-dock .nx-find button{display:flex;align-items:center;justify-content:center}
+.nx-tools,.nx-find,.nx-menu{flex:none}
+.nx-tools{gap:4px;color:var(--subtle)}
+.nx-tools button{flex:none;padding:7px}
+.nx-rail{flex:1;gap:3px;scrollbar-width:none;min-width:0}
+.nx-rail .nx-cover{width:36px}
+.nx-dock .nx-find{padding:3px 11px;gap:6px;border-radius:24px;min-height:36px;background:color-mix(in srgb,var(--subtle) 13%,transparent)}
+.nx-find button{padding:4px;line-height:20px}
+.nx-dock .nx-scroll,.nx-dock .nx-emoji{flex:1;min-height:0;height:auto;padding:0 2px 68px;scroll-padding-bottom:68px}
+.nx-dock h4{text-align:center;text-transform:uppercase;letter-spacing:.04em;font-size:12px;margin:14px 0 7px;color:var(--subtle)}
+.nx-dock h4 button{text-transform:inherit;font-weight:700;letter-spacing:inherit;padding:5px 12px}
+.nx-dock .nx-featured{justify-content:flex-start;scrollbar-width:thin;padding-bottom:4px}
+.nx-featured .nx-stamp{flex:0 0 54px;width:54px;height:54px;padding:3px}
+.nx-scroll .nx-grid{max-width:580px;margin:auto}
+.nx-dock .nx-create{background:var(--field);display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:12px;gap:4px;color:var(--subtle);border-radius:25%}
+.nx-tabs{position:absolute;z-index:2;bottom:10px;left:50%;transform:translateX(-50%);gap:10px;font-size:13px}
+.nx-dock .nx-tabs nav,.nx-dock .nx-tabs>button{padding:4px;box-shadow:0 3px 15px #0002;border:1px solid var(--line);border-radius:30px;background:color-mix(in srgb,var(--surface) 84%,transparent);backdrop-filter:blur(22px) saturate(1.45)}
+.nx-dock .nx-tabs>button{width:42px;height:42px;flex-shrink:0}
+.nx-tabs nav button{border-radius:25px;padding:8px 13px}
+.nx-dock .nx-emoji{grid-template-columns:repeat(auto-fill,minmax(45px,1fr));align-content:start}
+.nx-dock .nx-private{padding-top:8px}
+@container(max-width:450px){.nx-find button:nth-of-type(n+5){display:none}.nx-tabs nav button{padding:8px}.nx-dock .nx-create{font-size:10px}.nx-dock .nx-library{padding-inline:6px}}
+@container(max-width:320px){.nx-find button:nth-of-type(n+2){display:none}.nx-tabs{gap:3px;font-size:11px}.nx-dock .nx-create{font-size:0}}
+@media(prefers-reduced-motion:no-preference){.nx-dock .nx-library{transition:height .19s ease-out}.nx-dock{animation:nx-in .15s ease-out}@keyframes nx-in{from{opacity:.5;transform:translateY(12px)}}}

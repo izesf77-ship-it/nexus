@@ -67,8 +67,9 @@ export function PublicMessage({client,message:m,open}:{client:NexusClient;messag
  },[client,m.id,m.chatId,visible,play,pack.id,pack.revision,pack.publicItem]);
  return <button className="nx-incoming" ref={ref} onClick={open} title={pack.title}>{url?<img src={url} alt={pack.title}/>:error?'Стикер недоступен':'Загрузка…'}<small>{pack.title}</small></button>
 }
-export function PublicPanel({client,initial,children,onSend,onEmoji}:{client:NexusClient;initial?:string;children:ReactNode;onSend:(f:MediaDraft)=>void;onEmoji:(e:string)=>void}){
- const [state,set]=useState<State>(),[tab,show]=useState('Стикеры'),[page,go]=useState(initial||'Каталог'),[q,search]=useState(''),[category,filter]=useState('Все'),[menu,context]=useState<Item>(),[error,warn]=useState(''),[busy,lock]=useState(false);
+export function PublicPanel({client,initial,children,onSend,onEmoji,onClose}:{onClose:()=>void;client:NexusClient;initial?:string;children:ReactNode;onSend:(f:MediaDraft)=>void;onEmoji:(e:string)=>void}){
+ const [state,set]=useState<State>(),[tab,show]=useState('Стикеры'),[page,go]=useState(initial||'Лента'),[q,search]=useState(''),[category,filter]=useState('Все'),[menu,context]=useState<Item>(),[error,warn]=useState(''),[busy,lock]=useState(false);
+ const [expanded,expand]=useState(false);
  const alive=useRef(false),rpc=client.publicStickers!;
  useEffect(()=>{
   let ok=true;alive.current=true;
@@ -96,23 +97,41 @@ export function PublicPanel({client,initial,children,onSend,onEmoji}:{client:Nex
    const bytes=await rpc('send',s.id) as Uint8Array; if(!bytes)throw Error();
    if(!alive.current)return;
    onSend({name:'sticker.png',kind:'sticker',mime:'image/png',width:s.width,height:s.height,bytes,stickerSelection:{packId:s.packId,stickerId:s.id}});
-   void rpc('recent',s.id).catch(()=>{});
+   void rpc('recent',s.id).then(data=>{if(alive.current)set(prev=>prev&&({...prev,recent:(data as State).recent}))}).catch(()=>{});
   }catch{warn('Стикер недоступен')}finally{lock(false)}
  }
  const items=(ids:string[])=>ids.map(id=>all.find(s=>s.id===id)).filter((s):s is Item=>!!s);
  const results=term?packs.flatMap(p=>p.stickers.filter(s=>norm([p.title,p.category,...s.emoji,...s.keywords].join(' ')).includes(term))):page==='Недавние'?items(state?.recent||[]):page==='Избранное'?items(prefs?.favorites||[]):selected?.stickers||all;
- const grid=(list:Item[])=>list.length?<div className="nx-grid">{list.map(s=><Tile key={s.id} client={client} s={s} click={()=>void send(s)} menu={()=>context(s)} label={s.keywords[2]||s.emoji[0]||'Стикер'}/>)}</div>:<p className="muted">Здесь пока нет стикеров</p>;
+ const tile=(s:Item)=><Tile key={s.id} client={client} s={s} click={()=>void send(s)} menu={()=>context(s)} label={s.keywords[2]||s.emoji[0]||'Стикер'}/>;
+ const grid=(list:Item[])=>list.length?<div className="nx-grid">{list.map(tile)}</div>:<p className="muted">Здесь пока нет стикеров</p>;
  const fav=!!menu&&prefs?.favorites.includes(menu.id);
- return <div className="nx-library">
-  <nav>{['Эмодзи','Стикеры','GIF'].map(t=><button key={t} aria-pressed={tab===t} onClick={()=>{show(t);navigate('Каталог')}}>{t}</button>)}</nav>
+ const covers=[...installed,...packs.filter(p=>!installed.includes(p)).slice(0,Math.max(0,8-installed.length))];
+ const favoriteItems=items(prefs?.favorites||[]);
+ const section=(name:string,icon:string)=><button type="button" aria-label={name} title={name} aria-pressed={page===name&&!term&&tab==='Стикеры'} onClick={()=>{show('Стикеры');navigate(name)}}>{icon==='clock'?<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>:<Icon name={icon} size={21}/>}</button>;
+ return <div className={'nx-library'+(expanded?' nx-expanded':'')}>
+  <div className="nx-tools">
+   <div className="nx-row nx-rail">
+    {section('Каталог','plus')}{section('Лента','sticker')}{section('Избранное','bookmark')}{section('Недавние','clock')}
+    {covers.map(p=><Tile small key={p.id} client={client} s={p.stickers.find(s=>s.id===p.cover)!} label={p.title} click={()=>{show('Стикеры');navigate(p.id)}}/>)}
+   </div>
+   <button aria-label={expanded?'Свернуть':'Развернуть'} onClick={()=>expand(!expanded)}><Icon name="chevron" style={{transform:expanded?'rotate(90deg)':'rotate(-90deg)'}} size={19}/></button>
+   <button aria-label="Закрыть стикеры" onClick={onClose}><Icon name="close" size={19}/></button>
+  </div>
+  <div className="nx-tabs"><nav>{['GIF','Стикеры','Эмодзи'].map(t=><button key={t} aria-pressed={tab===t&&page!=='Мои'} onClick={()=>{show(t);navigate('Лента')}}>{t}</button>)}</nav>{section('Мои','settings')}</div>
   {tab==='Эмодзи'?<div className="nx-grid nx-emoji">{Array.from(new Set(['😀','😂','😍','🥰','👍','❤️','🔥','👏','🎉','😎','🤔','🤝','💯','👋','✨',...all.flatMap(s=>s.emoji)])).map(e=><button key={e} onClick={()=>onEmoji(e)}>{e}</button>)}</div>:<>
-   {tab==='Стикеры'&&<div className="nx-row">{['Мои','Каталог','Недавние','Избранное'].map(t=><button key={t} aria-pressed={page===t} onClick={()=>navigate(t)}>{t}</button>)}{installed.map(p=><Tile small key={p.id} client={client} s={p.stickers.find(s=>s.id===p.cover)!} label={p.title} click={()=>navigate(p.id)}/>)}</div>}
-   {page==='Мои'?children:<>
-    <div className="nx-find"><Icon name="search"/><input type="search" value={q} placeholder="Поиск по названию, слову или эмодзи" onChange={e=>{search(e.target.value);context(undefined)}}/></div>
+   {page==='Мои'?<div className="nx-scroll nx-private">{children}</div>:<>
+    <div className="nx-find"><Icon name="search" size={18}/><input type="search" aria-label="Поиск стикеров" value={q} placeholder="Поиск" onChange={e=>{search(e.target.value);context(undefined)}}/>
+     {!q?['❤️','👍','👎','🎉','👋','😂','😢'].map(e=><button key={e} onClick={()=>{context(undefined);search(e)}}>{e}</button>):<button aria-label="Очистить поиск" onClick={()=>search('')}><Icon name="close" size={16}/></button>}
+    </div>
     {error?<p role="alert">{error}</p>:state?.offline?<small>Офлайн · доступны сохранённые стикеры</small>:state?.unsynced?<small>Библиотека не синхронизирована</small>:null}
     {menu&&<div className="nx-row nx-menu" role="menu"><button onClick={()=>void action(fav?'unfavorite':'favorite',menu.id)}>{fav?'Убрать из избранного':'В избранное'}</button><button onClick={()=>navigate(menu.packId)}>Открыть набор</button><button onClick={()=>context(undefined)}>Закрыть</button></div>}
     <div key={page+term+tab} className="nx-scroll">
-    {tab==='GIF'?grid(results.filter(s=>s.format==='webp')):term||page==='Избранное'||page==='Недавние'?grid(results):<>
+    {tab==='GIF'?grid(results.filter(s=>s.format==='webp')):term||page==='Избранное'||page==='Недавние'?grid(results):page==='Лента'?<>
+     {packs.length>0&&<><h4>Подборка Nexus</h4><div className="nx-row nx-featured">{packs.map(p=>tile(p.stickers[0]))}</div></>}
+     {favoriteItems.length>0&&<><h4>Избранные стикеры</h4>{grid(favoriteItems)}</>}
+     <h4>Недавние</h4><div className="nx-grid"><button className="nx-create" onClick={()=>navigate('Мои')}><Icon name="plus" size={25}/>Создать стикер</button>{items(state?.recent||[]).map(tile)}</div>
+     {(installed.length?installed:packs.slice(0,2)).map(p=><section key={p.id}><h4><button onClick={()=>navigate(p.id)}>{p.title}</button></h4>{grid(p.stickers)}</section>)}
+    </>:<>
      {!selected&&<div className="nx-row">{['Все',...new Set(packs.map(p=>p.category))].map(c=><button key={c} aria-pressed={category===c} onClick={()=>filter(c)}>{c}</button>)}</div>}
      {!packs.length&&<p className="muted">{state?.offline?'Откройте «Мои» для встроенных наборов':'Нет доступных наборов'}</p>}
      {(selected?[selected]:packs.filter(p=>category==='Все'||p.category===category)).map(p=>{

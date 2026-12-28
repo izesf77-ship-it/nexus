@@ -54,12 +54,16 @@ test('public picker searches Russian captions, installs and sends one compatible
  });
  await page.getByRole('button',{name:'Мои стикеры'}).click();
  const dlg=page.getByRole('dialog',{name:'Мои стикеры'});
+ await expect(dlg.locator('.nx-create')).toBeVisible();
+ await dlg.getByRole('button',{name:'Развернуть'}).click();
+ await dlg.getByRole('button',{name:'Свернуть'}).click();
+ await dlg.getByRole('button',{name:'Каталог'}).click();
  await dlg.getByText('Добавить',{exact:true}).click();
  await expect(dlg.getByText('Удалить',{exact:true})).toBeVisible();
  await dlg.locator('input[type=search]').fill('ПРИВЕТ');
  await dlg.locator('.nx-stamp').click({button:'right'});
  await dlg.getByText('В избранное',{exact:true}).click();
- await dlg.getByText('Избранное',{exact:true}).click();
+ await dlg.getByRole('button',{name:'Избранное',exact:true}).click();
  await dlg.locator('.nx-stamp').click();
  await expect.poll(()=>page.evaluate(()=>(window as any).__packCalls.filter((x:any)=>x[0]==='send'))).toEqual([
   ['send','room',{packId:'builtin-public-hello',stickerId:'nx-'+'a'.repeat(32)},'image/png',expect.any(Number)]
