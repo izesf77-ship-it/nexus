@@ -5,6 +5,11 @@ on:
     branches: [stage4-5, main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      test_apple_media:
+        description: "Also test the mobile attachment format with Apple CryptoKit"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -102,18 +107,25 @@ jobs:
         run: cargo audit
 
   media:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.test_apple_media && '["ubuntu-latest","macos-26-intel"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - name: Run the mobile file and cache tests using the Rust bridge
+        if: runner.os == 'Linux'
+      - name: Verify attachment privacy and desktop compatibility
         run: |
           set -euo pipefail
           swift --version
-          cargo build --locked -p nexus-crypto --lib
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cargo build --locked -p nexus-crypto --lib
+          fi
           library="$PWD/target/debug"
           package="$RUNNER_TEMP/MediaTests"
           mkdir -p "$package/Sources/Nexus" "$package/Tests/NexusTests"
@@ -126,10 +138,14 @@ jobs:
           cat > Package.swift <<'SWIFT'
           // swift-tools-version: 5.9
           import PackageDescription
-          let package = Package(name: "MediaTests", targets: [
+          let package = Package(name: "MediaTests", platforms: [.macOS(.v13)], targets: [
               .systemLibrary(name: "NexusCryptoBridge"),
               .target(name: "Nexus", dependencies: ["NexusCryptoBridge"]),
               .testTarget(name: "NexusTests", dependencies: ["Nexus"])
           ])
           SWIFT
-          LD_LIBRARY_PATH="$library" swift test -Xlinker -L"$library"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            LD_LIBRARY_PATH="$library" swift test -Xlinker -L"$library"
+          else
+            swift test
+          fi

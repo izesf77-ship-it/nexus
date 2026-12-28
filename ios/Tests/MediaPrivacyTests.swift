@@ -3,6 +3,31 @@ import XCTest
 @testable import Nexus
 
 final class MediaPrivacyTests: XCTestCase {
+    // Same public fixture as desktop/tests/core.test.cjs. No user data or
+    // persistent keys. Verify exact bytes in both directions on both backends.
+    func testDesktopAttachmentInterop() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("plain")
+        let upload = root.appendingPathComponent("upload")
+        let received = root.appendingPathComponent("received")
+        let content = Data("hello, NXMF".utf8)
+        let key = Data(repeating: 0x11, count: 32)
+        let prefix = Data([1, 2, 3, 4])
+        let desktop = try XCTUnwrap(Data(base64Encoded: "TlhNRgEAEAAAAAAAAQAAACcBAgMEAAAAAAAAAAAkyPM8rMGVlhBHLZ8J2H14YRxSopuueHz85nk="))
+        try content.write(to: source)
+        let result = try NXMediaCipher.encrypt(fileAt: source, mediaId: "fixture-id", to: upload,
+                                               key: key, noncePrefix: prefix)
+        XCTAssertEqual(try Data(contentsOf: upload), desktop)
+        XCTAssertEqual(result.sha256.base64EncodedString(), "Bpngx5jPnT0BdYDqZ4xYPlqzWrHQfW3SUCx82EiQJw8=")
+        try desktop.write(to: upload)
+        try NXMediaCipher.decrypt(fileAt: upload, mediaId: "fixture-id", key: key,
+                                  noncePrefix: prefix, to: received)
+        XCTAssertEqual(try Data(contentsOf: received), content)
+    }
+
     func testCacheNamesSeparateAttachmentsAndRejectPaths() throws {
         var media = NXMedia(mediaId: "media-123", kind: .document, name: "test.txt",
                             mime: "text/plain", size: 23, cipherSHA256: Data(repeating: 1, count: 32))
