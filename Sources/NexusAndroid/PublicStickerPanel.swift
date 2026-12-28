@@ -39,7 +39,7 @@ struct NXStickerSurface: View {
     #endif
 }
 
-private struct NXPublicTile: View {
+struct NXPublicTile: View {
     let library:NXPublicLibrary
     let item:NXPublicSticker
     let size:CGFloat
@@ -47,7 +47,7 @@ private struct NXPublicTile: View {
     @State private var bytes:Data?
     var body: some View {
         Group {
-            if let bytes { NXStickerSurface(bytes:bytes,size:size).id(item.id + String(play)) }
+            if let bytes { NXStickerSurface(bytes:bytes,size:size).id(item.id + String(bytes.count)) }
             else { Text(item.emoji.first ?? "✨").font(.system(size:size*0.52)) }
         }.frame(width:size,height:size)
         .task(id:item.sha256+String(play)) {

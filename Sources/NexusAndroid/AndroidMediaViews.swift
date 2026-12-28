@@ -33,7 +33,7 @@ struct NXMediaThumbView: View {
     var body: some View {
         Group {
             if isSticker, let data {
-                NXStickerSurface(bytes:data,size:size.width)
+                NXStickerSurface(bytes:data,size:size.width).id(data.count)
             } else if let image = data.flatMap(NXImageTools.image) {
                 image
                     .resizable()
