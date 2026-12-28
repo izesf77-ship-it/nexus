@@ -17,9 +17,8 @@
     body {min-height:100svh;background:var(--tint) url(/assets/img/alps.webp) 50% 70% / cover fixed}
     .invite {min-height:100svh;display:grid;place-items:center;padding:30px 14px}
     .invite-card {max-width:450px;width:100%;min-width:0;padding:32px clamp(18px,4vw,36px);background:color-mix(in srgb,var(--bg) 95%,transparent);backdrop-filter:blur(19px);border-radius:30px;text-align:center;box-shadow:0 25px 85px #082a6755;overflow-wrap:anywhere}
-    .invite-brand {display:flex;justify-content:center;align-items:center;gap:8px;font-weight:660}
-    .invite-brand img{width:26px}
-    .invite-logo {display:grid;place-items:center;margin:26px auto 16px;width:72px;height:72px;border-radius:50%;background:linear-gradient(140deg,#514ded,#8d47ea,#2a9ede);font-size:36px;font-weight:660;color:#fff}
+    .invite-card .wordmark {width:fit-content;margin:auto;font-size:28px}
+    .invite-avatar {display:grid;place-items:center;margin:26px auto 16px;width:72px;height:72px;border-radius:50%;background:var(--tint);font-size:36px;font-weight:660;color:var(--link)}
     h1 {font-size:28px;letter-spacing:-.04em}
     .handle {margin:8px 0;font-weight:600;color:var(--link)}
     p {font-size:15px}
@@ -38,12 +37,9 @@
 
 <main class="invite">
   <div class="invite-card">
-    <div class="invite-brand">
-      <img src="/assets/img/icon-192.png" alt="">
-      Nexus · Zoomix
-    </div>
+    <a class="wordmark" href="/">Nexus</a>
 
-    <div class="invite-logo" id="avatar">N</div>
+    <div class="invite-avatar" id="avatar">N</div>
     <h1 id="title">Открыть чат в Nexus</h1>
     <div class="handle" id="handle">@…</div>
     <p id="lead">Откройте ссылку в приложении Nexus — чат с этим человеком появится автоматически.</p>
