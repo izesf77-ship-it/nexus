@@ -66,7 +66,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     env:
       # 28 is what Skip's libs.versions.android.sdk.min produces and what the
       # APK manifest actually declares (the old workflow echoed 26 here, which
@@ -217,9 +217,9 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('Android/**/*.gradle*', 'Android/**/gradle-wrapper.properties', 'Skip.env', 'Package.resolved') }}
+          key: gradle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Android/**/*.gradle*', 'Android/**/gradle-wrapper.properties', 'Skip.env', 'Package.resolved') }}
           restore-keys: |
-            gradle-${{ runner.os }}-
+            gradle-${{ runner.os }}-${{ runner.arch }}-
 
       # The release key lives in repository secrets, never in the tree. The
       # keystore is decoded into $RUNNER_TEMP and referenced by absolute path
