@@ -207,6 +207,10 @@ func (s *Server) Routes() http.Handler {
 	// Sticker pack sync (UserSavedPacks). The bundle is ciphertext encrypted by
 	// the client with a key that only travels inside the MLS envelope; the
 	// server holds a capability-token hash and per-user sealed keys.
+	mux.HandleFunc("GET /v1/stickers/catalog", s.StickerCatalog)
+	mux.HandleFunc("GET /v1/stickers/assets/{digest}", s.StickerAsset)
+	mux.HandleFunc("GET /v1/stickers/library", s.auth(s.StickerLibrary))
+	mux.HandleFunc("PUT /v1/stickers/library", s.auth(s.StickerLibrary))
 	mux.HandleFunc("GET /v1/sticker-packs/saved", s.auth(s.StickerPackListSaved))
 	mux.HandleFunc("PUT /v1/sticker-packs/{id}/bundle", s.auth(s.StickerPackUploadBundle))
 	mux.HandleFunc("GET /v1/sticker-packs/{id}/bundle", s.auth(s.StickerPackBundle))
