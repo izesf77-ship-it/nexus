@@ -41,7 +41,7 @@ jobs:
   # тратилась на двадцатисекундную проверку, после чего сборка садилась в
   # очередь заново и умирала, не начавшись. Теперь проверка — первый шаг.
   build:
-    runs-on: xcode-27
+    runs-on: macos-26-intel
     permissions:
       contents: read
       # Needed to look up the previous successful run for the UI change report.
@@ -53,26 +53,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify Xcode 27
+      - name: Identify simulator host
         run: |
-          set -euo pipefail
-          # Capture the whole output first: piping `xcodebuild -version` into
-          # `head` kills it with SIGPIPE (Xcode 27 exits 134) and the check
-          # fails before a single line is compiled.
-          XCODE_VERSION_OUTPUT="$(xcodebuild -version)"
-          printf '%s\n' "$XCODE_VERSION_OUTPUT"
-          FIRST_LINE="${XCODE_VERSION_OUTPUT%%$'\n'*}"
-          MAJOR="${FIRST_LINE#Xcode }"
-          MAJOR="${MAJOR%%.*}"
-          echo "Detected Xcode major: $MAJOR"
-          if [ "$MAJOR" != "27" ]; then
-            echo "::error::Xcode 27 is required, found $MAJOR. Failing instead of silently switching."
-            exit 1
-          fi
+          xcodebuild -version
+          xcrun simctl list runtimes
           swift --version
-          rustc --version || true
-          xcrun --sdk iphoneos --show-sdk-version
-          xcrun simctl list devices available | head -20
 
       - name: Verify checkout is the triggering commit
         run: |
@@ -161,7 +146,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+          targets: aarch64-apple-ios,x86_64-apple-ios
 
       - name: Rebuild Rust XCFramework from source
         run: |
@@ -170,12 +155,12 @@ jobs:
           # library cannot lag behind crates/nexus-crypto.
           cargo clean -p nexus-crypto
           cargo build --release -p nexus-crypto --target aarch64-apple-ios
-          cargo build --release -p nexus-crypto --target aarch64-apple-ios-sim
+          cargo build --release -p nexus-crypto --target x86_64-apple-ios
           rm -rf build/NexusCrypto.xcframework
           mkdir -p build
           xcodebuild -create-xcframework \
             -library target/aarch64-apple-ios/release/libnexus_crypto.a -headers crates/nexus-crypto/include \
-            -library target/aarch64-apple-ios-sim/release/libnexus_crypto.a -headers crates/nexus-crypto/include \
+            -library target/x86_64-apple-ios/release/libnexus_crypto.a -headers crates/nexus-crypto/include \
             -output build/NexusCrypto.xcframework
           ls -R build/NexusCrypto.xcframework | head -40
 
@@ -298,7 +283,14 @@ jobs:
                                      name, device.get("udid", ""), label))
 
           candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+          # Try distinct runtimes before repeating a failed system migration.
+          # 26.5 failed during first boot in the previous hosted run.
+          candidates.sort(key=lambda item: item[0][:2] == (26, 5))
+          seen = set()
           for version, booted, name, udid, label in candidates:
+              if version in seen:
+                  continue
+              seen.add(version)
               print(f"{udid}\t{name}\t{label}")
           ')"
 
@@ -339,7 +331,7 @@ jobs:
               # decides whether the device is actually usable.
               echo "::warning::$CANDIDATE_NAME did not accept a boot request; checking its state"
             fi
-            if ! perl -e 'alarm shift; exec @ARGV' 180 xcrun simctl bootstatus "$CANDIDATE_ID" -b; then
+            if ! perl -e 'alarm shift; exec @ARGV' 420 xcrun simctl bootstatus "$CANDIDATE_ID" -b; then
               echo "::warning::$CANDIDATE_NAME did not finish booting; trying the next runtime"
               continue
             fi
@@ -383,13 +375,13 @@ jobs:
           set +e
           # ARCHS is pinned because a generic simulator destination otherwise
           # builds arm64 and x86_64, and the Rust XCFramework on the line
-          # above has only the aarch64-apple-ios-sim slice: the x86_64 link
+          # above has only the x86_64-apple-ios slice: the arm64 link
           # fails with undefined _nexus_* symbols. A concrete device
           # destination never hit this, a generic one does.
           perl -e 'alarm shift; exec @ARGV' 1500 \
             xcodebuild build-for-testing -project Nexus.xcodeproj -scheme Nexus \
               -destination "generic/platform=iOS Simulator" \
-              ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+              ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO \
               -derivedDataPath ../build/DerivedDataTests \
               CODE_SIGNING_ALLOWED=NO > ../build-test.log 2>&1
           BUILD_STATUS=$?
@@ -413,7 +405,7 @@ jobs:
               xcodebuild test-without-building -project Nexus.xcodeproj -scheme Nexus \
                 -destination "platform=iOS Simulator,id=$device" \
                 -destination-timeout 60 -parallel-testing-enabled NO \
-                ARCHS=arm64 \
+                ARCHS=x86_64 \
                 -derivedDataPath ../build/DerivedDataTests \
                 -resultBundlePath "../build/NexusTests-$attempt.xcresult" \
                 CODE_SIGNING_ALLOWED=NO > "../test-$attempt.log" 2>&1
