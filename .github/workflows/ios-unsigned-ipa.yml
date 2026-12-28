@@ -41,7 +41,7 @@ jobs:
   # тратилась на двадцатисекундную проверку, после чего сборка садилась в
   # очередь заново и умирала, не начавшись. Теперь проверка — первый шаг.
   build:
-    runs-on: macos-26-intel
+    runs-on: xcode-27
     permissions:
       contents: read
       # Needed to look up the previous successful run for the UI change report.
@@ -144,24 +144,77 @@ jobs:
           echo "workspace after clean:"
           ls -la
 
-      - name: Preboot simulator for migration during build
+      - name: Start simulator migration alongside compilation
         run: |
-          xcrun simctl list devices available
-          DEVICE="$(xcrun simctl list devices available -j | python3 -c '
-          import json,sys
-          devices=json.load(sys.stdin)["devices"]
-          for key,ds in devices.items():
-              if key.endswith("iOS-26-4-1"):
-                  choice=next((x for x in ds if x["name"]=="iPhone Air"),None)
-                  if choice:
-                      print(choice["udid"])
-                      break
+          CANDIDATES="$(python3 -c '
+          import json, subprocess
+
+          def load(args):
+              return json.loads(subprocess.check_output(["xcrun", "simctl"] + args + ["--json"]))
+
+          prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
+          sdk = subprocess.check_output(
+              ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"]).decode().strip()
+          try:
+              sdk_version = tuple(int(part) for part in sdk.split("."))
+          except ValueError:
+              sdk_version = (999,)
+
+          runtimes = load(["list", "runtimes"])
+          usable = {}
+          for runtime in runtimes.get("runtimes", []):
+              identifier = runtime.get("identifier", "")
+              if not identifier.startswith(prefix):
+                  continue
+              if not runtime.get("isAvailable", False):
+                  continue
+              label = runtime.get("version", "0")
+              try:
+                  version = tuple(int(part) for part in label.split("."))
+              except ValueError:
+                  continue
+              # A runtime newer than the SDK is not the one this Xcode was
+              # built against, and the image has shipped a 27.2 whose bundle
+              # is malformed while 27.0 and 27.1 are fine.
+              if version > sdk_version:
+                  continue
+              usable[identifier] = (version, label)
+
+          devices = load(["list", "devices"])
+          candidates = []
+          for identifier, items in devices.get("devices", {}).items():
+              if identifier not in usable:
+                  continue
+              version, label = usable[identifier]
+              for device in items:
+                  if not device.get("isAvailable", False):
+                      continue
+                  name = device.get("name", "")
+                  if not name.startswith("iPhone"):
+                      continue
+                  candidates.append((version, device.get("state") == "Booted",
+                                     name, device.get("udid", ""), label))
+
+          candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+          # Try distinct runtimes before repeating a failed system migration.
+          # Prefer the stable iOS 26 runtime if offered by the runner.
+          candidates.sort(key=lambda item: (item[0][:3] != (26,5),item[0][:2] > (27,1)))
+          seen = set()
+          for version, booted, name, udid, label in candidates:
+              if version in seen:
+                  continue
+              seen.add(version)
+              print(f"{udid}\t{name}\t{label}")
           ')"
-          if [[ -n "$DEVICE" ]]; then xcrun simctl boot "$DEVICE" || true; fi
+
+          printf "%s\n" "$CANDIDATES" > "$RUNNER_TEMP/ios-choices"
+          DEVICE=$(head -1 "$RUNNER_TEMP/ios-choices" | cut -f1)
+          test -n "$DEVICE"
+          xcrun simctl boot "$DEVICE" || true
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-apple-ios
+          targets: aarch64-apple-ios-sim
 
       - name: Rebuild Rust XCFramework from source
         run: |
@@ -169,11 +222,11 @@ jobs:
           # Dependencies stay cached; our crate is recompiled so the static
           # library cannot lag behind crates/nexus-crypto.
           cargo clean -p nexus-crypto
-          cargo build --release -p nexus-crypto --target x86_64-apple-ios
+          cargo build --release -p nexus-crypto --target aarch64-apple-ios-sim
           rm -rf build/NexusCrypto.xcframework
           mkdir -p build
           xcodebuild -create-xcframework \
-            -library target/x86_64-apple-ios/release/libnexus_crypto.a -headers crates/nexus-crypto/include \
+            -library target/aarch64-apple-ios-sim/release/libnexus_crypto.a -headers crates/nexus-crypto/include \
             -output build/NexusCrypto.xcframework
           ls -R build/NexusCrypto.xcframework | head -40
 
@@ -246,132 +299,7 @@ jobs:
           # not newer than the SDK, then prove it can actually execute a
           # process before handing it to xcodebuild. If the first candidate
           # cannot, try the next one instead of failing the whole build.
-          CANDIDATES="$(python3 -c '
-          import json, subprocess
-
-          def load(args):
-              return json.loads(subprocess.check_output(["xcrun", "simctl"] + args + ["--json"]))
-
-          prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
-          sdk = subprocess.check_output(
-              ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"]).decode().strip()
-          try:
-              sdk_version = tuple(int(part) for part in sdk.split("."))
-          except ValueError:
-              sdk_version = (999,)
-
-          runtimes = load(["list", "runtimes"])
-          usable = {}
-          for runtime in runtimes.get("runtimes", []):
-              identifier = runtime.get("identifier", "")
-              if not identifier.startswith(prefix):
-                  continue
-              if not runtime.get("isAvailable", False):
-                  continue
-              label = runtime.get("version", "0")
-              try:
-                  version = tuple(int(part) for part in label.split("."))
-              except ValueError:
-                  continue
-              # A runtime newer than the SDK is not the one this Xcode was
-              # built against, and the image has shipped a 27.2 whose bundle
-              # is malformed while 27.0 and 27.1 are fine.
-              if version > sdk_version:
-                  continue
-              usable[identifier] = (version, label)
-
-          devices = load(["list", "devices"])
-          candidates = []
-          for identifier, items in devices.get("devices", {}).items():
-              if identifier not in usable:
-                  continue
-              version, label = usable[identifier]
-              for device in items:
-                  if not device.get("isAvailable", False):
-                      continue
-                  name = device.get("name", "")
-                  if not name.startswith("iPhone"):
-                      continue
-                  candidates.append((version, device.get("state") == "Booted",
-                                     name, device.get("udid", ""), label))
-
-          candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
-          # Try distinct runtimes before repeating a failed system migration.
-          # 26.5 failed during first boot in the previous hosted run.
-          candidates.sort(key=lambda item: (item[0][:3] != (26,4,1),item[0][:2] == (26,5)))
-          seen = set()
-          for version, booted, name, udid, label in candidates:
-              if version in seen:
-                  continue
-              seen.add(version)
-              print(f"{udid}\t{name}\t{label}")
-          ')"
-
-          if [ -z "$CANDIDATES" ]; then
-            # Same rule as an unbootable device: the image has no iPhone
-            # runtime this Xcode can launch, and nothing from this checkout
-            # has been compiled yet. Publish the IPA and say it is untested.
-            echo "::warning::no iPhone simulator for an iOS runtime this SDK can run; building the IPA without a launch test"
-            xcrun simctl list runtimes || true
-            xcrun simctl list devices available || true
-            echo "SMOKE_SKIPPED=1" >> "$GITHUB_ENV"
-            exit 0
-          fi
-
-          # Six candidates at six minutes each is half an hour spent proving
-          # that a runner is broken, and some runners are: on 2026-12-05 one
-          # failed to boot every iPhone on the image. Three runtimes inside a
-          # twelve minute budget separate "this runtime is bad" from "this
-          # runner is bad" without paying for the whole list.
-          SIMULATOR_ID=""
-          TRIED=0
-          DEADLINE=$(( $(date +%s) + 720 ))
-          while IFS=$'\t' read -r CANDIDATE_ID CANDIDATE_NAME CANDIDATE_VERSION; do
-            [ -n "$CANDIDATE_ID" ] || continue
-            TRIED=$((TRIED + 1))
-            if [ $TRIED -gt 3 ]; then
-              echo "::warning::three runtimes did not boot; not trying the rest"
-              break
-            fi
-            if [ "$(date +%s)" -ge "$DEADLINE" ]; then
-              echo "::warning::twelve minutes of booting produced no device; giving up"
-              break
-            fi
-            echo "Trying $CANDIDATE_NAME ($CANDIDATE_ID), iOS $CANDIDATE_VERSION"
-            xcrun simctl shutdown "$CANDIDATE_ID" >/dev/null 2>&1 || true
-            if ! perl -e 'alarm shift; exec @ARGV' 120 xcrun simctl boot "$CANDIDATE_ID"; then
-              # "current state: Booted" is not a failure; bootstatus below
-              # decides whether the device is actually usable.
-              echo "::warning::$CANDIDATE_NAME did not accept a boot request; checking its state"
-            fi
-            if ! perl -e 'alarm shift; exec @ARGV' 420 xcrun simctl bootstatus "$CANDIDATE_ID" -b; then
-              echo "::warning::$CANDIDATE_NAME did not finish booting; trying the next runtime"
-              continue
-            fi
-            # bootstatus can return success for a device whose runtime cannot
-            # launch anything. Spawning a process is the cheapest proof that
-            # this runtime is actually usable.
-            if ! perl -e 'alarm shift; exec @ARGV' 60 xcrun simctl spawn "$CANDIDATE_ID" launchctl print system >/dev/null; then
-              echo "::warning::$CANDIDATE_NAME booted but cannot execute a process; trying the next runtime"
-              continue
-            fi
-            SIMULATOR_ID="$CANDIDATE_ID"
-            SIMULATOR_NAME="$CANDIDATE_NAME"
-            echo "Selected simulator: $SIMULATOR_NAME ($SIMULATOR_ID), iOS $CANDIDATE_VERSION"
-            break
-          done <<< "$CANDIDATES"
-
-          if [ -z "$SIMULATOR_ID" ]; then
-            # Every device on the runner failing to boot is the runner, not
-            # this app: nothing from this checkout has been compiled or run
-            # yet, so failing here would only report that a VM was broken.
-            # Publish the IPA, and say plainly that it was not launch-tested.
-            echo "::warning::no simulator on this runner could boot; building the IPA without a launch test"
-            xcrun simctl list runtimes || true
-            echo "SMOKE_SKIPPED=1" >> "$GITHUB_ENV"
-            exit 0
-          fi
-
+          CANDIDATES="$(cat "$RUNNER_TEMP/ios-choices")"
           mkdir -p ../build
           # xcodebuild test launches the app in the simulator, so a crash on
           # startup fails here even if the device build would have succeeded.
@@ -388,13 +316,13 @@ jobs:
           set +e
           # ARCHS is pinned because a generic simulator destination otherwise
           # builds arm64 and x86_64, and the Rust XCFramework on the line
-          # above has only the x86_64-apple-ios slice: the arm64 link
+          # above has only the aarch64-apple-ios-sim slice: the x86_64 link
           # fails with undefined _nexus_* symbols. A concrete device
           # destination never hit this, a generic one does.
           perl -e 'alarm shift; exec @ARGV' 1500 \
             xcodebuild build-for-testing -project Nexus.xcodeproj -scheme Nexus \
               -destination "generic/platform=iOS Simulator" \
-              ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO \
+              ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
               -derivedDataPath ../build/DerivedDataTests \
               CODE_SIGNING_ALLOWED=NO > ../build-test.log 2>&1
           BUILD_STATUS=$?
@@ -409,6 +337,10 @@ jobs:
             exit $BUILD_STATUS
           fi
 
+          SIMULATOR_ID="$(head -1 "$RUNNER_TEMP/ios-choices"|cut -f1)"
+          SIMULATOR_NAME="$(head -1 "$RUNNER_TEMP/ios-choices"|cut -f2)"
+          echo "Selected simulator: $SIMULATOR_NAME ($SIMULATOR_ID)"
+          perl -e 'alarm shift; exec @ARGV' 960 xcrun simctl bootstatus "$SIMULATOR_ID" -b > ../boot.log 2>&1 || { tail -30 ../boot.log; exit 1; }
           # A passing run needs about a minute here; ten means the device is
           # wedged rather than slow, and the next runtime is worth a try.
           run_tests() {
@@ -419,7 +351,7 @@ jobs:
                 -only-testing:NexusTests/PublicStickerTests \
                 -destination "platform=iOS Simulator,id=$device" \
                 -destination-timeout 60 -parallel-testing-enabled NO \
-                ARCHS=x86_64 \
+                ARCHS=arm64 \
                 -derivedDataPath ../build/DerivedDataTests \
                 -resultBundlePath "../build/NexusTests-$attempt.xcresult" \
                 CODE_SIGNING_ALLOWED=NO > "../test-$attempt.log" 2>&1
@@ -469,6 +401,7 @@ jobs:
           path: |
             test-*.log
             build-test.log
+            boot.log
 
       - name: Export sticker simulator screenshots
         if: always() && inputs.skip_simulator_tests != true
