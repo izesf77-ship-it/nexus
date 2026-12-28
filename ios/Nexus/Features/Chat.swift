@@ -19,12 +19,13 @@ import UniformTypeIdentifiers
 /// равно отвергнет кодом system_chat_readonly.
 struct ChatView: View {
     let chat: APIChat
+    var focusID: String? = nil
 
     var body: some View {
         if chat.isOfficial {
             SystemChatView(chat: chat)
         } else {
-            DialogueView(chat: chat)
+            DialogueView(chat: chat, focusID: focusID)
         }
     }
 }
@@ -36,9 +37,12 @@ struct DialogueView: View {
     @ObservedObject private var backgrounds = ChatBackgroundStore.shared
 
     let chat: APIChat
+    var focusID: String? = nil
 
     @State private var draft = ""
     @State private var isLoading = true
+    @State private var focusHandled = false
+    @State private var highlight: String?
     @State private var showBackgrounds = false
     @State private var showProfile = false
     @State private var showGallery = false
@@ -589,19 +593,38 @@ struct DialogueView: View {
                     if inputFocused { inputFocused = false }
                 })
                 .onChange(of: lines.last?.id) { _, _ in
-                    if case .call? = lines.last { proxy.scrollTo("bottom", anchor: .bottom) }
+                    if highlight == nil && (focusID == nil || focusHandled), case .call? = lines.last { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
                 .onChange(of: items.count) { _, _ in
-                    withAnimation(NXMotion.enabled(.easeOut(duration: 0.2))) {
-                        proxy.scrollTo("bottom", anchor: .bottom)
+                    if highlight == nil && (focusID == nil || focusHandled) {
+                        withAnimation(NXMotion.enabled(.easeOut(duration: 0.2))) {
+                            proxy.scrollTo("bottom", anchor: .bottom)
+                        }
                     }
                     Task { await session.markRead(chat) }
                 }
                 .onChange(of: isLoading) { _, _ in
-                    proxy.scrollTo("bottom", anchor: .bottom)
+                    if focusID == nil { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
                 .onAppear {
-                    proxy.scrollTo("bottom", anchor: .bottom)
+                    if focusID == nil { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
+                .task(id: isLoading ? items.contains { $0.id == focusID } : nil) {
+                    guard let focusID, !focusHandled else { return }
+                    let exists = items.contains { $0.id == focusID && !$0.isDeleted }
+                    if !exists {
+                        if !isLoading {
+                            focusHandled = true
+                            proxy.scrollTo("bottom", anchor: .bottom)
+                        }
+                        return
+                    }
+                    do { try await Task.sleep(nanoseconds: 80_000_000) } catch { return }
+                    proxy.scrollTo(focusID, anchor: .center)
+                    highlight = focusID
+                    do { try await Task.sleep(nanoseconds: 1_800_000_000) } catch { return }
+                    highlight = nil
+                    focusHandled = true
                 }
             }
             // Ширина ленты реальна (split view, поворот, маленький экран):
@@ -665,6 +688,7 @@ struct DialogueView: View {
                 },
                 onStickerPack: { ref in stickerPackRef = ref }
             )
+            .background(highlight == message.id ? NXColor.accent.opacity(0.18) : Color.clear)
             .id(message.id)
             .padding(.top, first ? 7 : 2)
             .onAppear {

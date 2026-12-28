@@ -33,6 +33,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var displayedChat: APIChat?
     @State var tab = 0
+    @State private var localQuery = ""
     @State private var chatQuery = ""
     @State private var unreadOnly = false
     @State private var offeredTheme: NXTheme?
@@ -98,6 +99,7 @@ struct RootView: View {
                 pushRoute = nil
                 pushMessage = nil
                 feed = FeedStore()
+                localQuery = ""
                 chatQuery = ""
                 unreadOnly = false
                 tab = 0
@@ -171,7 +173,12 @@ struct RootView: View {
         }
         guard !Task.isCancelled, session.openChat?.id == id, owner == session.me?.id else { return }
         if !parts[1].isEmpty && !session.messages.contains(where: { $0.id == parts[1] }) && session.earlierCursor != nil {
-            await session.loadEarlier(target, maxPages: 3)
+            for _ in 0..<8 {
+                guard !Task.isCancelled, pushRoute == route, session.openChat?.id == id,
+                      owner == session.me?.id, let cursor = session.earlierCursor else { break }
+                await session.loadEarlier(target)
+                if cursor == session.earlierCursor || session.messages.contains(where: { $0.id == parts[1] }) { break }
+            }
         }
         guard !Task.isCancelled, pushRoute == route else { return }
         pushRoute = nil
@@ -193,7 +200,10 @@ struct RootView: View {
                 case 0:
                     FeedView(session: session, store: feed)
                 case 1:
-                    ChatsView(session: session, query: $chatQuery, unreadOnly: $unreadOnly)
+                    ChatsView(session: session, query: $chatQuery, localQuery: $localQuery, unreadOnly: $unreadOnly) { id, message in
+                        guard session.inbox.contains(where: { $0.id == id }) else { return }
+                        pushRoute = id + "\n" + message
+                    }
                 case 2:
                     NXSettingsScreen(session: session, embedded: true) { tab = 3 }
                 default:

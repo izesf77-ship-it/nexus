@@ -294,7 +294,16 @@ public final class Session {
     /// переписку. Сюда же попадают сообщения, расшифрованные live-потоком во
     /// время звонка (экран звонка перекрывает чат).
     /// chatId → сообщения по `seq` ASC (не больше 300 на чат). Только память.
-    private var decodedHistory: [String: [ChatMessage]] = [:]
+    private(set) var searchRevision = 0
+    private var decodedHistory: [String: [ChatMessage]] = [:] {
+        didSet { searchRevision &+= 1 }
+    }
+    func localSearchChats() -> [NXSearchChat<ChatMessage>] {
+        inbox.map { item in
+            NXSearchChat(id: item.id, title: item.displayTitle, saved: item.isSaved,
+                         rows: item.isOfficial ? [] : (decodedHistory[item.id] ?? []))
+        }
+    }
 
     /// Идентификаторы уже обработанных MLS-элементов: расшифрованные
     /// application'ы, применённые commit'ы, отфильтрованные NXEK и надгробия.

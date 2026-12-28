@@ -136,6 +136,8 @@ jobs:
           cp ios/Tests/MediaPrivacyTests.swift "$package/Tests/NexusTests/"
           cp Sources/NexusAndroid/LocalOutbox.swift "$package/Sources/Nexus/"
           cp Android/tests/LocalOutboxTests.swift "$package/Tests/NexusTests/"
+          cp Sources/NexusAndroid/LocalSearch.swift "$package/Sources/Nexus/"
+          cp Android/tests/LocalSearchTests.swift "$package/Tests/NexusTests/"
           cd "$package"
           cat > Package.swift <<'SWIFT'
           // swift-tools-version: 5.9

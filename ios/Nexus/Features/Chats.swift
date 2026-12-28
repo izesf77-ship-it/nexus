@@ -14,13 +14,18 @@ struct ChatsTab: View {
     @EnvironmentObject private var session: AppSession
 
     @State private var query = ""
+    @State private var localQuery = ""
+    @State private var selectedMessage: String?
+    @State private var peopleMode = false
+    private var localTerm: String { localQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var showingResults: Bool { !peopleMode && !localTerm.isEmpty }
     @State private var unreadOnly = false
     @State private var resultsFor: NXChatFilter?
     @State private var foundPeople: [APIUser] = []
     @State private var searchFailed = false
     @State private var retrySearch = 0
 
-    private var filter: NXChatFilter { NXChatFilter(query, unreadOnly: unreadOnly) }
+    private var filter: NXChatFilter { NXChatFilter((peopleMode || unreadOnly) ? query : "", unreadOnly: unreadOnly) }
     private var people: [APIUser] { resultsFor == filter ? foundPeople : [] }
     @State private var showNewChat = false
     @State private var showNewGroup = false
@@ -53,7 +58,7 @@ struct ChatsTab: View {
 
                 VStack(spacing: 0) {
                     header
-                    if query.isEmpty && !unreadOnly {
+                    if !showingResults && query.isEmpty && !unreadOnly {
                         PersonalShortcuts(api: session.api, saved: session.chatModels.values.first { $0.isSaved },
                                           accent: NXColor.accent) { chat in
                             guard chat.createdBy == session.userId else { return }
@@ -63,7 +68,11 @@ struct ChatsTab: View {
                         }
                     }
 
-                    content
+                    if showingResults {
+                        localResults
+                    } else {
+                        content
+                    }
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
@@ -75,10 +84,11 @@ struct ChatsTab: View {
                     if chat.isOfficial {
                         SystemChatView(chat: chat)
                     } else {
-                        ChatView(chat: chat)
+                        ChatView(chat: chat, focusID: selectedMessage)
                     }
                 }
             }
+            .onChange(of: openChat) { _, open in if !open { selectedMessage = nil } }
             .sheet(item: $profileItem) { item in
                 UserProfileView(userID: item.peerId,
                                 fallbackName: item.title,
@@ -210,10 +220,24 @@ struct ChatsTab: View {
                 .accessibilityLabel("Создать чат или группу")
             }
             HStack(spacing: 8) {
-                NXSearchField(text: $query, placeholder: unreadOnly ? "В непрочитанных" : "Имя или @username")
+                if peopleMode || unreadOnly {
+                    NXSearchField(text: $query, placeholder: unreadOnly ? "В непрочитанных" : "Имя или @username")
+                } else {
+                    NXSearchField(text: $localQuery, placeholder: "Чаты и сообщения")
+                }
+                if !unreadOnly {
+                    Button {
+                        query = ""
+                        localQuery = ""
+                        peopleMode.toggle()
+                    } label: {
+                        Text(peopleMode ? "Назад" : "Люди").font(.subheadline.weight(.semibold))
+                            .foregroundStyle(NXColor.accent).frame(minWidth: 48, minHeight: 44)
+                    }.buttonStyle(.plain)
+                }
                 Button {
                     Haptics.tap()
-                    unreadOnly.toggle()
+                    query = ""; localQuery = ""; peopleMode = false; unreadOnly.toggle()
                 } label: {
                     Image(systemName: unreadOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                         .font(.system(size: 23, weight: .medium))
@@ -228,6 +252,21 @@ struct ChatsTab: View {
         .padding(.horizontal, 16)
         .padding(.top, 4)
         .padding(.bottom, 10)
+    }
+
+    private var localResults: some View {
+        let term = NXChatFilter(localTerm, unreadOnly: false)
+        let titles = visibleChats.filter {
+            term.matches(title: $0.title, username: $0.peerUsername, unread: $0.unread)
+        }.map(\.id)
+        return NXLocalSearchPanel(owner: session.userId ?? "", query: localTerm,
+            revision: session.searchRevision, chats: session.localSearchChats(), titles: titles,
+            accent: NXColor.accent, ink: NXColor.text, secondary: NXColor.textSecondary) { id, message in
+            guard let item = visibleChats.first(where: { $0.id == id }) else { return }
+            dismissKeyboard()
+            selectedMessage = message.isEmpty ? nil : message
+            open(item)
+        }
     }
 
     private var subtitle: String {

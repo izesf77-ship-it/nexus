@@ -89,7 +89,17 @@ final class AppSession: ObservableObject {
         return NXInbox.ordered(visible, pinned: { $0.pinned }, saved: { chatModels[$0.id]?.isSaved == true })
     }
     @Published private(set) var chatModels: [String: APIChat] = [:]
-    @Published private(set) var messages: [String: [ChatMessage]] = [:]
+    private(set) var searchRevision = 0
+    @Published private(set) var messages: [String: [ChatMessage]] = [:] {
+        didSet { searchRevision &+= 1 }
+    }
+    func localSearchChats() -> [NXSearchChat<ChatMessage>] {
+        inbox.compactMap { item in
+            guard let model = chatModels[item.id] else { return nil }
+            return NXSearchChat(id: item.id, title: item.title, saved: model.isSaved,
+                                rows: model.isOfficial ? [] : (messages[item.id] ?? cache.cachedMessages(for: item.id)))
+        }
+    }
     @Published private(set) var isLoadingChats = false
     @Published private(set) var isWorking = false
     @Published var error: String?

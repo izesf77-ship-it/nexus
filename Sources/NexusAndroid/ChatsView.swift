@@ -21,7 +21,12 @@ struct ChatsView: View {
     @State var showContacts = false
 
     @Binding var query: String
+    @Binding var localQuery: String
+    @State private var peopleMode = false
+    private var localTerm: String { localQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var showingResults: Bool { !peopleMode && !localTerm.isEmpty }
     @Binding var unreadOnly: Bool
+    let openResult: (String, String) -> Void
     @State private var profileChat: APIChat?
     @State private var actionChat: APIChat?
     @State private var showActions = false
@@ -58,6 +63,16 @@ struct ChatsView: View {
         completedQuery = term
     }
 
+    private var localResults: some View {
+        let term = NXChatFilter(localTerm, unreadOnly: false)
+        let titles = session.inbox.filter {
+            term.matches(title: $0.displayTitle, username: $0.peer?.username, unread: $0.unreadCount)
+        }.map(\.id)
+        return NXLocalSearchPanel(owner: session.me?.id ?? "", query: localTerm,
+            revision: session.searchRevision, chats: session.localSearchChats(), titles: titles,
+            accent: p.accent, ink: p.text, secondary: p.textSecondary, open: openResult)
+    }
+
     private var subtitle: String {
         let all = session.inbox
         let count = all.count
@@ -68,7 +83,7 @@ struct ChatsView: View {
         return title + " · " + String(unread) + " " + RussianPlural.of(unread, "новое", "новых", "новых")
     }
 
-    private var filter: NXChatFilter { NXChatFilter(query, unreadOnly: unreadOnly) }
+    private var filter: NXChatFilter { NXChatFilter((peopleMode || unreadOnly) ? query : "", unreadOnly: unreadOnly) }
 
     // The official system channel stays hidden, as in the iOS chat list.
     private var visibleChats: [APIChat] {
@@ -89,7 +104,7 @@ struct ChatsView: View {
                 VStack(spacing: 0) {
                     header
                     searchBar
-                    if query.isEmpty && !unreadOnly {
+                    if !showingResults && query.isEmpty && !unreadOnly {
                         PersonalShortcuts(api: session.api, saved: session.chats.first { $0.isSaved },
                                           accent: p.accent) { chat in
                             Task {
@@ -99,29 +114,33 @@ struct ChatsView: View {
                             }
                         }
                     }
-                    if session.chatListFailed {
-                        HStack {
-                            Text("Не удалось обновить чаты").foregroundStyle(p.textSecondary)
-                            Spacer()
-                            Button("Повторить") { Task { await session.reloadChats() } }
-                                .foregroundStyle(p.accent)
-                        }
-                        .font(.system(size: 14))
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                    }
-                    if filter.searchesPeople && completedQuery != filter.query {
-                        ProgressView("Ищем людей…").padding(8)
-                    } else if searchFailed && filter.searchesPeople {
-                        Button("Повторить поиск людей") { retry += 1 }.foregroundStyle(p.accent)
-                    }
-                    if items.isEmpty && people.isEmpty && filter.searchesPeople && completedQuery != filter.query {
-                        Spacer()
-                    } else if items.isEmpty && people.isEmpty {
-                        emptyState
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if showingResults {
+                        localResults
                     } else {
-                        list(items, people: people)
+                        if session.chatListFailed {
+                            HStack {
+                                Text("Не удалось обновить чаты").foregroundStyle(p.textSecondary)
+                                Spacer()
+                                Button("Повторить") { Task { await session.reloadChats() } }
+                                    .foregroundStyle(p.accent)
+                            }
+                            .font(.system(size: 14))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                        }
+                        if filter.searchesPeople && completedQuery != filter.query {
+                            ProgressView("Ищем людей…").padding(8)
+                        } else if searchFailed && filter.searchesPeople {
+                            Button("Повторить поиск людей") { retry += 1 }.foregroundStyle(p.accent)
+                        }
+                        if items.isEmpty && people.isEmpty && filter.searchesPeople && completedQuery != filter.query {
+                            Spacer()
+                        } else if items.isEmpty && people.isEmpty {
+                            emptyState
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            list(items, people: people)
+                        }
                     }
                 }
             }
@@ -206,8 +225,22 @@ struct ChatsView: View {
 
     private var searchBar: some View {
         HStack(spacing: 8) {
-            NXSheetSearch(query: $query, placeholder: unreadOnly ? "В непрочитанных" : "Имя или @username")
-            Button { AndroidBridge.tapFeedback(); unreadOnly.toggle() } label: {
+            if peopleMode || unreadOnly {
+                NXSheetSearch(query: $query, placeholder: unreadOnly ? "В непрочитанных" : "Имя или @username")
+            } else {
+                NXSheetSearch(query: $localQuery, placeholder: "Чаты и сообщения")
+            }
+            if !unreadOnly {
+                Button {
+                    query = ""
+                    localQuery = ""
+                    peopleMode.toggle()
+                } label: {
+                    Text(peopleMode ? "Назад" : "Люди").font(.subheadline.weight(.semibold))
+                        .foregroundStyle(p.accent).frame(minWidth: 48, minHeight: 44)
+                }.buttonStyle(.plain)
+            }
+            Button { AndroidBridge.tapFeedback(); query = ""; localQuery = ""; peopleMode = false; unreadOnly.toggle() } label: {
                 Image(systemName: "nx.filter")
                     .font(.system(size: 22))
                     .foregroundStyle(unreadOnly ? p.accentText : p.accent)
