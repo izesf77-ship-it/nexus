@@ -1,0 +1,27 @@
+.nx-library{display:grid;gap:12px;min-width:0;color:var(--text);width:100%}
+.nx-library button,.nx-incoming{color:inherit;background:transparent;border:0;border-radius:12px;cursor:pointer;padding:7px 10px;font:inherit;transition:background .16s,transform .15s}
+.nx-library button:hover,.nx-incoming:hover{background:var(--hover)}
+.nx-library nav,.nx-row,.nx-pack header,.nx-find{display:flex;align-items:center;gap:5px}
+.nx-library nav,.nx-find{background:var(--field);padding:4px;border-radius:15px}
+.nx-library nav button{flex:1;font-weight:600}
+.nx-library button[aria-pressed=true],.nx-library .nx-action{background:var(--selected);color:var(--accent);font-weight:600}
+.nx-library .nx-action:hover{background:var(--accent);color:white}
+.nx-row{overflow:auto;scrollbar-width:thin;white-space:nowrap;font-size:13px}
+.nx-menu{border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:3px}
+.nx-scroll,.nx-emoji{height:min(440px,47vh);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding-right:4px}
+.nx-find{padding:9px 13px;color:var(--subtle)}
+.nx-find input{flex:1;background:none;border:none;color:var(--text);min-width:0;font:inherit}
+.nx-pack{padding:12px 0;border-bottom:1px solid var(--line)}
+.nx-pack header{justify-content:space-between;font-size:14px}
+.nx-pack header button:first-child{text-align:left}
+.nx-pack small,.nx-pack details,.nx-incoming small{display:block;color:var(--subtle);font-size:12px;overflow-wrap:anywhere;margin-top:3px}
+.nx-pack details{padding:6px;white-space:pre-wrap}
+.nx-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+.nx-grid button{aspect-ratio:1;padding:3px;min-width:0}
+.nx-emoji button{font-size:28px}
+.nx-library .nx-cover{flex:0 0 36px;height:36px;padding:2px}
+.nx-library img,.nx-incoming img{display:block;width:100%;height:100%;object-fit:contain}
+.nx-incoming{width:min(185px,100%);min-height:84px}
+.nx-incoming img{height:160px}
+@media (prefers-reduced-motion:no-preference){.nx-grid button:hover{transform:scale(1.055)}}
+@media (prefers-reduced-motion:reduce){.nx-library button,.nx-incoming{transition:none}}

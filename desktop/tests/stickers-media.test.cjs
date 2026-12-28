@@ -72,3 +72,37 @@ test('forward pack requires explicit opt-in and confirmed same-source media, nev
  row.status='sent';row.deletedAt='2026-01-01';await assert.rejects(c.forwardMessage({...args,includeStickerPack:true}));delete row.deletedAt;c.cache.groups[chat].dirty=true;await assert.rejects(c.forwardMessage({...args,includeStickerPack:true}));
  c.cache.groups[chat].dirty=false;c.user=null;await assert.rejects(c.forwardMessage({...args,includeStickerPack:true}));
 });
+
+test('public catalog validates offline previews, rejects tampering and syncs opaque state',async()=>{
+ const api=require('../electron/public-stickers.cjs'),{sha}=require('../electron/sticker-format.cjs');
+ const valid=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=','base64');
+ const digest=sha(valid),item={id:'nx-'+digest.slice(0,32),format:'png',width:1,height:1,sha256:digest,preview:digest,emoji:['👋'],keywords:['привет'],packId:'builtin-public-hello'};
+ const pack={id:item.packId,version:1,author:'Fixture',attribution:'Test',license:'Test',source:'Local',licenseUrl:'',description:'',category:'Test',title:'Привет',cover:item.id,count:1,stickers:[item]};
+ const doc={version:1,packs:[pack]};
+ assert.throws(()=>api.validate({version:1,packs:[pack,pack]}));
+ let remote={revision:0,blob:''},fetches=0;
+ const data=new Map(),storage={load:async k=>data.get(k),write:async(k,v)=>data.set(k,v)};
+ const c={user:{id:owner},storage,base:'https://example.test',fetch:async(url,params)=>{
+  fetches++;assert.equal(params.credentials,'omit');assert.equal(params.headers,undefined);
+  return Response.json({data:valid.toString('base64')})
+ },request:async(method,path,body)=>{
+  assert.equal(path,'/v1/stickers/library');
+  if(method==='PUT'){assert.equal(body.revision,remote.revision);remote={...body,revision:body.revision+1}}
+  return remote;
+ }};
+ const accountKey=async()=>wire.accountSyncKey(seed,owner);
+ await api.library(c,accountKey,v=>{v.installed.push(item.packId);v.favorites.push(item.id)});
+ assert.ok(!Buffer.from(remote.blob,'base64').includes(item.id));
+ assert.deepEqual((await api.library(c,accountKey)).favorites,[item.id]);
+ await assert.rejects(api.library(c,async()=>Buffer.alloc(32,77)));
+ assert.equal(await api.asset(c,item,true,true),null);
+ assert.deepEqual(Buffer.from(await api.asset(c,item,true,false)),valid);
+ assert.deepEqual(Buffer.from(await api.asset(c,item,true,true)),valid);assert.equal(fetches,1);
+ data.set('catalog-example.bin',doc);
+ const sel={stickerId:item.id,packId:item.packId};
+ const ref=await api.reference(c,'example',sel,valid,'image/png');
+ assert.equal(wire.refView(ref).publicItem,item.id);
+ await assert.rejects(api.reference(c,'example',sel,png,'image/png'));
+ data.set('public-'+digest+'.bin',{data:png.toString('base64')});
+ await assert.rejects(api.asset(c,item,true,true));
+});

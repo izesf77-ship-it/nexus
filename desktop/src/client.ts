@@ -25,7 +25,7 @@ export type StickerPackSelection={packId:string;stickerId:string};
 export type StickerPackEntry={id:string;emoji?:string;color?:string;mime?:string;size?:number};
 export type StickerPack={id:string;title:string;author?:string;role:'builtin'|'owner'|'saved';revision:number;available:boolean;items:StickerPackEntry[]};
 export type StickerPackBook={packs:StickerPack[];favorites:StickerPackSelection[];recent:StickerPackSelection[]};
-export type StickerPackSummary={id:string;title:string;author?:string;revision:number;builtIn:boolean;available:boolean};
+export type StickerPackSummary={publicItem?:string;id:string;title:string;author?:string;revision:number;builtIn:boolean;available:boolean};
 export type Sticker={id:string;name:string;mime:string;size:number;addedAt:string};
 export type EmailStatus={email:string;email_masked:string;verified:boolean;verified_at?:string;pending_change?:{change_id:string;email_masked:string;expires_in:number}};
 export type EmailChange={change_id:string;email_masked:string;expires_in:number;resend_after:number;delivery:string};
@@ -101,6 +101,7 @@ export type NexusClient = CallBridge & {
   getAvatar(userId:string):Promise<{mime:string;bytes:Uint8Array}|null>;
   uploadAvatar(p:{name:string;mime:string;bytes:Uint8Array}):Promise<User>;
   deleteAvatar():Promise<User>;
+  publicStickers?(action:string,id?:string|Uint8Array):Promise<unknown>;
   listStickerPacks?():Promise<StickerPackBook>;
   getStickerPackItem?(pack:string,item:string):Promise<{name:string;mime:string;bytes:Uint8Array}>;
   stickerPackAction?(action:string,p?:Record<string,unknown>):Promise<unknown>;

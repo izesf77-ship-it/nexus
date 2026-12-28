@@ -99,6 +99,7 @@ contextBridge.exposeInMainWorld('nexus',Object.freeze({
  previewChat:c=>ipcRenderer.invoke('nexus:previewChat',c),
  listStickerPacks:()=>ipcRenderer.invoke('nexus:listStickerPacks'),
  getStickerPackItem:(pack,item)=>ipcRenderer.invoke('nexus:getStickerPackItem',pack,item),
+ publicStickers:(act,id)=>ipcRenderer.invoke('nexus:publicStickers',act,id),
  stickerPackAction:(action,data)=>ipcRenderer.invoke('nexus:stickerPackAction',action,data),
  openMessageLink:url=>ipcRenderer.invoke('nexus:openMessageLink',url),
  listSharedMedia:(c,p)=>ipcRenderer.invoke('nexus:listSharedMedia',c,p),

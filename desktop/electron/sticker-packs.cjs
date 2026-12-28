@@ -52,12 +52,14 @@ async function localSticker(c,sid){
 }
 function install(C,{id,fault}){
  const P=C.prototype,wrap=fn=>function(...args){return this.serial(async()=>{await this.restore();if(!this.user)throw fault('Войдите в Nexus');return fn.call(this,...args)})};
+ require('./public-stickers.cjs').install(P,wrap,accountScope,accountKey);
  P.rememberStickerPackSyncKey=async function(seed,userID){if(this.user?.id!==userID)throw Error('Аккаунт не совпадает');const k=wire.accountSyncKey(seed,userID);try{await this.storage.write(keyName(this),{key:k.toString('base64')})}finally{k.fill(0)}};
  P.listStickerPacks=wrap(async function(){const s=await state(this),custom=[];for(const p of s.ids)custom.push(view(await record(this,p)));return{packs:[...catalog(),...custom],favorites:s.favorites,recent:s.recent}});
  // Called outside serialized RPC wrapper by dedicated message sending route.
  P.stickerReferenceForSend=async function(meta,bytes,mime){
   if(!meta)return undefined;
   if(typeof meta.packId!=='string')throw fault('Неверный стикерпак');
+  if(meta.packId.startsWith('builtin-public-'))return require('./public-stickers.cjs').reference(this,accountScope(this),meta,bytes,mime);
   const item=wire.stickerID(meta.stickerId),builtin=catalog().find(p=>p.id===meta.packId);
   let ref;
   if(builtin){if(!builtin.items.some(s=>s.id===item)||!['image/png','image/jpeg'].includes(mime))throw fault('Неверный встроенный стикер');ref=wire.ref({v:1,id:builtin.id,title:builtin.title,builtIn:true,revision:1,stickerIDs:builtin.items.map(s=>s.id)})}
