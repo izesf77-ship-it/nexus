@@ -391,6 +391,12 @@ jobs:
             exit 1
           fi
 
+      - name: Check lazy section IDs
+        run: |
+          if grep -F 'is used by multiple child views' test-*.log; then
+            echo "::error::Duplicate SwiftUI child identifier in the panel"
+            exit 1
+          fi
       - name: Require actual simulator execution
         if: ${{ inputs.skip_simulator_tests == true || env.SMOKE_SKIPPED == '1' }}
         run: exit 1

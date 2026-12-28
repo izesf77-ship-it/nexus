@@ -68,10 +68,10 @@ final class PublicStickerTests: XCTestCase {
         for style in ["light","dark","compact"] {
             let dark=style != "light"
             let panel=NXPublicStickerPanel(library:lib,initial:nil,accent:dark ? .mint : .blue,
-                ink:dark ? .white : .black,muted:.secondary,background:dark ? Color.black : Color.white,
+                ink:dark ? .white : .black,muted:dark ? .white.opacity(0.72) : .black.opacity(0.65),background:dark ? Color(red:0.065,green:0.087,blue:0.115) : Color.white,
                 field:dark ? Color.white.opacity(0.10) : Color.gray.opacity(0.10),
                 personal:{},emoji:{_ in},send:{_,_ in},inline:true)
-            let host=UIHostingController(rootView:panel)
+            let host=UIHostingController(rootView:panel.environment(\.colorScheme,dark ? .dark : .light))
             let window=UIWindow(frame:CGRect(x:0,y:0,width:393,height:style == "compact" ? 335 : 735))
             window.overrideUserInterfaceStyle=dark ? .dark : .light
             window.rootViewController=host
