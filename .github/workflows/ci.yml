@@ -134,6 +134,8 @@ jobs:
           # Only the shared model is needed. Leave out sticker bundles and the HTTP client.
           sed '/^struct NXStickerPackItem:/,$d' ios/Nexus/Core/StickerPacks.swift > "$package/Sources/Nexus/StickerPacks.swift"
           cp ios/Tests/MediaPrivacyTests.swift "$package/Tests/NexusTests/"
+          cp Sources/NexusAndroid/LocalOutbox.swift "$package/Sources/Nexus/"
+          cp Android/tests/LocalOutboxTests.swift "$package/Tests/NexusTests/"
           cd "$package"
           cat > Package.swift <<'SWIFT'
           // swift-tools-version: 5.9

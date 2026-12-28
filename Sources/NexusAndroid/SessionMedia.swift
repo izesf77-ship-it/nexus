@@ -16,7 +16,7 @@ extension Session {
     /// Отправляет уже подготовленные файлы. Каждый — отдельным сообщением,
     /// подпись ставится на первое: так же ведёт себя iOS-клиент, и так
     /// альбом из десяти фото не превращается в десять одинаковых подписей.
-    public func sendMedia(_ drafts: [NXMediaDraft], caption: String = "",
+    @MainActor public func sendMedia(_ drafts: [NXMediaDraft], caption: String = "",
                           stickerPack: NXStickerPackRef? = nil, onQueued: (() -> Void)? = nil) async {
         guard let open = openChat, let core = self.chat, !drafts.isEmpty else { return }
         // Медиа — такое же первое реальное действие, как текст: только здесь
@@ -29,7 +29,7 @@ extension Session {
             guard phase == .signedIn, self.chat === core else { return }
             let clientMsgId = UUID().uuidString.lowercased()
             let text = index == 0 ? trimmed : ""
-            var media = NXMedia(mediaId: UUID().uuidString.lowercased(),
+            let media = NXMedia(mediaId: UUID().uuidString.lowercased(),
                                 kind: draft.kind,
                                 name: draft.name,
                                 mime: draft.mime,
@@ -50,6 +50,7 @@ extension Session {
                                       media: media,
                                       uploadProgress: 0,
                                       stickerPack: stickerPack)
+            localOutbox.enqueue(pending, in: chat.id)
             if openChat?.id == chat.id || openChat?.id == open.id {
                 messages.append(pending)
                 if index == 0 { onQueued?() }
@@ -79,7 +80,7 @@ extension Session {
     /// Uploads one already-created pending media message and sends its MLS
     /// descriptor. Separated from `sendMedia` so retry reuses the same client
     /// message id and never creates a duplicate bubble.
-    private func transmitMedia(clientMsgId: String,
+    @MainActor private func transmitMedia(clientMsgId: String,
                                text: String,
                                initial: NXMedia,
                                chat: APIChat,
@@ -89,18 +90,21 @@ extension Session {
         var media = initial
         do {
             try Task.checkCancellation()
-            media = try await upload(media, chat: chat, clientMsgId: clientMsgId)
+            if media.attachmentId == nil {
+                media = try await upload(media, chat: chat, clientMsgId: clientMsgId)
+            }
             try Task.checkCancellation()
             guard phase == .signedIn, self.chat === core else { return }
             let result = try await core.send(media: media, text: text, to: chat,
                                              clientMsgId: clientMsgId,
                                              stickerPack: stickerPack)
             guard phase == .signedIn, self.chat === core else { return }
+            guard localOutbox.remove(clientMsgId, in: chat.id) != nil else { return }
             // Отправленный файл уже лежит расшифрованным: переносим его
             // из outbox в кэш, чтобы пузырь не скачивал сам себя.
             if let path = media.localPath {
                 try Task.checkCancellation()
-                await AndroidMediaStore.shared.adopt(URL(fileURLWithPath: path), for: media)
+                AndroidMediaStore.shared.adopt(URL(fileURLWithPath: path), for: media)
                 media.localPath = nil
             }
             AndroidMediaStore.shared.removeOutbox(media.cipherPath)
@@ -131,7 +135,8 @@ extension Session {
                 .transport: "rest",
             ])
         } catch {
-            if Task.isCancelled || error is CancellationError {
+            if Task.isCancelled {
+                localOutbox.remove(clientMsgId, in: chat.id)
                 if let index = messages.firstIndex(where: { $0.id == clientMsgId }) {
                     messages.remove(at: index)
                 }
@@ -142,12 +147,12 @@ extension Session {
                 AndroidMediaStore.shared.removeOutbox(media.cipherPath)
                 return
             }
-            guard self.chat === core, phase == .signedIn, openChat?.id == chat.id else { return }
-            if let index = messages.firstIndex(where: { $0.id == clientMsgId }) {
-                messages[index].status = .failed
-                messages[index].uploadProgress = nil
+            guard self.chat === core, phase == .signedIn else { return }
+            updateOutgoing(clientMsgId, chatID: chat.id) {
+                $0.status = .failed
+                $0.uploadProgress = nil
             }
-            self.error = Session.describe(error)
+            if openChat?.id == chat.id { self.error = Session.describe(error) }
             NexusDiagnostics.error(.messageSendFailed, result: "failed", fields: [
                 .chatID: chat.id,
                 .clientMessageID: clientMsgId,
@@ -160,17 +165,21 @@ extension Session {
 
     /// Cancels an in-flight upload from the bubble menu and removes the
     /// unsent message. The server-side partial upload is aborted.
-    public func cancelMediaMessage(_ message: ChatMessage) async {
-        guard message.status == .sending, let media = message.media else { return }
+    @MainActor public func cancelMediaMessage(_ message: ChatMessage) async {
+        guard message.status == .sending, message.media != nil,
+              let current = localOutbox.remove(message.id, in: message.chatId),
+              let media = current.media else { return }
         uploadTasks[message.id]?.cancel()
         uploadTasks[message.id] = nil
+        if openChat?.id == message.chatId {
+            messages.removeAll { $0.id == message.id }
+            error = nil
+        }
         if let uploadId = media.uploadId {
             try? await api.abortUpload(uploadId: uploadId)
         }
         AndroidMediaStore.shared.removeOutbox(media.localPath)
         AndroidMediaStore.shared.removeOutbox(media.cipherPath)
-        messages.removeAll { $0.id == message.id }
-        error = nil
     }
 
     /// Retries a failed media message with the same client message id, media
@@ -182,13 +191,16 @@ extension Session {
         guard let target = await canonicalChatForAction(open), let core = chat else { return }
         guard openChat?.id == target.id, uploadTasks[message.id] == nil,
               let index = NXMessageActions.retryIndex(message.id, in: messages, chatID: target.id, owner: me?.id) else { return }
-        messages[index].status = .sending
-        messages[index].uploadProgress = 0
+        let retryMedia = messages[index].media ?? media
+        updateOutgoing(message.id, chatID: target.id) {
+            $0.status = .sending
+            $0.uploadProgress = 0
+        }
         error = nil
         let task = Task<Void, Never> {
             await self.transmitMedia(clientMsgId: message.id,
                                      text: message.text,
-                                     initial: media,
+                                     initial: retryMedia,
                                      chat: target,
                                      core: core,
                                      stickerPack: message.stickerPack)
@@ -306,7 +318,7 @@ extension Session {
             media.cipherSHA256 = result.sha256
             media.size = result.plaintextSize
             media.cipherPath = cipherURL.path
-            setProgress(clientMsgId, 0.15)
+            await setProgress(clientMsgId, chatID: chat.id, media: media, value: 0.15)
         }
 
         var cipherSize: Int64 = 0
@@ -320,15 +332,23 @@ extension Session {
         var uploadId = media.uploadId
         var received = Set<Int>()
 
-        if let existing = uploadId, let state = try? await api.uploadStatus(uploadId: existing) {
-            switch state.status {
+        if let existing = uploadId {
+            let state: UploadState?
+            do {
+                state = try await api.uploadStatus(uploadId: existing)
+            } catch let failure as APIError where failure.code == "not_found" {
+                state = nil
+            }
+            switch state?.status {
             case "open":
+                guard let state, state.size == cipherSize, state.chunkSize == chunkSize,
+                      state.totalChunks == total else { throw NXMediaError.hashMismatch }
                 received = Set(state.receivedChunks)
             case "complete":
                 let receipt = try await api.completeUpload(uploadId: existing)
                 try media.completeAttachment(id: receipt.attachmentId, storedBytes: receipt.size,
                                              storedDigest: receipt.sha256, encryptedBytes: cipherSize)
-                setProgress(clientMsgId, 1)
+                await setProgress(clientMsgId, chatID: chat.id, media: media, value: 1)
                 return media
             default:
                 uploadId = nil
@@ -344,6 +364,7 @@ extension Session {
                                                    kind: media.kind.uploadKind)
             uploadId = started.uploadId
             media.uploadId = uploadId
+            await setProgress(clientMsgId, chatID: chat.id, media: media, value: 0.15)
         }
         guard let uploadId else { throw NXMediaError.corrupt("сервер не выдал upload id") }
 
@@ -351,19 +372,21 @@ extension Session {
             try Task.checkCancellation()
             let data = try readChunk(cipherURL, index: index, chunkSize: chunkSize)
             try await api.uploadChunk(uploadId: uploadId, index: index, data: data)
-            setProgress(clientMsgId, 0.15 + 0.8 * Double(index) / Double(total))
+            await setProgress(clientMsgId, chatID: chat.id, media: media, value: 0.15 + 0.8 * Double(index) / Double(total))
         }
 
         let receipt = try await api.completeUpload(uploadId: uploadId)
         try media.completeAttachment(id: receipt.attachmentId, storedBytes: receipt.size,
                                      storedDigest: receipt.sha256, encryptedBytes: cipherSize)
-        setProgress(clientMsgId, 1)
+        await setProgress(clientMsgId, chatID: chat.id, media: media, value: 1)
         return media
     }
 
-    private func setProgress(_ clientMsgId: String, _ value: Double) {
-        guard let index = messages.firstIndex(where: { $0.id == clientMsgId }) else { return }
-        messages[index].uploadProgress = value
+    @MainActor private func setProgress(_ id: String, chatID: String, media: NXMedia, value: Double) {
+        updateOutgoing(id, chatID: chatID) {
+            $0.media = media
+            $0.uploadProgress = value
+        }
     }
 
     private func readChunk(_ url: URL, index: Int, chunkSize: Int) throws -> Data {

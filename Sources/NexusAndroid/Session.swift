@@ -143,6 +143,16 @@ public final class Session {
         didSet { chatChanged?(openChat) }
     }
     public var messages: [ChatMessage] = []
+    let localOutbox = NXLocalOutbox<ChatMessage>()
+
+    @MainActor
+    func updateOutgoing(_ id: String, chatID: String, _ apply: (inout ChatMessage) -> Void) {
+        guard let row = localOutbox.update(id, in: chatID, apply),
+              openChat?.id == chatID,
+              let index = messages.firstIndex(where: { $0.id == id }) else { return }
+        messages[index] = row
+    }
+
     private var historyRequest: UUID?
     public var isLoadingMessages: Bool { historyRequest != nil }
     private(set) var historyFailed = false
@@ -745,6 +755,10 @@ public final class Session {
     public func signOut() {
         for task in uploadTasks.values { task.cancel() }
         uploadTasks.removeAll()
+        for row in localOutbox.clear() {
+            AndroidMediaStore.shared.removeOutbox(row.media?.localPath)
+            AndroidMediaStore.shared.removeOutbox(row.media?.cipherPath)
+        }
         AndroidMediaStore.shared.clear()
         AndroidBridge.cancelRecoveryDocument()
         publishingPackages = nil
@@ -838,6 +852,11 @@ public final class Session {
         }
         guard groupUpdates === updates, me?.id == owner else { return }
         if openChat?.id == item.id { closeChat() }
+        for row in localOutbox.discard(chat: item.id) {
+            uploadTasks.removeValue(forKey: row.id)?.cancel()
+            AndroidMediaStore.shared.removeOutbox(row.media?.localPath)
+            AndroidMediaStore.shared.removeOutbox(row.media?.cipherPath)
+        }
         chats.removeAll { $0.id == item.id }
         decodedHistory[item.id] = nil
         handledEnvelopeIDs[item.id] = nil
@@ -965,7 +984,7 @@ public final class Session {
         // Сразу показываем уже расшифрованное: повторный decrypt тех же
         // MLS-байтов невозможен, и пустой экран до ответа REST выглядел бы как
         // потеря переписки.
-        messages = isDraftChat(chat.id) ? [] : (decodedHistory[chat.id] ?? [])
+        publishHistory(isDraftChat(chat.id) ? [] : (decodedHistory[chat.id] ?? []), chatID: chat.id)
         composer = restoredText()
         replyTarget = nil
         actionTarget = nil
@@ -1019,11 +1038,7 @@ public final class Session {
     // A REST page does not include local uploads and failed sends. Keep
     // them visible for retry without changing history cache or receipts.
     private func publishHistory(_ rows: [ChatMessage], chatID: String) {
-        let known = Set(rows.map(\.id))
-        let local = messages.filter {
-            $0.chatId == chatID && ($0.isPending || $0.status == .failed) && !known.contains($0.id)
-        }
-        messages = rows + local
+        messages = localOutbox.merged(with: rows, in: chatID)
     }
 
     @MainActor public func loadMessages(for chat: APIChat) async {
@@ -1867,7 +1882,7 @@ public final class Session {
                 flushDrafts()
             }
             openChat = chat
-            messages = decodedHistory[chat.id] ?? []
+            publishHistory(decodedHistory[chat.id] ?? [], chatID: chat.id)
         }
         // С этого момента экран и все операции работают с настоящим id чата;
         // локальный алиас черновика больше не нужен.
@@ -2000,6 +2015,7 @@ public final class Session {
                                     createdAt: Date(),
                                     status: .sending,
                                     replyTo: replyId)
+        localOutbox.enqueue(pending, in: chat.id)
         messages.append(pending)
         await transmitText(pending, in: chat, core: chatCore)
     }
@@ -2013,7 +2029,7 @@ public final class Session {
         let current = messages[index]
         if current.media != nil { await retryMediaMessage(current); return }
         guard !current.text.isEmpty else { return }
-        messages[index].status = .sending
+        updateOutgoing(current.id, chatID: target.id) { $0.status = .sending }
         error = nil
         await transmitText(current, in: target, core: core)
     }
@@ -2054,6 +2070,7 @@ public final class Session {
                                                     payload: CiphertextPayload(ciphertextHex: bytes.hexString),
                                                     replyTo: replyId)
             guard self.chat === core, phase == .signedIn, me?.id == owner else { return }
+            guard localOutbox.remove(pendingId, in: chat.id) != nil else { return }
             var confirmed = pending
             confirmed.id = result.messageId
             confirmed.seq = result.chatSeq
@@ -2076,11 +2093,9 @@ public final class Session {
             ])
             await refreshChatsSilently()
         } catch {
-            guard self.chat === core, me?.id == owner, openChat?.id == chat.id else { return }
-            if let index = messages.firstIndex(where: { $0.id == pendingId }) {
-                messages[index].status = .failed
-            }
-            self.error = Session.describe(error)
+            guard self.chat === core, me?.id == owner, phase == .signedIn else { return }
+            updateOutgoing(pendingId, chatID: chat.id) { $0.status = .failed }
+            if openChat?.id == chat.id { self.error = Session.describe(error) }
             NexusDiagnostics.error(.messageSendFailed, result: "failed", fields: [
                 .chatID: chat.id,
                 .clientMessageID: pendingId,
@@ -2161,6 +2176,7 @@ public final class Session {
         defer { deletingMessages.remove(current.id) }
         actionTarget = nil
         if current.status == .failed {
+            localOutbox.remove(current.id, in: target.id)
             if let media = current.media {
                 AndroidMediaStore.shared.removeOutbox(media.localPath)
                 AndroidMediaStore.shared.removeOutbox(media.cipherPath)
