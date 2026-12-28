@@ -39,3 +39,29 @@ test('iOS style gallery overview groups media, deduplicates links and loads full
  await gallery.getByRole('button',{name:'Открыть фото fixture.png'}).click();const viewer=page.getByRole('dialog',{name:'Просмотр медиа'});await expect(viewer.getByRole('img',{name:'fixture.png'})).toBeVisible();await expect(viewer.getByRole('slider',{name:'Масштаб изображения'})).toBeVisible();expect((await page.evaluate(()=>(window as any).__packCalls)).filter((x:any)=>x[0]==='download')).toEqual([['download','room','photo']]);
  await viewer.getByRole('slider',{name:'Масштаб изображения'}).focus();await page.keyboard.press('End');await expect(viewer.getByRole('slider')).toHaveValue('3');await viewer.getByRole('button',{name:'Закрыть просмотр'}).click();await expect(viewer).toHaveCount(0);await expect(gallery.getByRole('button',{name:'Открыть фото fixture.png'})).toBeVisible()
 });
+
+test('public picker searches Russian captions, installs and sends one compatible image',async({isolatedPage:page})=>{
+ await page.evaluate(()=>{
+  const item={id:'nx-'+'a'.repeat(32),packId:'builtin-public-hello',width:1,height:1,format:'png',emoji:['👋'],keywords:['Привет!']};
+  const pack={id:item.packId,version:1,title:'Приветствие',author:'Тест',category:'Общение',count:1,cover:item.id,stickers:[item]};
+  const book={doc:{packs:[pack]},recent:[],prefs:{installed:[] as string[],order:[],favorites:[] as string[]}};
+  (window as any).nexus.publicStickers=async(action:string,id:string)=>{
+   if(action==='install')book.prefs.installed=[id];
+   if(action==='favorite')book.prefs.favorites=[id];
+   if(action==='preview'||action==='send')return Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg=='),c=>c.charCodeAt(0));
+   return structuredClone(book)
+  };
+ });
+ await page.getByRole('button',{name:'Мои стикеры'}).click();
+ const dlg=page.getByRole('dialog',{name:'Мои стикеры'});
+ await dlg.getByText('Добавить',{exact:true}).click();
+ await expect(dlg.getByText('Удалить',{exact:true})).toBeVisible();
+ await dlg.locator('input[type=search]').fill('ПРИВЕТ');
+ await dlg.locator('.nx-stamp').click({button:'right'});
+ await dlg.getByText('В избранное',{exact:true}).click();
+ await dlg.getByText('Избранное',{exact:true}).click();
+ await dlg.locator('.nx-stamp').click();
+ await expect.poll(()=>page.evaluate(()=>(window as any).__packCalls.filter((x:any)=>x[0]==='send'))).toEqual([
+  ['send','room',{packId:'builtin-public-hello',stickerId:'nx-'+'a'.repeat(32)},'image/png',expect.any(Number)]
+ ]);
+});
