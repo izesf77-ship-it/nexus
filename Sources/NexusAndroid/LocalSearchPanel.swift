@@ -65,7 +65,9 @@ struct NXLocalSearchPanel: View {
                             Button { open(chat.id, "") } label: {
                                 Text(chat.title).font(.headline).foregroundStyle(ink)
                                     .lineLimit(1).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                    #if os(iOS)
                                     .contentShape(Rectangle())
+                                    #endif
                             }.buttonStyle(.plain)
                             Divider()
                         }
@@ -126,6 +128,9 @@ struct NXLocalSearchPanel: View {
                     .font(.subheadline).lineLimit(3).multilineTextAlignment(.leading)
                 #endif
             }
-        }.padding(.vertical, 12).contentShape(Rectangle())
+        }.padding(.vertical, 12)
+        #if os(iOS)
+        .contentShape(Rectangle())
+        #endif
     }
 }
