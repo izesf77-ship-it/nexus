@@ -1,0 +1,11 @@
+.app.nx-locked{align-items:center;justify-content:center;text-align:center;background:var(--canvas)}
+.nx-locked section{display:flex;flex-direction:column;align-items:center;gap:14px;padding:35px;width:min(380px,95vw);background:var(--surface);border:1px solid var(--line);border-radius:26px;box-shadow:0 12px 55px #0001}
+.nx-locked span{display:grid;place-items:center;width:68px;height:68px;border-radius:22px;background:var(--field);color:var(--accent)}
+.nx-locked h1{font-size:22px;letter-spacing:-.4px}
+.nx-locked p,.nx-protection p{line-height:1.55;color:var(--subtle)}
+.nx-protection h2{display:flex;gap:10px;align-items:center}
+.nx-protection h2 svg{color:var(--accent)}
+.nx-pin{display:grid;width:100%;gap:12px;padding:8px 0}
+.nx-pin input{padding:14px;text-align:center;font-size:19px;letter-spacing:.5em;background:var(--field);color:var(--text);border-radius:14px;width:100%}
+.nx-pin input::placeholder{font-size:14px;letter-spacing:0}
+.nx-pin button{font-weight:600;min-height:44px;border-radius:14px}

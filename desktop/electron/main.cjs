@@ -18,9 +18,11 @@ const pathToFileURL=require('node:url').pathToFileURL;
 const root=path.resolve(__dirname,'..');
 const page=path.join(root,'dist','index.html');
 const allowedUrl=pathToFileURL(page).href;
+let screenGate, deferredOpen;
 let window=null, core=null, microphoneUntil=0,videoUntil=0;
 const platform=createPlatform({getCore:()=>core,getWindow:()=>window,Notification,
  openMessage(target) {
+  if(screenGate?.status().locked){deferredOpen=target;return}
   const view=window?.webContents;
   if(view&&!view.isDestroyed()&&view.getURL()===allowedUrl)view.send('nexus:openMessage',target);
  }
@@ -41,20 +43,46 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
   if(typeof core.setNotificationHandler==='function'){core.setNotificationHandler((c,sound)=>platform.notify(c,sound));let inFlight=false;const background=setInterval(async()=>{if(inFlight||!window||window.isDestroyed()||window.isFocused())return;inFlight=true;try{const s=await core.status();if(s.authenticated&&s.cryptoReady&&(await core.getNotificationSettings()).enabled)await core.syncUpdates()}catch{/* ordinary renderer sync handles recovery */}finally{inFlight=false}},15000);app.once('before-quit',()=>clearInterval(background));}
   session.defaultSession.setPermissionRequestHandler((contents,permission,callback,details)=>callback(Boolean(window&&contents===window.webContents&&contents.getURL()===allowedUrl&&permission==='media'&&details.isMainFrame!==false&&Array.isArray(details.mediaTypes)&&details.mediaTypes.length>0&&details.mediaTypes.every(t=>t==='audio'&&(Date.now()<microphoneUntil||Date.now()<videoUntil)||t==='video'&&Date.now()<videoUntil))));
   session.defaultSession.setPermissionCheckHandler((contents,permission,_origin,details)=>Boolean(window&&contents===window.webContents&&contents.getURL()===allowedUrl&&permission==='media'&&details.isMainFrame!==false&&(details.mediaType==='audio'&&(Date.now()<microphoneUntil||Date.now()<videoUntil)||details.mediaType==='video'&&Date.now()<videoUntil)));
-  const validate=(event)=>{
+  const validateFrame=(event)=>{
    if(!window||event.sender!==window.webContents||event.senderFrame!==window.webContents.mainFrame||event.senderFrame.url!==allowedUrl)throw Error('Запрос отклонён.');
   };
+  const publishGate=state=>{
+   if(state.locked)microphoneUntil=videoUntil=0;
+   if(window&&!window.isDestroyed()&&window.webContents.getURL()===allowedUrl)
+    window.webContents.send('nexus:screenChanged',state);
+  };
+  try {screenGate=await require('./screen-lock.cjs').createScreenLock(core.storage,publishGate)}
+  catch {screenGate={status:()=>({locked:true,enabled:true,unavailable:true,wait:0}),perform:()=>screenGate.status(),lock:()=>{}}}
+  const validate=event=>{
+   validateFrame(event);
+   if(screenGate.status().locked)throw Error('Nexus заблокирован');
+  };
+  const power=require('electron').powerMonitor;
+  power.on('lock-screen',screenGate.lock);
+  power.on('suspend',screenGate.lock);
   // The trusted main process is the only writer. Never log channel names,
   // arguments, exceptions or raw frame URLs. Invalid top-frame/IPC inputs are
   // represented solely by a bounded failure category.
   const handle=(channel,fn)=>ipcMain.handle(channel,async(...args)=>{
    const generation=logs.generation();try{return await fn(...args)}catch(e){logs.failure('ipc',e,generation);throw e}
   });
+  handle('nexus:screenLock',async(event,action,pin)=>{
+   validateFrame(event);
+   if(action==='enable'){
+    validate(event);
+    if(!(await core.status()).authenticated)throw Error('Сначала войдите в Nexus');
+   }
+   return screenGate.perform(action,pin);
+  });
+  handle('nexus:resumeNotification',event=>{
+   validate(event);
+   if(deferredOpen){const target=deferredOpen;deferredOpen=null;window.webContents.send('nexus:openMessage',target)}
+  });
   installLogIPC({ipcMain,validate,logs});
   const text=(value,max,name)=>{if(typeof value!=='string'||value.length>max||!value.trim())throw Error(`Некорректное поле: ${name}`);return value;};
   handle('nexus:status',async event=>{validate(event);return core.status()});
   handle('nexus:signIn',async(event,data)=>{validate(event);if(!data||typeof data!=='object')throw Error('Некорректные данные входа.');return core.signIn({username:text(data.username,32,'username'),recoveryKey:text(data.recoveryKey,256,'recovery key')})});
-  handle('nexus:signOut',async event=>{validate(event);microphoneUntil=0;videoUntil=0;profileLinks.clear();postLinks.clear();await core.signOut()});
+  handle('nexus:signOut',async event=>{validate(event);microphoneUntil=0;videoUntil=0;deferredOpen=null;profileLinks.clear();postLinks.clear();await core.signOut()});
   handle('nexus:listChats',async event=>{validate(event);return core.listChats()});
   handle('nexus:savedMessages',async event=>{validate(event);return core.savedMessages()});
   handle('nexus:messages',async(event,chatId)=>{validate(event);return core.messages(text(chatId,128,'chat ID'))});
@@ -168,6 +196,11 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
    window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
    window.webContents.on('will-navigate',(e,url)=>{if(url!==allowedUrl)e.preventDefault()});
    window.webContents.on('will-attach-webview', e=>e.preventDefault());
+   window.webContents.on('before-input-event',(event,key)=>{
+    if(key.type==='keyDown'&&key.control&&!key.shift&&!key.alt&&key.code==='KeyL'&&screenGate.status().enabled){
+     event.preventDefault();screenGate.lock()
+    }
+   });
    window.once('ready-to-show',()=>window.show());
    window.on('closed',()=>{window=null});
    void window.loadFile(page);

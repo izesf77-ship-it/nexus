@@ -36,7 +36,10 @@ export type FeedSearch={posts:FeedPost[];users:User[];channels:FeedChannel[];has
 import type {CallBridge} from './callTypes';
 export type PresencePrivacy={privacy:'all'|'contacts'|'nobody';allow:string[];never:string[]};
 export type PresenceSnapshot={presence:{userId:string;status:'online'|'offline';lastSeenAt?:string;lastSeenCoarse?:'recently'|'today'|'week'|'long_ago';expiresAt:number}|null;typing:{userId:string;kind:'text'|'voice'|'photo';expiresAt:number}|null};
+export type ScreenState={enabled:boolean;locked:boolean;wait:number;unavailable?:boolean};
 export type NexusClient = CallBridge & {
+  screenLock?(action:'enable'|'unlock'|'disable'|'status'|'lock',pin?:string):Promise<ScreenState>;
+  onScreenLock?(listener:(state:ScreenState)=>void):()=>void;
   onNotificationOpen?(callback:(target:{owner:string;chatId:string;messageId:string})=>void):()=>void;
  presenceSnapshot?(chatId:string|null):Promise<PresenceSnapshot>;
  sendTyping?(chatId:string,kind:'text'|'voice'|'photo'|'none'):Promise<boolean>;

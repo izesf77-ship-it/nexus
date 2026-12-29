@@ -1,11 +1,19 @@
 'use strict';
 const {contextBridge,ipcRenderer}=require('electron');
 contextBridge.exposeInMainWorld('nexus',Object.freeze({
+ screenLock:(action,pin)=>ipcRenderer.invoke('nexus:screenLock',action,pin),
+ onScreenLock:callback=>{
+  if(typeof callback!=='function')throw TypeError('Expected listener');
+  const notify=(_e,state)=>callback(state);
+  ipcRenderer.on('nexus:screenChanged',notify);
+  return ()=>ipcRenderer.removeListener('nexus:screenChanged',notify);
+ },
  status:()=>ipcRenderer.invoke('nexus:status'),
  onNotificationOpen:callback=>{
   if(typeof callback!=='function')throw TypeError('Expected listener');
   const listener=(_event,{owner,chatId,messageId})=>callback({owner,chatId,messageId});
   ipcRenderer.on('nexus:openMessage',listener);
+  void ipcRenderer.invoke('nexus:resumeNotification').catch(()=>{});
   return ()=>ipcRenderer.removeListener('nexus:openMessage',listener);
  },
  signIn:({username,recoveryKey})=>ipcRenderer.invoke('nexus:signIn',{username,recoveryKey}),
