@@ -132,7 +132,7 @@ public final class Session {
                                       text:entry.text,createdAt:Date(),status:.sending,replyTo:entry.reply)
             self.localOutbox.enqueue(pending,in:target.id)
             if self.openChat?.id == target.id { self.messages.append(pending) }
-            await self.transmitText(pending,in:target,core:core)
+            await self.transmitText(pending,in:target,core:core,scheduled:entry)
         })
     }
 
@@ -2063,7 +2063,7 @@ public final class Session {
         await transmitText(current, in: target, core: core)
     }
 
-    @MainActor private func transmitText(_ pending: ChatMessage, in chat: APIChat, core: MLSChat) async {
+    @MainActor private func transmitText(_ pending: ChatMessage, in chat: APIChat, core: MLSChat, scheduled: NXEntry? = nil) async {
         let pendingId = pending.id
         let text = pending.text
         let replyId = pending.replyTo
@@ -2109,6 +2109,7 @@ public final class Session {
             }
             // Своё сообщение MLS повторно не расшифрует (ключ израсходован при
             // отправке), поэтому оно должно попасть в кэш истории сразу.
+            if let scheduled { daily.remove(scheduled) }
             upsertCached(confirmed, chatId: chat.id)
             NexusDiagnostics.record(.messageServerAccepted, fields: [
                 .chatID: chat.id,

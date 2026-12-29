@@ -9,12 +9,12 @@ struct NexusApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            NXScreenGate()
                 .environmentObject(session)
                 .environmentObject(appearance)
                 .tint(NXColor.accent)
                 .overlay {
-                    if session.phase == .signedIn && scenePhase == .active { NXDailyNotice(store:session.daily) }
+                    if !NXScreenLock.shared.locked && session.phase == .signedIn && scenePhase == .active { NXDailyNotice(store:session.daily) }
                 }
                 .task(id: scenePhase == .active && session.phase == .signedIn ? session.userId : nil) {
                     if scenePhase == .active, session.phase == .signedIn, let owner = session.userId {
@@ -27,6 +27,7 @@ struct NexusApp: App {
                     case .active:
                         Task { await session.sceneBecameActive() }
                     case .background:
+                        NXScreenLock.shared.background()
                         // Эфемерные индикаторы не должны переживать уход в
                         // фон: к возврату они уже неактуальны, а сокет мог
                         // умереть незаметно.
@@ -99,7 +100,7 @@ final class AppSession: ObservableObject {
             return !target.isOfficial && !self.isDraftChat(id)
         },send:{ [weak self] entry in
             guard let self, self.userId == owner, let target = self.chatModels[entry.chat ?? ""] else { return }
-            await self.send(entry.text, to:target, replyTo:entry.reply, reusingId:entry.id)
+            await self.send(entry.text, to:target, replyTo:entry.reply, reusingId:entry.id, scheduled:entry)
         })
     }
 
@@ -2183,7 +2184,7 @@ final class AppSession: ObservableObject {
 
     func send(_ text: String, to chat: APIChat,
               replyTo: String? = nil, forwardedFrom: String? = nil,
-              forwardedVerified: Bool? = nil, reusingId: String? = nil) async {
+              forwardedVerified: Bool? = nil, reusingId: String? = nil, scheduled: NXEntry? = nil) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
@@ -2251,6 +2252,7 @@ final class AppSession: ObservableObject {
                 message.seq = result.chatSeq
                 message.status = .sent
             }
+            if let scheduled { daily.remove(scheduled) }
             updatePreview(for: chatID, text: trimmed)
             NexusDiagnostics.record(.messageServerAccepted, fields: [
                 .chatID: chatID,

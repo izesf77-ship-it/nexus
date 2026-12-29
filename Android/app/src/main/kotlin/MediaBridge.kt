@@ -461,6 +461,27 @@ class MediaBridge private constructor() {
         }
 
         @JvmStatic
+        fun confirmScreenLock(request: String): Boolean {
+            val intent = Intent().apply {
+                setClassName(packageName(), "nexus.android.RecoveryAuthActivity")
+                putExtra("request", request)
+                putExtra("screenLock", true)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return start(intent, null)
+        }
+
+        @JvmStatic
+        fun secureScreen(enabled: Boolean): Boolean {
+            val main = host.get() as? MainActivity ?: return false
+            main.runOnUiThread {
+                val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
+                if (enabled) main.window.addFlags(flag) else main.window.clearFlags(flag)
+            }
+            return true
+        }
+
+        @JvmStatic
         fun confirmRecovery(request: String, rotate: Boolean): Boolean {
             val intent = Intent().apply {
                 setClassName(packageName(), "nexus.android.RecoveryAuthActivity")

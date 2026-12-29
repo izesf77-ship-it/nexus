@@ -19,19 +19,6 @@ import UniformTypeIdentifiers
 /// равно отвергнет кодом system_chat_readonly.
 struct ChatView: View {
     let chat: APIChat
-    @State private var reader = NXReader()
-    @State private var entryRequest: NXEntry?
-    private func planMessage() {
-        entryRequest = NXEntry(kind:.send,text:draft,chat:chatKey,reply:replyTarget?.id)
-    }
-
-    private func delayed() -> Bool {
-        guard session.daily.value.delay, editingMessage == nil, !session.isDraftChat(chatKey) else { return false }
-        let entry = NXEntry(kind:.send,text:draft,chat:chatKey,reply:replyTarget?.id,
-                            date:Date().addingTimeInterval(5),shortDelay:true)
-        if session.daily.add(entry) { draft = ""; session.drafts.clear(chat.id); replyTarget = nil }
-        return true
-    }
     var focusID: String? = nil
 
     var body: some View {
@@ -52,6 +39,20 @@ struct DialogueView: View {
     let chat: APIChat
     var focusID: String? = nil
 
+    @State private var reader = NXReader()
+    @State private var entryRequest: NXEntry?
+    private func planMessage() {
+        entryRequest = NXEntry(kind:.send,text:draft,chat:chatKey,reply:replyTarget?.id)
+    }
+
+    private func delayed() -> Bool {
+        guard session.daily.value.delay, editingMessage == nil, !session.isDraftChat(chatKey) else { return false }
+        let entry = NXEntry(kind:.send,text:draft,chat:chatKey,reply:replyTarget?.id,
+                            date:Date().addingTimeInterval(5),shortDelay:true)
+        if session.daily.add(entry) { draft = ""; session.drafts.clear(chat.id); replyTarget = nil }
+        else { session.error = session.daily.issue }
+        return true
+    }
     @State private var draft = ""
     @State private var isLoading = true
     @State private var focusHandled = false

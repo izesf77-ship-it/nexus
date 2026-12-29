@@ -41,6 +41,7 @@ targets:
       - path: ../Sources/NexusAndroid/ProfileGallery.swift
       - path: ../Sources/NexusAndroid/AccountDesign.swift
       - path: ../Sources/NexusAndroid/ChatCalls.swift
+      - path: ../Sources/NexusAndroid/ScreenGate.swift
       - path: ../Sources/NexusAndroid/Daily.swift
       - path: ../Sources/NexusAndroid/ReadingPosition.swift
       - path: ../Sources/NexusAndroid/FeedClipCache.swift

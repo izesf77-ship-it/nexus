@@ -25,7 +25,8 @@ class RecoveryAuthActivity : AppCompatActivity() {
         if (savedInstanceState != null) return
         try {
             val manager = getSystemService(KeyguardManager::class.java)
-            val action = if (intent.getBooleanExtra("rotate", false))
+            val action = if (intent.getBooleanExtra("screenLock", false)) "Подтвердите доступ к Nexus"
+            else if (intent.getBooleanExtra("rotate", false))
                 "Перевыпустить ключ восстановления" else "Показать ключ восстановления"
             val confirmation = manager?.createConfirmDeviceCredentialIntent("NEXUS", action)
             if (confirmation == null) complete("unavailable") else prompt.launch(confirmation)

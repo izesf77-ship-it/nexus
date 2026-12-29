@@ -15,7 +15,7 @@ let logger: Logger = Logger(subsystem: "com.nexus.messenger.android", category: 
     }
 
     public var body: some View {
-        RootView()
+        NXScreenGate()
     }
 }
 
@@ -221,6 +221,7 @@ enum AndroidCallAppWiring {
 
     /* SKIP @bridge */public func onStop() {
         logger.debug("onStop")
+        Task { @MainActor in NXScreenLock.shared.background() }
     }
 
     /* SKIP @bridge */public func onDestroy() {

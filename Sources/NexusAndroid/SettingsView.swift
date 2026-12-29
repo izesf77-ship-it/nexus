@@ -303,6 +303,7 @@ struct NXSettingsScreen: View {
                         }
                     }
                     section("Безопасность")
+                    card { NXScreenSetting() }
                     card {
                         navRow("Центр безопасности", detail: "Ключи, устройства, доступ", icon: "lock") {
                             showSecurity = true

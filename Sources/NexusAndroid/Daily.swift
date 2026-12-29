@@ -25,6 +25,7 @@ struct NXEntry: Codable, Identifiable {
     var tag = ""
     var done = false
     var shortDelay = false
+    var claimed: Bool?
     var due: Bool { date.map { $0 <= Date() } ?? false }
 }
 
@@ -71,11 +72,16 @@ struct NXDailyData: Codable {
             return false
         }
         value = next
+        issue = nil
         return true
     }
 
     @MainActor @discardableResult
     func add(_ entry: NXEntry) -> Bool {
+        if entry.kind == .send && entry.text.utf8.count > 16_000 {
+            issue = "Слишком длинное сообщение."
+            return false
+        }
         guard !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               edit({ $0.entries.insert(entry, at: 0) }) else { return false }
         #if os(iOS)
@@ -110,23 +116,39 @@ struct NXDailyData: Codable {
         return true
     }
 
+    @MainActor func complete(_ entry:NXEntry) {
+        if entry.kind == .reminder {
+            guard edit({ data in
+                if let i = data.entries.firstIndex(where: { $0.id == entry.id }) { data.entries[i].done = true }
+            }) else { return }
+            if notice?.id == entry.id { notice = nil }
+            #if os(iOS)
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [entry.id])
+            #endif
+        }
+    }
+
     @MainActor func run(owner: String, canSend: (String) -> Bool, send: (NXEntry) async -> Void) async {
         while !Task.isCancelled && self.owner == owner {
             if notice == nil, let item = value.entries.first(where: { $0.kind == .reminder && !$0.done && $0.due }) {
                 notice = item
             }
             if !dispatching, let entry = value.entries.filter({ item in
-                item.kind == .send && item.due && canSend(item.chat ?? "")
+                item.kind == .send && item.claimed != true && item.due && canSend(item.chat ?? "")
             }).min(by: { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }) {
-                // Commit the handoff before sending. Do not retry an ambiguous
-                // request in a background timer. The chat owns retry and failure UI.
-                if remove(entry) {
+                // A crash between dispatch and acknowledgement must never
+                // discard the only copy or cause an automatic duplicate.
+                if edit({ data in
+                    if let index = data.entries.firstIndex(where:{ $0.id == entry.id }) {
+                        data.entries[index].claimed = true
+                    }
+                }) {
                     dispatching = true
                     await send(entry)
                     dispatching = false
                 }
             }
-            do { try await Task.sleep(nanoseconds: value.entries.isEmpty ? 3_000_000_000 : 800_000_000) }
+            do { try await Task.sleep(nanoseconds: value.entries.contains(where:{ $0.shortDelay && $0.claimed != true }) ? 250_000_000 : 2_000_000_000) }
             catch { return }
         }
     }
@@ -256,6 +278,7 @@ struct NXDaybook: View {
         HStack(alignment:.top,spacing:12) {
             if entry.kind == .task || entry.kind == .reminder {
                 Button {
+                    if entry.kind == .reminder && !entry.done { store.complete(entry); return }
                     store.edit { value in
                         if let index = value.entries.firstIndex(where:{ $0.id == entry.id }) { value.entries[index].done.toggle() }
                     }
@@ -270,7 +293,10 @@ struct NXDaybook: View {
                 if let id = entry.chat, let title = chats.first(where:{$0.id == id})?.title {
                     Text(title).font(.caption.bold())
                 }
-                Text(entry.text).foregroundStyle(entry.done ? Color.secondary : Color.primary)
+                Text(entry.text).opacity(entry.done ? 0.6 : 1)
+                if entry.claimed == true {
+                    Text("Проверьте отправку в чате. Автоповтор отключён.").font(.caption).foregroundStyle(Color.orange)
+                }
                 if !entry.tag.isEmpty {
                     Text("#" + entry.tag).font(.caption.bold())
                         .foregroundStyle([Color.blue,Color.purple,Color.orange,Color.green][entry.tag.utf8.reduce(0) { ($0 + Int($1)) % 4 }])
@@ -403,7 +429,7 @@ struct NXDelayBar: View {
     let chat: String
     let restore: (String) -> Void
     var body: some View {
-        if let item = store.value.entries.first(where: { $0.kind == .send && $0.chat == chat && $0.shortDelay }) {
+        if let item = store.value.entries.first(where: { $0.kind == .send && $0.chat == chat && $0.shortDelay && $0.claimed != true }) {
             HStack {
                 Image(systemName:"clock")
                 Text(item.text).font(.subheadline).lineLimit(1)
@@ -426,11 +452,9 @@ struct NXDailyNotice: View {
                     Text(item.text).lineLimit(3).font(.subheadline)
                     Spacer()
                     Button("Готово") {
-                        if store.edit({ value in
-                            if let i = value.entries.firstIndex(where:{ $0.id == item.id }) { value.entries[i].done = true }
-                        }) { store.notice = nil }
+                        store.complete(item)
                     }
-                }.padding().background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)).padding(12)
+                }.padding().background(Color.gray.opacity(0.18),in:RoundedRectangle(cornerRadius:18)).background(.background,in:RoundedRectangle(cornerRadius:18)).padding(12)
             }
             Spacer()
         }

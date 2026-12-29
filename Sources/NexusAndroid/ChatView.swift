@@ -77,6 +77,7 @@ struct ChatView: View {
         let entry = NXEntry(kind:.send,text:session.composer,chat:chat.id,reply:session.replyTarget?.id,
                             date:Date().addingTimeInterval(5),shortDelay:true)
         if session.daily.add(entry) { session.updateComposer(""); session.flushDrafts(); session.cancelReply() }
+        else { session.error = session.daily.issue }
         return true
     }
     @Environment(\.nx) private var palette

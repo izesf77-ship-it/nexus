@@ -319,6 +319,29 @@ enum AndroidBridge {
 
     // MARK: - Галерея
 
+    static func secureScreen(_ enabled:Bool) {
+        #if os(Android)
+        guard let media else { return }
+        let _:Bool? = try? media.secureScreen(enabled)
+        #endif
+    }
+
+    static func confirmScreenLock(completion: @escaping (String) -> Void) {
+        #if os(Android)
+        let request = "screen-lock-" + UUID().uuidString
+        guard let media, let started: Bool = try? media.confirmScreenLock(request), started else {
+            completion("unavailable")
+            return
+        }
+        pollEvents(channel: "screen-lock", kinds: [request], seconds: 120) { events in
+            completion(events.first?.message ?? "unavailable")
+            return true
+        }
+        #else
+        completion("unavailable")
+        #endif
+    }
+
     static func confirmRecovery(rotate: Bool, completion: @escaping (String) -> Void) {
         #if os(Android)
         let request = "recovery-" + UUID().uuidString

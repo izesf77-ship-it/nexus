@@ -43,6 +43,7 @@ struct SecurityCenterView: View {
         ScrollView {
             VStack(spacing: 18) {
                 statusCard
+                NXGroup { NXScreenSetting() }
 
                 NXSection("Доступ") {
                     NXGroup {
