@@ -16,6 +16,22 @@ return await this.sendAttachmentInternal(target.id,{bytes:plain,name:w.name,mime
 // Older rows may still exist on the server after the local plaintext cache was
 // trimmed. Never replay an already consumed MLS ratchet or invent plaintext.
 P.loadOlder=wrap(async function(cid,before,limit=50){if(!Number.isSafeInteger(before)||before<=1||!Number.isInteger(limit)||limit<1||limit>100)throw fault('Некорректная страница истории');const chat=await this.lookupChat(cid);const page=await this.request('GET',`/v1/chats/${chat.id}/messages?before_seq=${before}&limit=${limit}`);if(!Array.isArray(page?.messages)||page.messages.length>limit)throw fault('Некорректная история');const seen=new Set(),messages=[],g=this.cache?.groups?.[cid];let min=before;for(const row of page.messages){id(row.message_id);if(row.chat_id!==cid||!Number.isSafeInteger(row.chat_seq)||row.chat_seq<=0||row.chat_seq>=before||seen.has(row.chat_seq))throw fault('Нарушена последовательность истории');seen.add(row.chat_seq);min=Math.min(min,row.chat_seq);if(row.type==='mls_commit'||row.type==='mls_proposal'||require('./call-control.cjs').controlRow(g??{},row))continue;if(chat.saved===true){const note=this.savedRow(chat,row);if(note)messages.push(publicMessage(note,chat));continue;}const cached=g?.items?.find(i=>sameCached(i,row)&&i.deletedAt===(row.deleted_at??undefined));let message;if(row.deleted_at)message=this.messageView(row,chat,'Сообщение удалено','sent');else if(cached)message=cached;else if(chat.type==='system'&&row.sender_id==='00000000000000000000000000'&&row.type==='system_event')message=this.messageView(row,chat,'[Серверное уведомление, не E2EE] '+String(row.payload?.title??'')+'\n'+String(row.payload?.body??''),'encrypted');else message=this.messageView(row,chat,'Зашифровано · недоступно на этом устройстве','encrypted');messages.push(publicMessage(message,chat));}messages.sort((a,b)=>a.seq-b.seq);return{messages,hasMore:page.has_more===true&&min<before,nextBefore:min<before?min:null};});
+function organizerName(c,owner){
+ if(id(owner)!==c.user.id)throw fault('Сменился аккаунт');
+ return 'organizer-'+owner+'.bin';
+}
+P.getOrganizer=wrap(async function(owner){
+ return (await this.storage.load(organizerName(this,owner)))??'';
+});
+P.saveOrganizer=wrap(async function(owner,text){
+ if(typeof text!=='string'||!text||Buffer.byteLength(text)>2000000)throw fault('Проверьте размер заметок');
+ await this.storage.write(organizerName(this,owner),text);
+ return true;
+});
+P.sendScheduled=wrap(async function(owner,cid,body,replyTo){
+ organizerName(this,owner);
+ return this.sendMessageInternal(id(cid),body,{replyTo});
+});
 function draftsName(c){return 'drafts-'+id(c.user.id)+'.bin';}
 async function draftChat(c,cid){id(cid);if(!c.chats.has(cid))await c.lookupChat(cid);const chat=c.chats.get(cid);if(!chat||chat.type==='system'||chat.official)throw fault('Черновик недоступен');}
 P.getDraft=wrap(async function(cid){await draftChat(this,cid);const all=await this.storage.load(draftsName(this));const v=all?.[cid];return typeof v==='string'&&Buffer.byteLength(v)<=16000?v:'';});

@@ -91,6 +91,9 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
 
   handle('nexus:forwardMessage',async(event,data)=>{validate(event);const p=object(data);if(p.includeStickerPack!==undefined&&typeof p.includeStickerPack!=='boolean')throw Error('Некорректный выбор пересылки набора');return method('forwardMessage',{sourceChatId:id(p.sourceChatId),targetChatId:id(p.targetChatId),messageId:id(p.messageId),includeStickerPack:p.includeStickerPack===true})});
   handle('nexus:loadOlder',async(event,chat,before,limit)=>{validate(event);if(!Number.isSafeInteger(before)||before<1||limit!==undefined&&(!Number.isSafeInteger(limit)||limit<1||limit>100))throw Error('Некорректная страница переписки');return method('loadOlder',id(chat),before,limit)});
+  handle('nexus:getOrganizer',async(event,owner)=>{validate(event);return method('getOrganizer',id(owner))});
+  handle('nexus:saveOrganizer',async(event,owner,raw)=>{validate(event);return method('saveOrganizer',id(owner),text(raw,2000000,'organizer'))});
+  handle('nexus:sendScheduled',async(event,owner,cid,raw,reply)=>{validate(event);return method('sendScheduled',id(owner),id(cid),text(raw,16384,'message'),optional(reply,128))});
   handle('nexus:getDraft',async(event,chat)=>{validate(event);return method('getDraft',id(chat))});
   handle('nexus:saveDraft',async(event,chat,body)=>{validate(event);return method('saveDraft',id(chat),optional(body,16384)||'')});
   for(const name of ['deleteAvatar','listStickers'])handle('nexus:'+name,async event=>{validate(event);return method(name)});

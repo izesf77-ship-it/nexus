@@ -137,6 +137,9 @@ export type NexusClient = CallBridge & {
   sendMessage(chatId:string,text:string,p?:{replyTo?:string}):Promise<Message>;
   forwardMessage(p:{sourceChatId:string;targetChatId:string;messageId:string;includeStickerPack?:boolean}):Promise<Message>;
   loadOlder(id:string,before:number,limit?:number):Promise<{messages:Message[];hasMore:boolean;nextBefore:number|null}>;
+  getOrganizer?(owner:string):Promise<string>;
+  saveOrganizer?(owner:string,text:string):Promise<boolean>;
+  sendScheduled?(owner:string,chat:string,text:string,reply?:string):Promise<Message>;
   getDraft(id:string):Promise<string>;
   saveDraft(id:string,text:string):Promise<boolean>;
   searchUsers(query:string):Promise<User[]>;

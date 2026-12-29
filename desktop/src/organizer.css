@@ -1,0 +1,26 @@
+.nx-folders,.nx-tabs{display:flex;align-items:center;gap:6px;overflow-x:auto;scrollbar-width:none;flex:none}
+.nx-folders{padding:0 16px 9px}
+.compact-chats .nx-folders{display:none}
+.nx-folders button,.nx-tabs button{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:20px;white-space:nowrap;background:var(--field);font-size:13px;font-weight:600;padding:8px 13px}
+.nx-tabs{padding:4px;background:var(--field);border-radius:24px}
+.nx-tabs button{flex:1}
+.nx-folders button:hover,.nx-tabs button:hover,.nx-scroll button:hover,.nx-scroll label:hover{background:var(--hover)}
+.nx-folders button[aria-pressed=true],.nx-tabs button[aria-pressed=true],.nx-book .nx-save{background:var(--accent);color:white}
+.modal-card.nx-book{display:flex;flex-direction:column;gap:14px;width:min(94vw,460px);max-height:88vh;overflow:auto}
+.nx-book .modal-head{margin:0}
+.nx-book input:not([type=checkbox]),.nx-book textarea,.nx-save{padding:12px 14px;color:var(--text);background:var(--field);border-radius:14px;resize:vertical;width:100%;flex:none}
+.nx-book input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);margin:0;flex:none}
+.nx-book label,.nx-scroll article,.nx-scroll>button{display:flex;align-items:center;gap:12px;border-radius:12px;padding:12px;cursor:pointer;width:100%;overflow-wrap:anywhere}
+.nx-book small{color:var(--subtle);line-height:1.55}
+.nx-scroll{overflow:auto;min-height:44px}
+.nx-scroll article{background:var(--field);margin-bottom:6px;cursor:auto}
+.nx-scroll article div{flex:1;min-width:0;white-space:pre-wrap;line-height:1.5}
+.nx-scroll article button{padding:7px;color:var(--subtle)}
+.nx-undo,.nx-remind{display:flex;align-items:center;gap:12px;padding:10px 16px;background:var(--field);border-radius:14px;margin-bottom:8px}
+.nx-remind{position:absolute;top:24px;left:50%;transform:translateX(-50%);z-index:90;box-shadow:0 5px 25px #0003;max-width:min(95vw,500px)}
+.nx-remind span,.nx-undo span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nx-undo button,.nx-remind button{color:var(--accent);font-weight:600}
+.nx-tail{height:0;position:relative;z-index:2}
+.nx-tail button{position:absolute;bottom:14px;right:20px;border-radius:50%;width:44px;height:44px;background:var(--surface);color:var(--accent);box-shadow:0 2px 12px #0003;display:grid;place-items:center}
+.nx-tail svg{transform:rotate(180deg)}
+.nx-tail b{position:absolute;top:-9px;right:-3px;background:var(--accent);color:white;border-radius:16px;padding:3px 6px;font-size:12px}
