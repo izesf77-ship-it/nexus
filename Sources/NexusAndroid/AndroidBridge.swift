@@ -319,6 +319,21 @@ enum AndroidBridge {
 
     // MARK: - Галерея
 
+    static func translate(_ token:String,_ source:String,_ from:String,_ to:String,completion:@escaping (String)->Void) {
+        #if os(Android)
+        guard let media, let started:Bool = try? media.localTranslation(token,source,from,to),started else {
+            completion("")
+            return
+        }
+        pollEvents(channel:"local-translation",kinds:[token],seconds:150) { events in
+            completion(events.first?.message ?? "")
+            return true
+        }
+        #else
+        completion("")
+        #endif
+    }
+
     static func secureScreen(_ enabled:Bool) {
         #if os(Android)
         guard let media else { return }

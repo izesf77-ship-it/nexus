@@ -461,6 +461,23 @@ class MediaBridge private constructor() {
         }
 
         @JvmStatic
+        fun localTranslation(request: String, source: String, from: String, to: String): Boolean {
+            if (source.isBlank() || source.length > 16000 || from == to ||
+                from !in listOf("en","ru") || to !in listOf("en","ru")) return false
+            return try {
+                val options = com.google.mlkit.nl.translate.TranslatorOptions.Builder()
+                    .setSourceLanguage(from).setTargetLanguage(to).build()
+                val translator = com.google.mlkit.nl.translate.Translation.getClient(options)
+                translator.downloadModelIfNeeded().onSuccessTask { translator.translate(source) }
+                    .addOnCompleteListener { result ->
+                        translator.close()
+                        postPickerError(request, if (result.isSuccessful) result.result.orEmpty() else "")
+                    }
+                true
+            } catch (_: Exception) { false }
+        }
+
+        @JvmStatic
         fun confirmScreenLock(request: String): Boolean {
             val intent = Intent().apply {
                 setClassName(packageName(), "nexus.android.RecoveryAuthActivity")

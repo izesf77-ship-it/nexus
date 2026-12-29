@@ -121,6 +121,8 @@ public final class Session {
 
     let daily = NXDaily()
     @MainActor func runDaily(_ owner:String) async {
+        await NXDownload.maintain(owner:owner) { self.receivedDownloads() }
+        guard !Task.isCancelled else { return }
         await daily.run(owner:owner,canSend:{ [weak self] id in
             guard let self, self.phase == .signedIn, self.me?.id == owner, self.chat != nil,
                   let target = self.chats.first(where: { $0.id == id }) else { return false }
@@ -202,15 +204,18 @@ public final class Session {
     }
 
     // Restrict cleanup to downloaded media referenced by the signed-in account.
-    func downloadableFiles() -> [URL] {
-        var unique = Set<URL>()
-        for history in decodedHistory.values {
+    func receivedDownloads() -> [NXDownload] {
+        guard let owner = me?.id else { return [] }
+        var files:[NXDownload] = []
+        for (chat,history) in decodedHistory {
             for message in history {
-                guard let media = message.media, media.isUploaded, message.senderId != me?.id else { continue }
-                if let url = AndroidMediaStore.shared.downloadedURL(media) { unique.insert(url) }
+                guard let media = message.media, media.isUploaded, message.senderId != owner else { continue }
+                if let url = AndroidMediaStore.shared.downloadedURL(media) {
+                    files.append(NXDownload(path:url,chat:chat,category:NXDownload.category(media)))
+                }
             }
         }
-        return Array(unique)
+        return files
     }
 
     func previewMessages(_ id: String) -> [ChatMessage] {

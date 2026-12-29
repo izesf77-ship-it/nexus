@@ -67,6 +67,7 @@ struct ChatView: View {
     let session: Session
     let chat: APIChat
     @State private var reader = NXReader()
+    @State private var translating: ChatMessage?
     @State private var entryRequest: NXEntry?
     private func planMessage() {
         entryRequest = NXEntry(kind:.send,text:session.composer,chat:chat.id,reply:session.replyTarget?.id)
@@ -292,6 +293,7 @@ struct ChatView: View {
         }
             .background(p.chatChrome.ignoresSafeArea(edges: .top))
             .toolbar(.hidden, for: .navigationBar)
+            .sheet(item:$translating) { message in NXLocalTranslation(source:message.text) }
             .sheet(item:$entryRequest) { request in
                 NXEntryEditor(store:session.daily,initialText:request.text,chat:request.chat,
                               reply:request.reply,kind:request.kind) {
@@ -1470,7 +1472,7 @@ struct ChatView: View {
 
     private func actionHeight(_ message: ChatMessage) -> CGFloat {
         var count = 5 // extra reaction, reply, forward, reminder, note
-        if !message.text.isEmpty { count += 1 }
+        if !message.text.isEmpty { count += 2 }
         if message.senderId == session.me?.id {
             count += message.media == nil ? 2 : 1
         } else { count += 1 }
@@ -1518,6 +1520,12 @@ struct ChatView: View {
                 actionRow("Другая реакция", false) {
                     session.actionTarget = nil
                     extraReaction = message
+                }
+                if !message.text.isEmpty && !message.isDeleted {
+                    actionRow("Перевести",false) {
+                        session.actionTarget = nil
+                        translating = message
+                    }
                 }
                 actionRow("Напомнить", false) {
                     session.actionTarget = nil

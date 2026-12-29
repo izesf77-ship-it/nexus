@@ -1219,6 +1219,8 @@ struct DialogueView: View {
 }
 
 struct MessageRow: View {
+    @State private var translating = false
+    @State private var transcribing = false
     @EnvironmentObject private var session: AppSession
     /// Цвета пузырей чата; по умолчанию — цвета темы.
     @Environment(\.nxBubbleStyle) private var bubbleStyle
@@ -1411,6 +1413,12 @@ struct MessageRow: View {
                     Label("Другая реакция", systemImage: "face.smiling")
                 }
 
+                if #available(iOS 18.0, *), !message.text.isEmpty, !message.isDeleted {
+                    Button { translating = true } label: { Label("Перевести",systemImage:"globe") }
+                }
+                if let media = message.media, media.kind == .voice || media.kind == .videoNote {
+                    Button { transcribing = true } label: { Label("Расшифровать",systemImage:"waveform") }
+                }
                 Button { onOrganizer(.reminder) } label: { Label("Напомнить",systemImage:"bell") }
                 Button { onOrganizer(.note) } label: { Label("В заметки",systemImage:"bookmark") }
                 Divider()
@@ -1477,6 +1485,12 @@ struct MessageRow: View {
             if !isOutgoing { Spacer(minLength: 52) }
         }
         .padding(.horizontal, 10)
+        .sheet(isPresented:$translating) {
+            if #available(iOS 18.0, *) { NXLocalTranslation(source:message.text) }
+        }
+        .sheet(isPresented:$transcribing) {
+            if let media = message.media { NXTranscript(media:media) }
+        }
         .confirmationDialog("Пожаловаться на сообщение",
                             isPresented: $showReportDialog,
                             titleVisibility: .visible) {

@@ -63,7 +63,7 @@ struct SettingsTab: View {
                 }
                 Button("Отмена", role: .cancel) {}
             } message: {
-                Text("История сообщений и фоны будут удалены с устройства. На сервере ничего не изменится, переписка загрузится снова.")
+                Text("История, вложения и фоны будут удалены с устройства. На сервере ничего не изменится. Восстановление всей истории не гарантируется.")
             }
             .confirmationDialog("Выйти из аккаунта?",
                                 isPresented: $showSignOutConfirm,
@@ -400,6 +400,17 @@ struct SettingsTab: View {
     private var dataSection: some View {
         NXSection("Данные") {
             NXGroup {
+                NavigationLink {
+                    ScrollView {
+                        if let owner = session.userId {
+                            NXStoragePanel(owner:owner,titles:session.chatModels.mapValues { $0.displayTitle },
+                                           accent:NXColor.accent,files:session.receivedDownloads).padding(20)
+                        }
+                    }.navigationTitle("Память устройства").onDisappear { cacheSize = session.cacheBytes }
+                } label: {
+                    NXRow(icon:"externaldrive", title:"Полученные вложения", subtitle:"По чатам, типам файлов и сроку хранения", showsChevron:true)
+                }.buttonStyle(.plain)
+                NXDivider(leading:60)
                 NXRow(icon: "internaldrive", title: "Локальные данные",
                       subtitle: "История и фоны на этом iPhone") {
                     Text(byteString(cacheSize))

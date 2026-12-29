@@ -918,54 +918,12 @@ struct NXMediaStorage: View {
     let session: Session
     let close: () -> Void
     @Environment(\.nx) private var p
-    @State private var bytes: Int64 = 0
-    @State private var confirm = false
-    @State private var busy = true
-    @State private var failed = false
-
     var body: some View {
-        NXPanel("Память устройства", close: close) {
-            Text("Полученные вложения").font(.headline)
-            if busy { ProgressView() }
-            else { Text(NXDocumentFormat.bytes(bytes)).font(.title2.bold()) }
-            Text("Учитываются загруженные вложения из доступной истории. Сообщения, черновики и исходящие файлы сохранятся. Если срок хранения на сервере истёк, скачать файл снова не получится.")
-                .foregroundStyle(p.textSecondary)
-            if failed { Text("Не все файлы удалось удалить.").foregroundStyle(p.danger) }
-            if confirm {
-                Text("Удалить локальные копии вложений?")
-                HStack {
-                    Button("Отмена") { confirm = false }
-                    Spacer()
-                    Button("Удалить копии") { Task { await scan(clear: true) } }.foregroundStyle(p.danger)
-                }.disabled(busy)
-            } else {
-                Button("Очистить кэш") { confirm = true }.disabled(busy || bytes == 0)
-                    .foregroundStyle(p.danger).accountCard(p)
+        NXPanel("Память устройства",close:close) {
+            if let owner = session.me?.id {
+                NXStoragePanel(owner:owner,titles:Dictionary(session.chats.map { ($0.id,$0.displayTitle) },uniquingKeysWith:{ old,_ in old }),accent:p.accent,files:session.receivedDownloads)
             }
-        }.task { await scan(clear: false) }
-    }
-
-    @MainActor private func scan(clear: Bool) async {
-        busy = true
-        confirm = false
-        let paths = session.downloadableFiles()
-        let result = await Task.detached(priority: .utility) { () -> (Int64, Bool) in
-            var total: Int64 = 0
-            var errors = false
-            for url in paths {
-                guard let info = try? FileManager.default.attributesOfItem(atPath: url.path),
-                      info[.type] as? FileAttributeType == .typeRegular else { continue }
-                if clear {
-                    do { try FileManager.default.removeItem(at: url); continue }
-                    catch { errors = true }
-                }
-                total += (info[.size] as? NSNumber)?.int64Value ?? 0
-            }
-            return (total, errors)
-        }.value
-        bytes = result.0
-        failed = result.1
-        busy = false
+        }
     }
 }
 

@@ -136,7 +136,7 @@ final class MediaStore: ObservableObject {
         }
     }
 
-    private func cacheURL(for media: NXMedia) -> URL? {
+    func cacheURL(for media: NXMedia) -> URL? {
         guard let name = media.cacheName else { return nil }
         return directory.appendingPathComponent(name)
     }

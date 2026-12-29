@@ -94,6 +94,8 @@ final class AppSession: ObservableObject {
     let daily = NXDaily()
 
     func runDaily(_ owner: String) async {
+        await NXDownload.maintain(owner:owner) { self.receivedDownloads() }
+        guard !Task.isCancelled else { return }
         await daily.run(owner:owner,canSend:{ [weak self] id in
             guard let self, self.phase == .signedIn, self.userId == owner,
                   let target = self.chatModels[id] else { return false }
@@ -4415,6 +4417,15 @@ final class AppSession: ObservableObject {
     }
 
     // MARK: - Локальные данные
+
+    func receivedDownloads() -> [NXDownload] {
+        guard let owner = userId else { return [] }
+        return cache.allMessages().compactMap { message in
+            guard message.senderId != owner, chatModels[message.chatId] != nil,
+                  let media = message.media, media.isUploaded, let path = MediaStore.shared.cacheURL(for:media) else { return nil }
+            return NXDownload(path:path,chat:message.chatId,category:NXDownload.category(media))
+        }
+    }
 
     var cacheBytes: Int64 { cache.diskBytes() + MediaStore.shared.bytes() + Int64(ChatBackgroundStore.shared.storageBytes()) }
 

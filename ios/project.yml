@@ -42,6 +42,8 @@ targets:
       - path: ../Sources/NexusAndroid/AccountDesign.swift
       - path: ../Sources/NexusAndroid/ChatCalls.swift
       - path: ../Sources/NexusAndroid/ScreenGate.swift
+      - path: ../Sources/NexusAndroid/StoragePanel.swift
+      - path: ../Sources/NexusAndroid/LocalTranslation.swift
       - path: ../Sources/NexusAndroid/Daily.swift
       - path: ../Sources/NexusAndroid/ReadingPosition.swift
       - path: ../Sources/NexusAndroid/FeedClipCache.swift
@@ -106,6 +108,7 @@ targets:
         NSLocalNetworkUsageDescription: "Локальный сервер для тестовой сборки NEXUS."
         NSFaceIDUsageDescription: "Face ID защищает ключи NEXUS."
         NSCameraUsageDescription: "Камера нужна для фото, видео, видеосообщений и QR-проверки устройств."
+        NSSpeechRecognitionUsageDescription: "Распознавание голосовых сообщений и кружков выполняется только на устройстве."
         NSMicrophoneUsageDescription: "Микрофон нужен для голосовых сообщений и видеосообщений."
         NSPhotoLibraryUsageDescription: "Фото и видео отправляются в зашифрованном виде."
         NSPhotoLibraryAddUsageDescription: "NEXUS сохраняет полученные фото и видео в Photos только по вашей команде."
