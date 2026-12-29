@@ -44,6 +44,7 @@ targets:
       - path: ../Sources/NexusAndroid/ScreenGate.swift
       - path: ../Sources/NexusAndroid/StoragePanel.swift
       - path: ../Sources/NexusAndroid/LocalTranslation.swift
+      - path: ../Sources/NexusAndroid/WorkspaceSync.swift
       - path: ../Sources/NexusAndroid/Daily.swift
       - path: ../Sources/NexusAndroid/ReadingPosition.swift
       - path: ../Sources/NexusAndroid/FeedClipCache.swift

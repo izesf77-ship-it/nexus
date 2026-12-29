@@ -116,6 +116,14 @@ final class AppSession: ObservableObject {
             self.drafts.save(old,for:NXDaily.key)
             return false
         }
+        if let id {
+            daily.adapter = NXSyncAdapter(owner:id,api:api,key:{ [weak self] in self?.savedHistory },
+                read:{ [weak self] in self?.drafts.snapshot() ?? [:] },
+                commit:{ [weak self] raw,items in
+                    guard let self, self.userId == id else { return false }
+                    return self.drafts.replaceWorkspace(raw,drafts:items)
+                })
+        }
     }
 
     let readingMemory = NXReadingMemory()

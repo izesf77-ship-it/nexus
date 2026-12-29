@@ -192,6 +192,19 @@ final class Drafts {
         contents = values
     }
 
+    func snapshot() -> [String:String] { contents }
+    func replaceWorkspace(_ raw:String,drafts:[String:String]) -> Bool {
+        let old = contents
+        contents = contents.filter { !NXWorkspace.allowed($0.key) }
+        contents.merge(drafts) { _,new in new }
+        contents[NXDaily.key] = raw
+        dirty = true
+        if flush() { return true }
+        contents = old
+        dirty = true
+        return false
+    }
+
     func text(for chat: String) -> String { contents[chat] ?? "" }
 
     func save(_ text: String, for chat: String) {

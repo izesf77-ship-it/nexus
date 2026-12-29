@@ -293,7 +293,9 @@ struct ChatView: View {
         }
             .background(p.chatChrome.ignoresSafeArea(edges: .top))
             .toolbar(.hidden, for: .navigationBar)
-            .sheet(item:$translating) { message in NXLocalTranslation(source:message.text) }
+            .sheet(item:$translating) { message in
+                if #available(iOS 18.0, *) { NXLocalTranslation(source:message.text) }
+            }
             .sheet(item:$entryRequest) { request in
                 NXEntryEditor(store:session.daily,initialText:request.text,chat:request.chat,
                               reply:request.reply,kind:request.kind) {

@@ -730,6 +730,17 @@ public final class Session {
                 self.draftTexts = next
                 return true
             }
+            self.daily.adapter = NXSyncAdapter(owner:user.id,api:self.api,key:{ [weak self] in self?.notesHistory },
+                read:{ [weak self] in self?.draftTexts ?? [:] },
+                commit:{ [weak self] raw,items in
+                    guard let self,self.me?.id == user.id,let storage = self.historyCache else { return false }
+                    var next = self.draftTexts.filter { !NXWorkspace.allowed($0.key) }
+                    next.merge(items) { _,new in new }
+                    next[NXDaily.key] = raw
+                    guard storage.saveDrafts(next) else { return false }
+                    self.draftTexts = next
+                    return true
+                })
             if resumed, let cache, !UserDefaults.standard.bool(forKey: "feed.draft.upgraded"),
                let old = UserDefaults.standard.string(forKey: "feed.draft"), !old.isEmpty {
                 if self.draftTexts[Self.postDraftKey] == nil { self.draftTexts[Self.postDraftKey] = old }

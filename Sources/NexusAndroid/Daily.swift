@@ -8,7 +8,7 @@ import NexusCore
 import UserNotifications
 #endif
 
-struct NXFolder: Codable, Identifiable {
+struct NXFolder: Codable, Identifiable, Equatable {
     var id = UUID().uuidString
     var name: String
     var chats: [String]
@@ -33,6 +33,8 @@ struct NXDailyData: Codable {
     var folders: [NXFolder] = []
     var entries: [NXEntry] = []
     var delay = false
+    var base:NXWorkspace?
+    var revision:Int64?
 }
 
 /// Bound to the current account's existing encrypted draft store. No message
@@ -43,10 +45,36 @@ struct NXDailyData: Codable {
     private(set) var owner: String?
     var issue: String?
     var notice: NXEntry?
+    @ObservationIgnored var adapter:NXSyncAdapter?
+    private(set) var syncing = false
+    private(set) var syncResult = ""
+
+    @MainActor func accept(_ data:NXDailyData) { value = data }
+
+    @MainActor func synchronize() async {
+        guard !syncing, persist != nil, let adapter,adapter.owner == owner else { return }
+        syncing = true
+        syncResult = ""
+        defer { syncing = false }
+        do {
+            try await adapter.sync(self)
+            syncResult = "Синхронизировано. Разные версии черновиков сохранены в заметках."
+        } catch {
+            guard adapter.owner == owner else { return }
+            switch error {
+            case NXWorkspace.Failure.large: syncResult = "Слишком много данных для синхронизации."
+            case NXWorkspace.Failure.conflict: syncResult = "Одновременная правка папки или заметки. Проверьте изменения на обоих устройствах."
+            case NXWorkspace.Failure.invalid: syncResult = "Не удалось проверить сохранённые данные. Локальная копия не изменена."
+            default: syncResult = "Синхронизация недоступна. Проверьте подключение и поддержку сервером. Повторите позже."
+            }
+        }
+    }
     @ObservationIgnored private var persist: (@MainActor (String) -> Bool)?
     @ObservationIgnored private var dispatching = false
 
     func bind(owner: String?, raw: String, persist: (@MainActor (String) -> Bool)?) {
+        adapter = nil
+        syncResult = ""
         self.owner = owner
         self.persist = persist
         value = NXDailyData()
@@ -254,7 +282,12 @@ struct NXDaybook: View {
                         ForEach(entries) { entry in row(entry) }
                         if entries.isEmpty { Text("Здесь пока пусто").foregroundStyle(.secondary) }
                     }
-                    Text("Хранится на этом устройстве в зашифрованном виде.").font(.caption).foregroundStyle(.secondary)
+                    Divider()
+                    Button { Task { await store.synchronize() } } label: {
+                        Label(store.syncing ? "Синхронизация…" : "Синхронизировать",systemImage:"arrow.clockwise")
+                    }.disabled(store.syncing)
+                    Text("Обмен папками, заметками, задачами и черновиками чатов между устройствами в зашифрованном виде. Нажмите на каждом устройстве. Напоминания и очередь отправки остаются здесь.").font(.caption).foregroundStyle(.secondary)
+                    if !store.syncResult.isEmpty { Text(store.syncResult).font(.footnote) }
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,10)
             }
         }.padding(18).tint(accent)
@@ -392,7 +425,7 @@ struct NXEntryEditor: View {
                     Spacer()
                     Button("Отмена") { dismiss() }
                 }
-                TextField("Текст",text:$text,axis:.vertical).lineLimit(1...7).textFieldStyle(.roundedBorder)
+                TextField("Текст",text:$text,axis:.vertical).lineLimit(7).textFieldStyle(.roundedBorder)
                 if kind == .note {
                     Toggle("Задача с галочкой",isOn:$taskItem)
                     TextField("Метка, например «Работа»",text:$tag).textFieldStyle(.roundedBorder)
