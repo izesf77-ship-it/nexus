@@ -27,7 +27,7 @@ assert(['localhost','127.0.0.1'].includes(base.hostname), 'Use a local test serv
         assert.equal(await get('.menu').getAttribute('aria-expanded'),'false');
         await page.evaluate(()=>window.scrollTo(0,0));
       }
-      for (const scene of ['1','2','0']) {
+      for (const scene of ['1','0']) {
         await get('[data-dir="1"]').click();
         assert.equal(await get('.hero').getAttribute('data-scene'),scene);
         assert.equal(await get('[data-go="'+scene+'"]').getAttribute('aria-pressed'),'true');
@@ -41,17 +41,17 @@ assert(['localhost','127.0.0.1'].includes(base.hostname), 'Use a local test serv
         await get('[data-detail="'+key+'"]').click();
         await get('dialog[open] .modal-actions button').click();
         assert.equal(await get('dialog[open]').count(),0);
+        if (key === 'chat' || key === 'calls') {
+          assert.equal(await get('.hero').getAttribute('data-scene'), key === 'chat' ? '0' : '1');
+          assert.ok(await get('#screens').evaluate(el=>el === document.activeElement));
+        } else {
+          assert.ok(await get(key === 'devices' ? '#download' : '[data-detail="emoji"]').evaluate(el=>el === document.activeElement));
+        }
       }
-      for (const screen of ['chat','round','stickers','calls']) {
-        await get('[data-view="'+screen+'"]').click();
-        await get('#app-screen').evaluate(img=>img.decode());
-        assert.equal(await get('[data-copy]:visible').getAttribute('data-copy'),screen);
-        assert.equal(await get('#app-screen').getAttribute('src'),'assets/tour/'+screen+'-dark.webp');
-        await get('#enlarge').click();
-        assert.ok(await get('#viewer[open] img').isVisible());
-        await get('#viewer button').click();
-        assert.equal(await get('#viewer[open]').count(),0);
-      }
+      assert.equal(await get('[data-go]').count(),2);
+      assert.equal(await get('#tour, #viewer, .stickers').count(),0);
+      assert.deepEqual(await page.evaluate(()=>Array.from(document.querySelectorAll('a[href^="#"]'))
+        .filter(a=>!document.getElementById(a.hash.slice(1))).map(a=>a.hash)),[]);
       const message = get('.safe-bubble span');
       const original = await message.innerText();
       const requests = [];
@@ -124,7 +124,7 @@ assert(['localhost','127.0.0.1'].includes(base.hostname), 'Use a local test serv
       assert.equal(await p.locator('.distribution details').count(),3);
       assert.ok(await p.evaluate(()=>document.querySelector('.hero-buttons').getBoundingClientRect().right <= innerWidth));
       await p.locator('.theme').click();
-      assert.match(await p.locator('#app-screen').getAttribute('src'),/chat-light/);
+      assert.equal(await p.locator('html').getAttribute('data-theme'),'light');
       assert.ok(await p.evaluate(()=>getComputedStyle(document.querySelector('.chat .msg')).animationName === 'message-in'));
       await p.evaluate(()=>scrollTo({top:210,behavior:'instant'}));
       await p.waitForFunction(()=>parseFloat(document.querySelector('.alps').style.translate.split(' ')[1])>0);

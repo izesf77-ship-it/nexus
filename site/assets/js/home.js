@@ -16,7 +16,6 @@
     html.dataset.theme = html.dataset.theme === "dark" ? "light" : "dark";
     try { localStorage.setItem("nexus-site-theme", html.dataset.theme); } catch {}
     paint();
-    updateShot();
   };
   paint();
   function menuOpen(open) {
@@ -45,26 +44,19 @@
   // All scenes are local illustrations. No account, contact or microphone access.
   const hero = one(".hero");
   const dots = all("[data-go]");
-  const floats = [["wave","heart"],["bubble","stars"],["laugh","fire"]];
+  const floats = [["wave","heart"],["bubble","stars"]];
   const emoji = name => "assets/emoji/" + name + ".png";
   for (const height of [2,3,1,3,5,4,2,1,2,3,4,2,1,3,4,5,3,2,1,2,4,3,2,1,2,5,3,4,1,2,3,4,2,1,2,1]) {
     const bar = document.createElement("i");
     bar.style.height = height * 19 + "%";
     one(".waveform").append(bar);
   }
-  for (const name of ["smile","fire","laugh","heart","cool","wave","dog","peak","stars","party","rocket","love","bubble","lock","hug"]) {
-    const img = new Image();
-    img.alt = "";
-    img.loading = "lazy";
-    img.src = emoji(name);
-    one(".emoji-grid").append(img);
-  }
   function showScene(index) {
     const scene = (index + dots.length) % dots.length;
     hero.dataset.scene = scene;
     dots.forEach((dot,i) => dot.setAttribute("aria-pressed", String(i === scene)));
     all(".captions > div").forEach((caption,i) => caption.hidden = i !== scene);
-    [".chat",".calling",".stickers"].forEach((selector,i) => one(selector).hidden = i !== scene);
+    [".chat",".calling"].forEach((selector,i) => one(selector).hidden = i !== scene);
     one(".chat-head").hidden = scene === 1;
     all(".float").forEach((img,i) => img.src = emoji(floats[scene][i]));
   }
@@ -89,39 +81,6 @@
     if (Math.abs(dx) > Math.max(50, Math.abs(dy)*1.6)) step(Math.sign(dx));
     start = null;
   }, {passive:true});
-
-  // Only render screenshots captured from test clients. Fetch the selected
-  // theme and screen on demand, leaving the other seven files unloaded.
-  const stage = one(".view-stage");
-  const shot = one("#app-screen");
-  const viewer = one("#viewer");
-  const views = {
-    chat: "Переписка с Аней в Nexus Desktop",
-    round: "Видеокружок в чате Nexus Desktop",
-    stickers: "Панель стикеров Nexus на симуляторе iPhone",
-    calls: "История звонков в Nexus Desktop"
-  };
-  function updateShot() {
-    const key = stage.dataset.current;
-    shot.alt = views[key];
-    shot.src = "assets/tour/" + key + "-" + html.dataset.theme + ".webp";
-    one("#client-name").textContent = key === "stickers" ? "Nexus для iOS" : "Nexus Desktop";
-  }
-  function selectView(key) {
-    stage.dataset.current = key;
-    all("[data-view]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.view === key)));
-    all("[data-copy]").forEach(el => el.hidden = el.dataset.copy !== key);
-    updateShot();
-  }
-  all("[data-view]").forEach(btn => btn.onclick = () => selectView(btn.dataset.view));
-  one("#enlarge").onclick = () => {
-    const big = one("img", viewer);
-    big.alt = shot.alt;
-    big.src = shot.src;
-    viewer.showModal();
-  };
-  viewer.onclick = e => { if (e.target === viewer) viewer.close(); };
-  updateShot();
 
   // Local illustration, separate from the messenger and its MLS protocol.
   // Never send text, ciphertext or key material to any endpoint.
@@ -258,18 +217,21 @@
   const features = {
     chat:["lock","Личные чаты","В личной переписке сообщения и вложения защищены сквозным шифрованием. Отправьте фото с подписью, запишите голосовое или сохраните заметку в «Избранном».",0],
     calls:["bubble","Звонки и видео","На телефоне откройте диалог и нажмите на телефон или камеру вверху чата. В Windows пока доступна история звонков.",1],
-    emoji:["love","Живые стикеры","Нажмите на смайлик в поле ввода. Откройте каталог через «+», найдите набор и добавьте его. Любимые стикеры можно отметить долгим нажатием.",2],
-    devices:["rocket","Берите Nexus с собой","Используйте приложение на Android, iPhone или компьютере с Windows. Перед входом на другом устройстве сохраните ключ восстановления в надёжном месте.",null]
+    emoji:["love","Живые стикеры","Нажмите на смайлик в поле ввода. Откройте каталог через «+», найдите набор и добавьте его. Любимые стикеры можно отметить долгим нажатием.","close"],
+    devices:["rocket","Берите Nexus с собой","Используйте приложение на Android, iPhone или компьютере с Windows. Перед входом на другом устройстве сохраните ключ восстановления в надёжном месте.","download"]
   };
   all("[data-detail]").forEach(btn => {
     btn.setAttribute("aria-haspopup", "dialog");
     btn.onclick = () => {
-      const [art,title,body,scene] = features[btn.dataset.detail];
-      const action = element("button", scene === null ? "Выбрать платформу" : "Посмотреть в Nexus", "pill primary");
+      const [art,title,body,destination] = features[btn.dataset.detail];
+      const label = destination === "download" ? "Выбрать платформу"
+        : destination === "close" ? "Понятно" : "Посмотреть пример";
+      const action = element("button", label, "pill primary");
       action.onclick = () => {
         popup.close();
-        if (scene !== null) selectView(["chat","calls","stickers"][scene]);
-        const target = one(scene === null ? "#download" : "#tour");
+        if (destination === "close") return;
+        const target = destination === "download" ? one("#download") : hero;
+        if (target === hero) showScene(destination);
         target.tabIndex = -1;
         target.focus({preventScroll:true});
         target.scrollIntoView();
