@@ -116,7 +116,7 @@ struct ChatsView: View {
                     searchBar
                     if !showingResults && query.isEmpty && !peopleMode {
                         NXDailyBar(store:session.daily,
-                            chats:session.inbox.map { NXDailyChat(id:$0.id,title:$0.displayTitle) },
+                            chats:session.inbox.map { NXDailyChat(id:$0.id,title:$0.displayTitle,canTime:!$0.isOfficial) },
                             accent:p.accent, selected:$selectedFolder)
                     }
                     if !showingResults && query.isEmpty && !unreadOnly && folderMembers == nil {

@@ -54,3 +54,42 @@ final class OrganizerTests: XCTestCase {
         XCTAssertNil(NXReader().start(rows,owner:"me",unread:3,anchor:"1",focused:true))
     }
 }
+
+extension OrganizerTests {
+    func testDraftCollisionAndWorkspaceBoundary() throws {
+        let id = "01J8Z9K3M4N5P6Q7R8S9T0V1W4"
+        let delayed = NXEntry(kind:.send,text:"local only",chat:id,date:Date())
+        var data = NXDailyData(entries:[delayed])
+        let local = NXWorkspace.current(data,[id:"с телефона",NXDaily.key:"local only"])
+        let remote = NXWorkspace.current(data,[id:"с компьютера"])
+        let merged = try local.merging(remote,base:NXWorkspace())
+        XCTAssertEqual(merged.drafts,[id:"с компьютера"])
+        XCTAssertEqual(merged.notes.values.first?.text,"с телефона")
+        XCTAssertFalse(String(decoding:try JSONEncoder().encode(merged),as:UTF8.self).contains("local only"))
+        merged.apply(to:&data,revision:1)
+        XCTAssertEqual(data.entries.last?.id,delayed.id)
+        XCTAssertEqual(NXWorkspace.current(data,merged.drafts),merged)
+        let removed = try NXWorkspace().merging(merged,base:merged)
+        XCTAssertTrue(removed.notes.isEmpty && removed.drafts.isEmpty)
+    }
+
+    func testSelectiveCleanupNeverFollowsSymlinks() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at:dir,withIntermediateDirectories:true)
+        defer { try? fm.removeItem(at:dir) }
+        let a = dir.appendingPathComponent("a")
+        let b = dir.appendingPathComponent("b")
+        let link = dir.appendingPathComponent("link")
+        try Data([1]).write(to:a)
+        try Data([1,2]).write(to:b)
+        try fm.createSymbolicLink(at:link,withDestinationURL:b)
+        let files = [NXDownload(path:a,chat:"1",category:"photo"),
+                     NXDownload(path:b,chat:"2",category:"audio"),
+                     NXDownload(path:link,chat:"1",category:"photo")]
+        XCTAssertEqual(NXDownload.scan(files+files).total,3)
+        XCTAssertEqual(NXDownload.scan(files,purge:true,chat:"1").total,2)
+        XCTAssertTrue(fm.fileExists(atPath:link.path))
+        XCTAssertEqual(try Data(contentsOf:b),Data([1,2]))
+    }
+}

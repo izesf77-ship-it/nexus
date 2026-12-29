@@ -49,7 +49,12 @@ final class AndroidMediaEventRouter {
         pump = Task { @MainActor [weak self] in
             guard let self else { return }
             while !self.waiters.isEmpty {
-                self.waiters.removeAll { $0.deadline <= Date() }
+                let now = Date()
+                let expired = self.waiters.filter { $0.deadline <= now }
+                self.waiters.removeAll { $0.deadline <= now }
+                for waiter in expired where waiter.channel == "screen-lock" || waiter.channel == "local-translation" {
+                    _ = waiter.handler([])
+                }
                 let incoming = AndroidBridge.drainEvents()
                 if !incoming.isEmpty {
                     self.pending.append(contentsOf: incoming)
