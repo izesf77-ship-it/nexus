@@ -16,8 +16,8 @@ struct NexusApp: App {
                 .overlay {
                     if !NXScreenLock.shared.locked && session.phase == .signedIn && scenePhase == .active { NXDailyNotice(store:session.daily) }
                 }
-                .task(id: scenePhase == .active && session.phase == .signedIn ? session.userId : nil) {
-                    if scenePhase == .active, session.phase == .signedIn, let owner = session.userId {
+                .task(id: !NXScreenLock.shared.locked && scenePhase == .active && session.phase == .signedIn ? session.userId : nil) {
+                    if !NXScreenLock.shared.locked, scenePhase == .active, session.phase == .signedIn, let owner = session.userId {
                         await session.runDaily(owner)
                     }
                 }

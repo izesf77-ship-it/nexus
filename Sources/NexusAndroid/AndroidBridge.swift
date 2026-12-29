@@ -319,6 +319,14 @@ enum AndroidBridge {
 
     // MARK: - Галерея
 
+    static func reminder(_ id:String, at date:Date?) {
+        #if os(Android)
+        guard let media else { return }
+        let epoch = String(Int64((date?.timeIntervalSince1970 ?? 0)*1000))
+        let _:Bool? = try? media.localReminder(id,epoch)
+        #endif
+    }
+
     static func translate(_ token:String,_ source:String,_ from:String,_ to:String,completion:@escaping (String)->Void) {
         #if os(Android)
         guard let media, let started:Bool = try? media.localTranslation(token,source,from,to),started else {

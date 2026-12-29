@@ -461,6 +461,12 @@ class MediaBridge private constructor() {
         }
 
         @JvmStatic
+        fun localReminder(id: String, epoch: String): Boolean {
+            val c = context ?: return false
+            return LocalReminder.update(c, id, epoch.toLongOrNull() ?: return false)
+        }
+
+        @JvmStatic
         fun localTranslation(request: String, source: String, from: String, to: String): Boolean {
             if (source.isBlank() || source.length > 16000 || from == to ||
                 from !in listOf("en","ru") || to !in listOf("en","ru")) return false

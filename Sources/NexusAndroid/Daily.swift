@@ -73,6 +73,16 @@ struct NXDailyData: Codable {
     @ObservationIgnored private var dispatching = false
 
     func bind(owner: String?, raw: String, persist: (@MainActor (String) -> Bool)?) {
+        #if os(Android)
+        for e in value.entries where e.kind == .reminder { AndroidBridge.reminder(e.id,at:nil) }
+        #elseif os(iOS)
+        let old = value.entries.filter { $0.kind == .reminder }.map { $0.id }
+        if !old.isEmpty {
+            let center = UNUserNotificationCenter.current()
+            center.removePendingNotificationRequests(withIdentifiers:old)
+            center.removeDeliveredNotifications(withIdentifiers:old)
+        }
+        #endif
         adapter = nil
         syncResult = ""
         self.owner = owner
@@ -87,6 +97,9 @@ struct NXDailyData: Codable {
                 return
             }
             value = saved
+            #if os(Android)
+            for e in saved.entries where e.kind == .reminder && !e.done && !e.due { AndroidBridge.reminder(e.id,at:e.date) }
+            #endif
         }
     }
 
@@ -106,25 +119,27 @@ struct NXDailyData: Codable {
 
     @MainActor @discardableResult
     func add(_ entry: NXEntry) -> Bool {
-        if entry.kind == .send && entry.text.utf8.count > 16_000 {
+        if entry.text.utf8.count > 16_000 {
             issue = "Слишком длинное сообщение."
             return false
         }
         guard !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               edit({ $0.entries.insert(entry, at: 0) }) else { return false }
-        #if os(iOS)
+        #if os(Android)
+        if entry.kind == .reminder { AndroidBridge.reminder(entry.id,at:entry.date) }
+        #elseif os(iOS)
         if entry.kind == .reminder, let date = entry.date {
             Task { @MainActor [weak self] in
                 let center = UNUserNotificationCenter.current()
                 guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true,
-                      self?.value.entries.contains(where: { $0.id == entry.id }) == true else { return }
+                      self?.value.entries.contains(where: { $0.id == entry.id && !$0.done }) == true else { return }
                 let content = UNMutableNotificationContent()
                 content.title = "Nexus"
                 content.body = "У вас есть напоминание"
                 content.sound = .default
                 let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1,date.timeIntervalSinceNow), repeats:false)
                 try? await center.add(UNNotificationRequest(identifier: entry.id, content: content, trigger: trigger))
-                if self?.value.entries.contains(where: { $0.id == entry.id }) != true {
+                if self?.value.entries.contains(where: { $0.id == entry.id && !$0.done }) != true {
                     center.removePendingNotificationRequests(withIdentifiers: [entry.id])
                 }
             }
@@ -137,8 +152,11 @@ struct NXDailyData: Codable {
     func remove(_ entry: NXEntry) -> Bool {
         guard value.entries.contains(where: { $0.id == entry.id }),
               edit({ $0.entries.removeAll { $0.id == entry.id } }) else { return false }
-        #if os(iOS)
+        #if os(Android)
+        if entry.kind == .reminder { AndroidBridge.reminder(entry.id,at:nil) }
+        #elseif os(iOS)
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [entry.id])
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [entry.id])
         #endif
         if notice?.id == entry.id { notice = nil }
         return true
@@ -150,8 +168,11 @@ struct NXDailyData: Codable {
                 if let i = data.entries.firstIndex(where: { $0.id == entry.id }) { data.entries[i].done = true }
             }) else { return }
             if notice?.id == entry.id { notice = nil }
-            #if os(iOS)
+            #if os(Android)
+            if entry.kind == .reminder { AndroidBridge.reminder(entry.id,at:nil) }
+            #elseif os(iOS)
             UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [entry.id])
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [entry.id])
             #endif
         }
     }
@@ -185,6 +206,7 @@ struct NXDailyData: Codable {
 struct NXDailyChat: Identifiable {
     let id: String
     let title: String
+    var canTime = true
 }
 
 struct NXDailyBar: View {
@@ -236,6 +258,7 @@ struct NXDaybook: View {
     @State private var page = 0
     @State private var folder: NXFolder?
     @State private var writing = false
+    @State private var timers = false
     @State private var filter = ""
     private let pages = ["Папки","Заметки","Позже"]
     var body: some View {
@@ -276,6 +299,8 @@ struct NXDaybook: View {
                             TextField("Поиск по тексту и меткам",text:$filter).textFieldStyle(.roundedBorder)
                             Button { writing = true } label: { Label("Новая заметка",systemImage:"plus") }
                         } else {
+                            Button { timers = true } label: { Label("Автоудаление моих сообщений",systemImage:"clock") }
+                            Divider()
                             Toggle("5 секунд на отмену отправки",isOn:Binding(get:{store.value.delay},set:{ flag in store.edit { $0.delay = flag } }))
                             Text("Для текста в существующих чатах. Отложенные сообщения отправляются, когда Nexus открыт на этом устройстве. Для планирования нажмите на часы рядом с кнопкой отправки.").font(.footnote).foregroundStyle(.secondary)
                         }
@@ -293,6 +318,11 @@ struct NXDaybook: View {
         }.padding(18).tint(accent)
         .sheet(item:$folder) { value in
             NXFolderEditor(initial:value,store:store,chats:chats,accent:accent) { folder = nil }
+        }
+        .sheet(isPresented:$timers) {
+            if let adapter = store.adapter {
+                NXTimers(api:adapter.api,chats:chats.filter { $0.canTime && NXWorkspace.allowed($0.id) },accent:accent)
+            }
         }
         .sheet(isPresented:$writing) {
             NXEntryEditor(store:store,initialText:"",chat:nil,reply:nil,kind:.note) { writing = false }
@@ -439,7 +469,7 @@ struct NXEntryEditor: View {
                             when = Calendar.current.date(bySettingHour:9,minute:0,second:0,of:day) ?? day
                         }
                     }
-                    Text(kind == .send ? "Для отправки откройте Nexus на этом устройстве. Если приложение закрыто, сообщение дождётся запуска." : "Напоминание появится в Nexus на этом устройстве.")
+                    Text(kind == .send ? "Для отправки откройте Nexus на этом устройстве. Если приложение закрыто, сообщение дождётся запуска." : "Напоминание появится в Nexus. Системное уведомление может прийти позже из-за настроек устройства.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if let error = store.issue { Text(error).font(.caption).foregroundStyle(Color.red) }
@@ -447,12 +477,16 @@ struct NXEntryEditor: View {
                     let clean = text.trimmingCharacters(in:.whitespacesAndNewlines)
                     if kind != .note && when <= Date() { return }
                     let entry = NXEntry(kind:taskItem ? .task : kind,text:clean,chat:chat,reply:reply,date:kind == .note ? nil : when,tag:String(tag.prefix(32)))
-                    if store.add(entry) { saved(); dismiss() }
+                    if store.add(entry) { saved() }
                 } label: {
                     Text(kind == .send ? "Запланировать" : "Сохранить").font(.headline).frame(maxWidth:.infinity,minHeight:44)
                 }.buttonStyle(.borderedProminent)
                 .disabled(text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || (kind != .note && when <= Date()))
             }.padding(20)
+        }.onAppear {
+            guard !initialized else { return }
+            text = initialText
+            initialized = true
         }
     }
 }
@@ -491,5 +525,94 @@ struct NXDailyNotice: View {
             }
             Spacer()
         }
+    }
+}
+
+struct NXTimers: View {
+    private struct Policy: Codable { let days: Int }
+    let api: APIClient
+    let chats:[NXDailyChat]
+    let accent:Color
+    @Environment(\.dismiss) private var dismiss
+    @State private var target:NXDailyChat?
+    @State private var current:Int?
+    @State private var proposed:Int?
+    @State private var failed = false
+    @State private var saving = false
+    @State private var search = ""
+    var body: some View {
+        VStack(alignment:.leading,spacing:16) {
+            HStack {
+                Text("Автоудаление").font(.title2.bold())
+                Spacer()
+                Button("Готово") { dismiss() }.disabled(saving)
+            }
+            Text("Только для ваших новых сообщений. По истечении срока Nexus удалит их из чата у всех. Уже сохранённые копии останутся у получателей.")
+                .font(.footnote).foregroundStyle(.secondary)
+            if let chat = target {
+                Button {
+                    target = nil; current = nil; proposed = nil; failed = false
+                } label: { Label(chat.title,systemImage:"chevron.left") }.disabled(saving)
+                if let days = current {
+                    ForEach([0,1,7,30],id: \.self) { n in
+                        Button { proposed = n } label: {
+                            HStack {
+                                Text(label(n))
+                                Spacer()
+                                Image(systemName:(proposed ?? days) == n ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(accent)
+                            }.padding(14).background(accent.opacity(0.08),in:RoundedRectangle(cornerRadius:16))
+                        }.buttonStyle(.plain).disabled(saving)
+                    }
+                    Text("Изменение срока не отменяет уже назначенное удаление.").font(.footnote).foregroundStyle(.secondary)
+                    if let n = proposed, n != days {
+                        Button {
+                            saving = true
+                            Task { await update(chat,days:n) }
+                        } label: {
+                            Text(saving ? "Сохраняем…" : "Применить").frame(maxWidth:.infinity,minHeight:36)
+                        }.buttonStyle(.borderedProminent).disabled(saving)
+                    }
+                } else if !failed { ProgressView() }
+                if failed {
+                    Text("Не удалось проверить таймер на сервере.").foregroundStyle(Color.red)
+                    Button("Обновить") { Task { await update(chat,days:nil) } }
+                }
+                Spacer()
+            } else {
+                TextField("Найти чат",text:$search).textFieldStyle(.roundedBorder)
+                ScrollView {
+                    VStack(spacing:6) {
+                        ForEach(chats.filter { search.isEmpty || $0.title.lowercased().contains(search.lowercased()) }) { chat in
+                            Button { target = chat } label: {
+                                HStack {
+                                    Text(chat.title).lineLimit(1)
+                                    Spacer()
+                                    Image(systemName:"chevron.right").foregroundStyle(accent)
+                                }.padding(14).background(accent.opacity(0.06),in:RoundedRectangle(cornerRadius:16))
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }.padding(20).tint(accent).task(id:target?.id) {
+            if let chat = target { await update(chat,days:nil) }
+        }
+    }
+
+    private func label(_ n:Int) -> String {
+        switch n { case 1:return "Через сутки";case 7:return "Через неделю";case 30:return "Через 30 дней";default:return "Выключено" }
+    }
+    @MainActor private func update(_ chat:NXDailyChat,days:Int?) async {
+        failed = false
+        defer { saving = false }
+        do {
+            let path = "/v1/chats/" + chat.id + "/outgoing-timer"
+            let response:Policy = try await api.request(days == nil ? "GET" : "PUT",path,body:days.map { Policy(days:$0) })
+            guard !Task.isCancelled, target?.id == chat.id else { return }
+            guard [0,1,7,30].contains(response.days),days == nil || days == response.days else { failed = true;return }
+            current = response.days
+            proposed = nil
+        } catch { if target?.id == chat.id && !Task.isCancelled { failed = true } }
     }
 }
