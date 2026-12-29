@@ -18,10 +18,22 @@ func (s *Server) RunMaintenance(ctx context.Context) {
 	s.cleanup(ctx)
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
+	expiry := time.NewTicker(15 * time.Second)
+	defer expiry.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-expiry.C:
+			for i := 0; i < 250; i++ {
+				ok, err := s.expireNext(ctx)
+				if err != nil {
+					slog.Warn("message expiry batch interrupted")
+				}
+				if err != nil || !ok {
+					break
+				}
+			}
 		case <-ticker.C:
 			s.cleanup(ctx)
 		}

@@ -105,6 +105,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /v1/chats/{id}/members", s.auth(s.ChatMembers))
 	mux.HandleFunc("POST /v1/chats/{id}/members", s.auth(s.AddChatMember))
 	mux.HandleFunc("POST /v1/chats/{id}/members/{user_id}/remove", s.auth(s.RemoveChatMember))
+	mux.HandleFunc("GET /v1/chats/{id}/outgoing-timer", s.auth(s.OutgoingTimer))
+	mux.HandleFunc("PUT /v1/chats/{id}/outgoing-timer", s.auth(s.OutgoingTimer))
 	mux.HandleFunc("GET /v1/chats/{id}/messages", s.auth(s.GetMessages))
 	mux.HandleFunc("POST /v1/chats/{id}/messages", s.auth(s.SendMessage))
 	mux.HandleFunc("PATCH /v1/chats/{id}/messages/{message_id}", s.auth(s.EditMessage))

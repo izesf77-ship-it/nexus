@@ -657,11 +657,16 @@ func (s *Server) fanOutChatEvent(ctx context.Context, tx pgx.Tx, chatID, exceptD
 	var devices []string
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err == nil {
-			devices = append(devices, id)
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
 		}
+		devices = append(devices, id)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	for _, deviceID := range devices {
 		seq, err := s.delivery.Store().BumpDeviceSeq(ctx, tx, deviceID)
 		if err != nil {
