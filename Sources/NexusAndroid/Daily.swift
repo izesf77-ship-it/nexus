@@ -99,6 +99,10 @@ struct NXDailyData: Codable {
             value = saved
             #if os(Android)
             for e in saved.entries where e.kind == .reminder && !e.done && !e.due { AndroidBridge.reminder(e.id,at:e.date) }
+            #elseif os(iOS)
+            for e in saved.entries where e.kind == .reminder && !e.done && !e.due {
+                scheduleLocalNotification(e, requestAccess: false)
+            }
             #endif
         }
     }
@@ -128,10 +132,23 @@ struct NXDailyData: Codable {
         #if os(Android)
         if entry.kind == .reminder { AndroidBridge.reminder(entry.id,at:entry.date) }
         #elseif os(iOS)
+        scheduleLocalNotification(entry, requestAccess: true)
+        #endif
+        return true
+    }
+
+    #if os(iOS)
+    private func scheduleLocalNotification(_ entry: NXEntry, requestAccess: Bool) {
         if entry.kind == .reminder, let date = entry.date {
             Task { @MainActor [weak self] in
                 let center = UNUserNotificationCenter.current()
-                guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true,
+                if requestAccess {
+                    guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+                } else {
+                    let settings = await center.notificationSettings()
+                    guard [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus) else { return }
+                }
+                guard date > Date(),
                       self?.value.entries.contains(where: { $0.id == entry.id && !$0.done }) == true else { return }
                 let content = UNMutableNotificationContent()
                 content.title = "Nexus"
@@ -144,9 +161,8 @@ struct NXDailyData: Codable {
                 }
             }
         }
-        #endif
-        return true
     }
+    #endif
 
     @MainActor @discardableResult
     func remove(_ entry: NXEntry) -> Bool {

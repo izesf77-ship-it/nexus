@@ -10,6 +10,7 @@ struct NexusApp: App {
     var body: some Scene {
         WindowGroup {
             NXScreenGate()
+                .background(NXAppPrivacyCover(active: NXScreenLock.shared.enabled && scenePhase != .active))
                 .environmentObject(session)
                 .environmentObject(appearance)
                 .tint(NXColor.accent)
@@ -47,6 +48,38 @@ struct NexusApp: App {
         default: return .light
         }
     }
+}
+
+/// Cover the whole application window, including presented sheets, before
+/// the switcher takes its snapshot. Inactivity alone must not trigger a new
+/// authentication challenge (Face ID and Control Center both cause it).
+private struct NXAppPrivacyCover: UIViewRepresentable {
+    final class Anchor: UIView {
+        private let curtain = UIView()
+        var active = false { didSet { update() } }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            update()
+        }
+
+        func update() {
+            guard active, let window else {
+                curtain.removeFromSuperview()
+                return
+            }
+            curtain.backgroundColor = .systemBackground
+            curtain.frame = window.bounds
+            curtain.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            curtain.accessibilityViewIsModal = true
+            if curtain.superview !== window { window.addSubview(curtain) }
+            window.bringSubviewToFront(curtain)
+        }
+    }
+
+    func makeUIView(context: Context) -> Anchor { Anchor() }
+    func updateUIView(_ view: Anchor, context: Context) { view.active = active }
+    static func dismantleUIView(_ view: Anchor, coordinator: ()) { view.active = false }
 }
 
 enum NXError: LocalizedError {
