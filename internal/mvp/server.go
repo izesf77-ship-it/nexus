@@ -209,6 +209,8 @@ func (s *Server) Routes() http.Handler {
 	// server holds a capability-token hash and per-user sealed keys.
 	mux.HandleFunc("GET /v1/stickers/catalog", s.StickerCatalog)
 	mux.HandleFunc("GET /v1/stickers/assets/{digest}", s.StickerAsset)
+	mux.HandleFunc("GET /v1/users/me/workspace", s.auth(s.PrivateWorkspace))
+	mux.HandleFunc("PUT /v1/users/me/workspace", s.auth(s.PrivateWorkspace))
 	mux.HandleFunc("GET /v1/stickers/library", s.auth(s.StickerLibrary))
 	mux.HandleFunc("PUT /v1/stickers/library", s.auth(s.StickerLibrary))
 	mux.HandleFunc("GET /v1/sticker-packs/saved", s.auth(s.StickerPackListSaved))
