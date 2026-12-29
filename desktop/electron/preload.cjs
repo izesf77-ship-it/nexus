@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('nexus',Object.freeze({
  lookupProfileLink:u=>ipcRenderer.invoke('nexus:lookupProfileLink',u),
  forwardMessage:p=>ipcRenderer.invoke('nexus:forwardMessage',p),
  loadOlder:(c,b,l)=>ipcRenderer.invoke('nexus:loadOlder',c,b,l),
+ outgoingTimer:(o,c,n)=>ipcRenderer.invoke('nexus:outgoingTimer',o,c,n),
  syncOrganizer:o=>ipcRenderer.invoke('nexus:syncOrganizer',o),
  getOrganizer:o=>ipcRenderer.invoke('nexus:getOrganizer',o),
  saveOrganizer:(o,v)=>ipcRenderer.invoke('nexus:saveOrganizer',o,v),

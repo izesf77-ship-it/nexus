@@ -3,9 +3,10 @@ test.beforeEach(async({page})=>{
  await page.addInitScript(()=>{
    const chats=[{id:'a',title:'Мария',kind:'direct',unread:20,canSend:true},{id:'b',title:'Коля',kind:'direct',unread:0,canSend:true}];
    const rows=Array.from({length:64},(_,i)=>({id:'m'+i,seq:i+1,senderId:'u',mine:false,chatId:'a',status:'sent',createdAt:new Date().toISOString(),text:'Письмо '+i}));
-   const out:string[]=[];let book='';
+   const out:string[]=[];let book='',days=0;
    Object.assign(window,{__sent:out,nexus:{status:async()=>({authenticated:true,cryptoReady:true,user:{id:'me',username:'fixture'}}),
      listChats:async()=>chats,messages:async(id:string)=>id==='a'?rows:[],getOrganizer:async()=>book,
+     syncOrganizer:async()=>book||JSON.stringify({folders:[],items:[],delay:false}),outgoingTimer:async(_o:string,_id:string,n?:number)=>{if(n!==undefined)days=n;return days},
      saveOrganizer:async(_:string,s:string)=>{book=s;return true},sendScheduled:async(_:string,id:string,text:string)=>{out.push(text);return {...rows[0],chatId:id,id:'sent',text,mine:true}}}});
  });
  await page.goto('/');await page.getByRole('button',{name:'Открыть чат Мария'}).click();
@@ -43,4 +44,38 @@ test('scheduled text survives editor and is dispatched once',async({page})=>{
  await page.getByLabel('Текст сообщения',{exact:true}).fill('Тест');
  await page.getByLabel('Отправить сообщение',{exact:true}).click();
  await expect.poll(()=>page.evaluate(()=>(window as any).__sent),{timeout:8000}).toEqual(['Тест']);
+});
+test('private workspace, explicit timer confirmation and narrow layout',async({page})=>{
+ await page.setViewportSize({width:1060,height:760});
+ const button=(name:string)=>page.getByRole('button',{name,exact:true});
+ await button('Папки и заметки').click();
+ await button('Синхронизировать').click();
+ await expect(page.getByRole('dialog')).toContainText('Синхронизировано');
+ await button('Заметки').click();await button('Добавить заметку').click();
+ await page.getByLabel('Текст',{exact:true}).fill('Отправить макеты в пятницу');
+ await page.getByLabel('Метка').fill('Работа');
+ await page.getByLabel('Задача с галочкой').check();
+ await button('Сохранить').click();
+ await expect(page.getByLabel('Выполнено')).toBeVisible();
+ const inside=async()=>expect(await page.getByRole('dialog').evaluate(el=>{
+  const rect=el.getBoundingClientRect();
+  const tabs=el.querySelector('.nx-book-tabs')!.getBoundingClientRect();
+  return tabs.top>=rect.top&&tabs.bottom<=rect.bottom&&tabs.left>=rect.left&&tabs.right<=rect.right;
+ })).toBe(true);
+ await inside();
+ await page.screenshot({path:'evidence/nexus-organizer.png'});
+ await button('Позже').click();await page.getByText('Автоудаление моих сообщений').click();
+ await page.getByLabel('Чат для таймера').selectOption({label:'Мария'});
+ await expect(page.getByLabel('Срок удаления')).toHaveValue('0');
+ await page.getByLabel('Срок удаления').selectOption('7');
+ await page.screenshot({path:'evidence/nexus-expiry.png'});
+ await button('Применить').click();
+ await expect(button('Применить')).toHaveCount(0);
+ await page.getByRole('dialog').getByLabel('Закрыть').click();
+ await page.getByLabel('Текст сообщения',{exact:true}).fill('Увидимся завтра в девять?');
+ await button('Отправить позже').click();
+ await page.getByText('Завтра в 9:00').click();
+ await inside();
+ await page.screenshot({path:'evidence/nexus-schedule.png'});
+ await expect(button('Запланировать')).toBeEnabled();
 });

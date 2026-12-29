@@ -269,3 +269,17 @@ test('organizer: two clients reconcile drafts and notes without exchanging timer
  await assert.rejects(a.core.syncOrganizer(me));
  assert.equal(await a.core.getOrganizer(me),previous);
 });
+
+test('outgoing timers only accept authenticated owner and explicit days',async t=>{
+ const f=await fixture(t);await f.core.signIn({username:'anna',recoveryKey:recovery});
+ let count=0;
+ f.core.request=async(method,path,body)=>{
+  assert.equal(path,'/v1/chats/'+chat+'/outgoing-timer');count++;
+  return {days:method==='GET'?7:body.days};
+ };
+ await assert.rejects(f.core.outgoingTimer(peer,chat,1));
+ await assert.rejects(f.core.outgoingTimer(me,chat,123));
+ assert.equal(await f.core.outgoingTimer(me,chat),7);
+ assert.equal(await f.core.outgoingTimer(me,chat,0),0);
+ assert.equal(count,2);
+});

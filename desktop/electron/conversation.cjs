@@ -26,6 +26,15 @@ P.getOrganizer=wrap(async function(owner){
  const drafts=await this.storage.load(draftsName(this));
  return drafts?.[bookKey]??(await this.storage.load(legacy))??'';
 });
+P.outgoingTimer=wrap(async function(owner,cid,days){
+ organizerName(this,owner);
+ const path='/v1/chats/'+id(cid)+'/outgoing-timer';
+ const allowed=[0,1,7,30];
+ if(days!==undefined&&!allowed.includes(days))throw fault('Неверный срок');
+ const data=days===undefined?await this.request('GET',path):await this.request('PUT',path,{days});
+ if(!allowed.includes(data?.days)||(days!==undefined&&data.days!==days))throw fault('Не удалось подтвердить таймер');
+ return data.days;
+});
 P.syncOrganizer=wrap(async function(owner){
  const legacy=organizerName(this,owner),name=draftsName(this);
  const drafts=(await this.storage.load(name))??{};

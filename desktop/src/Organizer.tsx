@@ -113,22 +113,23 @@ export function useOrganizer(owner:string|undefined,chats:Chat[],ready:boolean,d
    <div className="modal-head"><h2>{folder?'Папка':item?item.kind==='send'?'Отправить позже':item.kind==='reminder'?'Напомнить':'Моя заметка':'Мои дела'}</h2><button className="icon-btn" aria-label="Закрыть" disabled={busy} onClick={close}><Icon name="close"/></button></div>
    {error&&<p role="alert">{error}</p>}
    {folder?<><input autoFocus aria-label="Название папки" placeholder="Название папки" maxLength={30} value={folder.name} onChange={e=>setFolder({...folder,name:e.target.value})}/>
-    <div className="nx-scroll">{chats.map(c=><label key={c.id}><input type="checkbox" checked={folder.chats.includes(c.id)} onChange={e=>setFolder({...folder,chats:e.target.checked?[...folder.chats,c.id]:folder.chats.filter(id=>id!==c.id)})}/>{c.title}</label>)}</div>
+    <div className="nx-book-list">{chats.map(c=><label key={c.id}><input type="checkbox" checked={folder.chats.includes(c.id)} onChange={e=>setFolder({...folder,chats:e.target.checked?[...folder.chats,c.id]:folder.chats.filter(id=>id!==c.id)})}/>{c.title}</label>)}</div>
     <button className="nx-save" disabled={busy||!clean||!folder.chats.length||book.folders.some(f=>f.id!==folder.id&&f.name.toLowerCase()===clean.toLowerCase())} onClick={async()=>{if(await edit(b=>{const f={...folder,name:clean};const i=b.folders.findIndex(v=>v.id===f.id);if(i<0)b.folders.push(f);else b.folders[i]=f}))setFolder(undefined)}}>Сохранить</button>
     {book.folders.some(f=>f.id===folder.id)&&<button disabled={busy} onClick={async()=>{if(await edit(b=>{b.folders=b.folders.filter(f=>f.id!==folder.id)}))setFolder(undefined)}}>Удалить папку, оставить чаты</button>}
    </>:item?<><textarea autoFocus aria-label="Текст" placeholder="Текст" rows={4} value={item.text} onChange={e=>setItem({...item,text:e.target.value})}/>
     {item.at!==undefined?<><input type="datetime-local" aria-label="Когда" value={item.at?local(item.at):''} onChange={e=>setItem({...item,at:Date.parse(e.target.value)||0})}/>
-     <div className="nx-tabs"><button onClick={()=>setItem({...item,at:Date.now()+3600000})}>Через час</button><button onClick={()=>{const d=new Date();d.setDate(d.getDate()+1);setItem({...item,at:d.setHours(9,0,0,0)})}}>Завтра в 9:00</button></div>
+     <div className="nx-book-tabs"><button onClick={()=>setItem({...item,at:Date.now()+3600000})}>Через час</button><button onClick={()=>{const d=new Date();d.setDate(d.getDate()+1);setItem({...item,at:d.setHours(9,0,0,0)})}}>Завтра в 9:00</button></div>
      <small>Если Nexus закрыт, {item.kind==='send'?'сообщение отправится':'напоминание появится'} при следующем запуске на этом устройстве.</small></>:<>
      <label><input type="checkbox" checked={item.kind==='task'} onChange={e=>setItem({...item,kind:e.target.checked?'task':'note'})}/>Задача с галочкой</label>
      <input placeholder="Метка" aria-label="Метка" maxLength={32} value={item.tag||''} onChange={e=>setItem({...item,tag:e.target.value})}/></>}
     <button className="nx-save" disabled={busy||!item.text.trim()||new TextEncoder().encode(item.text).length>16000||(item.at!==undefined&&item.at<=Date.now())} onClick={async()=>{if(await edit(b=>b.items.unshift({...item,text:item.text.trim()}))){after.current?.();after.current=undefined;setItem(undefined)}}}>{item.kind==='send'?'Запланировать':'Сохранить'}</button>
    </>:<>
-    <div className="nx-tabs">{(Object.keys(tabs) as Page[]).map(k=><button key={k} aria-pressed={page===k} onClick={()=>setPage(k)}>{tabs[k]}</button>)}</div>
+    <div className="nx-book-tabs">{(Object.keys(tabs) as Page[]).map(k=><button key={k} aria-pressed={page===k} onClick={()=>setPage(k)}>{tabs[k]}</button>)}</div>
     {page==='folders'?<><button className="nx-save" onClick={()=>setFolder({id:uid(),name:'',chats:[]})}>Создать папку</button>
-     <div className="nx-scroll">{book.folders.map(f=><button key={f.id} onClick={()=>setFolder(f)}>{f.name} <small>{f.chats.length}</small></button>)}</div></>:<>
+     <div className="nx-book-list">{book.folders.map(f=><button key={f.id} onClick={()=>setFolder(f)}>{f.name} <small>{f.chats.length}</small></button>)}</div></>:<>
      {page==='notes'?<><input aria-label="Искать заметки" placeholder="Текст или метка" value={query} onChange={e=>setQuery(e.target.value)}/><button className="nx-save" onClick={()=>compose('note','')}>Добавить заметку</button></>:<label><input type="checkbox" checked={book.delay} disabled={busy} onChange={()=>void edit(b=>{b.delay=!b.delay})}/>Давать 5 секунд на отмену отправки текста</label>}
-     <div className="nx-scroll">{!visible.length&&<small>{page==='notes'?'Добавьте заметку или сохраните сообщение из чата':'Здесь появятся напоминания и отложенные сообщения'}</small>}
+     {page==='later'&&owner&&api?.outgoingTimer&&<Timer owner={owner} chats={chats}/>}
+     <div className="nx-book-list">{!visible.length&&<small>{page==='notes'?'Добавьте заметку или сохраните сообщение из чата':'Здесь появятся напоминания и отложенные сообщения'}</small>}
       {visible.map(i=><article key={i.id}>
        {(i.kind==='task'||i.kind==='reminder')&&<input type="checkbox" aria-label="Выполнено" checked={!!i.done} disabled={busy} onChange={async()=>{if(await edit(b=>{b.items.find(v=>v.id===i.id)!.done=!i.done})&&notice?.id===i.id)setNotice(undefined)}}/>}
        <div><small>{i.at?(i.kind==='send'?'Отправка':'Напоминание')+' · '+dateLabel(i.at):i.tag?'#'+i.tag:''} {chats.find(c=>c.id===i.chat)?.title}</small>
@@ -142,4 +143,39 @@ export function useOrganizer(owner:string|undefined,chats:Chat[],ready:boolean,d
   </section></div>;
  const alert=owner&&!modal&&(error||notice&&book)&&<div className="nx-remind" role="status"><Icon name="bell"/><span>{error||notice?.text}</span><button disabled={busy} onClick={async()=>{if(error){setError('');return}if(notice&&await edit(b=>{b.items.find(v=>v.id===notice.id)!.done=true}))setNotice(undefined)}}>Готово</button></div>
  return {bar,modal,alert,selected,compose,undo,enabled:!!book,delaying:!!book?.delay,delay,busy};
+}
+
+function Timer({owner,chats}:{owner:string,chats:Chat[]}){
+ const [id,choose]=useState(''),[current,show]=useState<number>(),[next,setNext]=useState<number>();
+ const [saving,setSaving]=useState(false),[error,setError]=useState(false),[retry,reload]=useState(0);
+ useEffect(()=>{
+  let active=true;show(undefined);setNext(undefined);setError(false);
+  if(id&&api?.outgoingTimer)void api.outgoingTimer(owner,id).then(n=>{
+    if(active){show(n);setNext(n)}
+  }).catch(()=>{if(active)setError(true)});
+  return ()=>{active=false};
+ },[owner,id,retry]);
+ async function save(){
+  if(!id||saving||next===undefined||!api?.outgoingTimer)return;
+  setSaving(true);setError(false);
+  try{const actual=await api.outgoingTimer(owner,id,next);show(actual);setNext(actual)}
+  catch{setError(true)}
+  finally{setSaving(false)}
+ }
+ return <details className="nx-timer">
+  <summary>Автоудаление моих сообщений</summary>
+  <div>
+   <small>Только новые сообщения в выбранном чате. Nexus удалит их у всех. Уже сохранённые копии останутся у получателей.</small>
+   <select aria-label="Чат для таймера" disabled={saving} value={id} onChange={e=>{show(undefined);setNext(undefined);choose(e.target.value)}}>
+    <option value="">Выбрать чат</option>
+    {chats.filter(c=>c.canSend&&c.kind!=='system'&&c.kind!=='official').map(c=><option key={c.id} value={c.id}>{c.title}</option>)}
+   </select>
+   {error?<button onClick={()=>reload(v=>v+1)}>Таймер недоступен · Обновить</button>:id&&current===undefined?<small>Проверка…</small>:id&&<>
+    <select value={next} aria-label="Срок удаления" disabled={saving} onChange={e=>setNext(Number(e.target.value))}>
+     <option value="0">Выключено</option><option value="1">Через сутки</option><option value="7">Через неделю</option><option value="30">Через 30 дней</option>
+    </select>
+    {next!==current&&<><small>Изменения не отменяют уже назначенное удаление.</small><button className="nx-save" disabled={saving} onClick={()=>void save()}>Применить</button></>}
+   </>}
+  </div>
+ </details>
 }
