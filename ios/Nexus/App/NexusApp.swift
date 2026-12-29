@@ -54,6 +54,8 @@ struct NexusApp: App {
 /// the switcher takes its snapshot. Inactivity alone must not trigger a new
 /// authentication challenge (Face ID and Control Center both cause it).
 private struct NXAppPrivacyCover: UIViewRepresentable {
+    let active: Bool
+
     final class Anchor: UIView {
         private let curtain = UIView()
         var active = false { didSet { update() } }
