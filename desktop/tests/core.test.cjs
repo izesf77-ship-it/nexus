@@ -209,3 +209,22 @@ test('mobile attachment receipts from older clients use the NXMF length instead 
     assert.throws(()=>decodeNXMF(enc.cipher.subarray(0,-1),wire));
   }
 });
+
+test('organizer: encrypted account storage, bounds and authenticated scheduled send',async t=>{
+ const f=await fixture(t);
+ await assert.rejects(f.core.getOrganizer(me));
+ await f.core.signIn({username:'anna',recoveryKey:recovery});
+ const raw=JSON.stringify({folders:[],items:[{text:'never in plaintext'}]});
+ await f.core.saveOrganizer(me,raw);
+ assert.equal(await createNexusCore(f.options).getOrganizer(me),raw);
+ await assert.rejects(f.core.getOrganizer(peer));
+ await assert.rejects(f.core.saveOrganizer(peer,raw));
+ await assert.rejects(f.core.saveOrganizer(me,'a'.repeat(2000001)));
+ await assert.rejects(f.core.sendScheduled(peer,chat,'never in plaintext'));
+ const sent=await f.core.sendScheduled(me,chat,'never in plaintext');
+ assert.equal(sent.status,'sent');
+ assert.equal(sent.chatId,chat);
+ assert.ok(!f.calls.some(c=>JSON.stringify(c.body??{}).includes('never in plaintext')));
+ for(const file of await fs.readdir(path.join(f.dir,'nexus-secure-v1')))
+  assert.ok(!(await fs.readFile(path.join(f.dir,'nexus-secure-v1',file))).includes(Buffer.from('never in plaintext')));
+});
