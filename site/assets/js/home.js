@@ -10,12 +10,13 @@
   function paint() {
     const dark = html.dataset.theme === "dark";
     theme.setAttribute("aria-pressed", String(dark));
-    one('meta[name="theme-color"]').content = dark ? "#101117" : "#ffffff";
+    one('meta[name="theme-color"]').content = dark ? "#0b0d14" : "#ffffff";
   }
   theme.onclick = () => {
     html.dataset.theme = html.dataset.theme === "dark" ? "light" : "dark";
     try { localStorage.setItem("nexus-site-theme", html.dataset.theme); } catch {}
     paint();
+    updateShot();
   };
   paint();
   function menuOpen(open) {
@@ -89,6 +90,117 @@
     start = null;
   }, {passive:true});
 
+  // Only render screenshots captured from test clients. Fetch the selected
+  // theme and screen on demand, leaving the other seven files unloaded.
+  const stage = one(".view-stage");
+  const shot = one("#app-screen");
+  const viewer = one("#viewer");
+  const views = {
+    chat: "Переписка с Аней в Nexus Desktop",
+    round: "Видеокружок в чате Nexus Desktop",
+    stickers: "Панель стикеров Nexus на симуляторе iPhone",
+    calls: "История звонков в Nexus Desktop"
+  };
+  function updateShot() {
+    const key = stage.dataset.current;
+    shot.alt = views[key];
+    shot.src = "assets/tour/" + key + "-" + html.dataset.theme + ".webp";
+    one("#client-name").textContent = key === "stickers" ? "Nexus для iOS" : "Nexus Desktop";
+  }
+  function selectView(key) {
+    stage.dataset.current = key;
+    all("[data-view]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.view === key)));
+    all("[data-copy]").forEach(el => el.hidden = el.dataset.copy !== key);
+    updateShot();
+  }
+  all("[data-view]").forEach(btn => btn.onclick = () => selectView(btn.dataset.view));
+  one("#enlarge").onclick = () => {
+    const big = one("img", viewer);
+    big.alt = shot.alt;
+    big.src = shot.src;
+    viewer.showModal();
+  };
+  viewer.onclick = e => { if (e.target === viewer) viewer.close(); };
+  updateShot();
+
+  // Local illustration, separate from the messenger and its MLS protocol.
+  // Never send text, ciphertext or key material to any endpoint.
+  const protection = one("#security");
+  const bubble = one(".safe-bubble span");
+  const example = bubble.textContent;
+  const explanation = one(".safe-explanation p");
+  const steps = [
+    [explanation.textContent, "Зашифровать"],
+    ["Сервер передаёт зашифрованные данные. Ему доступны служебные сведения, например время и размер сообщения.", "Расшифровать"],
+    ["Устройство Ани расшифровывает сообщение своим ключом. Теперь Аня может прочитать текст.", "Повторить"]
+  ];
+  let envelope;
+  async function localExample() {
+    const key = await crypto.subtle.generateKey({name:"AES-GCM",length:256}, false, ["encrypt","decrypt"]);
+    const algorithm = {name:"AES-GCM", iv:crypto.getRandomValues(new Uint8Array(12))};
+    const bytes = await crypto.subtle.encrypt(algorithm, key, new TextEncoder().encode(example));
+    return {
+      preview: btoa(String.fromCharCode(...new Uint8Array(bytes))).slice(0,16) + "…",
+      open: async () => new TextDecoder().decode(await crypto.subtle.decrypt(algorithm,key,bytes))
+    };
+  }
+  async function displayStep(step) {
+    protection.dataset.step = step;
+    all("[data-step-to]").forEach(b => b.setAttribute("aria-pressed",String(Number(b.dataset.stepTo) === step)));
+    explanation.textContent = steps[step][0];
+    one(".next-step").textContent = steps[step][1];
+    if (step === 0) {
+      envelope = undefined;
+      bubble.textContent = example;
+      return;
+    }
+    bubble.textContent = "…";
+    // On insecure origins or browsers without Web Crypto use labels only.
+    try {
+      envelope ??= localExample();
+      const sealed = await envelope;
+      const text = step === 1 ? sealed.preview : await sealed.open();
+      if (Number(protection.dataset.step) === step) bubble.textContent = text;
+    } catch {
+      if (Number(protection.dataset.step) === step) {
+        bubble.textContent = step === 1 ? "Шифротекст" : "Текст у получателя";
+        explanation.textContent += " В этом браузере показана только схема.";
+      }
+    }
+  }
+  all("[data-step-to]").forEach(b => b.onclick = () => displayStep(Number(b.dataset.stepTo)));
+  one(".next-step").onclick = () => displayStep((Number(protection.dataset.step)+1)%3);
+
+  // Observe only the banner, with a single compositor transform per frame.
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  const alps = one(".alps");
+  let visible = true;
+  let frame = 0;
+  function parallax() {
+    frame = 0;
+    if (reduce.matches || !visible) return;
+    const rect = hero.getBoundingClientRect();
+    const travel = Math.max(0, Math.min(-rect.top/rect.height, 1));
+    alps.style.translate = "0 " + (travel*5).toFixed(2) + "%";
+  }
+  function scheduleParallax() {
+    if (!frame && visible && !reduce.matches) frame = requestAnimationFrame(parallax);
+  }
+  if ("IntersectionObserver" in window) {
+    new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      hero.classList.toggle("paused", !visible);
+      scheduleParallax();
+    }).observe(hero);
+  }
+  reduce.addEventListener("change", () => {
+    alps.style.removeProperty("translate");
+    scheduleParallax();
+  });
+  window.addEventListener("scroll", scheduleParallax, {passive:true});
+  window.addEventListener("resize", scheduleParallax);
+  scheduleParallax();
+
   const popup = one("#popup");
   const modalArt = one(".modal-art");
   const modalActions = one(".modal-actions");
@@ -145,7 +257,7 @@
   };
   const features = {
     chat:["lock","Личные чаты","В личной переписке сообщения и вложения защищены сквозным шифрованием. Отправьте фото с подписью, запишите голосовое или сохраните заметку в «Избранном».",0],
-    calls:["bubble","Звонки и видео","Откройте диалог и нажмите на телефон или камеру вверху чата. После разговора в переписке останется запись о звонке.",1],
+    calls:["bubble","Звонки и видео","На телефоне откройте диалог и нажмите на телефон или камеру вверху чата. В Windows пока доступна история звонков.",1],
     emoji:["love","Живые стикеры","Нажмите на смайлик в поле ввода. Откройте каталог через «+», найдите набор и добавьте его. Любимые стикеры можно отметить долгим нажатием.",2],
     devices:["rocket","Берите Nexus с собой","Используйте приложение на Android, iPhone или компьютере с Windows. Перед входом на другом устройстве сохраните ключ восстановления в надёжном месте.",null]
   };
@@ -156,8 +268,8 @@
       const action = element("button", scene === null ? "Выбрать платформу" : "Посмотреть в Nexus", "pill primary");
       action.onclick = () => {
         popup.close();
-        if (scene !== null) showScene(scene);
-        const target = one(scene === null ? "#download" : "#screens");
+        if (scene !== null) selectView(["chat","calls","stickers"][scene]);
+        const target = one(scene === null ? "#download" : "#tour");
         target.tabIndex = -1;
         target.focus({preventScroll:true});
         target.scrollIntoView();
@@ -165,6 +277,26 @@
       openModal(title,body,picture(art),action);
     };
   });
+
+  // Suggest by OS only. Do not query high-entropy hardware hints or trigger a download.
+  function suggestPlatform() {
+    const ua = navigator.userAgent;
+    const os = navigator.userAgentData?.platform || navigator.platform;
+    let id;
+    if (/Windows Phone/i.test(ua)) return;
+    if (/Android/i.test(ua) || os === "Android") id = "android";
+    else if (/iPhone|iPad|iPod/i.test(ua) || (/Mac/.test(os) && navigator.maxTouchPoints > 1)) id = "ios";
+    else if (/Windows NT/i.test(ua) || /^Win/.test(os)) id = "windows";
+    if (!id) return;
+    const card = one('[data-platform="'+id+'"]');
+    card.parentElement.prepend(card);
+    card.classList.add("suggested");
+    const osName = one("h3",card).textContent;
+    one(".downloads>p").textContent = "Похоже, у вас " + osName + ". Проверьте требования перед установкой.";
+    one(".hero-buttons a").lastChild.textContent = " Скачать для " + osName;
+    card.prepend(element("span","Ваша платформа","os-label"));
+  }
+  suggestPlatform();
 
   // Release files must be named, same-origin local binaries. Never follow a URL
   // supplied in the manifest or mistake an HTML error page for an installer.

@@ -101,14 +101,52 @@
       <button data-detail="emoji"><span class="tile-icon"><svg aria-hidden="true" class="ico ico-smiley"><use href="assets/img/ui.svg#smiley"/></svg></span><span><b>Стикеры</b><small>Наборы на любой случай</small></span></button>
       <button data-detail="devices"><span class="tile-icon"><svg aria-hidden="true" class="ico ico-devices"><use href="assets/img/ui.svg#devices"/></svg></span><span><b>На всех устройствах</b><small>Android, iOS и Windows</small></span></button>
     </section>
-    <section class="protect" id="security">
-      <div>
-        <span class="tag"><svg aria-hidden="true" class="ico ico-lock"><use href="assets/img/ui.svg#lock"/></svg> Безопасность</span>
-        <h2>Личное остаётся<br>личным</h2>
-        <p>Текст, фото и файлы в личных чатах шифруются на вашем устройстве. Сервер передаёт их в зашифрованном виде. Прочитать переписку могут только участники чата.</p>
-        <a class="pill primary" href="security.html">Как это работает <svg aria-hidden="true" class="ico ico-arrow"><use href="assets/img/ui.svg#arrow"/></svg></a>
+    <section class="tour" id="tour" aria-labelledby="tour-title">
+      <div class="tour-copy">
+        <h2 id="tour-title">Nexus изнутри</h2>
+        <div class="tour-switch" role="group" aria-label="Экраны приложения">
+          <button data-view="chat" aria-pressed="true">Чаты</button>
+          <button data-view="round" aria-pressed="false">Кружки</button>
+          <button data-view="stickers" aria-pressed="false">Стикеры</button>
+          <button data-view="calls" aria-pressed="false">Звонки</button>
+        </div>
+        <div class="view-copy" aria-live="polite" aria-atomic="true">
+          <div data-copy="chat"><h3>Всё в одном диалоге</h3><p>Отправляйте фото с подписью, отвечайте на конкретное сообщение и находите нужную фразу через поиск.</p></div>
+          <div data-copy="round" hidden><h3>Покажите, что вокруг</h3><p>Запишите короткое видео прямо в чате. Собеседник сможет посмотреть кружок, перемотать его или изменить скорость.</p></div>
+          <div data-copy="stickers" hidden><h3>Когда слов мало</h3><p>Ищите стикеры по словам и эмодзи. Сохраняйте любимые в избранное, чтобы отправить их одним касанием.</p></div>
+          <div data-copy="calls" hidden><h3>На связи с близкими</h3><p>Звоните с телефона голосом или по видео. В текущей версии для Windows доступна только история звонков.</p></div>
+        </div>
       </div>
-      <div class="safe-art" aria-hidden="true"><div class="orbit"><i></i><i></i><i></i></div><div class="secret"><svg aria-hidden="true" class="ico ico-lock"><use href="assets/img/ui.svg#lock"/></svg> <span>7Yh2bT0zU5qM3L</span></div><div class="safe-bubble">Только между нами <img alt="" src="assets/emoji/heart.png" loading="lazy"> <svg aria-hidden="true" class="ico ico-tick"><use href="assets/img/ui.svg#tick"/></svg></div><img class="safe-lock" src="assets/emoji/lock.png" alt="" loading="lazy"></div>
+      <figure class="view-stage" data-current="chat">
+        <button id="enlarge" aria-label="Увеличить снимок экрана" aria-haspopup="dialog">
+          <img id="app-screen" loading="lazy" decoding="async" alt="Переписка с Аней в Nexus Desktop">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></svg>
+        </button>
+        <figcaption><span id="client-name">Nexus Desktop</span> · Тестовые данные</figcaption>
+      </figure>
+    </section>
+    <section class="protect" id="security" aria-labelledby="safe-title" data-step="0">
+      <div>
+        <span class="tag"><svg aria-hidden="true" class="ico ico-lock"><use href="assets/img/ui.svg#lock"/></svg> Сквозное шифрование</span>
+        <h2 id="safe-title">Личное остаётся<br>личным</h2>
+        <p>Пройдите путь одного сообщения от вашего телефона до устройства собеседника.</p>
+        <div class="steps" role="group" aria-label="Путь сообщения">
+          <button aria-pressed="true" data-step-to="0">У вас</button>
+          <button aria-pressed="false" data-step-to="1">На сервере</button>
+          <button aria-pressed="false" data-step-to="2">У Ани</button>
+        </div>
+        <div class="safe-explanation" aria-live="polite" aria-atomic="true">
+          <p>Вы пишете сообщение. Nexus шифрует текст, фото и файлы на вашем устройстве до отправки.</p>
+        </div>
+        <a class="security-link" href="security.html">Как устроена защита <svg aria-hidden="true" class="ico ico-arrow"><use href="assets/img/ui.svg#arrow"/></svg></a>
+      </div>
+      <div class="safe-art">
+        <div class="orbit" aria-hidden="true"><i></i><i></i><i></i></div>
+        <img class="safe-lock" src="assets/emoji/lock.png" alt="" loading="lazy">
+        <div class="safe-bubble"><span>Встретимся у озера?</span><svg aria-hidden="true" class="ico ico-tick"><use href="assets/img/ui.svg#tick"/></svg></div>
+        <button class="next-step pill primary">Зашифровать</button>
+        <small>Демонстрация в браузере без отправки данных</small>
+      </div>
     </section>
     <section id="download" class="downloads">
       <h2>Скачать Nexus</h2>
@@ -119,11 +157,11 @@
           <div class="distribution"></div>
         </article>
         <article data-platform="ios">
-          <svg aria-hidden="true" class="ico ico-ios"><use href="assets/img/ui.svg#ios"/></svg><h3>iOS</h3><p>Тестовая версия для iPhone. Понадобится собственный сертификат подписи.</p>
+          <svg aria-hidden="true" class="ico ico-ios"><use href="assets/img/ui.svg#ios"/></svg><h3>iOS</h3><p>Тестовый IPA без подписи. Для установки на iPhone нужен свой сертификат.</p>
           <div class="distribution"></div>
         </article>
         <article data-platform="windows">
-          <svg aria-hidden="true" class="ico ico-windows"><use href="assets/img/ui.svg#windows"/></svg><h3>Windows</h3><p>Настольное приложение для 64-разрядных компьютеров.</p>
+          <svg aria-hidden="true" class="ico ico-windows"><use href="assets/img/ui.svg#windows"/></svg><h3>Windows</h3><p>Для компьютеров x64. Тестовый установщик без цифровой подписи.</p>
           <div class="distribution"></div>
         </article>
       </div>
@@ -143,14 +181,30 @@
   </div>
 </main>
 <footer id="company">
-  <div class="wrap">
-    <a class="wordmark" href="#main">Nexus</a>
-    <nav id="docs" aria-label="Дополнительные ссылки">
-      <a href="security.html">Безопасность</a><a href="privacy.html">Конфиденциальность</a><a href="terms.html">Условия</a><a href="changelog.html">История версий</a><a href="assets/brand/nexus-brand.zip" download>Бренд-ресурсы</a>
+  <div class="wrap site-end">
+    <div class="about">
+      <a class="wordmark" href="#main">Nexus</a>
+      <p>Мессенджер команды Zoomix для личного общения.</p>
+    </div>
+    <nav aria-label="Приложение">
+      <h3>Приложение</h3>
+      <a href="#tour">Интерфейс</a><a href="#download">Скачать Nexus</a><a href="changelog.html">История версий</a>
+    </nav>
+    <nav aria-label="Помощь">
+      <h3>Помощь</h3>
+      <a href="#faq">Частые вопросы</a><a href="security.html">Безопасность</a><a href="mailto:nexus@zoomix-one.ru">Написать в поддержку</a>
+    </nav>
+    <nav id="docs" aria-label="Компания">
+      <h3>Компания</h3>
+      <a href="privacy.html">Конфиденциальность</a><a href="terms.html">Условия использования</a><a href="assets/brand/nexus-brand.zip" download>Бренд-ресурсы</a>
     </nav>
     <div class="credits">© 2026 Zoomix <a href="mailto:nexus@zoomix-one.ru">nexus@zoomix-one.ru</a></div>
   </div>
 </footer>
+<dialog id="viewer" aria-label="Экран Nexus">
+  <form method="dialog"><button class="round" aria-label="Закрыть снимок" autofocus><svg aria-hidden="true" class="ico ico-x"><use href="assets/img/ui.svg#x"/></svg></button></form>
+  <img alt="">
+</dialog>
 <dialog id="popup" aria-labelledby="modal-heading">
   <form method="dialog"><button class="round" aria-label="Закрыть" autofocus><svg aria-hidden="true" class="ico ico-x"><use href="assets/img/ui.svg#x"/></svg></button></form>
   <div class="modal-art"></div><h2 id="modal-heading"></h2><p></p><div class="modal-actions"></div>

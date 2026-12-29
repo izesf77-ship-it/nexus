@@ -42,10 +42,41 @@ assert(['localhost','127.0.0.1'].includes(base.hostname), 'Use a local test serv
         await get('dialog[open] .modal-actions button').click();
         assert.equal(await get('dialog[open]').count(),0);
       }
+      for (const screen of ['chat','round','stickers','calls']) {
+        await get('[data-view="'+screen+'"]').click();
+        await get('#app-screen').evaluate(img=>img.decode());
+        assert.equal(await get('[data-copy]:visible').getAttribute('data-copy'),screen);
+        assert.equal(await get('#app-screen').getAttribute('src'),'assets/tour/'+screen+'-dark.webp');
+        await get('#enlarge').click();
+        assert.ok(await get('#viewer[open] img').isVisible());
+        await get('#viewer button').click();
+        assert.equal(await get('#viewer[open]').count(),0);
+      }
+      const message = get('.safe-bubble span');
+      const original = await message.innerText();
+      const requests = [];
+      const record = r => requests.push(r.url());
+      await get('#security').scrollIntoViewIfNeeded();
+      await get('.safe-lock').evaluate(img=>img.decode());
+      page.on('request',record);
+      await get('.next-step').click();
+      await page.waitForFunction(()=>document.querySelector('.safe-bubble span').textContent.length > 1);
+      const encrypted = await message.innerText();
+      assert.match(encrypted,/^[A-Za-z0-9+/]{16}…$/);
+      await get('.next-step').click();
+      await page.waitForFunction(text=>document.querySelector('.safe-bubble span').textContent === text,original);
+      await get('.next-step').click();
+      await get('[data-step-to="1"]').click();
+      await page.waitForFunction(()=>document.querySelector('.safe-bubble span').textContent.length > 1);
+      assert.notEqual(await message.innerText(),encrypted);
+      page.off('request',record);
+      assert.deepEqual(requests,[]);
+      assert.equal(await page.evaluate(()=>document.getAnimations().length),0);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
       await get('#faq summary').first().click();
       assert.equal(await get('#faq details[open]').count(),1);
       await get('[data-platform="android"] summary').click();
-      assert.match(await get('.distribution code').first().innerText(),/^[a-f0-9]{64}$/);
+      assert.match(await get('[data-platform="android"] .distribution code').innerText(),/^[a-f0-9]{64}$/);
       if (width === 1440) {
         const manifest = await (await page.request.get(new URL('download/version.json',base).href)).json();
         for (const [platform,meta] of Object.entries({android:manifest,ios:manifest.ios,windows:manifest.windows})) {
@@ -76,6 +107,32 @@ assert(['localhost','127.0.0.1'].includes(base.hostname), 'Use a local test serv
       await page.close();
       console.log(width,'passed');
     }
+    for (const [platform,userAgent] of [
+      ['windows','Mozilla/5.0 (Windows NT 10.0; Win64; x64)'],
+      ['android','Mozilla/5.0 (Linux; Android 15; Pixel 8)'],
+      ['ios','Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X)'],
+      [null,'Mozilla/5.0 (X11; Linux x86_64)']
+    ]) {
+      const p=await browser.newPage({userAgent,colorScheme:'dark',viewport:{width:320,height:750}});
+      p.on('pageerror',e=>errors.push(e.message));
+      p.on('download',()=>errors.push('Unexpected download'));
+      await p.goto(base.href);
+      await p.waitForSelector('.distribution details',{state:'attached'});
+      assert.equal(await p.locator('html').getAttribute('data-theme'),'dark');
+      assert.equal(await p.locator('.suggested').count(),platform ? 1 : 0);
+      if(platform) assert.equal(await p.locator('[data-platform]').first().getAttribute('data-platform'),platform);
+      assert.equal(await p.locator('.distribution details').count(),3);
+      assert.ok(await p.evaluate(()=>document.querySelector('.hero-buttons').getBoundingClientRect().right <= innerWidth));
+      await p.locator('.theme').click();
+      assert.match(await p.locator('#app-screen').getAttribute('src'),/chat-light/);
+      assert.ok(await p.evaluate(()=>getComputedStyle(document.querySelector('.chat .msg')).animationName === 'message-in'));
+      await p.evaluate(()=>scrollTo({top:210,behavior:'instant'}));
+      await p.waitForFunction(()=>parseFloat(document.querySelector('.alps').style.translate.split(' ')[1])>0);
+      await p.emulateMedia({reducedMotion:'reduce'});
+      await p.waitForFunction(()=>document.querySelector('.alps').style.translate==='');
+      await p.close();
+    }
+    console.log('Platform selection, animations and reduced motion passed');
     assert.deepEqual(errors,[]);
   } finally { await browser.close(); }
 })().catch(err=>{console.error(err);process.exitCode=1;});
