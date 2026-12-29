@@ -13,6 +13,14 @@ struct NexusApp: App {
                 .environmentObject(session)
                 .environmentObject(appearance)
                 .tint(NXColor.accent)
+                .overlay {
+                    if session.phase == .signedIn && scenePhase == .active { NXDailyNotice(store:session.daily) }
+                }
+                .task(id: scenePhase == .active && session.phase == .signedIn ? session.userId : nil) {
+                    if scenePhase == .active, session.phase == .signedIn, let owner = session.userId {
+                        await session.runDaily(owner)
+                    }
+                }
                 .preferredColorScheme(preferredScheme)
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
@@ -80,8 +88,34 @@ final class AppSession: ObservableObject {
 
     @Published private(set) var phase: Phase = .launching
     @Published private(set) var me: APIUser? {
-        didSet { drafts.bind(me?.id); if oldValue?.id != me?.id { StickerStore.bind(me?.id) } }
+        didSet { drafts.bind(me?.id); if oldValue?.id != me?.id { readingMemory.clear(); bindDaily(); StickerStore.bind(me?.id) } }
     }
+    let daily = NXDaily()
+
+    func runDaily(_ owner: String) async {
+        await daily.run(owner:owner,canSend:{ [weak self] id in
+            guard let self, self.phase == .signedIn, self.userId == owner,
+                  let target = self.chatModels[id] else { return false }
+            return !target.isOfficial && !self.isDraftChat(id)
+        },send:{ [weak self] entry in
+            guard let self, self.userId == owner, let target = self.chatModels[entry.chat ?? ""] else { return }
+            await self.send(entry.text, to:target, replyTo:entry.reply, reusingId:entry.id)
+        })
+    }
+
+    private func bindDaily() {
+        let id = userId
+        daily.bind(owner:id,raw:drafts.text(for:NXDaily.key)) { [weak self] raw in
+            guard let self, let id, self.userId == id else { return false }
+            let old = self.drafts.text(for:NXDaily.key)
+            self.drafts.save(raw,for:NXDaily.key)
+            if self.drafts.flush() { return true }
+            self.drafts.save(old,for:NXDaily.key)
+            return false
+        }
+    }
+
+    let readingMemory = NXReadingMemory()
     var drafts: Drafts { cache.drafts }
     @Published private(set) var chats: [ChatItem] = []
     var inbox: [ChatItem] {
@@ -1587,7 +1621,7 @@ final class AppSession: ObservableObject {
                 await recoverHistory(for: chat,
                                      before: page.messages.map(\.chatSeq).filter { $0 > 0 }.min())
             }
-            await markRead(chat)
+            if chat.type == "system" { await markRead(chat) }
         } catch {
             if messages[chat.id]?.isEmpty ?? true {
                 self.error = error.localizedDescription

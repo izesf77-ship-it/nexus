@@ -74,6 +74,14 @@ struct RootView: View {
             if displayedPhase == .signedIn { NXCallScreen() }
         }
         .nxThemed(theme: session.appearance.active)
+        .overlay {
+            if displayedPhase == .signedIn && scenePhase == .active { NXDailyNotice(store:session.daily) }
+        }
+        .task(id: scenePhase == .active && session.phase == .signedIn ? session.me?.id : nil) {
+            if scenePhase == .active, session.phase == .signedIn, let owner = session.me?.id {
+                await session.runDaily(owner)
+            }
+        }
         .task(id: displayedPhase == .signedIn ? pushRoute : nil) {
             guard displayedPhase == .signedIn, let route = pushRoute else { return }
             await openNotification(route)

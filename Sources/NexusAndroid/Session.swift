@@ -119,7 +119,27 @@ public final class Session {
     private(set) var confirmSavedLogin = false
     private var remoteLogout: Task<Void, Never>?
 
-    public var me: APIUser?
+    let daily = NXDaily()
+    @MainActor func runDaily(_ owner:String) async {
+        await daily.run(owner:owner,canSend:{ [weak self] id in
+            guard let self, self.phase == .signedIn, self.me?.id == owner, self.chat != nil,
+                  let target = self.chats.first(where: { $0.id == id }) else { return false }
+            return !target.isOfficial && !self.isDraftChat(id)
+        },send:{ [weak self] entry in
+            guard let self, self.me?.id == owner, let core = self.chat,
+                  let target = self.chats.first(where: { $0.id == entry.chat }) else { return }
+            let pending = ChatMessage(id:entry.id,chatId:target.id,seq:Int64.max,senderId:owner,
+                                      text:entry.text,createdAt:Date(),status:.sending,replyTo:entry.reply)
+            self.localOutbox.enqueue(pending,in:target.id)
+            if self.openChat?.id == target.id { self.messages.append(pending) }
+            await self.transmitText(pending,in:target,core:core)
+        })
+    }
+
+    let readingMemory = NXReadingMemory()
+    public var me: APIUser? {
+        didSet { if oldValue?.id != me?.id { readingMemory.clear(); daily.bind(owner:nil,raw:"",persist:nil) } }
+    }
     // Build the shared ordering once per snapshot rather than from each
     // tab badge, subtitle, search filter and list on every view update.
     public var chats: [APIChat] = [] {
@@ -697,6 +717,14 @@ public final class Session {
             self.chats = fetchedChats
             self.historyCache = cache
             self.draftTexts = restoredDrafts
+            self.daily.bind(owner:user.id,raw:restoredDrafts[NXDaily.key] ?? "") { [weak self] raw in
+                guard let self, self.me?.id == user.id, let storage = self.historyCache else { return false }
+                var next = self.draftTexts
+                next[NXDaily.key] = raw
+                guard storage.saveDrafts(next) else { return false }
+                self.draftTexts = next
+                return true
+            }
             if resumed, let cache, !UserDefaults.standard.bool(forKey: "feed.draft.upgraded"),
                let old = UserDefaults.standard.string(forKey: "feed.draft"), !old.isEmpty {
                 if self.draftTexts[Self.postDraftKey] == nil { self.draftTexts[Self.postDraftKey] = old }
@@ -1092,18 +1120,6 @@ public final class Session {
                 }
                 handledMaxSeqByChat[chat.id] = max(handledMaxSeqByChat[chat.id] ?? 0,
                                                    loaded.handledMaxSeq)
-                // Read receipt отправляем только после того, как сообщения
-                // реально показаны. Обработанные NXEK/commit двигают рубеж
-                // (иначе NXEK навсегда остался бы unread), неразобранное —
-                // нет: барьер unresolvedMinSeq не даст шагнуть за него.
-                let displayedMax = loaded.messages
-                    .filter { $0.seq > 0 && $0.seq != Int64.max }
-                    .map(\.seq)
-                    .max()
-                await markRead(chat,
-                               displayedMaxSeq: displayedMax,
-                               unresolvedMinSeq: loaded.unresolvedMinSeq,
-                               handledMaxSeq: loaded.handledMaxSeq)
             }
         } catch {
             guard current(), !(error is CancellationError) else { return }
@@ -1320,7 +1336,8 @@ public final class Session {
         await reloadChats()
     }
 
-    private func markOpenChatRead(_ chatID: String) async {
+    var readRevision = 0
+    @MainActor func markOpenChatRead(_ chatID: String) async {
         guard let chat = openChat, chat.id == chatID else { return }
         let displayedMax = messages
             .filter { $0.seq > 0 && $0.seq != Int64.max }
@@ -1638,7 +1655,7 @@ public final class Session {
                 }
                 merged.sort { $0.seq < $1.seq }
                 messages = merged
-                await markOpenChatRead(chatId)
+                // Receipt follows the visible end of the transcript.
             } else {
                 // Чат не открыт: обновляем превью/счётчик из серверного списка.
                 await refreshChatsSilently()
@@ -1648,9 +1665,7 @@ public final class Session {
         if report.filteredCallKeyCount > 0 {
             // NXEK уже отдан call-слою; в переписку он не попадает. Рубеж
             // прочтения учитывает обработанный NXEK, чтобы не висеть unread.
-            if openChat?.id == chatId {
-                await markOpenChatRead(chatId)
-            } else {
+            if openChat?.id == chatId { readRevision &+= 1 } else {
                 await refreshChatsSilently()
             }
             return .applied
@@ -1666,9 +1681,7 @@ public final class Session {
         }
         // Надгробие/битый payload/применённый commit: сообщением это не станет,
         // ждать нечего.
-        if openChat?.id == chatId {
-            await markOpenChatRead(chatId)
-        }
+        if openChat?.id == chatId { readRevision &+= 1 }
         return .applied
     }
 

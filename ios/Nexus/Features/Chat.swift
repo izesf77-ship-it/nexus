@@ -19,6 +19,19 @@ import UniformTypeIdentifiers
 /// равно отвергнет кодом system_chat_readonly.
 struct ChatView: View {
     let chat: APIChat
+    @State private var reader = NXReader()
+    @State private var entryRequest: NXEntry?
+    private func planMessage() {
+        entryRequest = NXEntry(kind:.send,text:draft,chat:chatKey,reply:replyTarget?.id)
+    }
+
+    private func delayed() -> Bool {
+        guard session.daily.value.delay, editingMessage == nil, !session.isDraftChat(chatKey) else { return false }
+        let entry = NXEntry(kind:.send,text:draft,chat:chatKey,reply:replyTarget?.id,
+                            date:Date().addingTimeInterval(5),shortDelay:true)
+        if session.daily.add(entry) { draft = ""; session.drafts.clear(chat.id); replyTarget = nil }
+        return true
+    }
     var focusID: String? = nil
 
     var body: some View {
@@ -198,6 +211,15 @@ struct DialogueView: View {
         }
         .background(NXChatPopBridge().allowsHitTesting(false))
         .toolbar(.hidden, for: .navigationBar)
+            .sheet(item:$entryRequest) { request in
+                NXEntryEditor(store:session.daily,initialText:request.text,chat:request.chat,
+                              reply:request.reply,kind:request.kind) {
+                    if request.kind == .send && draft == request.text && editingMessage == nil {
+                        draft = ""; session.drafts.clear(chat.id); replyTarget = nil
+                    }
+                    entryRequest = nil
+                }
+            }
         .preference(key: NXChatOpenKey.self, value: true)
         .sheet(isPresented: $showBackgrounds) {
             ChatBackgroundSheet(chatID: chatKey)
@@ -383,6 +405,7 @@ struct DialogueView: View {
             if let message { session.error = message }
         }
         .onDisappear {
+            reader.save(session.readingMemory, chat: chatKey)
             session.drafts.flush()
             guard review == nil, !showCamera, !showFiles, !showPhotoPicker else { return }
             if voice.isActive { voice.cancel() }
@@ -631,10 +654,14 @@ struct DialogueView: View {
                                     .id(call.id)
                             case .message(let message):
                                 messageRow(message, before: previous, after: next, proxy: proxy)
+                                    .onAppear { reader.entered(message) }
+                                    .onDisappear { reader.left(message.id) }
                             }
                         }
 
                         Color.clear.frame(height: 1).id("bottom")
+                            .onAppear { reader.tail(true) }
+                            .onDisappear { reader.tail(false) }
                     }
                     .padding(.vertical, 12)
                 }
@@ -647,22 +674,33 @@ struct DialogueView: View {
                 .simultaneousGesture(TapGesture().onEnded {
                     if inputFocused { inputFocused = false }; dock=0
                 })
-                .onChange(of: lines.last?.id) { _, _ in
-                    if highlight == nil && (focusID == nil || focusHandled), case .call? = lines.last { proxy.scrollTo("bottom", anchor: .bottom) }
+                .task(id: isLoading) {
+                    guard !isLoading, !reader.started else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    let target = reader.start(items, owner: session.me?.id, unread: chat.unreadCount,
+                                              anchor: session.readingMemory[chatKey], focused: focusID != nil)
+                    if !(focusID != nil) {
+                        if let target { proxy.scrollTo(target, anchor: .top) }
+                        else { proxy.scrollTo("bottom", anchor: .bottom) }
+                    }
                 }
-                .onChange(of: items.count) { _, _ in
-                    if highlight == nil && (focusID == nil || focusHandled) {
-                        withAnimation(NXMotion.enabled(.easeOut(duration: 0.2))) {
+                .onChange(of: lines.last?.id) { _, _ in
+                    guard reader.appended(items, owner: session.me?.id), highlight == nil && (focusID == nil || focusHandled) else { return }
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+                .task(id: reader.started && !reader.away && !isLoading && scenePhase == .active ? (items.last?.id ?? "empty") : nil) {
+                    do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+                    guard reader.started, !reader.away, !isLoading, scenePhase == .active else { return }
+                    await session.markRead(chat)
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if reader.away {
+                        NXJumpButton(count: reader.count, tint: NXColor.accent, surface: NXColor.card) {
+                            reader.follow()
                             proxy.scrollTo("bottom", anchor: .bottom)
                         }
                     }
-                    Task { await session.markRead(chat) }
-                }
-                .onChange(of: isLoading) { _, _ in
-                    if focusID == nil { proxy.scrollTo("bottom", anchor: .bottom) }
-                }
-                .onAppear {
-                    if focusID == nil { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
                 .task(id: isLoading ? items.contains { $0.id == focusID } : nil) {
                     guard let focusID, !focusHandled else { return }
@@ -730,6 +768,9 @@ struct DialogueView: View {
                 onRetry: { Task { await session.retry(message, in: chat) } },
                 onCancelUpload: { Task { await session.cancel(message, in: chat) } },
                 onReply: { beginReply(message) },
+                onOrganizer: { kind in
+                    entryRequest = NXEntry(kind:kind,text:message.previewText,chat:chatKey)
+                },
                 onEdit: { beginEdit(message) },
                 onDelete: { deleteTarget = message },
                 onReact: { emoji in
@@ -825,6 +866,11 @@ struct DialogueView: View {
 
     private var composer: some View {
         VStack(spacing: 0) {
+            if editingMessage == nil {
+                NXDelayBar(store:session.daily,chat:chatKey) { restored in
+                    draft = draft.isEmpty ? restored : restored + "\n" + draft
+                }
+            }
             if let editingMessage {
                 contextBar(icon: "pencil",
                            title: "Редактирование",
@@ -966,6 +1012,10 @@ struct DialogueView: View {
                 }.buttonStyle(.plain).accessibilityLabel(Text(dock != 0 ? "Клавиатура" : "Стикеры"))
 
                 if canSend {
+                    if editingMessage == nil && !session.isDraftChat(chatKey) {
+                        Button(action: planMessage) { Image(systemName:"clock").frame(width:34,height:44) }
+                            .accessibilityLabel("Отправить позже")
+                    }
                     Button(action: send) {
                         Image(systemName: editingMessage == nil ? "arrow.up" : "checkmark")
                             .font(.system(size: 15, weight: .bold))
@@ -1143,6 +1193,7 @@ struct DialogueView: View {
             return
         }
 
+        if delayed() { return }
         let reply = replyTarget?.id
         replyTarget = nil
         draft = ""
@@ -1191,6 +1242,7 @@ struct MessageRow: View {
     let onRetry: () -> Void
     let onCancelUpload: () -> Void
     let onReply: () -> Void
+    let onOrganizer: (NXEntry.Kind) -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
     let onReact: (String) -> Void
@@ -1358,6 +1410,8 @@ struct MessageRow: View {
                     Label("Другая реакция", systemImage: "face.smiling")
                 }
 
+                Button { onOrganizer(.reminder) } label: { Label("Напомнить",systemImage:"bell") }
+                Button { onOrganizer(.note) } label: { Label("В заметки",systemImage:"bookmark") }
                 Divider()
 
                 Button {

@@ -66,6 +66,19 @@ struct ChatView: View {
     @AppStorage("nexus.animations") private var animations = true
     let session: Session
     let chat: APIChat
+    @State private var reader = NXReader()
+    @State private var entryRequest: NXEntry?
+    private func planMessage() {
+        entryRequest = NXEntry(kind:.send,text:session.composer,chat:chat.id,reply:session.replyTarget?.id)
+    }
+
+    private func delayed() -> Bool {
+        guard session.daily.value.delay, session.editing == nil, !session.isDraftChat(chat.id) else { return false }
+        let entry = NXEntry(kind:.send,text:session.composer,chat:chat.id,reply:session.replyTarget?.id,
+                            date:Date().addingTimeInterval(5),shortDelay:true)
+        if session.daily.add(entry) { session.updateComposer(""); session.flushDrafts(); session.cancelReply() }
+        return true
+    }
     @Environment(\.nx) private var palette
     @State private var style = AndroidChatStyle()
     private enum HeaderPanel { case menu, peer, members, library, wallpaper }
@@ -278,10 +291,20 @@ struct ChatView: View {
         }
             .background(p.chatChrome.ignoresSafeArea(edges: .top))
             .toolbar(.hidden, for: .navigationBar)
+            .sheet(item:$entryRequest) { request in
+                NXEntryEditor(store:session.daily,initialText:request.text,chat:request.chat,
+                              reply:request.reply,kind:request.kind) {
+                    if request.kind == .send && session.composer == request.text && session.editing == nil {
+                        session.updateComposer(""); session.flushDrafts(); session.cancelReply()
+                    }
+                    entryRequest = nil
+                }
+            }
             .onAppear {
                 NXChatBack.bind(backToken) { systemBack() }
             }
             .onDisappear {
+                reader.save(session.readingMemory, chat: chat.id)
                 pendingSheet?.cancel()
                 pendingSheet = nil
                 NXChatBack.unbind(backToken)
@@ -699,8 +722,13 @@ struct ChatView: View {
                                     previous: previous?.messageValue, next: next?.messageValue,
                                     previousDate: previous?.date), highlighted: currentID == message.id || pushHighlight == message.id)
                                     .id(message.id)
+                                    .onAppear { reader.entered(message) }
+                                    .onDisappear { reader.left(message.id) }
                             }
                         }
+                        Color.clear.frame(height: 1).id("bottom")
+                            .onAppear { reader.tail(true) }
+                            .onDisappear { reader.tail(false) }
                     }
                     .padding(.horizontal, NXChatBubbleLayout.listHorizontalPadding)
                     .padding(.vertical, 10)
@@ -740,11 +768,31 @@ struct ChatView: View {
                 .onChange(of: currentID) { _, id in
                     if let id { proxy.scrollTo(id, anchor: .center) }
                 }
+                .task(id: session.isLoadingMessages) {
+                    guard !session.isLoadingMessages, !reader.started else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    let target = reader.start(items, owner: session.me?.id, unread: chat.unreadCount,
+                                              anchor: session.readingMemory[chat.id], focused: pushMessage != nil || pushHighlight != nil)
+                    if !(pushMessage != nil || pushHighlight != nil) {
+                        if let target { proxy.scrollTo(target, anchor: .top) }
+                        else { proxy.scrollTo("bottom", anchor: .bottom) }
+                    }
+                }
                 .onChange(of: lines.last?.id) { _, _ in
-                    if searching || pushMessage != nil || pushHighlight != nil { return }
-                    if let last = lines.last {
-                        withAnimation(animations ? .easeOut(duration: 0.18) : nil) {
-                            proxy.scrollTo(last.id, anchor: .bottom)
+                    guard reader.appended(items, owner: session.me?.id), !searching && pushMessage == nil && pushHighlight == nil else { return }
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+                .task(id: reader.started && !reader.away && !session.isLoadingMessages && scenePhase == .active ? ((items.last?.id ?? "empty") + "/" + String(session.readRevision)) : nil) {
+                    do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+                    guard reader.started, !reader.away, !session.isLoadingMessages, scenePhase == .active else { return }
+                    await session.markOpenChatRead(chat.id)
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if reader.away {
+                        NXJumpButton(count: reader.count, tint: p.accent, surface: p.card) {
+                            reader.follow()
+                            proxy.scrollTo("bottom", anchor: .bottom)
                         }
                     }
                 }
@@ -1088,6 +1136,11 @@ struct ChatView: View {
 
     var composerArea: some View {
         VStack(spacing: 0) {
+            if session.editing == nil {
+                NXDelayBar(store:session.daily,chat:chat.id) { restored in
+                    session.updateComposer(session.composer.isEmpty ? restored : restored + "\n" + session.composer)
+                }
+            }
             if let target = session.replyTarget {
                 contextBar(icon: "arrowshape.turn.up.left",
                            title: "Ответ · \(session.senderName(for: target))",
@@ -1218,8 +1271,13 @@ struct ChatView: View {
                 AndroidVoiceMicButton(recorder: recorder,
                                       onTake: { take in sendVoiceTake(take) })
             } else {
+                if session.editing == nil && !session.isDraftChat(chat.id) {
+                    Button(action: planMessage) {
+                        Image(systemName:"clock").foregroundStyle(p.accent).frame(width:34,height:44)
+                    }.accessibilityLabel(Text("Отправить позже"))
+                }
                 Button {
-                    Task { await session.send() }
+                    if !delayed() { Task { await session.send() } }
                 } label: {
                     Image(systemName: session.editing == nil ? "arrow.up" : "checkmark")
                         .font(.system(size: 16, weight: .semibold))
@@ -1410,7 +1468,7 @@ struct ChatView: View {
     }
 
     private func actionHeight(_ message: ChatMessage) -> CGFloat {
-        var count = 3 // extra reaction, reply, forward
+        var count = 5 // extra reaction, reply, forward, reminder, note
         if !message.text.isEmpty { count += 1 }
         if message.senderId == session.me?.id {
             count += message.media == nil ? 2 : 1
@@ -1459,6 +1517,14 @@ struct ChatView: View {
                 actionRow("Другая реакция", false) {
                     session.actionTarget = nil
                     extraReaction = message
+                }
+                actionRow("Напомнить", false) {
+                    session.actionTarget = nil
+                    entryRequest = NXEntry(kind:.reminder,text:message.previewText,chat:chat.id)
+                }
+                actionRow("В заметки", false) {
+                    session.actionTarget = nil
+                    entryRequest = NXEntry(kind:.note,text:message.previewText,chat:chat.id)
                 }
                 actionRow("Ответить", false) {
                     session.beginReply(message)
@@ -1524,6 +1590,8 @@ struct ChatView: View {
 
     private func actionSymbol(_ title: String) -> String {
         switch title {
+        case "Напомнить": return "bell"
+        case "В заметки": return "bookmark"
         case "Ответить": return "arrowshape.turn.up.left"
         case "Копировать": return "doc.on.doc"
         case "Изменить": return "pencil"

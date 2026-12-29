@@ -86,10 +86,20 @@ struct ChatsView: View {
     private var filter: NXChatFilter { NXChatFilter((peopleMode || unreadOnly) ? query : "", unreadOnly: unreadOnly) }
 
     // The official system channel stays hidden, as in the iOS chat list.
+    @State private var selectedFolder: String?
+    private var folderMembers: Set<String>? {
+        guard !showingResults, !peopleMode, query.isEmpty,
+              let id = selectedFolder, let folder = session.daily.value.folders.first(where: { $0.id == id })
+        else { return nil }
+        return Set(folder.chats)
+    }
+
     private var visibleChats: [APIChat] {
         let current = filter
-        if current.query.isEmpty && !current.unreadOnly { return session.inbox }
+        let ids = folderMembers
+        if current.query.isEmpty && !current.unreadOnly && ids == nil { return session.inbox }
         return session.inbox.filter {
+            (ids?.contains($0.id) ?? true) &&
             current.matches(title: $0.displayTitle, username: $0.peer?.username, unread: $0.unreadCount)
         }
     }
@@ -104,7 +114,12 @@ struct ChatsView: View {
                 VStack(spacing: 0) {
                     header
                     searchBar
-                    if !showingResults && query.isEmpty && !unreadOnly {
+                    if !showingResults && query.isEmpty && !peopleMode {
+                        NXDailyBar(store:session.daily,
+                            chats:session.inbox.map { NXDailyChat(id:$0.id,title:$0.displayTitle) },
+                            accent:p.accent, selected:$selectedFolder)
+                    }
+                    if !showingResults && query.isEmpty && !unreadOnly && folderMembers == nil {
                         PersonalShortcuts(api: session.api, saved: session.chats.first { $0.isSaved },
                                           accent: p.accent) { chat in
                             Task {
