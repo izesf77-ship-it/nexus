@@ -228,3 +228,44 @@ test('organizer: encrypted account storage, bounds and authenticated scheduled s
  for(const file of await fs.readdir(path.join(f.dir,'nexus-secure-v1')))
   assert.ok(!(await fs.readFile(path.join(f.dir,'nexus-secure-v1',file))).includes(Buffer.from('never in plaintext')));
 });
+
+test('organizer: two clients reconcile drafts and notes without exchanging timers or plaintext',async t=>{
+ const a=await fixture(t),b=await fixture(t);
+ let remote={revision:0,blob:''};
+ for(const f of [a,b]){
+   await f.core.signIn({username:'anna',recoveryKey:recovery});
+   const original=f.core.request.bind(f.core);
+   f.core.request=async(method,path,body,...options)=>{
+     if(path!=='/v1/users/me/workspace')return original(method,path,body,...options);
+     if(method==='GET')return {...remote};
+     assert.deepEqual(Object.keys(body).sort(),['blob','revision']);
+     assert.equal(body.revision,remote.revision);
+     assert.equal(Buffer.from(body.blob,'base64').subarray(0,6).toString(),'NXSV01');
+     remote={revision:body.revision+1,blob:body.blob};
+     return {...remote};
+   };
+ }
+ const note={id:crypto.randomUUID(),kind:'task',text:'Забрать ключи',tag:'Дома',done:false};
+ const folder={id:crypto.randomUUID(),name:'Друзья',chats:[chat]};
+ await a.core.saveOrganizer(me,JSON.stringify({folders:[folder],items:[note,{id:crypto.randomUUID(),kind:'send',text:'private timer',at:10}],delay:true}));
+ await a.core.saveDraft(chat,'draft A');
+ await a.core.syncOrganizer(me);
+ const first=JSON.parse(await b.core.syncOrganizer(me));
+ assert.deepEqual(first.folders,[folder]);assert.deepEqual(first.items,[note]);
+ assert.equal(first.delay,false);assert.equal(await b.core.getDraft(chat),'draft A');
+ await a.core.saveDraft(chat,'draft A v2');
+ await b.core.saveDraft(chat,'draft B v2');
+ await a.core.syncOrganizer(me);
+ const merged=JSON.parse(await b.core.syncOrganizer(me));
+ assert.equal(await b.core.getDraft(chat),'draft A v2');
+ assert.ok(merged.items.some(i=>i.text==='draft B v2'&&i.tag==='Черновик'));
+ const again=JSON.parse(await a.core.syncOrganizer(me));
+ assert.equal(again.items.filter(i=>i.kind==='send').length,1);
+ assert.equal(again.items.filter(i=>i.kind==='note').length,1);
+ const good=remote,previous=await a.core.getOrganizer(me);
+ remote={...good,revision:0,blob:''};
+ await assert.rejects(a.core.syncOrganizer(me));
+ remote={...good,revision:good.revision+1};
+ await assert.rejects(a.core.syncOrganizer(me));
+ assert.equal(await a.core.getOrganizer(me),previous);
+});

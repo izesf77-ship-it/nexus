@@ -13,7 +13,8 @@ const dateLabel=(ms:number)=>new Date(ms).toLocaleString('ru-RU',{day:'numeric',
 const local=(ms:number)=>new Date(ms-new Date(ms).getTimezoneOffset()*60000).toISOString().slice(0,16);
 const uid=()=>crypto.randomUUID();
 
-export function useOrganizer(owner:string|undefined,chats:Chat[],ready:boolean,delivered:(m:Message)=>void){
+export function useOrganizer(owner:string|undefined,chats:Chat[],ready:boolean,delivered:(m:Message)=>void,saveDraft:()=>Promise<void>,reloadDraft:()=>Promise<void>){
+ const [syncStatus,setSyncStatus]=useState('');
  const [current,setCurrent]=useState<{owner:string,book:Book}>();
  const [error,setError]=useState(''),[page,setPage]=useState<Page>(),[filter,select]=useState('');
  const [folder,setFolder]=useState<Folder>(),[item,setItem]=useState<Item>(),[query,setQuery]=useState('');
@@ -23,7 +24,7 @@ export function useOrganizer(owner:string|undefined,chats:Chat[],ready:boolean,d
  const completed=useRef(delivered);completed.current=delivered;
  const book=owner&&current?.owner===owner?current.book:undefined;
  const selected=book?.folders.find(f=>f.id===filter);
- function close(){setFolder(undefined);setItem(undefined);setPage(undefined);after.current=undefined}
+ function close(){setSyncStatus('');setFolder(undefined);setItem(undefined);setPage(undefined);after.current=undefined}
  useEffect(()=>{
    state.current=null;setCurrent(undefined);setError('');setBusy(false);select('');setQuery('');close();setNotice(undefined);
    if(!owner||!api?.getOrganizer||!api.saveOrganizer||!api.sendScheduled)return;
@@ -46,6 +47,21 @@ export function useOrganizer(owner:string|undefined,chats:Chat[],ready:boolean,d
      s.book=next;setCurrent({owner:s.owner,book:next});setError('');return true;
    }catch{if(state.current===s)setError('Не удалось сохранить. Проверьте свободное место.');return false}
    finally{s.busy=false;if(state.current===s)setBusy(false)}
+ }
+ async function sync(){
+  const s=state.current;
+  if(!s||s.owner!==owner||s.busy||!api?.syncOrganizer)return;
+  s.busy=true;setBusy(true);setSyncStatus('Синхронизация…');
+  try{
+   await saveDraft();
+   if(state.current!==s)return;
+   const raw=await api.syncOrganizer(owner);
+   if(state.current!==s)return;
+   s.book=JSON.parse(raw);setCurrent({owner,book:s.book});setError('');
+   await reloadDraft();
+   if(state.current===s)setSyncStatus('Синхронизировано. Разные версии черновиков сохраняются в заметках.');
+  }catch{if(state.current===s)setSyncStatus('Не удалось синхронизировать. Проверьте подключение и поддержку сервером.')}
+  finally{s.busy=false;if(state.current===s)setBusy(false)}
  }
  async function remove(id:string){return edit(b=>{b.items=b.items.filter(i=>i.id!==id)})}
  useEffect(()=>{
@@ -120,6 +136,8 @@ export function useOrganizer(owner:string|undefined,chats:Chat[],ready:boolean,d
        <button aria-label="Удалить" disabled={busy} onClick={async()=>{if(await remove(i.id)&&notice?.id===i.id)setNotice(undefined)}}><Icon name="trash" size={17}/></button>
       </article>)}</div>
     </>}
+    {api?.syncOrganizer&&<><button className="nx-sync" disabled={busy} onClick={()=>void sync()}><Icon name="refresh" size={16}/> Синхронизировать</button>
+     <small role="status">{syncStatus||'Папки, заметки, задачи и черновики чатов передаются в зашифрованном виде. Нажмите на каждом устройстве. Очередь и напоминания остаются здесь.'}</small></>}
    </>}
   </section></div>;
  const alert=owner&&!modal&&(error||notice&&book)&&<div className="nx-remind" role="status"><Icon name="bell"/><span>{error||notice?.text}</span><button disabled={busy} onClick={async()=>{if(error){setError('');return}if(notice&&await edit(b=>{b.items.find(v=>v.id===notice.id)!.done=true}))setNotice(undefined)}}>Готово</button></div>

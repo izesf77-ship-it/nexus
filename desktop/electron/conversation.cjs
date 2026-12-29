@@ -20,12 +20,29 @@ function organizerName(c,owner){
  if(id(owner)!==c.user.id)throw fault('Сменился аккаунт');
  return 'organizer-'+owner+'.bin';
 }
+const bookKey='local/organizer/v1';
 P.getOrganizer=wrap(async function(owner){
- return (await this.storage.load(organizerName(this,owner)))??'';
+ const legacy=organizerName(this,owner);
+ const drafts=await this.storage.load(draftsName(this));
+ return drafts?.[bookKey]??(await this.storage.load(legacy))??'';
+});
+P.syncOrganizer=wrap(async function(owner){
+ const legacy=organizerName(this,owner),name=draftsName(this);
+ const drafts=(await this.storage.load(name))??{};
+ const raw=drafts[bookKey]??(await this.storage.load(legacy));
+ const book=raw?JSON.parse(raw):{folders:[],items:[],delay:false};
+ const result=await require('./workspace.cjs').exchange(this,owner,book,drafts);
+ // A single atomic encrypted write commits the merge base and all drafts.
+ await this.storage.write(name,{...result.drafts,[bookKey]:result.raw});
+ await this.storage.remove(legacy).catch(()=>{});
+ return result.raw;
 });
 P.saveOrganizer=wrap(async function(owner,text){
  if(typeof text!=='string'||!text||Buffer.byteLength(text)>2000000)throw fault('Проверьте размер заметок');
- await this.storage.write(organizerName(this,owner),text);
+ const legacy=organizerName(this,owner),name=draftsName(this);
+ const drafts=(await this.storage.load(name))??{};
+ await this.storage.write(name,{...drafts,[bookKey]:text});
+ await this.storage.remove(legacy).catch(()=>{});
  return true;
 });
 P.sendScheduled=wrap(async function(owner,cid,body,replyTo){
@@ -35,6 +52,6 @@ P.sendScheduled=wrap(async function(owner,cid,body,replyTo){
 function draftsName(c){return 'drafts-'+id(c.user.id)+'.bin';}
 async function draftChat(c,cid){id(cid);if(!c.chats.has(cid))await c.lookupChat(cid);const chat=c.chats.get(cid);if(!chat||chat.type==='system'||chat.official)throw fault('Черновик недоступен');}
 P.getDraft=wrap(async function(cid){await draftChat(this,cid);const all=await this.storage.load(draftsName(this));const v=all?.[cid];return typeof v==='string'&&Buffer.byteLength(v)<=16000?v:'';});
-P.saveDraft=wrap(async function(cid,text){await draftChat(this,cid);if(typeof text!=='string'||Buffer.byteLength(text)>16000)throw fault('Черновик слишком большой');const name=draftsName(this),all=await this.storage.load(name)??{};if(text)all[cid]=text;else delete all[cid];if(Object.keys(all).length>1000)throw fault('Слишком много черновиков');await this.storage.write(name,all);return true;});
+P.saveDraft=wrap(async function(cid,text){await draftChat(this,cid);if(typeof text!=='string'||Buffer.byteLength(text)>16000)throw fault('Черновик слишком большой');const name=draftsName(this),all=await this.storage.load(name)??{};if(text)all[cid]=text;else delete all[cid];if(Object.keys(all).filter(k=>k!==bookKey).length>1000)throw fault('Слишком много черновиков');await this.storage.write(name,all);return true;});
 }
 module.exports={install};

@@ -147,6 +147,17 @@ export function App(){
  const book=useOrganizer(online?session.user?.id:undefined,chats,session.cryptoReady&&!busy,m=>{
    if(m.chatId===selected)setMessages(p=>[...p.filter(x=>x.id!==m.id),m]);
    void refreshChats();
+ },async()=>{
+   if(!selected||!client?.saveDraft||!draftChanged.current||draftChat.current!==selected)return;
+   clearTimeout(draftTimer.current);draftTimer.current=undefined;
+   await client.saveDraft(selected,draftRef.current);
+ },async()=>{
+   if(!selected||!client?.getDraft||draftChat.current!==selected||!activeChat?.canSend)return;
+   const gen=generation.current,previous=draftRef.current;
+   const next=await client.getDraft(selected);
+   if(gen===generation.current&&previous===draftRef.current){
+     draftRef.current=next;draftChanged.current=false;setDraft(next);
+   }
  });
  useLayoutEffect(()=>{
   if(!jump)return;
