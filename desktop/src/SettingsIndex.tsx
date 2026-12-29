@@ -40,6 +40,7 @@ export function SettingsIndex({profileName,themeName,wallpaperName,hasEmail,hasR
    {row('Конфиденциальность','Локальные данные и присутствие','shieldhalf','green','settings-privacy')}
    {row('Устройства','Активные сеансы','device','blue','settings-devices')}
    {hasRecovery&&row('Ключ восстановления','Управление доступом','key','orange','settings-recovery')}
+   {notifications&&window.nexus?.screenLock&&row('Блокировка Nexus','PIN-код для этого компьютера','lock','purple','settings-pin')}
    {notifications&&row('Локальный кэш','Управление историей','archive','gray','settings-cache')}
   </Group>
   <Group title="Приложение" area="about">

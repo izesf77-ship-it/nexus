@@ -79,3 +79,22 @@ test('private workspace, explicit timer confirmation and narrow layout',async({p
  await page.screenshot({path:'evidence/nexus-schedule.png'});
  await expect(button('Запланировать')).toBeEnabled();
 });
+test('a clock wake-up a day before the deadline never sends early',async({page})=>{
+ const start=new Date('2032-05-01T10:00:00Z');
+ await page.clock.install({time:start});
+ await page.getByLabel('Текст сообщения',{exact:true}).fill('Только послезавтра');
+ await page.getByLabel('Отправить позже').click();
+ const value=await page.evaluate(()=>{
+  const d=new Date(Date.now()+48*3600000);
+  return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16)
+ });
+ await page.getByLabel('Когда',{exact:true}).fill(value);
+ await page.getByText('Запланировать').click();
+ await expect(page.getByLabel('Текст сообщения',{exact:true})).toHaveValue('');
+ await page.clock.fastForward(24*3600000+1000);
+ expect(await page.evaluate(()=>(window as any).__sent)).toEqual([]);
+ await page.clock.fastForward(24*3600000);
+ await expect.poll(()=>page.evaluate(()=>(window as any).__sent)).toEqual(['Только послезавтра']);
+ await page.clock.fastForward(3600000);
+ expect(await page.evaluate(()=>(window as any).__sent)).toEqual(['Только послезавтра']);
+});

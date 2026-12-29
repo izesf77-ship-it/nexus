@@ -75,7 +75,7 @@ export function ScreenSetting(){
  const state=useLock();
  const [editing,edit]=useState(false);
  if(!state||!api?.screenLock)return null;
- return <section className="settings-card nx-protection">
+ return <section className="settings-card nx-protection" id="settings-pin">
   <h2><Icon name="lock" size={20}/> Блокировка Nexus</h2>
   <p className="muted">{state.enabled?'При запуске, блокировке Windows и переходе в сон потребуется PIN. Для быстрой блокировки нажмите Ctrl + L.':
   'PIN из шести цифр защищает приложение на этом компьютере. Храните код в надёжном месте. Восстановить его через почту нельзя.'}</p>

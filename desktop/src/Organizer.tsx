@@ -63,16 +63,26 @@ export function useOrganizer(owner:string|undefined,chats:Chat[],ready:boolean,d
   }catch{if(state.current===s)setSyncStatus('Не удалось синхронизировать. Проверьте подключение и поддержку сервером.')}
   finally{s.busy=false;if(state.current===s)setBusy(false)}
  }
- async function remove(id:string){return edit(b=>{b.items=b.items.filter(i=>i.id!==id)})}
+ async function remove(id:string,undo=false){
+   const current=state.current?.book.items.find(i=>i.id===id);
+   if(!current||(undo&&current.claimed))return false;
+   return edit(b=>{b.items=b.items.filter(i=>i.id!==id)})
+ }
  useEffect(()=>{
    if(!book||!owner||busy||error)return;
    const pending=book.items.filter(i=>i.at&&!i.done&&!i.claimed&&(
      i.kind==='reminder'?!notice:i.kind==='send'&&ready&&chats.some(c=>c.id===i.chat&&c.canSend)
    )).sort((a,b)=>a.at!-b.at!)[0];
    if(!pending)return;
-   const handle=setTimeout(async()=>{
+   // A bounded wake-up is not the deadline. Re-check wall time after
+   // sleep and clock changes and before claiming a queued message.
+   const deadline=pending.at!;
+   let handle:ReturnType<typeof setTimeout>;
+   function arm(){handle=setTimeout(wake,Math.max(0,Math.min(deadline-Date.now(),60000)))}
+   const wake=async()=>{
      const s=state.current;
      if(!s||s.book!==book||s.busy)return;
+     if(Date.now()<deadline){arm();return}
      if(pending.kind==='reminder'){setNotice(pending);return}
      if(!pending.chat||!api?.sendScheduled)return;
      // Persist the claim before calling MLS. A crash or ambiguous response
@@ -83,7 +93,8 @@ export function useOrganizer(owner:string|undefined,chats:Chat[],ready:boolean,d
        if(s!==state.current||sent.chatId!==pending.chat||sent.status!=='sent')return;
        completed.current(sent);await remove(pending.id);
      }catch{/* claimed entry stays visible for manual verification */}
-   },Math.max(0,Math.min(pending.at!-Date.now(),86400000)));
+   };
+   arm();
    return ()=>clearTimeout(handle);
  },[book,busy,ready,owner,notice,error,chats]);
  function compose(kind:Item['kind'],text:string,chat?:string,reply?:string,onSave?:()=>void){
@@ -97,7 +108,7 @@ export function useOrganizer(owner:string|undefined,chats:Chat[],ready:boolean,d
  }
  function undo(chat:string,restore:(text:string)=>void){
    const last=book?.items.find(i=>i.delay&&i.chat===chat&&!i.claimed);
-   return last&&<div className="nx-undo"><span>{last.text}</span><button disabled={busy} onClick={async()=>{if(await remove(last.id))restore(last.text)}}>Отменить</button></div>
+   return last&&<div className="nx-undo"><span>{last.text}</span><button disabled={busy} onClick={async()=>{if(await remove(last.id,true))restore(last.text)}}>Отменить</button></div>
  }
  const tabs:Record<Page,string>={folders:'Папки',notes:'Заметки',later:'Позже'};
  const clean=folder?.name.trim()||'';
