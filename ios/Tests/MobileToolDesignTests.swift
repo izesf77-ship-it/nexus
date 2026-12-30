@@ -26,9 +26,16 @@ final class MobileToolDesignTests: XCTestCase {
         XCTAssertTrue(store.edit { $0.folders = [folder, NXFolder(name: "Близкие", chats: ["0", "2"])] })
         let api = APIClient(baseURL: URL(string: "http://127.0.0.1:1")!)
         let text = "Захвати с собой на встречу эскизы новой обложки"
+        XCTAssertTrue(store.edit {
+            $0.entries = [NXEntry(kind: .task, text: text, tag: "Работа"),
+                          NXEntry(kind: .note, text: "Кофейня у парка открыта до 20:00"),
+                          NXEntry(kind: .send, text: "Встречаемся в кофейне в 11?", chat: "0", date: Date().addingTimeInterval(3600))]
+        })
         for dark in [false, true] {
             let scenes: [(String, AnyView)] = [
                 ("folders", AnyView(NXDaybook(store: store, chats: chats, accent: NXColor.accent, close: {}))),
+                ("journal", AnyView(NXDaybook(store: store, chats: chats, accent: NXColor.accent, close: {}, page: 1))),
+                ("queue", AnyView(NXDaybook(store: store, chats: chats, accent: NXColor.accent, close: {}, page: 2))),
                 ("selection", AnyView(NXFolderEditor(initial: folder, store: store, chats: chats, accent: NXColor.accent, close: {}))),
                 ("notes", AnyView(NXEntryEditor(store: store, initialText: text, chat: nil, reply: nil, kind: .note, saved: {}))),
                 ("reminder", AnyView(NXEntryEditor(store: store, initialText: text, chat: "0", reply: nil, kind: .reminder, saved: {}))),
