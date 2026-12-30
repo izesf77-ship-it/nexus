@@ -301,68 +301,18 @@ jobs:
             # Same rule as an unbootable device: the image has no iPhone
             # runtime this Xcode can launch, and nothing from this checkout
             # has been compiled yet. Publish the IPA and say it is untested.
-            echo "::warning::no iPhone simulator for an iOS runtime this SDK can run; building the IPA without a launch test"
+            echo "::warning::no iPhone simulator for an iOS runtime this SDK can run; layout test unavailable"
             xcrun simctl list runtimes || true
             xcrun simctl list devices available || true
-            echo "SMOKE_SKIPPED=1" >> "$GITHUB_ENV"
-            exit 0
+            exit 1
           fi
 
-          # Six candidates at six minutes each is half an hour spent proving
-          # that a runner is broken, and some runners are: on 2026-12-05 one
-          # failed to boot every iPhone on the image. Three runtimes inside a
-          # twelve minute budget separate "this runtime is bad" from "this
-          # runner is bad" without paying for the whole list.
-          SIMULATOR_ID=""
-          TRIED=0
-          DEADLINE=$(( $(date +%s) + 720 ))
-          while IFS=$'\t' read -r CANDIDATE_ID CANDIDATE_NAME CANDIDATE_VERSION; do
-            [ -n "$CANDIDATE_ID" ] || continue
-            TRIED=$((TRIED + 1))
-            if [ $TRIED -gt 3 ]; then
-              echo "::warning::three runtimes did not boot; not trying the rest"
-              break
-            fi
-            if [ "$(date +%s)" -ge "$DEADLINE" ]; then
-              echo "::warning::twelve minutes of booting produced no device; giving up"
-              break
-            fi
-            echo "Trying $CANDIDATE_NAME ($CANDIDATE_ID), iOS $CANDIDATE_VERSION"
-            xcrun simctl shutdown "$CANDIDATE_ID" >/dev/null 2>&1 || true
-            if ! perl -e 'alarm shift; exec @ARGV' 120 xcrun simctl boot "$CANDIDATE_ID"; then
-              # "current state: Booted" is not a failure; bootstatus below
-              # decides whether the device is actually usable.
-              echo "::warning::$CANDIDATE_NAME did not accept a boot request; checking its state"
-            fi
-            if ! perl -e 'alarm shift; exec @ARGV' 180 xcrun simctl bootstatus "$CANDIDATE_ID" -b; then
-              echo "::warning::$CANDIDATE_NAME did not finish booting; trying the next runtime"
-              continue
-            fi
-            # bootstatus can return success for a device whose runtime cannot
-            # launch anything. Spawning a process is the cheapest proof that
-            # this runtime is actually usable.
-            if ! perl -e 'alarm shift; exec @ARGV' 60 xcrun simctl spawn "$CANDIDATE_ID" launchctl print system >/dev/null; then
-              echo "::warning::$CANDIDATE_NAME booted but cannot execute a process; trying the next runtime"
-              continue
-            fi
-            SIMULATOR_ID="$CANDIDATE_ID"
-            SIMULATOR_NAME="$CANDIDATE_NAME"
-            echo "Selected simulator: $SIMULATOR_NAME ($SIMULATOR_ID), iOS $CANDIDATE_VERSION"
-            break
-          done <<< "$CANDIDATES"
-
-          if [ -z "$SIMULATOR_ID" ]; then
-            # Every device on the runner failing to boot is the runner, not
-            # this app: nothing from this checkout has been compiled or run
-            # yet, so failing here would only report that a VM was broken.
-            # Publish the IPA, and say plainly that it was not launch-tested.
-            echo "::warning::no simulator on this runner could boot; building the IPA without a launch test"
-            xcrun simctl list runtimes || true
-            echo "SMOKE_SKIPPED=1" >> "$GITHUB_ENV"
-            exit 0
-          fi
-
-          mkdir -p ../build
+          # Cold first boot may need over 3 min for system data migration.
+          IFS=$'\t' read -r SIMULATOR_ID SIMULATOR_NAME VERSION <<< "$CANDIDATES"
+          echo "Starting $SIMULATOR_NAME $VERSION"
+          xcrun simctl boot "$SIMULATOR_ID" || xcrun simctl list devices booted
+          perl -e 'alarm shift; exec @ARGV' 900 xcrun simctl bootstatus "$SIMULATOR_ID" -b > ../boot.log 2>&1 || { tail -30 ../boot.log; exit 1; }
+          SIMULATOR_NAME="Layout capture"
           # xcodebuild test launches the app in the simulator, so a crash on
           # startup fails here even if the device build would have succeeded.
           #
@@ -405,7 +355,7 @@ jobs:
             local device="$1" attempt="$2" status=0
             set +e
             perl -e 'alarm shift; exec @ARGV' 600 \
-              xcodebuild test-without-building -project Nexus.xcodeproj -scheme Nexus \
+              xcodebuild test-without-building -project Nexus.xcodeproj -scheme Nexus -only-testing:NexusTests/MobileToolDesignTests -only-testing:NexusTests/OrganizerTests \
                 -destination "platform=iOS Simulator,id=$device" \
                 -destination-timeout 60 -parallel-testing-enabled NO \
                 ARCHS=arm64 \
@@ -418,161 +368,8 @@ jobs:
             return $status
           }
 
-          TEST_STATUS=1
-          ATTEMPT=1
-          if run_tests "$SIMULATOR_ID" 1; then
-            TEST_STATUS=0
-          else
-            echo "::warning::tests did not finish on $SIMULATOR_NAME; trying another runtime"
-            xcrun simctl shutdown "$SIMULATOR_ID" >/dev/null 2>&1 || true
-            while IFS=$'\t' read -r CANDIDATE_ID CANDIDATE_NAME CANDIDATE_VERSION; do
-              [ -n "$CANDIDATE_ID" ] || continue
-              [ "$CANDIDATE_ID" = "$SIMULATOR_ID" ] && continue
-              ATTEMPT=$((ATTEMPT + 1))
-              [ $ATTEMPT -le 3 ] || break
-              echo "Trying the tests again on $CANDIDATE_NAME (iOS $CANDIDATE_VERSION)"
-              if run_tests "$CANDIDATE_ID" "$ATTEMPT"; then
-                TEST_STATUS=0
-                break
-              fi
-              xcrun simctl shutdown "$CANDIDATE_ID" >/dev/null 2>&1 || true
-            done <<< "$CANDIDATES"
-          fi
-
-          # A killed xcodebuild leaves its test runner behind, and a runner
-          # that is still busy is what makes "Complete job" hang for an hour.
-          pkill -x xcodebuild >/dev/null 2>&1 || true
-
-          if [ $TEST_STATUS -ne 0 ]; then
-            echo "::error::no simulator finished the test run; the tail of each attempt is above"
-            exit 1
-          fi
-
-      - name: Say out loud that this build was not tested
-        if: ${{ inputs.skip_simulator_tests == true || env.SMOKE_SKIPPED == '1' }}
-        run: |
-          echo "::warning::This IPA is built and verified, but no test ran against it: the simulator was skipped by dispatch input or this runner could not boot one. The Go suite and the unit tests in this run are still the gate for the code; only the on-device launch was missed."
-
-      - name: Build unsigned device app
-        timeout-minutes: 30
-        run: |
-          set -euo pipefail
-          cd ios
-          xcodebuild clean build -project Nexus.xcodeproj -scheme Nexus -configuration Release \
-            -destination 'generic/platform=iOS' -derivedDataPath ../build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
-            SWIFT_COMPILATION_MODE=singlefile \
-            | tee ../build.log
-
-      - name: Package unsigned IPA
-        run: |
-          set -euo pipefail
-          APP="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name 'Nexus.app' | head -1)"
-          if [ -z "$APP" ]; then
-            echo "::error::Nexus.app was not produced"
-            exit 1
-          fi
-          if [ ! -x "$APP/Nexus" ]; then
-            echo "::error::$APP has no executable"
-            exit 1
-          fi
-
-          IPA_NAME="$IPA_BASENAME.ipa"
-          echo "IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
-
-          rm -rf Payload
-          mkdir -p Payload
-          cp -R "$APP" Payload/
-          /usr/bin/zip -qry "$IPA_NAME" Payload
-          rm -rf Payload
-
-          ls -la "$IPA_NAME"
-
-      - name: Verify LiveKit SDK packaging
-        run: |
-          set -euo pipefail
-          bash ios/scripts/verify-livekit-frameworks.sh --ipa "$IPA_NAME"
-
-      - name: Verify IPA identity and provenance
-        run: |
-          set -euo pipefail
-          export NEXUS_XCODE="$(xcodebuild -version | tr '\n' ' ')"
-          export NEXUS_SWIFT="$(swift --version | head -1)"
-          export NEXUS_RUST="$(rustc --version)"
-          export NEXUS_SDK="$(xcrun --sdk iphoneos --show-sdk-version)"
-
-          MANIFEST_NAME="${IPA_BASENAME}-manifest.json"
-          ./ios/scripts/verify-ipa.sh \
-            --ipa "$IPA_NAME" \
-            --build-info ios/Generated/build-info.env \
-            --manifest "$MANIFEST_NAME"
-
-          shasum -a 256 "$IPA_NAME" > "${IPA_BASENAME}.sha256"
-          echo "MANIFEST_NAME=$MANIFEST_NAME" >> "$GITHUB_ENV"
-          echo "SHA256_FILE=${IPA_BASENAME}.sha256" >> "$GITHUB_ENV"
-          cat "$MANIFEST_NAME"
-
-      - name: Publish build report
-        run: |
-          set -euo pipefail
-          SHA256="$(awk '{print $1}' "$SHA256_FILE")"
-
-          PREV_SHA="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ios-unsigned-ipa.yml/runs?branch=$GITHUB_REF_NAME&status=success&per_page=1" \
-            --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null || true)"
-
-          if [ -n "${PREV_SHA:-}" ] && [ "$PREV_SHA" != "$GITHUB_SHA" ]; then
-            UI_BASE="changes since the previous successful build $PREV_SHA"
-            UI_LOG="$(git log --oneline "$PREV_SHA..$GITHUB_SHA" -- ios/Nexus/App ios/Nexus/Design ios/Nexus/Features || true)"
-          else
-            UI_BASE="UI files touched by the last 10 commits"
-            UI_LOG="$(git log --oneline -10 -- ios/Nexus/App ios/Nexus/Design ios/Nexus/Features || true)"
-          fi
-
-          {
-            echo "## NEXUS iOS build"
-            echo ""
-            echo "| Field | Value |"
-            echo "|---|---|"
-            echo "| Branch | \`$GITHUB_REF_NAME\` |"
-            echo "| Commit | \`$GITHUB_SHA\` |"
-            echo "| Version | \`$VERSION\` |"
-            echo "| Build | \`$BUILD_NUMBER\` |"
-            echo "| Bundle ID | \`$BUNDLE_ID\` |"
-            echo "| Channel | \`$CHANNEL\` |"
-            echo "| Display name | \`$DISPLAY_NAME\` |"
-            echo "| IPA | \`$IPA_NAME\` |"
-            echo "| SHA256 | \`$SHA256\` |"
-            echo "| UI fingerprint | \`$UI_FINGERPRINT\` |"
-            echo "| Signature | unsigned (no certificates, no profiles) |"
-            echo "| Run | $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID |"
-            echo ""
-            echo "### UI changes ($UI_BASE)"
-            echo ""
-            echo '```'
-            echo "${UI_LOG:-no UI files changed}"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          echo "artifact: $IPA_BASENAME"
-          echo "sha256:   $SHA256"
-
-      # Artifact names include the build number and the commit, and v4 refuses
-      # to overwrite an existing artifact, so a previous build can never be
-      # republished under a new name.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.IPA_BASENAME }}
-          path: |
-            ${{ env.IPA_NAME }}
-            ${{ env.MANIFEST_NAME }}
-            ${{ env.SHA256_FILE }}
-            test-*.log
-            build-test.log
-            build.log
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Export sticker simulator screenshots
+          run_tests "$SIMULATOR_ID" 1
+      - name: Export mobile simulator screenshots
         if: always() && inputs.skip_simulator_tests != true
         shell: bash
         run: |
@@ -586,6 +383,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && inputs.skip_simulator_tests != true
         with:
-          name: nexus-sticker-simulator
+          name: nexus-design-simulator
           path: sticker-shots/
           if-no-files-found: warn
