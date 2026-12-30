@@ -1478,8 +1478,14 @@ struct ChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func canTranscribe(_ message: ChatMessage) -> Bool {
+        guard message.status == .sent, !message.isDeleted, let media = message.media else { return false }
+        return media.kind == .voice || media.kind == .videoNote
+    }
+
     private func actionHeight(_ message: ChatMessage) -> CGFloat {
         var count = 5 // extra reaction, reply, forward, reminder, note
+        if canTranscribe(message) { count += 1 }
         if !message.text.isEmpty { count += 2 }
         if message.senderId == session.me?.id {
             count += message.media == nil ? 2 : 1
@@ -1535,8 +1541,7 @@ struct ChatView: View {
                         translating = message
                     }
                 }
-                if !message.isDeleted, let media = message.media,
-                   media.kind == .voice || media.kind == .videoNote {
+                if canTranscribe(message) {
                     actionRow("Расшифровать", false) {
                         session.actionTarget = nil
                         transcribing = message

@@ -19,9 +19,10 @@ struct AndroidTranscriptSheet: View {
     @State private var missing = false
     @State private var progress: Double?
     @State private var copied = false
+    @State private var closed = false
 
     private var valid: Bool {
-        session.phase == .signedIn && session.messages.contains {
+        !closed && session.phase == .signedIn && session.messages.contains {
             $0.id == messageID && !$0.isDeleted && $0.media?.mediaId == media.mediaId
         }
     }
@@ -31,7 +32,7 @@ struct AndroidTranscriptSheet: View {
             HStack {
                 Text("Расшифровка").font(.title2.bold())
                 Spacer()
-                Button("Готово") { stop(); dismiss() }
+                Button("Готово") { closeSheet() }
             }
             HStack(spacing: 4) {
                 languageButton("Русский","ru")
@@ -74,9 +75,9 @@ struct AndroidTranscriptSheet: View {
         .tint(palette.accent)
         .task(id: token) { await process(token, language, download) }
         .onChange(of: valid) { _, available in
-            if !available { stop(); dismiss() }
+            if !available && !closed { closeSheet() }
         }
-        .onDisappear { stop() }
+        .onDisappear { closed = true; stop() }
     }
 
     private func languageButton(_ title: String, _ code: String) -> some View {
@@ -88,6 +89,12 @@ struct AndroidTranscriptSheet: View {
                 .foregroundStyle(language == code ? palette.accentText : palette.text)
                 .background(language == code ? palette.accentSolid : Color.clear, in: Capsule())
         }.buttonStyle(.plain)
+    }
+
+    private func closeSheet() {
+        closed = true
+        stop()
+        dismiss()
     }
 
     private func stop() {
@@ -108,7 +115,8 @@ struct AndroidTranscriptSheet: View {
     }
 
     @MainActor private func process(_ id: String, _ lang: String, _ install: Bool) async {
-        guard token == id, !Task.isCancelled, valid else { return }
+        guard token == id, !Task.isCancelled else { return }
+        guard valid else { closeSheet(); return }
         defer {
             _ = AndroidBridge.transcript("cancel",id,lang)
             if id == token { progress = nil; working = false }
