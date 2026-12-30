@@ -15,6 +15,12 @@ extension EnvironmentValues {
     }
 }
 
+extension NXPalette {
+    // Composited over the actual field, card or sheet rather than assuming
+    // every secondary label sits on the main application background.
+    var toolSecondary: Color { text.opacity(0.75) }
+}
+
 struct NXToolHeader: View {
     let title: String
     var action = "Готово"
@@ -44,7 +50,7 @@ struct NXToolTabs: View {
                 Button { choose(i) } label: {
                     Text(titles[i]).font(.subheadline.bold()).multilineTextAlignment(.center)
                         .padding(.horizontal, 3).frame(maxWidth: .infinity, minHeight: 44)
-                        .foregroundStyle(selected == i ? p.text : p.textSecondary)
+                        .foregroundStyle(selected == i ? p.text : p.toolSecondary)
                         .background(selected == i ? p.card : Color.clear, in: Capsule())
                 }.buttonStyle(.plain)
                 .accessibilityLabel(Text(titles[i] + (selected == i ? ", выбрано" : "")))
@@ -59,11 +65,11 @@ struct NXToolSearch: View {
     @Environment(\.nxTools) private var p
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(p.textSecondary)
+            Image(systemName: "magnifyingglass").foregroundStyle(p.toolSecondary)
             TextField(hint, text: $query).textFieldStyle(.plain).foregroundStyle(p.text)
             if !query.isEmpty {
                 Button { query = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(p.textSecondary)
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(p.toolSecondary)
                         .frame(width: 44, height: 44)
                 }.buttonStyle(.plain).accessibilityLabel(Text("Очистить поиск"))
             }
@@ -99,7 +105,7 @@ struct NXToolHint: View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: icon)
             Text(text).frame(maxWidth: .infinity, alignment: .leading)
-        }.font(.footnote).foregroundStyle(p.textSecondary).padding(.horizontal, 4)
+        }.font(.footnote).foregroundStyle(p.toolSecondary).padding(.horizontal, 4)
     }
 }
 
@@ -113,7 +119,7 @@ struct NXToolEmpty: View {
             Image(systemName: icon).font(.title2).foregroundStyle(p.accentText)
                 .frame(width: 52, height: 52).background(p.accentSolid, in: Circle()).padding(.bottom, 4)
             Text(title).font(.headline).foregroundStyle(p.text)
-            Text(hint).font(.subheadline).foregroundStyle(p.textSecondary)
+            Text(hint).font(.subheadline).foregroundStyle(p.toolSecondary)
         }.multilineTextAlignment(.center).padding(18).frame(maxWidth: .infinity)
     }
 }
@@ -172,7 +178,7 @@ struct NXTranscriptPanel: View {
                             else if busy { ProgressView() }
                             else { Image(systemName: download == nil ? "mic" : "arrow.down.circle").font(.title2) }
                             Text(status).font(.subheadline).multilineTextAlignment(.center)
-                        }.foregroundStyle(p.textSecondary).padding(18).frame(maxWidth: .infinity)
+                        }.foregroundStyle(p.toolSecondary).padding(18).frame(maxWidth: .infinity)
                             .background(p.card, in: RoundedRectangle(cornerRadius: 18))
                         if !busy {
                             NXToolAction(title: download ?? "Повторить",
