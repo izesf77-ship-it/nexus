@@ -151,11 +151,22 @@ targets:
     sources: [Tests]
     dependencies:
       - target: Nexus
+  NexusSwipeTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [SwipeTests]
+    settings:
+      base:
+        TEST_TARGET_NAME: Nexus
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: Nexus
 schemes:
   Nexus:
     build:
       targets:
         Nexus: all
         NexusTests: [test]
+        NexusSwipeTests: [test]
     test:
-      targets: [NexusTests]
+      targets: [NexusTests, NexusSwipeTests]

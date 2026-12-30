@@ -355,7 +355,7 @@ jobs:
             local device="$1" attempt="$2" status=0
             set +e
             perl -e 'alarm shift; exec @ARGV' 600 \
-              xcodebuild test-without-building -project Nexus.xcodeproj -scheme Nexus -only-testing:NexusTests/MobileToolDesignTests -only-testing:NexusTests/OrganizerTests \
+              xcodebuild test-without-building -project Nexus.xcodeproj -scheme Nexus -only-testing:NexusTests/OrganizerTests -only-testing:NexusTests/Stage17ChatUITests -only-testing:NexusSwipeTests \
                 -destination "platform=iOS Simulator,id=$device" \
                 -destination-timeout 60 -parallel-testing-enabled NO \
                 ARCHS=arm64 \

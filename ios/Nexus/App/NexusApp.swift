@@ -9,6 +9,19 @@ struct NexusApp: App {
 
     var body: some Scene {
         WindowGroup {
+            #if targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["NEXUS_TEST_LOCAL_SWIPE"] == "1" {
+                ChatsTab().environmentObject(session).environmentObject(appearance)
+            } else {
+                mainScreen
+            }
+            #else
+            mainScreen
+            #endif
+        }
+    }
+
+    private var mainScreen: some View {
             NXScreenGate()
                 .background(NXAppPrivacyCover(active: NXScreenLock.shared.enabled && scenePhase != .active))
                 .environmentObject(session)
@@ -38,7 +51,6 @@ struct NexusApp: App {
                         break
                     }
                 }
-        }
     }
 
     private var preferredScheme: ColorScheme? {
@@ -357,6 +369,18 @@ final class AppSession: ObservableObject {
             self.phase = .blocked(error.localizedDescription)
         }
         MediaStore.shared.attach(self.api)
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["NEXUS_TEST_LOCAL_SWIPE"] == "1" {
+            let chat = APIChat(id: "local-swipe-qa", type: "direct", title: "Тест свайпа", peer: nil,
+                               unreadCount: 0, lastSeq: 80, lastMessage: nil, createdAt: nil, official: false)
+            applyChats([chat])
+            let now = Date()
+            messages[chat.id] = (1...80).map { i in
+                ChatMessage(id: "row-\(i)", chatId: chat.id, seq: Int64(i), senderId: "test",
+                            text: "Сообщение \(i)", createdAt: now.addingTimeInterval(Double(i-80)), status: .sent)
+            }
+        }
+        #endif
     }
 
     // MARK: - Запуск
@@ -1649,6 +1673,9 @@ final class AppSession: ObservableObject {
     }
 
     func loadMessages(for chat: APIChat) async {
+        #if targetEnvironment(simulator)
+        if chat.id == "local-swipe-qa", ProcessInfo.processInfo.environment["NEXUS_TEST_LOCAL_SWIPE"] == "1" { return }
+        #endif
         // Черновик — не серверный чат: ни REST-истории, ни MLS-группы, ни
         // read receipt. Он существует только на экране до первого действия.
         if isDraftChat(chat.id) { return }
