@@ -31,6 +31,21 @@ PY
 )
     if [ -n "$point" ]; then break;fi
   done
+  if [ "$n" = 0 ]; then
+    # The fixture seeds its folders after the first frame. Compare compositor output
+    # with accessibility and exercise all three tabs before capturing the return.
+    sleep 6
+    adb exec-out screencap -p > captures/folders-initial.png
+    for target in 1 2 0; do
+      x=$((215+target*325))
+      adb shell input tap "$x" 490
+      sleep 3
+      adb exec-out screencap -p > "captures/tap-$target.png"
+      adb shell uiautomator dump /sdcard/menu.xml >/dev/null
+      adb pull /sdcard/menu.xml "captures/tap-$target.xml" >/dev/null
+    done
+  fi
+  sleep 2
   adb exec-out screencap -p > captures/page-$n.png
   test -n "$point"
   adb shell input tap $point
