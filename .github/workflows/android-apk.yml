@@ -222,6 +222,14 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-${{ runner.arch }}-
 
+      - name: Create ephemeral test fixture debug store on clean CI worker
+        run: |
+          set -eu
+          mkdir -p "$HOME/.android"
+          if ! test -f "$HOME/.android/debug.keystore"; then
+            keytool -genkeypair -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 3 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
       - name: Assemble x86_64 APK
         env:
           SKIP_EXPORT_ARCHS: x86_64
