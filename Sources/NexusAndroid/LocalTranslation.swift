@@ -30,7 +30,7 @@ struct NXLocalTranslation: View {
                     if working {
                         HStack(spacing: 12) {
                             ProgressView()
-                            Text("Переводим…").foregroundStyle(p.textSecondary)
+                            Text("Переводим…").foregroundStyle(p.toolSecondary)
                         }.padding(12)
                     }
                     if failed {
@@ -40,11 +40,11 @@ struct NXLocalTranslation: View {
                         }
                     }
                     if !result.isEmpty {
-                        Text(direction == 0 ? "Русский" : "English").font(.subheadline.bold()).foregroundStyle(p.textSecondary)
+                        Text(direction == 0 ? "Русский" : "English").font(.subheadline.bold()).foregroundStyle(p.toolSecondary)
                         NXToolText(text: result, copyable: true)
                     }
                     if direction < 0 { NXToolHint(icon: "arrow.up", text: "Выберите направление перевода") }
-                    Text("Оригинал").font(.subheadline.bold()).foregroundStyle(p.textSecondary)
+                    Text("Оригинал").font(.subheadline.bold()).foregroundStyle(p.toolSecondary)
                     NXToolText(text: source, copyable: false)
                     NXToolHint(icon: "lock.fill", text: "Перевод на устройстве. Для первой загрузки языка нужен интернет.")
                 }.padding(.vertical, 4)

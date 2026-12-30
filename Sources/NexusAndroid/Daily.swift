@@ -334,7 +334,7 @@ struct NXDaybook: View {
                         Spacer(minLength: 0)
                         Text(String(item.chats.filter { availableIDs.contains($0) }.count)).font(.subheadline)
                         Image(systemName: "chevron.right").font(.footnote.bold())
-                    }.foregroundStyle(p.textSecondary).padding(12).background(p.card, in: RoundedRectangle(cornerRadius: 16))
+                    }.foregroundStyle(p.toolSecondary).padding(12).background(p.card, in: RoundedRectangle(cornerRadius: 16))
                 }.buttonStyle(.plain)
             }
         }
@@ -358,7 +358,7 @@ struct NXDaybook: View {
                             Image(systemName: "clock")
                             Text("Автоудаление")
                             Spacer()
-                            Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(p.textSecondary)
+                            Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(p.toolSecondary)
                         }.frame(minHeight: 52)
                     }.buttonStyle(.plain)
                 }
@@ -389,11 +389,11 @@ struct NXDaybook: View {
                     Text("Синхронизация").font(.subheadline.bold())
                     Spacer()
                     Image(systemName: showSync ? "chevron.up" : "chevron.down")
-                }.frame(minHeight: 44).foregroundStyle(p.textSecondary)
+                }.frame(minHeight: 44).foregroundStyle(p.toolSecondary)
             }.buttonStyle(.plain)
             if showSync {
                 Text("Папки, заметки, задачи и черновики передаются в зашифрованном виде. Запустите обмен на каждом устройстве. Очередь и напоминания остаются здесь.")
-                    .font(.footnote).foregroundStyle(p.textSecondary)
+                    .font(.footnote).foregroundStyle(p.toolSecondary)
                 NXToolAction(title: store.syncing ? "Синхронизация…" : "Синхронизировать", icon: "arrow.clockwise") {
                     Task { await store.synchronize() }
                 }.disabled(store.syncing)
@@ -406,7 +406,7 @@ struct NXDaybook: View {
         let list = store.value.entries.filter { item in
             let personal = item.kind == .task || item.kind == .note
             if page == 2 { return !personal }
-            return personal && (filter.isEmpty || (item.text + " " + item.tag).lowercased().contains(filter.lowercased()))
+            return personal && (filter.isEmpty || (item.text + " #" + item.tag).lowercased().contains(filter.lowercased()))
         }
         if page == 1 { return list }
         return list.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
@@ -425,14 +425,14 @@ struct NXDaybook: View {
             VStack(alignment:.leading,spacing:6) {
                 if let when = entry.date {
                     Text((entry.kind == .send ? "Отправка" : "Напоминание") + " · " + NXLocalDate.label(when))
-                        .font(.caption.bold()).foregroundStyle(p.textSecondary)
+                        .font(.caption.bold()).foregroundStyle(p.toolSecondary)
                 }
                 if let id = entry.chat, let title = chats.first(where:{$0.id == id})?.title {
                     Text(title).font(.caption.bold())
                 }
-                Text(entry.text).foregroundStyle(entry.done ? p.textSecondary : p.text)
+                Text(entry.text).foregroundStyle(entry.done ? p.toolSecondary : p.text)
                 if entry.claimed == true {
-                    Text("Проверьте отправку в чате. Автоповтор отключён.").font(.caption).foregroundStyle(Color.orange)
+                    Label("Проверьте отправку в чате. Автоповтор отключён.", systemImage: "exclamationmark.circle").font(.caption.bold()).foregroundStyle(p.text)
                 }
                 if !entry.tag.isEmpty {
                     Text("#" + entry.tag).font(.caption.bold())
@@ -440,7 +440,7 @@ struct NXDaybook: View {
                 }
             }.frame(maxWidth:.infinity, alignment:.leading).padding(.vertical,12)
             Button { removing = entry; confirmRemoval = true } label: {
-                Image(systemName:"trash").foregroundStyle(p.textSecondary).frame(width:44,height:44)
+                Image(systemName:"trash").foregroundStyle(p.toolSecondary).frame(width:44,height:44)
             }.buttonStyle(.plain).accessibilityLabel(Text(entry.kind == .send ? "Убрать из очереди" : "Удалить"))
         }.padding(.leading,entry.kind == .task || entry.kind == .reminder ? 2 : 14)
          .padding(.trailing,2).padding(.vertical,4).foregroundStyle(p.text).background(p.card,in:RoundedRectangle(cornerRadius:16))
@@ -486,7 +486,7 @@ struct NXFolderEditor: View {
                     if chats.count > 6 { NXToolSearch(hint: "Найти чат", query: $search) }
                     let visible = chats.filter { search.isEmpty || $0.title.lowercased().contains(search.lowercased()) }
                     if visible.isEmpty {
-                        Text(chats.isEmpty ? "Сначала начните переписку" : "Чаты не найдены").foregroundStyle(p.textSecondary)
+                        Text(chats.isEmpty ? "Сначала начните переписку" : "Чаты не найдены").foregroundStyle(p.toolSecondary)
                     }
                     ForEach(visible) { chat in
                         Button {
@@ -495,7 +495,7 @@ struct NXFolderEditor: View {
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: draft.chats.contains(chat.id) ? "checkmark.circle.fill" : "circle")
-                                    .font(.title3).foregroundStyle(draft.chats.contains(chat.id) ? accent : p.textSecondary)
+                                    .font(.title3).foregroundStyle(draft.chats.contains(chat.id) ? accent : p.toolSecondary)
                                 Text(chat.title).lineLimit(2)
                                 Spacer(minLength: 0)
                             }.padding(.horizontal, 14).frame(minHeight: 52).background(p.card, in: RoundedRectangle(cornerRadius: 16))
@@ -562,7 +562,7 @@ struct NXEntryEditor: View {
                         .background(p.card, in: RoundedRectangle(cornerRadius: 18))
                     if kind == .note {
                         HStack(spacing: 10) {
-                            Text("#").foregroundStyle(p.textSecondary)
+                            Text("#").foregroundStyle(p.toolSecondary)
                             TextField("Метка, например «Работа»", text: $tag).textFieldStyle(.plain)
                         }.padding(14).background(p.card, in: RoundedRectangle(cornerRadius: 16))
                         if tag.count > 32 { Text("Метка до 32 символов").font(.footnote).foregroundStyle(Color.red) }
@@ -626,7 +626,6 @@ struct NXDelayBar: View {
             HStack {
                 Image(systemName:"clock")
                 Text(item.text).font(.subheadline).lineLimit(1).frame(maxWidth:.infinity,alignment:.leading)
-                Spacer()
                 Button("Отменить") {
                     if store.remove(item) { restore(item.text) }
                 }.font(.subheadline.bold()).frame(minHeight:44)
@@ -643,11 +642,10 @@ struct NXDailyNotice: View {
             if let item = store.notice {
                 HStack(spacing:12) {
                     Image(systemName:"bell")
-                    Text(item.text).lineLimit(3).font(.subheadline)
-                    Spacer()
+                    Text(item.text).lineLimit(3).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
                     Button("Готово") {
                         store.complete(item)
-                    }
+                    }.font(.subheadline.bold()).frame(minHeight: 44)
                 }.padding(14).foregroundStyle(p.text).background(p.card,in:RoundedRectangle(cornerRadius:18)).shadow(color:Color.black.opacity(0.14),radius:8,y:3).padding(12)
             }
             Spacer()
@@ -686,7 +684,7 @@ struct NXTimers: View {
                                 HStack {
                                     Text(chat.title).lineLimit(2)
                                     Spacer()
-                                    Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(p.textSecondary)
+                                    Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(p.toolSecondary)
                                 }.padding(.horizontal, 14).frame(minHeight: 52).background(p.card, in: RoundedRectangle(cornerRadius: 16))
                             }.buttonStyle(.plain)
                         }
@@ -711,11 +709,11 @@ struct NXTimers: View {
                         Text(label(n))
                         Spacer()
                         Image(systemName: (proposed ?? days) == n ? "checkmark.circle.fill" : "circle")
-                            .font(.title3).foregroundStyle((proposed ?? days) == n ? accent : p.textSecondary)
+                            .font(.title3).foregroundStyle((proposed ?? days) == n ? accent : p.toolSecondary)
                     }.padding(.horizontal, 14).frame(minHeight: 52).background(p.card, in: RoundedRectangle(cornerRadius: 16))
                 }.buttonStyle(.plain).disabled(saving)
             }
-            Text("Новый срок не отменит уже назначенное удаление.").font(.footnote).foregroundStyle(p.textSecondary)
+            Text("Новый срок не отменит уже назначенное удаление.").font(.footnote).foregroundStyle(p.toolSecondary)
             if let n = proposed, n != days {
                 NXToolAction(title: saving ? "Сохраняем…" : "Применить", icon: "checkmark", primary: true) {
                     saving = true
