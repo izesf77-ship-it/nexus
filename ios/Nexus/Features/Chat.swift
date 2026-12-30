@@ -667,10 +667,9 @@ struct DialogueView: View {
                             .onDisappear { if #unavailable(iOS 18.0) { reader.tail(false) } }
                     }
                     .padding(.vertical, 12)
-                    .background(NXTranscriptScrollProbe(host: scrollHost))
+                    .background(NXTranscriptScrollProbe(host: scrollHost, reader: reader))
                 }
                 .modifier(NXTranscriptPosition(reader: reader))
-                .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { _ in reader.cancelJump() })
                 .scrollDismissesKeyboard(.interactively)
                 .scrollIndicators(.hidden)
                 // Тап по свободной области ленты убирает клавиатуру, но не
@@ -2326,28 +2325,60 @@ struct NXChatPopBridge: UIViewControllerRepresentable {
 
 private struct NXTranscriptScrollProbe: UIViewRepresentable {
     let host: NXTranscriptScrollHost
+    let reader: NXReader
+
     final class Anchor: UIView {
         weak var host: NXTranscriptScrollHost?
+        weak var reader: NXReader?
+        private weak var observed: UIScrollView?
+
+        // Observe UIKit's existing pan. A second SwiftUI DragGesture across
+        // the transcript can take the screen-edge swipe from the navigation stack.
+        @objc private func didPan(_ pan: UIPanGestureRecognizer) {
+            guard pan.state == .began else { return }
+            reader?.cancelJump()
+        }
+
+        func detach() {
+            guard let observed else { return }
+            observed.panGestureRecognizer.removeTarget(self, action: #selector(didPan(_:)))
+            if host?.scroll === observed { host?.scroll = nil }
+            self.observed = nil
+        }
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
+            detach()
             guard window != nil else { return }
             var parent = superview
             while let view = parent {
                 if let scroll = view as? UIScrollView {
+                    observed = scroll
                     host?.scroll = scroll
+                    scroll.panGestureRecognizer.addTarget(self, action: #selector(didPan(_:)))
                     break
                 }
                 parent = view.superview
             }
         }
     }
+
     func makeUIView(context: Context) -> Anchor {
         let view = Anchor()
         view.host = host
+        view.reader = reader
         view.isUserInteractionEnabled = false
         return view
     }
-    func updateUIView(_ uiView: Anchor, context: Context) { uiView.host = host }
+
+    func updateUIView(_ uiView: Anchor, context: Context) {
+        uiView.host = host
+        uiView.reader = reader
+    }
+
+    static func dismantleUIView(_ uiView: Anchor, coordinator: ()) {
+        uiView.detach()
+    }
 }
 
 private struct NXTranscriptPosition: ViewModifier {
