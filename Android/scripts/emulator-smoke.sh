@@ -22,6 +22,7 @@
 #   SMOKE_WAIT  seconds to let the app start before checks (default: 20)
 #   ANDROID_SERIAL / adb already configured by the emulator runner
 set -uo pipefail
+source "$(dirname "$0")/capture-ui.sh" || exit 2
 
 PKG="com.nexus.messenger.android"
 ACTIVITY="nexus.android.MainActivity"
@@ -125,8 +126,7 @@ adb shell dumpsys window > "$OUT/emulator-window.txt" 2>/dev/null || true
 # The process being alive on MainActivity is not enough: an app stuck on its
 # in-app splash also passes that check. Capture the Compose accessibility tree
 # (best effort) and require the session bootstrap phase marker below.
-adb shell uiautomator dump /sdcard/nexus-ui.xml >/dev/null 2>&1 || true
-adb pull /sdcard/nexus-ui.xml "$OUT/emulator-ui.xml" >/dev/null 2>&1 || true
+capture_ui "$OUT/emulator-ui.xml" || true
 
 # Wait only on the stock launcher's dialog on an isolated CI emulator.
 # Never dismiss a NEXUS crash, a permission dialog or an unknown window.
@@ -151,8 +151,7 @@ PY
         read -r tap_x tap_y <<< "$wait_coords"
         adb shell input tap "$tap_x" "$tap_y"
         sleep 2
-        adb shell uiautomator dump /sdcard/nexus-ui.xml >/dev/null
-        adb pull /sdcard/nexus-ui.xml "$xml" >/dev/null
+        capture_ui "$xml" || fail "Could not inspect $stage after launcher wait"
     done
 }
 wait_for_launcher "$OUT/emulator-ui.xml" welcome
@@ -240,8 +239,7 @@ PY
 
 capture_form() {
     local screen="$1"
-    adb shell uiautomator dump "/sdcard/nexus-$screen.xml" >/dev/null || fail "Could not inspect $screen"
-    adb pull "/sdcard/nexus-$screen.xml" "$OUT/$screen.xml" >/dev/null || fail "No UI evidence for $screen"
+    capture_ui "$OUT/$screen.xml" || fail "No UI evidence for $screen"
     wait_for_launcher "$OUT/$screen.xml" "$screen"
     adb exec-out screencap -p > "$OUT/$screen.png"
 }

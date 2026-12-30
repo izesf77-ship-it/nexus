@@ -448,6 +448,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check UI capture retries and stale evidence rejection
+        run: bash Android/tests/capture-ui-test.sh
+
       - name: Download APK artifact
         uses: actions/download-artifact@v4
         with:
@@ -470,9 +473,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
           script: |
-            APK=$(ls -1 out/nexus-android-*-universal.apk | head -1)
-            echo "smoke APK: $APK"
-            SMOKE_OUT=emulator-smoke bash Android/scripts/emulator-smoke.sh "$APK"
+            SMOKE_OUT=emulator-smoke bash Android/scripts/emulator-smoke.sh out/nexus-android-*-universal.apk
 
       - name: Upload emulator logs
         if: always()
