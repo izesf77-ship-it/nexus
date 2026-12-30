@@ -461,6 +461,12 @@ class MediaBridge private constructor() {
         }
 
         @JvmStatic
+        fun localTranscript(command: String, token: String, language: String, value: String): String {
+            val ctx = context ?: return "unavailable"
+            return LocalTranscript.command(ctx, command, token, language, value)
+        }
+
+        @JvmStatic
         fun localReminder(id: String, epoch: String): Boolean {
             val c = context ?: return false
             return LocalReminder.update(c, id, epoch.toLongOrNull() ?: return false)

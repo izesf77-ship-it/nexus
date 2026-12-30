@@ -67,6 +67,7 @@ struct ChatView: View {
     let session: Session
     let chat: APIChat
     @State private var reader = NXReader()
+    @State private var transcribing: ChatMessage?
     @State private var translating: ChatMessage?
     @State private var entryRequest: NXEntry?
     private func planMessage() {
@@ -293,6 +294,11 @@ struct ChatView: View {
         }
             .background(p.chatChrome.ignoresSafeArea(edges: .top))
             .toolbar(.hidden, for: .navigationBar)
+            .sheet(item:$transcribing) { message in
+                if let media = message.media {
+                    AndroidTranscriptSheet(session: session, media: media, messageID: message.id)
+                }
+            }
             .sheet(item:$translating) { message in
                 if #available(iOS 18.0, *) { NXLocalTranslation(source:message.text) }
             }
@@ -1529,6 +1535,13 @@ struct ChatView: View {
                         translating = message
                     }
                 }
+                if !message.isDeleted, let media = message.media,
+                   media.kind == .voice || media.kind == .videoNote {
+                    actionRow("Расшифровать", false) {
+                        session.actionTarget = nil
+                        transcribing = message
+                    }
+                }
                 actionRow("Напомнить", false) {
                     session.actionTarget = nil
                     entryRequest = NXEntry(kind:.reminder,text:message.previewText,chat:chat.id)
@@ -1601,6 +1614,7 @@ struct ChatView: View {
 
     private func actionSymbol(_ title: String) -> String {
         switch title {
+        case "Расшифровать": return "mic.fill"
         case "Напомнить": return "bell"
         case "В заметки": return "bookmark"
         case "Ответить": return "arrowshape.turn.up.left"

@@ -9,3 +9,6 @@
 -keep class * implements skip.bridge.** { *; }
 -keep class **._ModuleBundleAccessor_* { *; }
 -keep class nexus.android.** { *; }
+
+# Vosk's native function names and JNA pointer classes are resolved at runtime.
+-keep class org.vosk.** { *; }

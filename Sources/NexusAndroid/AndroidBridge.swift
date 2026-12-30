@@ -327,6 +327,17 @@ enum AndroidBridge {
         #endif
     }
 
+    static func transcript(_ command: String, _ token: String, _ language: String, _ path: String = "") -> String {
+        #if os(Android)
+        guard let media, let result: String = try? media.localTranscript(command, token, language, path) else {
+            return "unavailable"
+        }
+        return result
+        #else
+        return "unavailable"
+        #endif
+    }
+
     static func translate(_ token:String,_ source:String,_ from:String,_ to:String,completion:@escaping (String)->Void) {
         #if os(Android)
         guard let media, let started:Bool = try? media.localTranslation(token,source,from,to),started else {

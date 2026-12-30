@@ -170,6 +170,8 @@ dependencies {
     // Full-size QR codes for themes exceed the shared profile encoder's limit.
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.google.mlkit:translate:17.0.3")
+    implementation("com.alphacephei:vosk-android:0.3.75@aar") { isTransitive = false }
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
     val cameraX = "1.4.2"
     implementation("androidx.camera:camera-core:$cameraX")
     implementation("androidx.camera:camera-camera2:$cameraX")

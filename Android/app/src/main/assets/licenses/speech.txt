@@ -1,0 +1,8 @@
+Vosk Android 0.3.75 — Alpha Cephei Inc., Apache-2.0
+https://github.com/alphacep/vosk-api
+Java Native Access 5.18.1 — JNA contributors. Apache-2.0 option selected.
+https://github.com/java-native-access/jna
+On-demand Vosk models by Alpha Cephei, Apache-2.0
+vosk-model-small-ru-0.22 and vosk-model-small-en-us-0.15
+https://alphacephei.com/vosk/models
+See Apache-2.0.txt and JNA.txt for license terms.
