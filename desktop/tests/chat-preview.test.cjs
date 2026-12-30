@@ -43,6 +43,8 @@ test('search is account-scoped, offline and limited to confirmed live text and c
  assert.equal(JSON.stringify(result).includes('NEVER'),false);
  assert.equal(c.chats.get(chat).unread_count,3);
  assert.equal((await c.searchLocal('owner','Билет',0,true)).total,0);
+ assert.equal((await c.searchLocal('owner','Билет',0,'group')).total,0);
+ assert.equal((await c.searchLocal('owner','Билет',0,'direct')).total,1);
  await assert.rejects(c.searchLocal('another','Билет'));
  await assert.rejects(c.searchLocal('owner','a'.repeat(257)));
  c.cache.groups[chat].blocked=true;

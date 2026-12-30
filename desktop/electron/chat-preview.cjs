@@ -5,7 +5,7 @@
 function install(C,{id,fault}) {
   // Same boundary as preview. Never pass the local phrase to the server,
   // restore an account, advance read state or return raw media descriptors.
-  C.prototype.searchLocal=function(owner,phrase,offset=0,saved=false) {
+  C.prototype.searchLocal=function(owner,phrase,offset=0,scope=false) {
     return this.serial(async()=>{
       if(!owner||owner!==this.user?.id||!this.ready||!this.cache)throw fault('Локальная история недоступна');
       if(typeof phrase!=='string'||phrase.length>256||!Number.isSafeInteger(offset)||offset<0)throw fault('Некорректный поиск');
@@ -14,7 +14,7 @@ function install(C,{id,fault}) {
       if(!term)return {hits,total:0};
       for(const [cid,chat] of this.chats) {
         const g=this.cache.groups[cid];
-        if((saved&&!chat.saved)||!g||chat.id!==cid||chat.official||chat.type==='system'||chat.type==='channel'||
+        if((scope===true&&!chat.saved)||((scope==='group'||scope==='direct')&&(chat.saved||chat.type!==scope))||!g||chat.id!==cid||chat.official||chat.type==='system'||chat.type==='channel'||
            g.dirty||g.blocked||(chat.saved&&!this.validSavedChat(chat)))continue;
         for(const row of g.items) {
           if(row.chatId!==cid||row.deletedAt||row.status!=='sent'||!Number.isSafeInteger(row.seq)||
@@ -22,6 +22,7 @@ function install(C,{id,fault}) {
           const index=row.text.toLowerCase().indexOf(term);
           if(index<0)continue;
           hits.push({chatId:cid,id:row.id,createdAt:row.createdAt,caption:!!row._media,
+            author:row.mine?'Вы':typeof row.senderName==='string'?row.senderName.slice(0,100):undefined,
             snippet:(index>30?'…':'')+row.text.slice(Math.max(0,index-30),index+term.length+74)});
         }
       }

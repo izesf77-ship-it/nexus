@@ -7,6 +7,7 @@ export function useReader(feed:RefObject<HTMLDivElement|null>,follow:RefObject<b
  const opened=useRef(false);
  const last=useRef<string|undefined>(undefined);
  const [away,setAway]=useState(false),[count,setCount]=useState(0);
+ const frame=useRef<number|null>(null);
  const tail=rows.at(-1);
  useLayoutEffect(()=>{memory.current.clear()},[owner]);
  useLayoutEffect(()=>{
@@ -15,15 +16,50 @@ export function useReader(feed:RefObject<HTMLDivElement|null>,follow:RefObject<b
  },[chat,owner,search]);
  function track(){
    const el=feed.current;
-   if(!el||!chat||!opened.current||search)return;
+   if(!el||!chat||!opened.current||search||frame.current!==null)return;
    const near=el.scrollHeight-el.scrollTop-el.clientHeight<48;
    follow.current=near;setAway(!near);
    if(near){memory.current.delete(chat);setCount(0)}
    else memory.current.set(chat,{top:el.scrollTop,count,tail:last.current});
  }
+ function cancel(){
+   if(frame.current!==null)cancelAnimationFrame(frame.current);
+   frame.current=null;
+ }
+ useLayoutEffect(()=>{
+   const el=feed.current;
+   function interrupt(){if(frame.current!==null){cancel();track()}}
+   el?.addEventListener('pointerdown',interrupt);
+   el?.addEventListener('wheel',interrupt,{passive:true});
+   el?.addEventListener('keydown',interrupt);
+   return ()=>{
+     cancel();
+     el?.removeEventListener('pointerdown',interrupt);
+     el?.removeEventListener('wheel',interrupt);
+     el?.removeEventListener('keydown',interrupt);
+   };
+ },[owner,chat,search]);
  function bottom(){
    const el=feed.current;if(!el)return;
-   el.scrollTop=el.scrollHeight;track();
+   cancel();
+   // Interrupt smooth scrolling. Do not clear the badge until we're at
+   // the actual end across multiple frames, even if the first jump is lost.
+   const deadline=performance.now()+1200;
+   let arrived:number|undefined;
+   function settle(now:number){
+     if(!el||feed.current!==el){cancel();return}
+     if(el.scrollHeight-el.scrollTop-el.clientHeight>1){
+       arrived=undefined;
+       if(now<deadline)el.scrollTo({top:el.scrollHeight,behavior:'instant'});
+     }else arrived??=now;
+     if(now>=deadline||(arrived!==undefined&&now-arrived>=100)){
+       frame.current=null;
+       if(arrived!==undefined)track();
+       return;
+     }
+     frame.current=requestAnimationFrame(settle);
+   }
+   settle(performance.now());
  }
  useLayoutEffect(()=>{
    const el=feed.current;
@@ -42,9 +78,9 @@ export function useReader(feed:RefObject<HTMLDivElement|null>,follow:RefObject<b
      else el.scrollTop=el.scrollHeight;
      track();
      if(!follow.current)setCount(previous&&idx>=0?previous.count+added:Math.min(incoming.length,unread));
-   }else if(follow.current)bottom();
+   }else if(follow.current){el.scrollTop=el.scrollHeight;track()}
    else if(added)setCount(c=>c+added);
  },[chat,tail?.id,search,owner]);
  useLayoutEffect(()=>{if(away)track()},[away,count,tail?.id]);
- return {track,bottom,away,count};
+ return {track,bottom,away,count,cancel};
 }

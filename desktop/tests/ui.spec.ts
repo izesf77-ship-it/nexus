@@ -146,7 +146,19 @@ test('notification opens the matching message without marking later messages rea
  await expect(page.locator('[data-message-id="m10"]')).toBeInViewport();
  await expect(page.locator('[data-message-id="m79"]')).not.toBeInViewport();
  expect(await page.evaluate(()=>(window as any).marks)).toEqual([]);
- await page.locator('.messages').evaluate(el=>{el.scrollTop=el.scrollHeight});
+ const pane=page.locator('.messages');
+ const button=page.getByRole('button',{name:/В конец переписки/});
+ await expect(button).toBeVisible();
+ await pane.evaluate(el=>{
+   const scroll=el.scrollTo.bind(el);
+   el.scrollTo=(opts:any)=>{if((window as any).allowScroll)scroll(opts)};
+   scroll({top:0,behavior:'smooth'});
+ });
+ await button.click();
+ await expect(button).toBeVisible();
+ await page.evaluate(()=>{(window as any).allowScroll=true});
+ await expect(page.locator('[data-message-id="m79"]')).toBeInViewport();
+ await expect(button).toBeHidden();
  await expect.poll(()=>page.evaluate(()=>(window as any).marks)).toEqual([80]);
 });
 
@@ -156,10 +168,45 @@ test('local history search opens matching message and keeps the query',async({is
  await field.fill('материалы');
  const results=page.getByRole('region',{name:'Поиск по сообщениям'});
  await expect(results.locator('mark')).toHaveText('материалы');
- await results.getByRole('button',{name:'Избранное'}).click();
+ await results.getByRole('combobox').selectOption('saved');
  await expect(results.locator('.local-hit')).toHaveCount(0);
- await results.getByRole('button',{name:'Избранное'}).click();
+ await results.getByRole('combobox').selectOption('group');
  await results.locator('.local-hit').click();
  await expect(page.locator('[data-message-id="w1"]')).toBeInViewport();
  await expect(field).toHaveValue('материалы');
+});
+
+test('unified results keep phrases local, find handles explicitly and ignore stale lookups',async({isolatedPage:page})=>{
+ await page.addInitScript(({chats,messages})=>{
+  const w=window as any;
+  w.lookups=[];
+  w.nexus={
+   status:async()=>({authenticated:true,cryptoReady:true,user:{id:'me',username:'alice',displayName:'Алиса'}}),
+   listChats:async()=>chats,messages:async()=>messages,
+   searchLocal:async()=>({hits:[{id:'msgA',chatId:'roomA',snippet:'Тестовое сообщение',createdAt:'2026-12-24T10:00:00Z',caption:true}],total:1}),
+   searchUsers:async(q:string)=>{
+    w.lookups.push(q);
+    if(q==='user')await new Promise<void>(resolve=>{w.finish=resolve});
+    return [{id:'friend',username:q,displayName:'Собеседник'}];
+   }
+  };
+ },{chats:fixtureChats,messages:fixtureMessages});
+ await page.goto('/');
+ const field=page.getByRole('textbox',{name:'Поиск по чатам'});
+ await field.fill('тест');
+ await expect(page.locator('.local-hit mark')).toHaveText('Тест');
+ await expect(page.locator('.local-person')).toHaveCount(1);
+ await page.screenshot({path:'evidence/nexus-unified-search.png'});
+ await field.fill('user');
+ await expect(page.getByText('Найти @user в Nexus')).toBeVisible();
+ await page.waitForTimeout(450);
+ expect(await page.evaluate(()=>(window as any).lookups)).toEqual([]);
+ await page.getByText('Найти @user в Nexus').click();
+ await expect.poll(()=>page.evaluate(()=>(window as any).lookups)).toEqual(['user']);
+ await field.fill('@newname');
+ await expect(page.locator('.local-person small')).toHaveText('@newname');
+ await page.evaluate(()=>(window as any).finish());
+ await expect(page.locator('.local-person small')).toHaveText('@newname');
+ await field.press('Escape');
+ await expect(field).toHaveValue('');
 });

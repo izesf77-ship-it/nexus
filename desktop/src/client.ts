@@ -12,7 +12,7 @@ export type FeedTrend={tag:string;posts:number;recent:number};
 export type FeedPost={id:string;kind:string;body:string;author:{id:string;username?:string;displayName:string;verified:boolean};createdAt:string;likeCount:number;replyCount:number;repostCount:number;bookmarkCount:number;liked:boolean;bookmarked:boolean;reposted:boolean;pinned:boolean;replyTo?:string;rootId?:string;quoted?:{id:string;body:string;author:FeedPost['author'];channel?:FeedPost['channel'];createdAt?:string;media?:FeedMediaItem[]};topics?:string[];media?:FeedMediaItem[];channel?:{id:string;title:string;handle:string}};
 export type GroupMember={userId:string;username:string;displayName:string;verified?:boolean;role:string;deviceIds:string[]};
 export type Session = {authenticated:boolean;user?:User|null;cryptoReady:boolean;notice?:string};
-export type LocalHit={chatId:string;id:string;createdAt:string;snippet:string;caption:boolean};
+export type LocalHit={chatId:string;id:string;createdAt:string;snippet:string;caption:boolean;author?:string};
 export type Chat = {id:string;title:string;kind:string;unread:number;lastText?:string;lastAt?:string;canSend?:boolean;pinned?:boolean;mutedUntil?:string|null;peerId?:string;verified?:boolean;peer?:User;myRole?:string};
 export type Message = {id:string;chatId:string;senderId:string;senderName?:string;text:string;createdAt:string;mine:boolean;status:'sent'|'encrypted';seq?:number;media?:Media;reactions?:Reaction[];editedAt?:string;deletedAt?:string;replyTo?:string;forwardedFrom?:string;receipt?:'sent'|'delivered'|'read';senderVerified?:boolean;stickerPack?:StickerPackSummary;};
 export type RegistrationConfig={emailConfigured:boolean;captchaEnabled:boolean};
@@ -54,7 +54,7 @@ export type NexusClient = CallBridge & {
  getLocalChatAppearance(chatId:string):Promise<ChatAppearance|null>;
  getChatAppearance(chatId:string):Promise<ChatAppearance|null>;
  setChatAppearance(chatId:string,p:ChatAppearance|null):Promise<ChatAppearance|null>;
- searchLocal?(owner:string,q:string,offset:number,saved:boolean):Promise<{hits:LocalHit[];total:number}>;
+ searchLocal?(owner:string,q:string,offset:number,scope:boolean|"group"|"direct"):Promise<{hits:LocalHit[];total:number}>;
  previewChat?(chatId:string):Promise<{messages:Message[]}>;
  openMessageLink?(url:string):Promise<boolean>;
  listSharedMedia(chatId:string,p?:{filter?:'all'|'overview'|'photo'|'video'|'video_only'|'files'|'documents'|'voice'|'audio'|'video_note'|'links';before?:number;limit?:number}):Promise<{items:Message[];nextBefore:number|null;hasMore:boolean;availableCount:number}>;
