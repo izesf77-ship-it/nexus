@@ -6,6 +6,15 @@ import UIKit
 /// Hosted production views with synthetic data. No live session, keychain,
 /// reminder creation, speech permission request or network access.
 final class MobileToolDesignTests: XCTestCase {
+    func testEveryBuiltInAccentCanCarryNormalText() {
+        for theme in NXThemeCatalog.builtIn {
+            for tone in [theme.light, theme.dark] {
+                let ink = NXColorMath.readableTextStrict(on: tone.accent)
+                XCTAssertGreaterThanOrEqual(NXColorMath.contrastRatio(ink, tone.accent), 4.5, theme.name)
+            }
+        }
+    }
+
     @MainActor func testMobileSheets() async throws {
         let store = NXDaily()
         store.bind(owner: "layout", raw: "") { _ in true }
