@@ -67,10 +67,13 @@ struct NXScreenGate: View {
         Group {
             if lock.locked {
                 VStack(spacing:18) {
-                    Image(systemName:"lock.fill").font(.system(size:36,weight:.medium))
-                    Text("Nexus заблокирован").font(.title2.bold())
+                    Image(systemName: "lock.fill").font(.system(size: 30, weight: .medium))
+                        .frame(width: 76, height: 76).background(Color.accentColor.opacity(0.12), in: Circle())
+                    Text("Nexus заблокирован").font(.title2.bold()).multilineTextAlignment(.center)
+                    if lock.pending { ProgressView() }
                     Button { lock.verify() } label: {
-                        Text(lock.pending ? "Подтверждение…" : "Разблокировать").font(.headline).padding(6)
+                        Text(lock.pending ? "Подтверждение…" : "Разблокировать").font(.headline)
+                            .frame(maxWidth: 280, minHeight: 44)
                     }.buttonStyle(.borderedProminent).disabled(lock.pending)
                     if lock.failure {
                         Text("Подтвердите вход с помощью блокировки экрана устройства.")

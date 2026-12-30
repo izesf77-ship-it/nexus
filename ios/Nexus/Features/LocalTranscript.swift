@@ -12,33 +12,34 @@ struct NXTranscript: View {
     @State private var run = UUID()
     @State private var language = "ru-RU"
 
+    @State private var busy = true
+    @State private var attempt = UUID()
+
     var body: some View {
-        VStack(alignment:.leading,spacing:18) {
-            HStack {
-                Text("Расшифровка").font(.title2.bold())
-                Spacer()
-                Button("Готово") { dismiss() }
-            }
-            Picker("Язык",selection:$language) {
-                Text("Русский").tag("ru-RU")
-                Text("English").tag("en-US")
-            }.pickerStyle(.segmented)
-            if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
-            ScrollView {
-                Text(transcript).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
-            }
-            Text("Только на этом устройстве. Текст не сохраняется в истории.").font(.footnote).foregroundStyle(.secondary)
-        }.padding(20)
-        .task(id:language) { await recognize() }
-        .onDisappear { run = UUID();operation?.cancel();operation = nil }
+        NXTranscriptPanel(russian: language == "ru-RU", choose: { index in
+            let next = index == 0 ? "ru-RU" : "en-US"
+            if next != language { language = next; restart() }
+        }, status: status, busy: busy, retry: restart, words: transcript, close: { dismiss() })
+        .task(id:attempt) { await recognize() }
+        .onDisappear { run = UUID(); operation?.cancel(); operation = nil }
+    }
+
+    private func restart() {
+        run = UUID()
+        operation?.cancel()
+        transcript = ""
+        status = "Подготовка…"
+        busy = true
+        attempt = UUID()
     }
 
     @MainActor private func recognize() async {
         let token = UUID()
         run = token
         operation?.cancel()
-        transcript = ""
-        status = "Подготовка…"
+        operation = nil
+        busy = true
+        defer { if token == run && operation == nil { busy = false } }
         guard let recognizer = SFSpeechRecognizer(locale:Locale(identifier:language)),
               recognizer.supportsOnDeviceRecognition else {
             status = "Локальное распознавание для этого языка недоступно."
@@ -68,6 +69,7 @@ struct NXTranscript: View {
                     if let words { transcript = words }
                     if done || failed {
                         status = done && !transcript.isEmpty ? "" : "Не удалось полностью распознать речь."
+                        busy = false
                         operation = nil
                     }
                 }

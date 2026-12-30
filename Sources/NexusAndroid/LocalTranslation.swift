@@ -16,25 +16,38 @@ struct NXLocalTranslation: View {
     @State private var config:TranslationSession.Configuration?
     #endif
 
+    @Environment(\.nxTools) private var p
+    @State private var direction = -1
     var body: some View {
-        VStack(alignment:.leading,spacing:18) {
-            HStack {
-                Text("Перевод").font(.title2.bold())
-                Spacer()
-                Button("Готово") { dismiss() }
-            }
+        VStack(spacing: 12) {
+            NXToolHeader(title: "Перевод") { dismiss() }
+            NXToolTabs(titles: ["EN → Русский", "RU → English"], selected: direction) { index in
+                direction = index
+                translate(index == 0 ? "en" : "ru", index == 0 ? "ru" : "en")
+            }.disabled(working)
             ScrollView {
-                VStack(alignment:.leading,spacing:18) {
-                    Text(source).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
-                    if working { ProgressView() }
-                    if !result.isEmpty {
-                        Divider()
-                        Text(result).font(.body).frame(maxWidth:.infinity,alignment:.leading)
+                VStack(alignment: .leading, spacing: 12) {
+                    if working {
+                        HStack(spacing: 12) {
+                            ProgressView()
+                            Text("Переводим…").foregroundStyle(p.textSecondary)
+                        }.padding(12)
                     }
                     if failed {
-                        Text("Не удалось перевести. Проверьте язык и доступность языковой модели.").foregroundStyle(Color.red)
+                        NXToolHint(icon: "exclamationmark.circle", text: "Не удалось перевести. Проверьте язык и доступность модели.")
+                        NXToolAction(title: "Повторить", icon: "arrow.clockwise") {
+                            translate(direction == 0 ? "en" : "ru", direction == 0 ? "ru" : "en")
+                        }
                     }
-                }
+                    if !result.isEmpty {
+                        Text(direction == 0 ? "Русский" : "English").font(.subheadline.bold()).foregroundStyle(p.textSecondary)
+                        NXToolText(text: result, copyable: true)
+                    }
+                    if direction < 0 { NXToolHint(icon: "arrow.up", text: "Выберите направление перевода") }
+                    Text("Оригинал").font(.subheadline.bold()).foregroundStyle(p.textSecondary)
+                    NXToolText(text: source, copyable: false)
+                    NXToolHint(icon: "lock.fill", text: "Перевод на устройстве. Для первой загрузки языка нужен интернет.")
+                }.padding(.vertical, 4)
             }
             #if os(iOS)
             .translationTask(config) { session in
@@ -46,13 +59,7 @@ struct NXLocalTranslation: View {
                 working = false
             }
             #endif
-            Text("Перевод на устройстве. Для первой загрузки языковой модели может понадобиться интернет.")
-                .font(.footnote).foregroundStyle(.secondary)
-            HStack(spacing:8) {
-                button("EN → Русский","en","ru")
-                button("RU → English","ru","en")
-            }.disabled(working)
-        }.padding(20)
+        }.padding(16).background(p.bg).tint(p.accent)
         .onDisappear {
             request = ""
             #if os(Android)
@@ -61,31 +68,27 @@ struct NXLocalTranslation: View {
         }
     }
 
-    private func button(_ title:String,_ from:String,_ to:String) -> some View {
-        Button {
-            failed = false
-            result = ""
-            working = true
-            #if os(iOS)
-            if let current = config, current.source == Locale.Language(identifier:from) {
-                config?.invalidate()
-            } else {
-                config = TranslationSession.Configuration(source:Locale.Language(identifier:from),target:Locale.Language(identifier:to))
+    private func translate(_ from:String,_ to:String) {
+        failed = false
+        result = ""
+        working = true
+        #if os(iOS)
+        if let current = config, current.source == Locale.Language(identifier:from) {
+            config?.invalidate()
+        } else {
+            config = TranslationSession.Configuration(source:Locale.Language(identifier:from),target:Locale.Language(identifier:to))
+        }
+        #else
+        let token = "translation-" + UUID().uuidString
+        request = token
+        AndroidBridge.translate(token,source,from,to) { output in
+            Task { @MainActor in
+                guard request == token else { return }
+                result = output
+                failed = output.isEmpty
+                working = false
             }
-            #else
-            let token = "translation-" + UUID().uuidString
-            request = token
-            AndroidBridge.translate(token,source,from,to) { output in
-                Task { @MainActor in
-                    guard request == token else { return }
-                    result = output
-                    failed = output.isEmpty
-                    working = false
-                }
-            }
-            #endif
-        } label: {
-            Text(title).font(.subheadline.bold()).frame(maxWidth:.infinity,minHeight:34)
-        }.buttonStyle(.borderedProminent)
+        }
+        #endif
     }
 }

@@ -8,7 +8,6 @@ struct AndroidTranscriptSheet: View {
     let session: Session
     let media: NXMedia
     let messageID: String
-    @Environment(\.nx) private var palette
     @Environment(\.dismiss) private var dismiss
     @State private var language = "ru"
     @State private var token = UUID().uuidString
@@ -18,7 +17,6 @@ struct AndroidTranscriptSheet: View {
     @State private var working = true
     @State private var missing = false
     @State private var progress: Double?
-    @State private var copied = false
     @State private var closed = false
 
     private var valid: Bool {
@@ -28,67 +26,17 @@ struct AndroidTranscriptSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text("Расшифровка").font(.title2.bold())
-                Spacer()
-                Button("Готово") { closeSheet() }
-            }
-            HStack(spacing: 4) {
-                languageButton("Русский","ru")
-                languageButton("English","en")
-            }
-            .padding(4)
-            .background(Color.secondary.opacity(0.10), in: Capsule())
-            if let progress { ProgressView(value: progress) }
-            if !status.isEmpty {
-                HStack(spacing: 10) {
-                    if working && progress == nil { ProgressView() }
-                    Text(status).font(.subheadline).foregroundStyle(.secondary)
-                }
-            }
-            if missing {
-                Button {
-                    restart(language, install: true)
-                } label: {
-                    Text(language == "ru" ? "Скачать русский · 46 МБ" : "Скачать английский · 41 МБ")
-                        .font(.headline).frame(maxWidth: .infinity, minHeight: 34)
-                }.buttonStyle(.borderedProminent)
-            } else if !working && !status.isEmpty {
-                Button("Повторить") { restart(language, install: false) }
-            }
-            ScrollView {
-                Text(words).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if !working && !words.isEmpty {
-                Button {
-                    UIPasteboard.general.string = words
-                    copied = true
-                } label: {
-                    Label(copied ? "Скопировано" : "Копировать текст", systemImage: "doc.on.doc")
-                }
-            }
-            Text("Распознавание на устройстве. Текст не сохраняется в истории.")
-                .font(.footnote).foregroundStyle(.secondary)
-        }
-        .padding(20)
-        .tint(palette.accent)
+        NXTranscriptPanel(russian: language == "ru", choose: { index in
+            let code = index == 0 ? "ru" : "en"
+            if code != language { restart(code, install: false) }
+        }, status: status, busy: working, progress: progress,
+           download: missing ? (language == "ru" ? "Скачать русский · 46 МБ" : "Скачать английский · 41 МБ") : nil,
+           retry: { restart(language, install: missing) }, words: words, close: closeSheet)
         .task(id: token) { await process(token, language, download) }
         .onChange(of: valid) { _, available in
             if !available && !closed { closeSheet() }
         }
         .onDisappear { closed = true; stop() }
-    }
-
-    private func languageButton(_ title: String, _ code: String) -> some View {
-        Button {
-            if language != code { restart(code, install: false) }
-        } label: {
-            Text(title).font(.subheadline.bold())
-                .frame(maxWidth: .infinity, minHeight: 38)
-                .foregroundStyle(language == code ? palette.accentText : palette.text)
-                .background(language == code ? palette.accentSolid : Color.clear, in: Capsule())
-        }.buttonStyle(.plain)
     }
 
     private func closeSheet() {
@@ -100,7 +48,6 @@ struct AndroidTranscriptSheet: View {
     private func stop() {
         _ = AndroidBridge.transcript("cancel",token,language)
         words = ""
-        copied = false
     }
 
     private func restart(_ code: String, install: Bool) {

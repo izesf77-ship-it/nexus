@@ -229,6 +229,7 @@ struct NXDailyBar: View {
     let store: NXDaily
     let chats: [NXDailyChat]
     let accent: Color
+    @Environment(\.nxTools) private var p
     @Binding var selected: String?
     @State private var show = false
     var body: some View {
@@ -241,14 +242,14 @@ struct NXDailyBar: View {
                         if store.value.entries.contains(where: { !$0.done && $0.kind == .reminder }) {
                             Image(systemName:"bell")
                         }
-                    }.padding(.horizontal,12).frame(height:34).background(accent.opacity(0.10),in:Capsule())
+                    }.padding(.horizontal,12).frame(minHeight:36).background(accent.opacity(0.10),in:Capsule()).frame(minHeight:44)
                 }
                 if !store.value.folders.isEmpty {
                     pill("Все",nil)
                     ForEach(store.value.folders) { item in pill(item.name,item.id) }
                 }
-            }.font(.system(size:14,weight:.semibold)).foregroundStyle(accent)
-             .buttonStyle(.plain).padding(.horizontal,16).padding(.vertical,5)
+            }.font(.system(size:14,weight:.semibold)).foregroundStyle(p.text)
+             .buttonStyle(.plain).padding(.horizontal,16).padding(.vertical,2)
         }.fixedSize(horizontal:false,vertical:true)
         .sheet(isPresented:$show) {
             NXDaybook(store:store,chats:chats,accent:accent) {
@@ -259,9 +260,9 @@ struct NXDailyBar: View {
     }
     private func pill(_ text:String,_ id:String?) -> some View {
         Button { selected = id } label: {
-            Text(text).lineLimit(1).padding(.horizontal,15).frame(height:34)
-                .foregroundStyle(selected == id ? Color.white : accent)
-                .background(selected == id ? accent : accent.opacity(0.09),in:Capsule())
+            Text(text).lineLimit(1).padding(.horizontal,15).frame(minHeight:36)
+                .foregroundStyle(selected == id ? p.accentText : p.text)
+                .background(selected == id ? p.accentSolid : accent.opacity(0.09),in:Capsule()).frame(minHeight:44)
         }
     }
 }
@@ -277,61 +278,33 @@ struct NXDaybook: View {
     @State private var timers = false
     @State private var filter = ""
     private let pages = ["Папки","Заметки","Позже"]
+    @Environment(\.nxTools) private var p
+    @State private var removing: NXEntry?
+    @State private var confirmRemoval = false
+    @State private var showSync = false
+
     var body: some View {
-        VStack(spacing:12) {
-            HStack {
-                Text("Мои дела").font(.title2.bold())
-                Spacer()
-                Button("Готово",action:close).foregroundStyle(accent)
-            }
-            HStack(spacing:4) {
-                ForEach(0..<3,id: \.self) { i in
-                    Button { page = i } label: {
-                        Text(pages[i]).font(.system(size:14,weight:.semibold))
-                            .frame(maxWidth:.infinity,minHeight:36)
-                            .foregroundStyle(page == i ? Color.white : accent)
-                            .background(page == i ? accent : Color.clear,in:Capsule())
-                    }.buttonStyle(.plain)
-                }
-            }.padding(4).background(accent.opacity(0.09),in:Capsule())
-            if let error = store.issue { Text(error).font(.caption).foregroundStyle(Color.red) }
+        VStack(spacing: 12) {
+            NXToolHeader(title: "Мои дела", close: close)
+            NXToolTabs(titles: pages, selected: page) { page = $0 }
+            if let error = store.issue { Text(error).font(.footnote).foregroundStyle(Color.red) }
             ScrollView {
-                VStack(alignment:.leading,spacing:14) {
-                    if page == 0 {
-                        Button { folder = NXFolder(name:"",chats:[]) } label: { Label("Создать папку",systemImage:"plus") }
-                        ForEach(store.value.folders) { item in
-                            Button { folder = item } label: {
-                                HStack {
-                                    Image(systemName:"folder").foregroundStyle(accent)
-                                    Text(item.name).lineLimit(1)
-                                    Spacer()
-                                    Text(String(item.chats.filter { id in chats.contains { $0.id == id } }.count)).foregroundStyle(.secondary)
-                                }.padding(14).background(accent.opacity(0.07),in:RoundedRectangle(cornerRadius:16))
-                            }.buttonStyle(.plain)
-                        }
-                        Text("Соберите рабочие чаты, близких или друзей в отдельные списки. Один чат может входить в несколько папок.").font(.footnote).foregroundStyle(.secondary)
-                    } else {
-                        if page == 1 {
-                            TextField("Поиск по тексту и меткам",text:$filter).textFieldStyle(.roundedBorder)
-                            Button { writing = true } label: { Label("Новая заметка",systemImage:"plus") }
-                        } else {
-                            Button { timers = true } label: { Label("Автоудаление моих сообщений",systemImage:"clock") }
-                            Divider()
-                            Toggle("5 секунд на отмену отправки",isOn:Binding(get:{store.value.delay},set:{ flag in store.edit { $0.delay = flag } }))
-                            Text("Для текста в существующих чатах. Отложенные сообщения отправляются, когда Nexus открыт на этом устройстве. Для планирования нажмите на часы рядом с кнопкой отправки.").font(.footnote).foregroundStyle(.secondary)
-                        }
-                        ForEach(entries) { entry in row(entry) }
-                        if entries.isEmpty { Text("Здесь пока пусто").foregroundStyle(.secondary) }
-                    }
-                    Divider()
-                    Button { Task { await store.synchronize() } } label: {
-                        Label(store.syncing ? "Синхронизация…" : "Синхронизировать",systemImage:"arrow.clockwise")
-                    }.disabled(store.syncing)
-                    Text("Обмен папками, заметками, задачами и черновиками чатов между устройствами в зашифрованном виде. Нажмите на каждом устройстве. Напоминания и очередь отправки остаются здесь.").font(.caption).foregroundStyle(.secondary)
-                    if !store.syncResult.isEmpty { Text(store.syncResult).font(.footnote) }
-                }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,10)
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if page == 0 { folders }
+                    else { journal }
+                    if page != 2 && store.adapter != nil { syncControls }
+                }.padding(.vertical, 4)
+            }.id(page)
+        }.padding(16).background(p.bg).tint(accent)
+        .alert(removing?.kind == .send ? "Убрать из очереди?" : "Удалить запись?", isPresented: $confirmRemoval) {
+            Button("Удалить", role: .destructive) {
+                if let removing { store.remove(removing) }
+                removing = nil
             }
-        }.padding(18).tint(accent)
+            Button("Отмена", role: .cancel) { removing = nil }
+        } message: {
+            Text(removing?.kind == .send ? "Это не отменит уже начатую отправку." : "Восстановить запись не получится.")
+        }
         .sheet(item:$folder) { value in
             NXFolderEditor(initial:value,store:store,chats:chats,accent:accent) { folder = nil }
         }
@@ -344,6 +317,91 @@ struct NXDaybook: View {
             NXEntryEditor(store:store,initialText:"",chat:nil,reply:nil,kind:.note) { writing = false }
         }
     }
+    @ViewBuilder private var folders: some View {
+        let availableIDs = Set(chats.map { $0.id })
+        NXToolAction(title: "Создать папку", icon: "plus", primary: true) {
+            folder = NXFolder(name: "", chats: [])
+        }
+        if store.value.folders.isEmpty {
+            NXToolEmpty(icon: "folder", title: "Чаты по папкам", hint: "Разделите работу и личные беседы. Один чат может входить в несколько папок.")
+        } else {
+            ForEach(store.value.folders) { item in
+                Button { folder = item } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "folder").foregroundStyle(p.accentText)
+                            .frame(width: 34, height: 34).background(p.accentSolid, in: RoundedRectangle(cornerRadius: 10))
+                        Text(item.name).font(.body).foregroundStyle(p.text).lineLimit(2)
+                        Spacer(minLength: 0)
+                        Text(String(item.chats.filter { availableIDs.contains($0) }.count)).font(.subheadline)
+                        Image(systemName: "chevron.right").font(.footnote.bold())
+                    }.foregroundStyle(p.textSecondary).padding(12).background(p.card, in: RoundedRectangle(cornerRadius: 16))
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+
+
+
+    @ViewBuilder private var journal: some View {
+        if page == 1 {
+            NXToolSearch(hint: "Текст или метка", query: $filter)
+            NXToolAction(title: "Новая заметка", icon: "plus", primary: true) { writing = true }
+        } else {
+            VStack(spacing: 0) {
+                Toggle("5 секунд на отмену", isOn: Binding(get: { store.value.delay }, set: { flag in
+                    store.edit { $0.delay = flag }
+                })).frame(minHeight: 52)
+                if store.adapter != nil {
+                    Divider()
+                    Button { timers = true } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "clock")
+                            Text("Автоудаление")
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(p.textSecondary)
+                        }.frame(minHeight: 52)
+                    }.buttonStyle(.plain)
+                }
+            }.foregroundStyle(p.text).padding(.horizontal, 14).padding(.vertical, 4)
+                .background(p.card, in: RoundedRectangle(cornerRadius: 18))
+            NXToolHint(icon: "clock", text: "Отмена доступна для обычного текста в существующих чатах. Для отложенной отправки откройте Nexus на этом устройстве.")
+        }
+        let visible = entries
+        if visible.isEmpty {
+            if page == 2 {
+                NXToolEmpty(icon: "bell", title: "Планов пока нет", hint: "Нажмите на часы в чате для отправки позже или удерживайте сообщение и выберите «Напомнить».")
+            } else if !filter.isEmpty {
+                NXToolEmpty(icon: "magnifyingglass", title: "Ничего не найдено", hint: "Попробуйте другое слово или метку.")
+            } else {
+                NXToolEmpty(icon: "pencil", title: "Заметки и задачи", hint: "Запишите идею или удерживайте сообщение в чате и выберите «В заметки».")
+            }
+        } else {
+            ForEach(visible) { entry in row(entry) }
+        }
+    }
+
+    private var syncControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Divider()
+            Button { showSync.toggle() } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "lock.fill")
+                    Text("Синхронизация").font(.subheadline.bold())
+                    Spacer()
+                    Image(systemName: showSync ? "chevron.up" : "chevron.down")
+                }.frame(minHeight: 44).foregroundStyle(p.textSecondary)
+            }.buttonStyle(.plain)
+            if showSync {
+                Text("Папки, заметки, задачи и черновики передаются в зашифрованном виде. Запустите обмен на каждом устройстве. Очередь и напоминания остаются здесь.")
+                    .font(.footnote).foregroundStyle(p.textSecondary)
+                NXToolAction(title: store.syncing ? "Синхронизация…" : "Синхронизировать", icon: "arrow.clockwise") {
+                    Task { await store.synchronize() }
+                }.disabled(store.syncing)
+                if !store.syncResult.isEmpty { Text(store.syncResult).font(.footnote).foregroundStyle(p.text) }
+            }
+        }.padding(.top, 8)
+    }
+
     private var entries: [NXEntry] {
         let list = store.value.entries.filter { item in
             let personal = item.kind == .task || item.kind == .note
@@ -354,37 +412,38 @@ struct NXDaybook: View {
         return list.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
     }
     private func row(_ entry:NXEntry) -> some View {
-        HStack(alignment:.top,spacing:12) {
+        HStack(alignment:.top,spacing:4) {
             if entry.kind == .task || entry.kind == .reminder {
                 Button {
                     if entry.kind == .reminder && !entry.done { store.complete(entry); return }
                     store.edit { value in
                         if let index = value.entries.firstIndex(where:{ $0.id == entry.id }) { value.entries[index].done.toggle() }
                     }
-                } label: { Image(systemName:entry.done ? "checkmark.circle.fill" : "circle").font(.title2) }
+                } label: { Image(systemName:entry.done ? "checkmark.circle.fill" : "circle").font(.title2).frame(width:44,height:44) }.buttonStyle(.plain)
                 .accessibilityLabel(Text(entry.done ? "Вернуть" : "Выполнено"))
             }
             VStack(alignment:.leading,spacing:6) {
                 if let when = entry.date {
                     Text((entry.kind == .send ? "Отправка" : "Напоминание") + " · " + NXLocalDate.label(when))
-                        .font(.caption).foregroundStyle(accent)
+                        .font(.caption.bold()).foregroundStyle(p.textSecondary)
                 }
                 if let id = entry.chat, let title = chats.first(where:{$0.id == id})?.title {
                     Text(title).font(.caption.bold())
                 }
-                Text(entry.text).opacity(entry.done ? 0.6 : 1)
+                Text(entry.text).foregroundStyle(entry.done ? p.textSecondary : p.text)
                 if entry.claimed == true {
                     Text("Проверьте отправку в чате. Автоповтор отключён.").font(.caption).foregroundStyle(Color.orange)
                 }
                 if !entry.tag.isEmpty {
                     Text("#" + entry.tag).font(.caption.bold())
-                        .foregroundStyle([Color.blue,Color.purple,Color.orange,Color.green][entry.tag.utf8.reduce(0) { ($0 + Int($1)) % 4 }])
+                        .padding(.horizontal,9).padding(.vertical,5).foregroundStyle(p.text).background(accent.opacity(0.12),in:Capsule())
                 }
-            }
-            Spacer()
-            Button { store.remove(entry) } label: { Image(systemName:"trash").foregroundStyle(.secondary).padding(6) }
-                .accessibilityLabel(Text(entry.kind == .send ? "Отменить отправку" : "Удалить"))
-        }.padding(14).background(accent.opacity(0.07),in:RoundedRectangle(cornerRadius:16))
+            }.frame(maxWidth:.infinity, alignment:.leading).padding(.vertical,12)
+            Button { removing = entry; confirmRemoval = true } label: {
+                Image(systemName:"trash").foregroundStyle(p.textSecondary).frame(width:44,height:44)
+            }.buttonStyle(.plain).accessibilityLabel(Text(entry.kind == .send ? "Убрать из очереди" : "Удалить"))
+        }.padding(.leading,entry.kind == .task || entry.kind == .reminder ? 2 : 14)
+         .padding(.trailing,2).padding(.vertical,4).foregroundStyle(p.text).background(p.card,in:RoundedRectangle(cornerRadius:16))
     }
 }
 enum NXLocalDate {
@@ -405,44 +464,67 @@ struct NXFolderEditor: View {
     @State private var draft = NXFolder(name:"",chats:[])
     @State private var initialized = false
     private var name: String { draft.name.trimmingCharacters(in:.whitespacesAndNewlines) }
+    @Environment(\.nxTools) private var p
+    @State private var search = ""
+    @State private var confirm = false
+    private var duplicate: Bool {
+        store.value.folders.contains { $0.id != draft.id && $0.name.lowercased() == name.lowercased() }
+    }
+    private var existing: Bool { store.value.folders.contains { $0.id == initial.id } }
+
     var body: some View {
-        VStack(spacing:16) {
-            HStack {
-                Button("Отмена",action:close)
-                Spacer()
-                Button("Сохранить") {
-                    draft.name = name
-                    if store.edit({ data in
-                        data.folders.removeAll { $0.id == draft.id }
-                        data.folders.append(draft)
-                    }) { close() }
-                }.disabled(name.isEmpty || name.count > 30 || draft.chats.isEmpty || store.value.folders.contains { $0.id != draft.id && $0.name.lowercased() == name.lowercased() })
-            }
-            TextField("Название папки",text:$draft.name).textFieldStyle(.roundedBorder)
-            Text("Выберите чаты").font(.headline)
+        VStack(spacing: 12) {
+            NXToolHeader(title: existing ? "Папка" : "Новая папка", action: "Отмена", close: close)
             ScrollView {
-                VStack(spacing:4) {
-                    ForEach(chats) { chat in
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    TextField("Название папки", text: $draft.name).textFieldStyle(.plain).padding(14)
+                        .background(p.card, in: RoundedRectangle(cornerRadius: 16))
+                    if name.count > 30 || duplicate {
+                        Text(duplicate ? "Папка уже существует" : "До 30 символов").font(.footnote).foregroundStyle(Color.red)
+                    }
+                    Text("Выбрано чатов · " + String(draft.chats.count)).font(.subheadline.bold()).padding(.top, 6)
+                    if chats.count > 6 { NXToolSearch(hint: "Найти чат", query: $search) }
+                    let visible = chats.filter { search.isEmpty || $0.title.lowercased().contains(search.lowercased()) }
+                    if visible.isEmpty {
+                        Text(chats.isEmpty ? "Сначала начните переписку" : "Чаты не найдены").foregroundStyle(p.textSecondary)
+                    }
+                    ForEach(visible) { chat in
                         Button {
                             if draft.chats.contains(chat.id) { draft.chats.removeAll { $0 == chat.id } }
                             else { draft.chats.append(chat.id) }
                         } label: {
-                            HStack {
-                                Image(systemName:draft.chats.contains(chat.id) ? "checkmark.circle.fill" : "circle").foregroundStyle(accent)
-                                Text(chat.title).lineLimit(1)
-                                Spacer()
-                            }.padding(14).background(accent.opacity(0.06),in:RoundedRectangle(cornerRadius:14))
+                            HStack(spacing: 12) {
+                                Image(systemName: draft.chats.contains(chat.id) ? "checkmark.circle.fill" : "circle")
+                                    .font(.title3).foregroundStyle(draft.chats.contains(chat.id) ? accent : p.textSecondary)
+                                Text(chat.title).lineLimit(2)
+                                Spacer(minLength: 0)
+                            }.padding(.horizontal, 14).frame(minHeight: 52).background(p.card, in: RoundedRectangle(cornerRadius: 16))
+                        }.buttonStyle(.plain)
+                    }
+                    if existing {
+                        Button { confirm = true } label: {
+                            Label("Удалить папку", systemImage: "trash").frame(maxWidth: .infinity, minHeight: 48)
+                                .foregroundStyle(Color.red)
                         }.buttonStyle(.plain)
                     }
                 }
             }
-            if store.value.folders.contains(where:{ $0.id == initial.id }) {
-                Button("Удалить папку, оставить чаты",role:.destructive) {
-                    if store.edit({ $0.folders.removeAll { $0.id == initial.id } }) { close() }
-                }
-            }
             if let error = store.issue { Text(error).font(.footnote).foregroundStyle(Color.red) }
-        }.padding(20).onAppear { if !initialized { draft = initial; initialized = true } }
+            NXToolAction(title: "Сохранить", icon: "checkmark", primary: true) {
+                draft.name = name
+                if store.edit({ data in
+                    if let i = data.folders.firstIndex(where: { $0.id == draft.id }) { data.folders[i] = draft }
+                    else { data.folders.append(draft) }
+                }) { close() }
+            }.disabled(name.isEmpty || name.count > 30 || draft.chats.isEmpty || duplicate)
+        }.foregroundStyle(p.text).padding(16).background(p.bg).tint(accent)
+        .onAppear { if !initialized { draft = initial; initialized = true } }
+        .alert("Удалить папку?", isPresented: $confirm) {
+            Button("Удалить", role: .destructive) {
+                if store.edit({ $0.folders.removeAll { $0.id == initial.id } }) { close() }
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: { Text("Все чаты сохранятся.") }
     }
 }
 
@@ -463,47 +545,74 @@ struct NXEntryEditor: View {
         if kind == .send { return "Отправить позже" }
         return kind == .reminder ? "Напомнить" : "Моя заметка"
     }
+    @Environment(\.nxTools) private var p
+    @State private var stale = false
+
     var body: some View {
-        ScrollView {
-            VStack(alignment:.leading,spacing:18) {
-                HStack {
-                    Text(heading).font(.title2.bold())
-                    Spacer()
-                    Button("Отмена") { dismiss() }
-                }
-                TextField("Текст",text:$text,axis:.vertical).lineLimit(7).textFieldStyle(.roundedBorder)
-                if kind == .note {
-                    Toggle("Задача с галочкой",isOn:$taskItem)
-                    TextField("Метка, например «Работа»",text:$tag).textFieldStyle(.roundedBorder)
-                } else {
-                    DatePicker("Когда",selection:$when,displayedComponents:[.date,.hourAndMinute])
-                    HStack {
-                        Button("Через час") { when = Date().addingTimeInterval(3600) }
-                        Spacer()
-                        Button("Завтра в 9:00") {
-                            let day = Calendar.current.date(byAdding:.day,value:1,to:Date()) ?? Date()
-                            when = Calendar.current.date(bySettingHour:9,minute:0,second:0,of:day) ?? day
-                        }
+        VStack(spacing: 12) {
+            NXToolHeader(title: heading, action: "Отмена") { dismiss() }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if kind == .note {
+                        NXToolTabs(titles: ["Заметка", "Задача"], selected: taskItem ? 1 : 0) { taskItem = $0 == 1 }
                     }
-                    Text(kind == .send ? "Для отправки откройте Nexus на этом устройстве. Если приложение закрыто, сообщение дождётся запуска." : "Напоминание появится в Nexus. Системное уведомление может прийти позже из-за настроек устройства.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                if let error = store.issue { Text(error).font(.caption).foregroundStyle(Color.red) }
-                Button {
-                    let clean = text.trimmingCharacters(in:.whitespacesAndNewlines)
-                    if kind != .note && when <= Date() { return }
-                    let entry = NXEntry(kind:taskItem ? .task : kind,text:clean,chat:chat,reply:reply,date:kind == .note ? nil : when,tag:String(tag.prefix(32)))
-                    if store.add(entry) { saved() }
-                } label: {
-                    Text(kind == .send ? "Запланировать" : "Сохранить").font(.headline).frame(maxWidth:.infinity,minHeight:44)
-                }.buttonStyle(.borderedProminent)
-                .disabled(text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || (kind != .note && when <= Date()))
-            }.padding(20)
-        }.onAppear {
+                    TextField(kind == .send ? "Сообщение" : "Введите текст", text: $text, axis: .vertical)
+                        .lineLimit(7).textFieldStyle(.plain).padding(14)
+                        .frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
+                        .background(p.card, in: RoundedRectangle(cornerRadius: 18))
+                    if kind == .note {
+                        HStack(spacing: 10) {
+                            Text("#").foregroundStyle(p.textSecondary)
+                            TextField("Метка, например «Работа»", text: $tag).textFieldStyle(.plain)
+                        }.padding(14).background(p.card, in: RoundedRectangle(cornerRadius: 16))
+                        if tag.count > 32 { Text("Метка до 32 символов").font(.footnote).foregroundStyle(Color.red) }
+                    } else { schedule }
+                    if let error = store.issue { Text(error).font(.footnote).foregroundStyle(Color.red) }
+                }.padding(.vertical, 4)
+            }
+            if stale { Text("Выберите время в будущем").font(.footnote).foregroundStyle(Color.red) }
+            NXToolAction(title: kind == .send ? "Запланировать" : "Сохранить",
+                         icon: kind == .send ? "clock" : "checkmark", primary: true) {
+                let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if kind != .note && when <= Date() { stale = true; return }
+                let entry = NXEntry(kind: taskItem ? .task : kind, text: clean, chat: chat, reply: reply,
+                                    date: kind == .note ? nil : when, tag: tag.trimmingCharacters(in: .whitespacesAndNewlines))
+                if store.add(entry) { saved() }
+            }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || tag.count > 32 || stale)
+        }.padding(16).foregroundStyle(p.text).background(p.bg).tint(p.accent)
+        .onChange(of: when) { _, value in stale = value <= Date() }
+        .onAppear {
             guard !initialized else { return }
             text = initialText
             initialized = true
         }
+    }
+
+    private var schedule: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(spacing: 6) {
+                DatePicker("Дата", selection: $when, displayedComponents: [.date]).frame(minHeight: 46)
+                Divider()
+                DatePicker("Время", selection: $when, displayedComponents: [.hourAndMinute]).frame(minHeight: 46)
+            }.padding(12).background(p.card, in: RoundedRectangle(cornerRadius: 18))
+            HStack(spacing: 8) {
+                shortcut("Через час") { when = Date().addingTimeInterval(3600) }
+                shortcut("Завтра в 9:00") {
+                    let day = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+                    when = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day
+                }
+            }
+            NXToolHint(icon: kind == .send ? "clock" : "bell",
+                       text: kind == .send ? "Сообщение отправится, когда Nexus будет открыт на этом устройстве. Если вы закроете приложение, оно дождётся запуска." : "Напоминание появится в Nexus. Системное уведомление может прийти позже из-за настроек устройства.")
+        }
+    }
+
+    private func shortcut(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label).font(.subheadline.bold()).multilineTextAlignment(.center)
+                .padding(.horizontal, 4).frame(maxWidth: .infinity, minHeight: 46)
+                .background(p.accent.opacity(0.11), in: Capsule())
+        }.buttonStyle(.plain)
     }
 }
 
@@ -511,21 +620,23 @@ struct NXDelayBar: View {
     let store: NXDaily
     let chat: String
     let restore: (String) -> Void
+    @Environment(\.nxTools) private var p
     var body: some View {
         if let item = store.value.entries.first(where: { $0.kind == .send && $0.chat == chat && $0.shortDelay && $0.claimed != true }) {
             HStack {
                 Image(systemName:"clock")
-                Text(item.text).font(.subheadline).lineLimit(1)
+                Text(item.text).font(.subheadline).lineLimit(1).frame(maxWidth:.infinity,alignment:.leading)
                 Spacer()
                 Button("Отменить") {
                     if store.remove(item) { restore(item.text) }
-                }.font(.subheadline.bold())
-            }.padding(12)
+                }.font(.subheadline.bold()).frame(minHeight:44)
+            }.foregroundStyle(p.text).padding(.horizontal,14).background(p.card,in:RoundedRectangle(cornerRadius:16)).padding(.horizontal,12)
         }
     }
 }
 
 struct NXDailyNotice: View {
+    @Environment(\.nxTools) private var p
     let store: NXDaily
     var body: some View {
         VStack {
@@ -537,7 +648,7 @@ struct NXDailyNotice: View {
                     Button("Готово") {
                         store.complete(item)
                     }
-                }.padding().background(Color.gray.opacity(0.18),in:RoundedRectangle(cornerRadius:18)).background(.background,in:RoundedRectangle(cornerRadius:18)).padding(12)
+                }.padding(14).foregroundStyle(p.text).background(p.card,in:RoundedRectangle(cornerRadius:18)).shadow(color:Color.black.opacity(0.14),radius:8,y:3).padding(12)
             }
             Spacer()
         }
@@ -556,63 +667,67 @@ struct NXTimers: View {
     @State private var failed = false
     @State private var saving = false
     @State private var search = ""
+    @Environment(\.nxTools) private var p
     var body: some View {
-        VStack(alignment:.leading,spacing:16) {
-            HStack {
-                Text("Автоудаление").font(.title2.bold())
-                Spacer()
-                Button("Готово") { dismiss() }.disabled(saving)
-            }
-            Text("Только для ваших новых сообщений. По истечении срока Nexus удалит их из чата у всех. Уже сохранённые копии останутся у получателей.")
-                .font(.footnote).foregroundStyle(.secondary)
-            if let chat = target {
-                Button {
-                    target = nil; current = nil; proposed = nil; failed = false
-                } label: { Label(chat.title,systemImage:"chevron.left") }.disabled(saving)
-                if let days = current {
-                    ForEach([0,1,7,30],id: \.self) { n in
-                        Button { proposed = n } label: {
-                            HStack {
-                                Text(label(n))
-                                Spacer()
-                                Image(systemName:(proposed ?? days) == n ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(accent)
-                            }.padding(14).background(accent.opacity(0.08),in:RoundedRectangle(cornerRadius:16))
-                        }.buttonStyle(.plain).disabled(saving)
-                    }
-                    Text("Изменение срока не отменяет уже назначенное удаление.").font(.footnote).foregroundStyle(.secondary)
-                    if let n = proposed, n != days {
-                        Button {
-                            saving = true
-                            Task { await update(chat,days:n) }
-                        } label: {
-                            Text(saving ? "Сохраняем…" : "Применить").frame(maxWidth:.infinity,minHeight:36)
-                        }.buttonStyle(.borderedProminent).disabled(saving)
-                    }
-                } else if !failed { ProgressView() }
-                if failed {
-                    Text("Не удалось проверить таймер на сервере.").foregroundStyle(Color.red)
-                    Button("Обновить") { Task { await update(chat,days:nil) } }
-                }
-                Spacer()
-            } else {
-                TextField("Найти чат",text:$search).textFieldStyle(.roundedBorder)
-                ScrollView {
-                    VStack(spacing:6) {
-                        ForEach(chats.filter { search.isEmpty || $0.title.lowercased().contains(search.lowercased()) }) { chat in
+        VStack(spacing: 12) {
+            NXToolHeader(title: "Автоудаление") { dismiss() }.disabled(saving)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    NXToolHint(icon: "clock", text: "Только ваши новые сообщения будут удалены из чата у всех. Уже сохранённые копии останутся у получателей.")
+                    if let chat = target { policy(chat) }
+                    else {
+                        NXToolSearch(hint: "Найти чат", query: $search)
+                        let results = chats.filter { search.isEmpty || $0.title.lowercased().contains(search.lowercased()) }
+                        if results.isEmpty {
+                            NXToolEmpty(icon: "magnifyingglass", title: "Чаты не найдены", hint: search.isEmpty ? "Для настройки нужен обычный чат." : "Попробуйте другое название.")
+                        }
+                        ForEach(results) { chat in
                             Button { target = chat } label: {
                                 HStack {
-                                    Text(chat.title).lineLimit(1)
+                                    Text(chat.title).lineLimit(2)
                                     Spacer()
-                                    Image(systemName:"chevron.right").foregroundStyle(accent)
-                                }.padding(14).background(accent.opacity(0.06),in:RoundedRectangle(cornerRadius:16))
+                                    Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(p.textSecondary)
+                                }.padding(.horizontal, 14).frame(minHeight: 52).background(p.card, in: RoundedRectangle(cornerRadius: 16))
                             }.buttonStyle(.plain)
                         }
                     }
                 }
+            }.id(target?.id)
+        }.foregroundStyle(p.text).padding(16).background(p.bg).tint(accent).task(id: target?.id) {
+            if let chat = target { await update(chat, days: nil) }
+        }
+    }
+
+    @ViewBuilder private func policy(_ chat: NXDailyChat) -> some View {
+        Button {
+            target = nil; current = nil; proposed = nil; failed = false
+        } label: {
+            Label(chat.title, systemImage: "chevron.left").font(.headline).lineLimit(2).frame(minHeight: 44)
+        }.buttonStyle(.plain).disabled(saving)
+        if let days = current {
+            ForEach([0,1,7,30], id: \.self) { n in
+                Button { proposed = n } label: {
+                    HStack {
+                        Text(label(n))
+                        Spacer()
+                        Image(systemName: (proposed ?? days) == n ? "checkmark.circle.fill" : "circle")
+                            .font(.title3).foregroundStyle((proposed ?? days) == n ? accent : p.textSecondary)
+                    }.padding(.horizontal, 14).frame(minHeight: 52).background(p.card, in: RoundedRectangle(cornerRadius: 16))
+                }.buttonStyle(.plain).disabled(saving)
             }
-        }.padding(20).tint(accent).task(id:target?.id) {
-            if let chat = target { await update(chat,days:nil) }
+            Text("Новый срок не отменит уже назначенное удаление.").font(.footnote).foregroundStyle(p.textSecondary)
+            if let n = proposed, n != days {
+                NXToolAction(title: saving ? "Сохраняем…" : "Применить", icon: "checkmark", primary: true) {
+                    saving = true
+                    Task { await update(chat, days: n) }
+                }.disabled(saving)
+            }
+        } else if !failed { ProgressView() }
+        if failed {
+            NXToolHint(icon: "exclamationmark.circle", text: "Не удалось проверить таймер. Проверьте подключение и поддержку функции на сервере.")
+            NXToolAction(title: "Повторить", icon: "arrow.clockwise") {
+                Task { await update(chat, days: nil) }
+            }
         }
     }
 

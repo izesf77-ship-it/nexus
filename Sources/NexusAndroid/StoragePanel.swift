@@ -77,6 +77,7 @@ struct NXStoragePanel: View {
     let titles:[String:String]
     let accent:Color
     let files: @MainActor () -> [NXDownload]
+    @Environment(\.nxTools) private var p
     @State private var stats = NXDownload.Stats()
     @State private var selectedChat:String?
     @State private var selectedKind:String?
@@ -91,8 +92,11 @@ struct NXStoragePanel: View {
     }
     var body: some View {
         VStack(alignment:.leading,spacing:16) {
-            Text("Полученные вложения").font(.headline)
-            if busy { ProgressView() } else { Text(size(stats.total)).font(.title.bold()) }
+            VStack(spacing: 6) {
+                Image(systemName: "arrow.down.circle").font(.title2).foregroundStyle(accent)
+                if busy { ProgressView() } else { Text(size(stats.total)).font(.title.bold()).foregroundStyle(p.text) }
+                Text("Полученные вложения").font(.subheadline).foregroundStyle(p.textSecondary)
+            }.padding(16).frame(maxWidth: .infinity).background(p.card, in: RoundedRectangle(cornerRadius: 18))
             Text("Только локальные копии из доступной истории. Сообщения, черновики и исходящие файлы сохранятся. Если срок хранения на сервере истёк, скачать файл снова не получится.").font(.footnote).foregroundStyle(.secondary)
             if stats.failed { Text("Не все файлы удалось удалить.").foregroundStyle(Color.red) }
             if confirm {
@@ -116,18 +120,10 @@ struct NXStoragePanel: View {
                 }
                 Text("Автоочистка").font(.headline)
                 Text("При открытии Nexus удалять загруженные копии старше выбранного срока. Возраст считается со дня загрузки.").font(.footnote).foregroundStyle(.secondary)
-                HStack(spacing:4) {
-                    ForEach([0,7,30,90],id: \.self) { n in
-                        Button {
-                            if n == 0 { setDays(0) } else { pendingDays = n }
-                        } label: {
-                            Text(n == 0 ? "Выкл." : String(n)+" дн.").font(.subheadline)
-                                .frame(maxWidth:.infinity,minHeight:36)
-                                .foregroundStyle(days == n ? Color.white : accent)
-                                .background(days == n ? accent : accent.opacity(0.09),in:Capsule())
-                        }.buttonStyle(.plain)
-                    }
-                }
+                NXToolTabs(titles: ["Выкл.", "7 дн.", "30 дн.", "90 дн."], selected: [0,7,30,90].firstIndex(of: days) ?? 0) { i in
+                    let n = [0,7,30,90][i]
+                    if n == 0 { setDays(0) } else if n != days { pendingDays = n } else { pendingDays = nil }
+                }.disabled(busy)
                 if let n = pendingDays {
                     Text("Удалять вложения старше " + String(n) + " дней?").font(.subheadline)
                     HStack {
@@ -141,14 +137,14 @@ struct NXStoragePanel: View {
     }
     private func row(_ title:String,_ bytes:Int64,_ chat:String?,_ kind:String?) -> some View {
         Button {
-            selectedChat = chat;selectedKind = kind;confirm = true
+            pendingDays = nil; selectedChat = chat; selectedKind = kind; confirm = true
         } label: {
             HStack {
                 Text(title).lineLimit(1)
                 Spacer()
                 Text(size(bytes)).font(.subheadline).foregroundStyle(.secondary)
-                Image(systemName:"trash").foregroundStyle(accent)
-            }.padding(14).background(accent.opacity(0.06),in:RoundedRectangle(cornerRadius:16))
+                Image(systemName:"trash").foregroundStyle(p.textSecondary)
+            }.padding(14).frame(minHeight:52).foregroundStyle(p.text).background(p.card,in:RoundedRectangle(cornerRadius:16))
         }.buttonStyle(.plain).disabled(busy)
     }
     private func setDays(_ n:Int) {

@@ -91,6 +91,7 @@ struct NXJumpButton: View {
     let tint: Color
     let surface: Color
     let jump: () -> Void
+    @Environment(\.nxTools) private var p
     var body: some View {
         Button(action: jump) {
             ZStack(alignment: .topTrailing) {
@@ -100,8 +101,8 @@ struct NXJumpButton: View {
                     .shadow(color: Color.black.opacity(0.15),radius: 6,y: 2)
                 if count > 0 {
                     Text(count > 99 ? "99+" : String(count)).font(.system(size: 12,weight: .bold))
-                        .foregroundStyle(Color.white).padding(.horizontal,6).frame(minHeight: 20)
-                        .background(tint,in: Capsule()).offset(x: 3,y: -7)
+                        .foregroundStyle(p.accentText).padding(.horizontal,6).frame(minHeight: 20)
+                        .background(p.accentSolid,in: Capsule()).offset(x: 3,y: -7)
                 }
             }
         }.buttonStyle(.plain).padding(14).accessibilityLabel(Text("В конец переписки, новых: " + String(count)))
