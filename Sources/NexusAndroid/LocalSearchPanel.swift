@@ -251,7 +251,10 @@ struct NXLocalSearchPanel: View {
                     .foregroundStyle(handle == nil ? secondary : accent).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.padding(.vertical, 8)
-        .overlay(alignment: .bottom) { Divider().padding(.leading, 62) }
+        .overlay(alignment: .bottom) {
+            // A Divider inherits the enclosing HStack axis on iOS.
+            Rectangle().fill(secondary.opacity(0.20)).frame(height: 0.6).padding(.leading, 62)
+        }
         #if os(iOS)
         .contentShape(Rectangle())
         #endif
@@ -281,7 +284,10 @@ struct NXLocalSearchPanel: View {
                 #endif
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.padding(.vertical, 10)
-        .overlay(alignment: .bottom) { Divider().padding(.leading, 62) }
+        .overlay(alignment: .bottom) {
+            // A Divider inherits the enclosing HStack axis on iOS.
+            Rectangle().fill(secondary.opacity(0.20)).frame(height: 0.6).padding(.leading, 62)
+        }
         #if os(iOS)
         .contentShape(Rectangle())
         #endif
