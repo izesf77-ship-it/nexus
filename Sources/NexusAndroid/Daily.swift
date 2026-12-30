@@ -229,7 +229,7 @@ struct NXDailyBar: View {
     let store: NXDaily
     let chats: [NXDailyChat]
     let accent: Color
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     @Binding var selected: String?
     @State private var show = false
     var body: some View {
@@ -278,7 +278,7 @@ struct NXDaybook: View {
     @State private var timers = false
     @State private var filter = ""
     private let pages = ["Папки","Заметки","Позже"]
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     @State private var removing: NXEntry?
     @State private var confirmRemoval = false
     @State private var showSync = false
@@ -464,7 +464,7 @@ struct NXFolderEditor: View {
     @State private var draft = NXFolder(name:"",chats:[])
     @State private var initialized = false
     private var name: String { draft.name.trimmingCharacters(in:.whitespacesAndNewlines) }
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     @State private var search = ""
     @State private var confirm = false
     private var duplicate: Bool {
@@ -549,7 +549,7 @@ struct NXEntryEditor: View {
         if kind == .send { return "Отправить позже" }
         return kind == .reminder ? "Напомнить" : (taskItem ? "Новая задача" : "Новая заметка")
     }
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     @State private var stale = false
 
     var body: some View {
@@ -624,7 +624,7 @@ struct NXDelayBar: View {
     let store: NXDaily
     let chat: String
     let restore: (String) -> Void
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     var body: some View {
         if let item = store.value.entries.first(where: { $0.kind == .send && $0.chat == chat && $0.shortDelay && $0.claimed != true }) {
             HStack {
@@ -639,7 +639,7 @@ struct NXDelayBar: View {
 }
 
 struct NXDailyNotice: View {
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     let store: NXDaily
     var body: some View {
         VStack {
@@ -669,7 +669,7 @@ struct NXTimers: View {
     @State private var failed = false
     @State private var saving = false
     @State private var search = ""
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     var body: some View {
         VStack(spacing: 12) {
             NXToolHeader(title: "Автоудаление") { dismiss() }.disabled(saving)

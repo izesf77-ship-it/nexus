@@ -91,7 +91,7 @@ struct NXJumpButton: View {
     let tint: Color
     let surface: Color
     let jump: () -> Void
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     var body: some View {
         Button(action: jump) {
             ZStack(alignment: .topTrailing) {
