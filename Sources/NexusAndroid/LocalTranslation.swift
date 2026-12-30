@@ -16,7 +16,7 @@ struct NXLocalTranslation: View {
     @State private var config:TranslationSession.Configuration?
     #endif
 
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     @State private var direction = -1
     var body: some View {
         VStack(spacing: 12) {

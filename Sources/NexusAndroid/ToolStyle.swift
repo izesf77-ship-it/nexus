@@ -3,17 +3,14 @@ import SwiftUI
 import UIKit
 #endif
 
-// Both applications supply the same theme tokens, including the contrast
-// colour for user-defined accents. No fixed white labels on tinted buttons.
+// Skip subscribes to the exact environment key path set by NXThemed.
+// A computed alias reads the default light palette on Android. Only iOS
+// needs an adapter for its dynamic light/dark theme store.
+#if !canImport(NexusCore)
 extension EnvironmentValues {
-    var nxTools: NXPalette {
-        #if canImport(NexusCore)
-        nx
-        #else
-        NXThemeStore.shared.palette
-        #endif
-    }
+    var nx: NXPalette { NXThemeStore.shared.palette }
 }
+#endif
 
 extension NXPalette {
     // Composited over the actual field, card or sheet rather than assuming
@@ -25,7 +22,7 @@ struct NXToolHeader: View {
     let title: String
     var action = "Готово"
     let close: () -> Void
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     var body: some View {
         HStack(spacing: 10) {
             Text(title).font(.title2.bold()).foregroundStyle(p.text)
@@ -43,7 +40,7 @@ struct NXToolTabs: View {
     let titles: [String]
     let selected: Int
     let choose: (Int) -> Void
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     var body: some View {
         HStack(spacing: 2) {
             ForEach(0..<titles.count, id: \.self) { i in
@@ -62,7 +59,7 @@ struct NXToolTabs: View {
 struct NXToolSearch: View {
     let hint: String
     @Binding var query: String
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(p.toolSecondary)
@@ -82,7 +79,7 @@ struct NXToolAction: View {
     let icon: String
     var primary = false
     let perform: () -> Void
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     @Environment(\.isEnabled) private var enabled
     var body: some View {
         Button(action: perform) {
@@ -100,7 +97,7 @@ struct NXToolAction: View {
 struct NXToolHint: View {
     let icon: String
     let text: String
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: icon)
@@ -113,7 +110,7 @@ struct NXToolEmpty: View {
     let icon: String
     let title: String
     let hint: String
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     var body: some View {
         VStack(spacing: 8) {
             Image(systemName: icon).font(.title2).foregroundStyle(p.accentText)
@@ -128,7 +125,7 @@ struct NXToolText: View {
     let text: String
     let copyable: Bool
     @State private var copied = false
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             #if os(iOS)
@@ -165,7 +162,7 @@ struct NXTranscriptPanel: View {
     let retry: () -> Void
     let words: String
     let close: () -> Void
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     var body: some View {
         VStack(spacing: 12) {
             NXToolHeader(title: "Расшифровка", close: close)

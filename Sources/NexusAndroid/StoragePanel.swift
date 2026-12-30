@@ -77,7 +77,7 @@ struct NXStoragePanel: View {
     let titles:[String:String]
     let accent:Color
     let files: @MainActor () -> [NXDownload]
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     @State private var stats = NXDownload.Stats()
     @State private var selectedChat:String?
     @State private var selectedKind:String?

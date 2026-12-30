@@ -229,7 +229,7 @@ struct NXDailyBar: View {
     let store: NXDaily
     let chats: [NXDailyChat]
     let accent: Color
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     @Binding var selected: String?
     @State private var show = false
     var body: some View {
@@ -278,7 +278,7 @@ struct NXDaybook: View {
     @State private var timers = false
     @State private var filter = ""
     private let pages = ["Папки","Заметки","Позже"]
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     @State private var removing: NXEntry?
     @State private var confirmRemoval = false
     @State private var showSync = false
@@ -464,7 +464,7 @@ struct NXFolderEditor: View {
     @State private var draft = NXFolder(name:"",chats:[])
     @State private var initialized = false
     private var name: String { draft.name.trimmingCharacters(in:.whitespacesAndNewlines) }
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     @State private var search = ""
     @State private var confirm = false
     private var duplicate: Bool {
@@ -541,11 +541,15 @@ struct NXEntryEditor: View {
     @State private var tag = ""
     @State private var taskItem = false
     @State private var initialized = false
+    private var cleanTag: String {
+        let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(trimmed.drop(while: { $0 == "#" })).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     private var heading: String {
         if kind == .send { return "Отправить позже" }
-        return kind == .reminder ? "Напомнить" : "Моя заметка"
+        return kind == .reminder ? "Напомнить" : (taskItem ? "Новая задача" : "Новая заметка")
     }
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     @State private var stale = false
 
     var body: some View {
@@ -558,14 +562,14 @@ struct NXEntryEditor: View {
                     }
                     TextField(kind == .send ? "Сообщение" : "Введите текст", text: $text, axis: .vertical)
                         .lineLimit(7).textFieldStyle(.plain).padding(14)
-                        .frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, minHeight: kind == .note ? 100 : 76, alignment: .topLeading)
                         .background(p.card, in: RoundedRectangle(cornerRadius: 18))
                     if kind == .note {
                         HStack(spacing: 10) {
                             Text("#").foregroundStyle(p.toolSecondary)
-                            TextField("Метка, например «Работа»", text: $tag).textFieldStyle(.plain)
+                            TextField("Метка", text: $tag).textFieldStyle(.plain)
                         }.padding(14).background(p.card, in: RoundedRectangle(cornerRadius: 16))
-                        if tag.count > 32 { Text("Метка до 32 символов").font(.footnote).foregroundStyle(Color.red) }
+                        if cleanTag.count > 32 { Text("Метка до 32 символов").font(.footnote).foregroundStyle(Color.red) }
                     } else { schedule }
                     if let error = store.issue { Text(error).font(.footnote).foregroundStyle(Color.red) }
                 }.padding(.vertical, 4)
@@ -576,9 +580,9 @@ struct NXEntryEditor: View {
                 let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if kind != .note && when <= Date() { stale = true; return }
                 let entry = NXEntry(kind: taskItem ? .task : kind, text: clean, chat: chat, reply: reply,
-                                    date: kind == .note ? nil : when, tag: tag.trimmingCharacters(in: .whitespacesAndNewlines))
+                                    date: kind == .note ? nil : when, tag: cleanTag)
                 if store.add(entry) { saved() }
-            }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || tag.count > 32 || stale)
+            }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || cleanTag.count > 32 || stale)
         }.padding(16).foregroundStyle(p.text).background(p.bg).tint(p.accent)
         .onChange(of: when) { _, value in stale = value <= Date() }
         .onAppear {
@@ -603,7 +607,7 @@ struct NXEntryEditor: View {
                 }
             }
             NXToolHint(icon: kind == .send ? "clock" : "bell",
-                       text: kind == .send ? "Сообщение отправится, когда Nexus будет открыт на этом устройстве. Если вы закроете приложение, оно дождётся запуска." : "Напоминание появится в Nexus. Системное уведомление может прийти позже из-за настроек устройства.")
+                       text: kind == .send ? "Для отправки откройте Nexus на этом устройстве." : "Напомним в Nexus. Уведомление может прийти позже.")
         }
     }
 
@@ -620,7 +624,7 @@ struct NXDelayBar: View {
     let store: NXDaily
     let chat: String
     let restore: (String) -> Void
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     var body: some View {
         if let item = store.value.entries.first(where: { $0.kind == .send && $0.chat == chat && $0.shortDelay && $0.claimed != true }) {
             HStack {
@@ -635,7 +639,7 @@ struct NXDelayBar: View {
 }
 
 struct NXDailyNotice: View {
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     let store: NXDaily
     var body: some View {
         VStack {
@@ -665,7 +669,7 @@ struct NXTimers: View {
     @State private var failed = false
     @State private var saving = false
     @State private var search = ""
-    @Environment(\.nxTools) private var p
+    @Environment(\.nx) private var p
     var body: some View {
         VStack(spacing: 12) {
             NXToolHeader(title: "Автоудаление") { dismiss() }.disabled(saving)
