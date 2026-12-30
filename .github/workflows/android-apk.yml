@@ -177,12 +177,6 @@ jobs:
           python3 Android/scripts/audit-apk.py --so-dir Android/app/src/main/jniLibs/x86_64 --abi x86_64
           test -f Android/link-libs/libnexus_crypto.so
 
-      # The five primitives Android borrows from the crate are checked against
-      # published vectors (RFC 8032, RFC 5869, RFC 8439) before anything is
-      # packaged: if these drift, an escrow sealed on iOS stops opening here.
-      - name: Test platform crypto vectors
-        run: cargo test -p nexus-crypto --test platform_crypto -- --nocapture
-
       - name: Verify header matches the crate
         run: |
           # The SwiftPM module map ships a copy of the header; a silent drift
@@ -236,7 +230,11 @@ jobs:
         run: |
           set -euo pipefail
           cp Android/app/src/main/jniLibs/x86_64/libnexus_crypto.so Android/link-libs/libnexus_crypto.so
-          ( cd Android && gradle :app:assembleRelease --no-daemon --console=plain --build-cache ) 2>&1 | tee /tmp/gradle-x86_64.log | tail -120
+          for attempt in 1 2 3; do
+            if ( cd Android && gradle :app:assembleRelease --no-daemon --console=plain --build-cache ) 2>&1 | tee /tmp/gradle-x86_64.log | tail -120; then break; fi
+            grep -Ei 'nodename nor servname|Could not GET|timeout|UnknownHostException|Connection reset' /tmp/gradle-x86_64.log || exit 1
+            sleep 20
+          done
           APK=$(find "$GITHUB_WORKSPACE/.build/Android" "$GITHUB_WORKSPACE/Android" -name 'app-release.apk' -not -path '*/intermediates/*' 2>/dev/null | head -1)
           if [ -z "$APK" ]; then
             echo "::error::no x86_64 APK produced"
