@@ -95,9 +95,9 @@ struct NXStoragePanel: View {
             VStack(spacing: 6) {
                 Image(systemName: "arrow.down.circle").font(.title2).foregroundStyle(accent)
                 if busy { ProgressView() } else { Text(size(stats.total)).font(.title.bold()).foregroundStyle(p.text) }
-                Text("Полученные вложения").font(.subheadline).foregroundStyle(p.textSecondary)
+                Text("Полученные вложения").font(.subheadline).foregroundStyle(p.toolSecondary)
             }.padding(16).frame(maxWidth: .infinity).background(p.card, in: RoundedRectangle(cornerRadius: 18))
-            Text("Только локальные копии из доступной истории. Сообщения, черновики и исходящие файлы сохранятся. Если срок хранения на сервере истёк, скачать файл снова не получится.").font(.footnote).foregroundStyle(.secondary)
+            Text("Только локальные копии из доступной истории. Сообщения, черновики и исходящие файлы сохранятся. Если срок хранения на сервере истёк, скачать файл снова не получится.").font(.footnote).foregroundStyle(p.toolSecondary)
             if stats.failed { Text("Не все файлы удалось удалить.").foregroundStyle(Color.red) }
             if confirm {
                 Text("Удалить копии · " + (selectedChat.flatMap { titles[$0] } ?? selectedKind ?? (selectedChat == nil ? "Все вложения" : "Выбранный чат"))).font(.headline)
@@ -119,7 +119,7 @@ struct NXStoragePanel: View {
                     }
                 }
                 Text("Автоочистка").font(.headline)
-                Text("При открытии Nexus удалять загруженные копии старше выбранного срока. Возраст считается со дня загрузки.").font(.footnote).foregroundStyle(.secondary)
+                Text("При открытии Nexus удалять загруженные копии старше выбранного срока. Возраст считается со дня загрузки.").font(.footnote).foregroundStyle(p.toolSecondary)
                 NXToolTabs(titles: ["Выкл.", "7 дн.", "30 дн.", "90 дн."], selected: [0,7,30,90].firstIndex(of: days) ?? 0) { i in
                     let n = [0,7,30,90][i]
                     if n == 0 { setDays(0) } else if n != days { pendingDays = n } else { pendingDays = nil }
@@ -142,8 +142,8 @@ struct NXStoragePanel: View {
             HStack {
                 Text(title).lineLimit(1)
                 Spacer()
-                Text(size(bytes)).font(.subheadline).foregroundStyle(.secondary)
-                Image(systemName:"trash").foregroundStyle(p.textSecondary)
+                Text(size(bytes)).font(.subheadline).foregroundStyle(p.toolSecondary)
+                Image(systemName:"trash").foregroundStyle(p.toolSecondary)
             }.padding(14).frame(minHeight:52).foregroundStyle(p.text).background(p.card,in:RoundedRectangle(cornerRadius:16))
         }.buttonStyle(.plain).disabled(busy)
     }
