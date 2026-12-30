@@ -128,33 +128,39 @@ adb shell dumpsys window > "$OUT/emulator-window.txt" 2>/dev/null || true
 # (best effort) and require the session bootstrap phase marker below.
 capture_ui "$OUT/emulator-ui.xml" || true
 
-# Wait only on the stock launcher's dialog on an isolated CI emulator.
+# 'Wait' re-displays the unresponsive Pixel Launcher prompt every few
+# seconds and eats the next tap. Close only the stock launcher on a disposable
+# Actions emulator after checking both the Android dialog and focused package.
 # Never dismiss a NEXUS crash, a permission dialog or an unknown window.
-wait_for_launcher() {
-    local xml="$1" stage="$2" attempt wait_coords tap_x tap_y
+recover_launcher() {
+    local xml="$1" stage="$2" attempt close_coords tap_x tap_y
     [[ "${GITHUB_ACTIONS:-}" == "true" && -s "$xml" ]] || return 0
+    [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]] || return 0
     for attempt in 1 2; do
-        wait_coords="$(python3 - "$xml" <<'PY'
+        close_coords="$(python3 - "$xml" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
 root = ET.parse(sys.argv[1])
 if any(n.get("resource-id") == "android:id/alertTitle" and n.get("package") == "android"
        and n.get("text") == "Pixel Launcher isn't responding" for n in root.iter("node")):
     for n in root.iter("node"):
-        if n.get("resource-id") == "android:id/aerr_wait" and n.get("package") == "android":
+        if (n.get("resource-id") == "android:id/aerr_close" and n.get("package") == "android"
+                and n.get("text") == "Close app" and n.get("enabled") == "true"):
             left, top, right, bottom = map(int, re.findall(r'\d+', n.get("bounds","")))
             print((left+right)//2, (top+bottom)//2)
             break
 PY
 )"
-        [[ -n "$wait_coords" ]] || break
+        [[ -n "$close_coords" ]] || break
+        adb shell dumpsys window | grep -E 'mCurrentFocus=.*Application Not Responding: com[.]google[.]android[.]apps[.]nexuslauncher[}]' >/dev/null ||
+            fail "Unconfirmed launcher dialog, refusing to tap"
         cp "$xml" "$OUT/launcher-$stage-$attempt.xml"
-        read -r tap_x tap_y <<< "$wait_coords"
+        read -r tap_x tap_y <<< "$close_coords"
         adb shell input tap "$tap_x" "$tap_y"
         sleep 2
-        capture_ui "$xml" || fail "Could not inspect $stage after launcher wait"
+        capture_ui "$xml" || fail "Could not inspect $stage after launcher recovery"
     done
 }
-wait_for_launcher "$OUT/emulator-ui.xml" welcome
+recover_launcher "$OUT/emulator-ui.xml" welcome
 
 PID="$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' || true)"
 echo "process pid: '${PID}'"
@@ -240,7 +246,7 @@ PY
 capture_form() {
     local screen="$1"
     capture_ui "$OUT/$screen.xml" || fail "No UI evidence for $screen"
-    wait_for_launcher "$OUT/$screen.xml" "$screen"
+    recover_launcher "$OUT/$screen.xml" "$screen"
     adb exec-out screencap -p > "$OUT/$screen.png"
 }
 
