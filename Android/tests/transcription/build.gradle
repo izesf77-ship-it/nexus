@@ -1,0 +1,26 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+    id 'org.jetbrains.kotlin.android' version '2.1.21'
+}
+
+android {
+    namespace 'nexus.android'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.nexus.qa.offlinespeech'
+        minSdk 28
+        targetSdk 35
+        ndk { abiFilters 'x86_64' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    packaging { jniLibs { useLegacyPackaging = true } }
+}
+kotlin { jvmToolchain(17) }
+
+dependencies {
+    implementation('com.alphacephei:vosk-android:0.3.75@aar') { transitive = false }
+    implementation('net.java.dev.jna:jna:5.18.1@aar')
+}

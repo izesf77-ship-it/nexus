@@ -1,0 +1,9 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+src/main/assets/
+src/main/java/nexus/android/LocalTranscript.kt
+src/main/java/nexus/android/TranscriptAudio.kt
+src/main/java/nexus/android/TranscriptModels.kt
+speech.log
