@@ -15,7 +15,7 @@ let logger: Logger = Logger(subsystem: "com.nexus.messenger.android", category: 
     }
 
     public var body: some View {
-        NXScreenGate()
+        NXDesignFixture()
     }
 }
 

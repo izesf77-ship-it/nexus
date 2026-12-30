@@ -272,7 +272,7 @@ struct NXDaybook: View {
     let chats: [NXDailyChat]
     let accent: Color
     let close: () -> Void
-    @State private var page = 0
+    @State var page = 0
     @State private var folder: NXFolder?
     @State private var writing = false
     @State private var timers = false
