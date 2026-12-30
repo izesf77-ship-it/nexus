@@ -26,6 +26,35 @@ final class NXReadingMemory {
     private(set) var started = false
     private(set) var away = false
     private(set) var count = 0
+    private(set) var jumpTicket: UUID?
+
+    // A scroll request is not a read receipt. Keep the button and unread
+    // counter until the viewport confirms arrival, including during a fling.
+    func requestBottom() { jumpTicket = UUID() }
+    func cancelJump() {
+        guard jumpTicket != nil else { return }
+        jumpTicket = nil
+        tail(atEnd)
+    }
+
+    @MainActor func settleBottom(_ ticket: UUID?, scroll: () -> Void) async {
+        guard let ticket, jumpTicket == ticket, !Task.isCancelled else { return }
+        var stable = false
+        for delay: UInt64 in [0, 32, 52, 80, 120, 160, 200, 240, 260] {
+            if delay > 0 {
+                do { try await Task.sleep(nanoseconds: delay * 1_000_000) } catch { return }
+            }
+            guard !Task.isCancelled, jumpTicket == ticket else { return }
+            if atEnd {
+                if stable { break }
+                stable = true
+            } else {
+                stable = false
+                scroll()
+            }
+        }
+        if jumpTicket == ticket { cancelJump() }
+    }
 
     func entered(_ row: ChatMessage) {
         guard row.seq > 0, row.seq < Int64.max else { return }
@@ -41,7 +70,7 @@ final class NXReadingMemory {
     }
     func tail(_ shown: Bool) {
         atEnd = shown
-        if started {
+        if started && jumpTicket == nil {
             away = !shown
             if shown { count = 0 }
         }

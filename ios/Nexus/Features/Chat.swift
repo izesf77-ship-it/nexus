@@ -40,6 +40,7 @@ struct DialogueView: View {
     var focusID: String? = nil
 
     @State private var reader = NXReader()
+    @State private var scrollHost = NXTranscriptScrollHost()
     @State private var entryRequest: NXEntry?
     private func planMessage() {
         entryRequest = NXEntry(kind:.send,text:draft,chat:chatKey,reply:replyTarget?.id)
@@ -406,6 +407,7 @@ struct DialogueView: View {
             if let message { session.error = message }
         }
         .onDisappear {
+            reader.cancelJump()
             reader.save(session.readingMemory, chat: chatKey)
             session.drafts.flush()
             guard review == nil, !showCamera, !showFiles, !showPhotoPicker else { return }
@@ -661,11 +663,14 @@ struct DialogueView: View {
                         }
 
                         Color.clear.frame(height: 1).id("bottom")
-                            .onAppear { reader.tail(true) }
-                            .onDisappear { reader.tail(false) }
+                            .onAppear { if #unavailable(iOS 18.0) { reader.tail(true) } }
+                            .onDisappear { if #unavailable(iOS 18.0) { reader.tail(false) } }
                     }
                     .padding(.vertical, 12)
+                    .background(NXTranscriptScrollProbe(host: scrollHost))
                 }
+                .modifier(NXTranscriptPosition(reader: reader))
+                .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { _ in reader.cancelJump() })
                 .scrollDismissesKeyboard(.interactively)
                 .scrollIndicators(.hidden)
                 // Тап по свободной области ленты убирает клавиатуру, но не
@@ -698,9 +703,18 @@ struct DialogueView: View {
                 .overlay(alignment: .bottomTrailing) {
                     if reader.away {
                         NXJumpButton(count: reader.count, tint: NXColor.accent, surface: NXColor.card) {
-                            reader.follow()
+                            focusHandled = true
+                            highlight = nil
+                            reader.requestBottom()
+                            scrollHost.stopMomentum()
                             proxy.scrollTo("bottom", anchor: .bottom)
                         }
+                    }
+                }
+                .task(id: reader.jumpTicket) {
+                    await reader.settleBottom(reader.jumpTicket) {
+                        scrollHost.stopMomentum()
+                        proxy.scrollTo("bottom", anchor: .bottom)
                     }
                 }
                 .task(id: isLoading ? items.contains { $0.id == focusID } : nil) {
@@ -714,6 +728,8 @@ struct DialogueView: View {
                         return
                     }
                     do { try await Task.sleep(nanoseconds: 80_000_000) } catch { return }
+                    guard !focusHandled else { return }
+                    reader.cancelJump()
                     proxy.scrollTo(focusID, anchor: .center)
                     highlight = focusID
                     do { try await Task.sleep(nanoseconds: 1_800_000_000) } catch { return }
@@ -2294,6 +2310,55 @@ struct NXChatPopBridge: UIViewControllerRepresentable {
             gesture.isEnabled = previouslyEnabled
             edge = nil
             owner = nil
+        }
+    }
+}
+
+// Resolve only the ancestor hosting this transcript. Avoid taking over
+// SwiftUI's delegate and never retain the scroll view across navigation.
+@MainActor private final class NXTranscriptScrollHost {
+    weak var scroll: UIScrollView?
+    func stopMomentum() {
+        guard let scroll, !scroll.isTracking else { return }
+        scroll.setContentOffset(scroll.contentOffset, animated: false)
+    }
+}
+
+private struct NXTranscriptScrollProbe: UIViewRepresentable {
+    let host: NXTranscriptScrollHost
+    final class Anchor: UIView {
+        weak var host: NXTranscriptScrollHost?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            var parent = superview
+            while let view = parent {
+                if let scroll = view as? UIScrollView {
+                    host?.scroll = scroll
+                    break
+                }
+                parent = view.superview
+            }
+        }
+    }
+    func makeUIView(context: Context) -> Anchor {
+        let view = Anchor()
+        view.host = host
+        view.isUserInteractionEnabled = false
+        return view
+    }
+    func updateUIView(_ uiView: Anchor, context: Context) { uiView.host = host }
+}
+
+private struct NXTranscriptPosition: ViewModifier {
+    let reader: NXReader
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: Bool.self) { g in
+                g.contentSize.height + g.contentInsets.bottom - g.contentOffset.y - g.containerSize.height <= 16
+            } action: { _, near in reader.tail(near) }
+        } else {
+            content
         }
     }
 }

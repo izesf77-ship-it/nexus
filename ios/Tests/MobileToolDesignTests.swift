@@ -73,3 +73,28 @@ final class MobileToolDesignTests: XCTestCase {
         add(screenshot)
     }
 }
+
+extension MobileToolDesignTests {
+    @MainActor func testUnifiedSearchLayouts() async throws {
+        let api = APIClient(baseURL: URL(string: "http://127.0.0.1:1")!)
+        let chats = ["Любовь", "Любимые места", "Избранное", "Студия"].enumerated().map { index, title in
+            let id = String(index)
+            let message = ChatMessage(id: "m" + id, chatId: id, seq: 1, senderId: "me",
+                text: ["Люблю лето", "Моё любимое место в городе", "Любимый рецепт пирога", "Я люблю этот проект"][index],
+                createdAt: Date().addingTimeInterval(-Double(index)*86400), status: .sent)
+            return NXSearchChat(id: id, title: title, saved: index == 2, rows: [message])
+        }
+        for dark in [false, true] {
+            let view = VStack(spacing: 0) {
+                HStack {
+                    NXSearchField(text: .constant("Люб"), placeholder: "Чаты, сообщения, @username")
+                    Image(systemName: "xmark").frame(width: 44, height: 44).background(NXColor.field, in: Circle())
+                }.padding(.horizontal, 16)
+                NXLocalSearchPanel(owner: "me", query: "Люб", revision: 1, chats: chats, titles: ["0","1"],
+                    models: [:], api: api, start: { _ in XCTFail() }, accent: NXColor.accent,
+                    ink: NXColor.text, secondary: NXColor.textSecondary, open: { _, _ in XCTFail() })
+            }.background(NXColor.card)
+            try await capture(AnyView(view), "search", dark)
+        }
+    }
+}

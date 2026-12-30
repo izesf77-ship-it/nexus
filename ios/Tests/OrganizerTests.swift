@@ -93,3 +93,49 @@ extension OrganizerTests {
         XCTAssertEqual(try Data(contentsOf:b),Data([1,2]))
     }
 }
+
+extension OrganizerTests {
+    @MainActor func testJumpKeepsUnreadUntilStableAndRetriesLostFling() async {
+        let row = ChatMessage(id:"1", chatId:"room", seq:1, senderId:"other", text:"Привет", createdAt:Date(), status:.sent)
+        let reader = NXReader()
+        _ = reader.start([row], owner:"me", unread:1, anchor:nil, focused:false)
+        reader.requestBottom()
+        var attempts = 0
+        await reader.settleBottom(reader.jumpTicket) {
+            attempts += 1
+            XCTAssertTrue(reader.away)
+            XCTAssertEqual(reader.count, 1)
+            if attempts == 2 { reader.tail(true); reader.tail(false) }
+            if attempts == 3 { reader.tail(true) }
+        }
+        XCTAssertEqual(attempts, 3)
+        XCTAssertFalse(reader.away)
+        XCTAssertEqual(reader.count, 0)
+        XCTAssertNil(reader.jumpTicket)
+        reader.tail(false)
+        reader.requestBottom()
+        let old = reader.jumpTicket
+        reader.requestBottom()
+        await reader.settleBottom(old) { XCTFail("Stale jump") }
+        reader.cancelJump()
+        XCTAssertTrue(reader.away)
+    }
+
+    @MainActor func testMissedJumpDoesNotHideButton() async {
+        let reader = NXReader()
+        _ = reader.start([], owner:"me", unread:0, anchor:nil, focused:true)
+        reader.requestBottom()
+        await reader.settleBottom(reader.jumpTicket) {}
+        XCTAssertTrue(reader.away)
+        XCTAssertNil(reader.jumpTicket)
+    }
+
+    func testDirectoryRequiresExplicitUsername() {
+        for text in ["hello", "моя заметка", "@ab", "@name password", "name@example.org", "@user&q=", "@@someone"] {
+            XCTAssertNil(NXLocalSearch.handle(text))
+        }
+        XCTAssertEqual(NXLocalSearch.handle(" @Alice_2 "), "alice_2")
+        XCTAssertEqual(NXLocalSearch.handle("Alice", confirmed:true), "alice")
+        XCTAssertNil(NXLocalSearch.handle("private phrase", confirmed:true))
+    }
+}

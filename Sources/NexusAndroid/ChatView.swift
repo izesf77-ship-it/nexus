@@ -315,6 +315,7 @@ struct ChatView: View {
                 NXChatBack.bind(backToken) { systemBack() }
             }
             .onDisappear {
+                reader.cancelJump()
                 reader.save(session.readingMemory, chat: chat.id)
                 pendingSheet?.cancel()
                 pendingSheet = nil
@@ -754,13 +755,14 @@ struct ChatView: View {
                 })
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 10)
-                        .onChanged { _ in AndroidInlineVideo.hideAll() }
+                        .onChanged { _ in reader.cancelJump(); AndroidInlineVideo.hideAll() }
                 )
                 .task(id: pushMessage) {
                     guard let id = pushMessage, items.contains(where: { $0.id == id }) else { return }
                     // Wait for the newly loaded LazyVStack rows to be laid out.
                     do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
                     guard session.openChat?.id == chat.id, pushMessage == id else { return }
+                    reader.cancelJump()
                     proxy.scrollTo(id, anchor: .center)
                     pushHighlight = id
                     pushMessage = nil
@@ -772,12 +774,13 @@ struct ChatView: View {
                 }
                 .onChange(of: jumpID) { _, id in
                     if let id {
+                        reader.cancelJump()
                         proxy.scrollTo(id, anchor: .center)
                         jumpID = nil
                     }
                 }
                 .onChange(of: currentID) { _, id in
-                    if let id { proxy.scrollTo(id, anchor: .center) }
+                    if let id { reader.cancelJump(); proxy.scrollTo(id, anchor: .center) }
                 }
                 .task(id: session.isLoadingMessages) {
                     guard !session.isLoadingMessages, !reader.started else { return }
@@ -794,6 +797,11 @@ struct ChatView: View {
                     guard reader.appended(items, owner: session.me?.id), !searching && pushMessage == nil && pushHighlight == nil else { return }
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
+                .task(id: reader.jumpTicket) {
+                    await reader.settleBottom(reader.jumpTicket) {
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                    }
+                }
                 .task(id: reader.started && !reader.away && !session.isLoadingMessages && scenePhase == .active ? ((items.last?.id ?? "empty") + "/" + String(session.readRevision)) : nil) {
                     do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
                     guard reader.started, !reader.away, !session.isLoadingMessages, scenePhase == .active else { return }
@@ -802,7 +810,9 @@ struct ChatView: View {
                 .overlay(alignment: .bottomTrailing) {
                     if reader.away {
                         NXJumpButton(count: reader.count, tint: p.accent, surface: p.card) {
-                            reader.follow()
+                            pushMessage = nil
+                            pushHighlight = nil
+                            reader.requestBottom()
                             proxy.scrollTo("bottom", anchor: .bottom)
                         }
                     }

@@ -16,17 +16,10 @@ struct ChatsTab: View {
     @State private var query = ""
     @State private var localQuery = ""
     @State private var selectedMessage: String?
-    @State private var peopleMode = false
     private var localTerm: String { localQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var showingResults: Bool { !peopleMode && !localTerm.isEmpty }
+    private var showingResults: Bool { !unreadOnly && !localTerm.isEmpty }
     @State private var unreadOnly = false
-    @State private var resultsFor: NXChatFilter?
-    @State private var foundPeople: [APIUser] = []
-    @State private var searchFailed = false
-    @State private var retrySearch = 0
-
-    private var filter: NXChatFilter { NXChatFilter((peopleMode || unreadOnly) ? query : "", unreadOnly: unreadOnly) }
-    private var people: [APIUser] { resultsFor == filter ? foundPeople : [] }
+    private var filter: NXChatFilter { NXChatFilter(unreadOnly ? query : "", unreadOnly: unreadOnly) }
     @State private var showNewChat = false
     @State private var showNewGroup = false
     @State private var showCreateMenu = false
@@ -39,7 +32,7 @@ struct ChatsTab: View {
 
     @State private var selectedFolder: String?
     private var folderMembers: Set<String>? {
-        guard !showingResults, !peopleMode, query.isEmpty,
+        guard !showingResults, query.isEmpty,
               let id = selectedFolder, let folder = session.daily.value.folders.first(where: { $0.id == id })
         else { return nil }
         return Set(folder.chats)
@@ -48,11 +41,6 @@ struct ChatsTab: View {
     private var visibleChats: [ChatItem] {
         guard let ids = folderMembers else { return session.inbox }
         return session.inbox.filter { ids.contains($0.id) }
-    }
-
-    private struct SearchRequest: Equatable {
-        let filter: NXChatFilter
-        let retry: Int
     }
 
     private var filtered: [ChatItem] {
@@ -69,7 +57,7 @@ struct ChatsTab: View {
 
                 VStack(spacing: 0) {
                     header
-                    if !showingResults && query.isEmpty && !peopleMode {
+                    if !showingResults && query.isEmpty {
                         NXDailyBar(store:session.daily,
                             chats:session.inbox.map { NXDailyChat(id:$0.id,title:$0.title,canTime:!$0.official) },
                             accent:NXColor.accent, selected:$selectedFolder)
@@ -173,24 +161,6 @@ struct ChatsTab: View {
                 }
                 consumePendingChat()
             }
-            .task(id: SearchRequest(filter: filter, retry: retrySearch)) {
-                let current = filter
-                resultsFor = nil
-                foundPeople = []
-                searchFailed = false
-                guard current.searchesPeople else { return }
-                do {
-                    try await Task.sleep(nanoseconds: 280_000_000)
-                    try Task.checkCancellation()
-                    let users = try await session.api.searchUsers(current.query)
-                    guard !Task.isCancelled, current == filter else { return }
-                    foundPeople = users.filter { $0.id != session.userId && $0.official != true }
-                } catch {
-                    guard !Task.isCancelled, current == filter else { return }
-                    searchFailed = true
-                }
-                resultsFor = current
-            }
             .onChange(of: session.pendingChat?.id) { _, _ in
                 consumePendingChat()
             }
@@ -201,6 +171,7 @@ struct ChatsTab: View {
 
     private var header: some View {
         VStack(spacing: 8) {
+            if !showingResults {
             HStack {
                 Button {
                     Haptics.tap()
@@ -235,34 +206,26 @@ struct ChatsTab: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Создать чат или группу")
             }
+            }
             HStack(spacing: 8) {
-                if peopleMode || unreadOnly {
-                    NXSearchField(text: $query, placeholder: unreadOnly ? "В непрочитанных" : "Имя или @username")
+                if unreadOnly {
+                    NXSearchField(text: $query, placeholder: "В непрочитанных")
                 } else {
-                    NXSearchField(text: $localQuery, placeholder: "Чаты и сообщения")
-                }
-                if !unreadOnly {
-                    Button {
-                        query = ""
-                        localQuery = ""
-                        peopleMode.toggle()
-                    } label: {
-                        Text(peopleMode ? "Назад" : "Люди").font(.subheadline.weight(.semibold))
-                            .foregroundStyle(NXColor.accent).frame(minWidth: 48, minHeight: 44)
-                    }.buttonStyle(.plain)
+                    NXSearchField(text: $localQuery, placeholder: "Чаты, сообщения, @username")
                 }
                 Button {
                     Haptics.tap()
-                    query = ""; localQuery = ""; peopleMode = false; unreadOnly.toggle()
+                    if showingResults { localQuery = ""; dismissKeyboard() }
+                    else { query = ""; localQuery = ""; unreadOnly.toggle() }
                 } label: {
-                    Image(systemName: unreadOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    Image(systemName: showingResults ? "xmark" : unreadOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                         .font(.system(size: 23, weight: .medium))
                         .foregroundStyle(unreadOnly ? NXColor.accentText : NXColor.accent)
                         .frame(width: 44, height: 44)
                         .background(unreadOnly ? NXColor.accentSolid : NXColor.field, in: Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(unreadOnly ? "Показать все чаты" : "Только непрочитанные")
+                .accessibilityLabel(showingResults ? "Закрыть поиск" : unreadOnly ? "Показать все чаты" : "Только непрочитанные")
             }
         }
         .padding(.horizontal, 16)
@@ -277,6 +240,16 @@ struct ChatsTab: View {
         }.map(\.id)
         return NXLocalSearchPanel(owner: session.userId ?? "", query: localTerm,
             revision: session.searchRevision, chats: session.localSearchChats(), titles: titles,
+            models: session.chatModels, api: session.api, start: { user in
+                dismissKeyboard()
+                Task {
+                    if let chat = await session.startChat(with: user) {
+                        selectedMessage = nil
+                        pendingChat = chat
+                        openChat = true
+                    }
+                }
+            },
             accent: NXColor.accent, ink: NXColor.text, secondary: NXColor.textSecondary) { id, message in
             guard let item = visibleChats.first(where: { $0.id == id }) else { return }
             dismissKeyboard()
@@ -310,12 +283,6 @@ struct ChatsTab: View {
                 unreadOnly = false
                 query = ""
             }
-        } else if filtered.isEmpty && filter.searchesPeople && resultsFor != filter {
-            ProgressView("Ищем людей…").frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if filtered.isEmpty && filter.searchesPeople && searchFailed {
-            NXEmptyState(icon: "wifi.exclamationmark", title: "Поиск недоступен",
-                         message: "Проверьте подключение и попробуйте ещё раз.",
-                         actionTitle: "Повторить") { retrySearch += 1 }
         } else if visibleChats.isEmpty && filter.query.isEmpty && session.isLoadingChats {
             ScrollView {
                 NXChatSkeleton()
@@ -341,7 +308,7 @@ struct ChatsTab: View {
                 }
                 .padding(.bottom, 60)
             }
-        } else if filtered.isEmpty && people.isEmpty {
+        } else if filtered.isEmpty {
             NXEmptyState(icon: "magnifyingglass",
                          title: "Ничего не найдено",
                          message: filter.query.count < 3 ? "Введите хотя бы три символа имени пользователя." : "Проверьте название чата или начало @username.")
@@ -353,44 +320,6 @@ struct ChatsTab: View {
 
     private var list: some View {
         List {
-            if !people.isEmpty {
-                Section("Люди") {
-                    ForEach(people) { user in
-                        Button {
-                            Task {
-                                if let chat = await session.startChat(with: user) {
-                                    pendingChat = chat
-                                    openChat = true
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 12) {
-                                Circle()
-                                    .fill(NXColor.accentSoft)
-                                    .frame(width: 40, height: 40)
-                                    .overlay {
-                                        Text(String(user.displayName.prefix(1)))
-                                            .font(.system(size: 16, weight: .semibold))
-                                            .foregroundStyle(NXColor.accent)
-                                    }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(user.displayName)
-                                        .font(.system(size: 15, weight: .medium))
-                                        .foregroundStyle(NXColor.text)
-                                    Text("@\(user.username)")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(NXColor.textSecondary)
-                                }
-                                Spacer()
-                                Image(systemName: "bubble.left")
-                                    .foregroundStyle(NXColor.accent)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
             Section {
                 ForEach(filtered) { item in
                     ChatRow(item: item, saved: session.chatModels[item.id]?.isSaved == true,
