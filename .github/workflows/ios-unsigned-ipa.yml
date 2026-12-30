@@ -35,13 +35,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Один job, а не два. Проверка Xcode раньше жила отдельным job'ом, и это
-  # требовало двух выдач раннера подряд: пул xcode-27 отдаёт машину не всегда,
-  # а job, простоявший в очереди 15 минут, GitHub снимает. Первая выдача
-  # тратилась на двадцатисекундную проверку, после чего сборка садилась в
-  # очередь заново и умирала, не начавшись. Теперь проверка — первый шаг.
+  # Separate compatibility build. Never distribute this job as a production build.
   build:
-    runs-on: xcode-27
+    runs-on: macos-26
     permissions:
       contents: read
       # Needed to look up the previous successful run for the UI change report.
@@ -53,7 +49,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify Xcode 27
+      - name: Verify Xcode for the separate development compatibility job
         run: |
           set -euo pipefail
           # Capture the whole output first: piping `xcodebuild -version` into
@@ -65,8 +61,8 @@ jobs:
           MAJOR="${FIRST_LINE#Xcode }"
           MAJOR="${MAJOR%%.*}"
           echo "Detected Xcode major: $MAJOR"
-          if [ "$MAJOR" != "27" ]; then
-            echo "::error::Xcode 27 is required, found $MAJOR. Failing instead of silently switching."
+          if [[ "${{ inputs.channel }}" != dev || ( "$MAJOR" != 26 && "$MAJOR" != 27 ) ]]; then
+            echo "::error::Only dev builds under Xcode 26 or 27 are supported in this compatibility job."
             exit 1
           fi
           swift --version
