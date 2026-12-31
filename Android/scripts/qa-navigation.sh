@@ -38,9 +38,10 @@ adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb shell wm size 1080x2160
 adb shell wm density 440
-# Force the app's own back swipe to do the work even on AVDs with OS back gestures.
-adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton || true
+# Exercise OS gesture navigation in dark mode.
+adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural || true
 adb shell cmd overlay list | grep navbar > "$OUT/navbar.txt" || true
+adb shell cmd uimode night yes
 adb shell am start -W -n "$pkg/nexus.android.MainActivity"
 sleep 12
 trap 'adb logcat -d -t 800 > captures/logcat.txt' EXIT
