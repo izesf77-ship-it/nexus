@@ -9,6 +9,7 @@
 //  device/SDK-уровень, для него нужны Xcode и физическое устройство.
 //
 
+import AVFoundation
 import CoreGraphics
 import Foundation
 import XCTest
@@ -307,5 +308,51 @@ extension Stage17RecordingTests {
         connection.isVideoMirroringSupported = false
         NXVideoNoteOrientation.configure(connection, selfiePreview: false)
         XCTAssertTrue(connection.changes.isEmpty)
+    }
+}
+
+extension Stage17RecordingTests {
+    // The test clips have opposite camera matrices and a white stripe on
+    // display-left. A single global transform turns the middle clip upside down.
+    func testSwitchMovieKeepsAudioAndBothLensOrientations() async throws {
+        let bundle = Bundle(for: Stage17RecordingTests.self)
+        let first = try XCTUnwrap(bundle.url(forResource: "switch-red", withExtension: "mov"))
+        let second = try XCTUnwrap(bundle.url(forResource: "switch-blue", withExtension: "mov"))
+        let url = directory.appendingPathComponent("joined.mov")
+        try await RoundMovieJoin.render([first, second, first], to: url)
+        let asset = AVURLAsset(url: url)
+        let duration = try await asset.load(.duration)
+        XCTAssertEqual(duration.seconds, 3, accuracy: 0.1)
+        let audio = try await asset.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(audio.count, 1)
+        let soundRange = try await XCTUnwrap(audio.first).load(.timeRange)
+        XCTAssertGreaterThan(soundRange.duration.seconds, 2.85)
+        let decoder = AVAssetImageGenerator(asset: asset)
+        decoder.appliesPreferredTrackTransform = true
+        decoder.requestedTimeToleranceBefore = .zero
+        decoder.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 20)
+        for i in 0..<3 {
+            let frame = try await decoder.image(at: CMTime(seconds: Double(i) + 0.5, preferredTimescale: 600)).image
+            XCTAssertGreaterThan(frame.height, frame.width)
+            let context = try XCTUnwrap(CGContext(data: nil, width: 10, height: 10, bitsPerComponent: 8,
+                                                  bytesPerRow: 40, space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(frame, in: CGRect(x: 0, y: 0, width: 10, height: 10))
+            let rgb = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            for channel in 0..<3 { XCTAssertGreaterThan(rgb[204 + channel], 200, "stripe on clip \(i)") }
+            XCTAssertGreaterThan(rgb[228 + (i == 1 ? 2 : 0)], 180)
+            XCTAssertLessThan(rgb[229], 60)
+        }
+    }
+
+    func testSwitchMovieRejectsMissingTake() async throws {
+        let bad = directory.appendingPathComponent("missing.mov")
+        let result = directory.appendingPathComponent("result.mov")
+        do {
+            try await RoundMovieJoin.render([bad, bad], to: result)
+            XCTFail("Missing takes must not produce an outgoing clip")
+        } catch {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: result.path))
+        }
     }
 }
