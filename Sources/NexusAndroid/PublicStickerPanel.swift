@@ -135,15 +135,41 @@ struct NXPublicStickerPanel: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(ink)
+        #if os(iOS)
+        // Keep the controls above the home indicator, but continue the same
+        // material to the bottom edge. A presented pack still has four corners.
+        .clipShape(panelShape)
+        .background {
+            glass.clipShape(panelShape)
+                .ignoresSafeArea(.container, edges: inline ? .bottom : [])
+        }
+        #else
         .background { glass }
-        .clipShape(RoundedRectangle(cornerRadius:22))
-        .overlay(alignment:.bottom) { switcher }
+        .clipShape(RoundedRectangle(cornerRadius:inline ? 0 : 22))
+        .background { if inline { background.ignoresSafeArea(edges:.bottom) } }
+        #endif
+        .overlay(alignment:.bottom) {
+            switcher.background {
+                if inline {
+                    LinearGradient(colors:[background.opacity(0), background.opacity(0.94)],
+                                   startPoint:.top,endPoint:.bottom)
+                        .padding(.top,-14).allowsHitTesting(false)
+                }
+            }
+        }
         .task(id:reload) { await refresh() }
         .onChange(of:searching) { _, value in if value { resize(2) } }
         .sheet(item:$preview) { item in
             previewMenu(item)
         }
     }
+
+    #if os(iOS)
+    private var panelShape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(topLeadingRadius:22, bottomLeadingRadius:inline ? 0 : 22,
+                               bottomTrailingRadius:inline ? 0 : 22, topTrailingRadius:22)
+    }
+    #endif
 
     @ViewBuilder private var glass:some View {
         #if canImport(NexusCore)
