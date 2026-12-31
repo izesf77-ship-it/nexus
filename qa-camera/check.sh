@@ -65,7 +65,7 @@ adb shell input swipe $x $y $x $((y-600)) 4300
 sleep 1
 snap front
 tap front "Переключить камеру"
-sleep 4
+sleep 6
 snap back
 tap back "Пауза"
 sleep 1
@@ -74,10 +74,10 @@ tap pause "Переключить камеру"
 sleep 3
 snap selfie
 tap selfie "Продолжить"
-sleep 4
+sleep 6
 snap resumed
 tap resumed "Завершить запись"
-sleep 5
+sleep 10
 snap review
 button captures/review.xml "Отправить видеосообщение"
 path=$(adb shell run-as "$pkg" ls cache | tr -d '\r' | grep -E '^video-note-[0-9]+\.mp4$')
@@ -94,4 +94,4 @@ adb shell input keyevent 4
 sleep 3
 snap cancelled
 button captures/cancelled.xml 'Видеосообщение'
-if adb shell run-as "$pkg" ls cache | grep -q '^video-note-'; then exit 1;fi
+if adb shell run-as "$pkg" ls cache | grep -Eq "^(round-part|video-note)-"; then exit 1;fi
