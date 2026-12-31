@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.RectF
@@ -337,7 +338,9 @@ class VideoNoteRecordActivity : AppCompatActivity() {
                     if (phase == Phase.REVIEW) openReviewPlayer()
                 }
 
-                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
+                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                    if (reviewPrepared) reviewPlayer?.let { fitReview(it.videoWidth, it.videoHeight) }
+                }
 
                 override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
                     releaseReviewPlayer()
@@ -977,6 +980,19 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         openReviewPlayer()
     }
 
+    // TextureView stretches the entire video to its square bounds by default.
+    // Match PreviewView.FILL_CENTER using the player's display dimensions.
+    // Positive scales preserve left/right and the original file is untouched.
+    private fun fitReview(videoWidth: Int, videoHeight: Int) {
+        val width = reviewTexture.width
+        val height = reviewTexture.height
+        if (width <= 0 || height <= 0 || videoWidth <= 0 || videoHeight <= 0) return
+        val ratio = (videoWidth.toFloat() / videoHeight) / (width.toFloat() / height)
+        reviewTexture.setTransform(Matrix().apply {
+            setScale(maxOf(1f, ratio), maxOf(1f, 1f / ratio), width / 2f, height / 2f)
+        })
+    }
+
     private fun openReviewPlayer() {
         if (phase != Phase.REVIEW) return
         val texture = reviewTexture.surfaceTexture ?: return
@@ -988,7 +1004,12 @@ class VideoNoteRecordActivity : AppCompatActivity() {
             val surface = Surface(texture)
             player.setSurface(surface)
             player.isLooping = true
+            player.setOnVideoSizeChangedListener { current, width, height ->
+                if (current === reviewPlayer) fitReview(width, height)
+            }
             player.setOnPreparedListener { prepared ->
+                if (prepared !== reviewPlayer) return@setOnPreparedListener
+                fitReview(prepared.videoWidth, prepared.videoHeight)
                 reviewPrepared = true
                 if (isResumed && phase == Phase.REVIEW) {
                     try { prepared.start() } catch (_: Exception) {}
