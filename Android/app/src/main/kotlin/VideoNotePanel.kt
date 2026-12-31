@@ -1058,7 +1058,7 @@ private class VideoNotePanel(
         timer.text = clock(completedSeconds)
         updateHint()
         handler.postDelayed({
-            if (phase == Phase.RECORDING && startToken == recordingStartToken && !recordingStarted) {
+            if (phase == Phase.RECORDING && startToken == recordingStartToken && recording != null && !recordingStarted) {
                 fail("Запись не началась. Попробуйте ещё раз.")
             }
         }, 8_000)
