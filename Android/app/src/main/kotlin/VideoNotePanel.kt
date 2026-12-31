@@ -54,6 +54,16 @@ import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.effect.Presentation
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
 import java.io.File
 import kotlin.math.min
 
@@ -98,6 +108,7 @@ internal class RoundVideoHost(private val activity: AppCompatActivity) {
     }
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private class VideoNotePanel(
     private val host: AppCompatActivity,
     private val targetPath: String,
@@ -132,7 +143,7 @@ private class VideoNotePanel(
         if (cancel || cancelArmed) {
             cancelAndClose()
         } else if (phase == Phase.RECORDING && !recordingLocked) {
-            if (recordingStarted && SystemClock.elapsedRealtime() - startedAt >= 500) stopRecording()
+            if (takes.isNotEmpty() || (recordingStarted && SystemClock.elapsedRealtime() - startedAt >= 500)) stopRecording()
             else abortRecording()
         }
     }
@@ -169,7 +180,11 @@ private class VideoNotePanel(
     private var binding = false
     private var cameraReady = false
     private var bindGeneration = 0
-    private var switchGeneration = 0
+    private val takes = mutableListOf<File>()
+    private var completedSeconds = 0.0
+    private var export: Transformer? = null
+    private val destination get() = File(targetPath)
+    private var flipReady = false
     private var switching = false
     private var bothLenses = false
 
@@ -207,7 +222,7 @@ private class VideoNotePanel(
     private val ticker = object : Runnable {
         override fun run() {
             if (phase != Phase.RECORDING) return
-            val elapsed = (android.os.SystemClock.elapsedRealtime() - startedAt) / 1000.0
+            val elapsed = completedSeconds + (android.os.SystemClock.elapsedRealtime() - startedAt) / 1000.0
             timer.text = clock(elapsed)
             ring.progress = RecordingGesturePolicy.progress(elapsed)
             if (elapsed >= RecordingGesturePolicy.MAX_SECONDS) {
@@ -455,8 +470,14 @@ private class VideoNotePanel(
         }
         place(torch, false, 70, 68)
         pause = icon("Пауза", PAUSE) {
+            if (phase != Phase.RECORDING || switching) return@icon
+            if (recording == null && pausedAt != 0L && takes.isNotEmpty()) {
+                pausedAt = 0
+                startRecording(continuing = true)
+                return@icon
+            }
             val take = recording ?: return@icon
-            if (phase != Phase.RECORDING || !recordingStarted) return@icon
+            if (!recordingStarted) return@icon
             if (pausedAt == 0L) {
                 take.pause()
                 pausedAt = SystemClock.elapsedRealtime()
@@ -718,7 +739,8 @@ private class VideoNotePanel(
         retakeButton.show(reviewing)
         holdRow.show(!reviewing)
         flipButton.show((idle || recordingNow) && bothLenses)
-        flipButton.isEnabled = !switching && cameraReady && (idle || recordingStarted)
+        flipButton.isEnabled = !switching && cameraReady && (idle || flipReady)
+        pause.isEnabled = !switching && (recordingStarted || pausedAt != 0L)
         flipButton.alpha = if (flipButton.isEnabled) 1f else 0.45f
         recordButton.contentDescription = if (recordingNow && recordingLocked) "Завершить запись" else "Записать видеосообщение"
         torch.show((idle || recordingNow) && activeCamera?.cameraInfo?.hasFlashUnit() == true)
@@ -727,8 +749,8 @@ private class VideoNotePanel(
         pause.show(recordingNow && recordingLocked)
         pause.setImageDrawable(Glyph(if (pausedAt == 0L) PAUSE else PLAY))
         pause.contentDescription = if (pausedAt == 0L) "Пауза" else "Продолжить"
-        discard.show(idle)
-        holdRow.setPadding(dp(if (idle) 52 else 10),0,dp(46),0)
+        discard.show(idle || export != null)
+        holdRow.setPadding(dp(if (idle || export != null) 52 else 10),0,dp(46),0)
         hint.setTextColor(if (cancelArmed) 0xFFFF5268.toInt() else if (recordingLocked) 0xFF78B6FF.toInt() else Color.WHITE)
         hint.isClickable = recordingNow && recordingLocked
         hint.text = when {
@@ -834,16 +856,13 @@ private class VideoNotePanel(
         }, ContextCompat.getMainExecutor(this))
     }
 
-    private fun bindWith(provider: ProcessCameraProvider, front: Boolean,
-                         running: VideoCapture<Recorder>? = null): Boolean {
+    private fun bindWith(provider: ProcessCameraProvider, front: Boolean): Boolean {
         return try {
             val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
             if (!provider.hasCamera(selector)) return false
             val preview = Preview.Builder().build()
             preview.setSurfaceProvider(previewView.surfaceProvider)
-            // During a persistent take CameraX must rebind the same VideoCapture
-            // and Recorder so timestamps, audio and rotation stay in one stream.
-            val capture = running ?: VideoCapture.Builder(Recorder.Builder()
+            val capture = VideoCapture.Builder(Recorder.Builder()
                 .setQualitySelector(
                     QualitySelector.from(
                         Quality.HD,
@@ -862,60 +881,47 @@ private class VideoNotePanel(
             videoCapture = capture
             true
         } catch (_: Exception) {
-            videoCapture = running
+            videoCapture = null
             false
         }
     }
 
     private fun flipCamera() {
-        val live = phase == Phase.RECORDING && recordingStarted && recording != null
+        val live = phase == Phase.RECORDING && flipReady
         if ((!live && phase != Phase.CAMERA) || switching || !cameraReady || binding || closing) return
-        val provider = provider ?: return
-        val target = !frontCamera
-        val running = if (live) videoCapture ?: return else null
-        val selector = if (target) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-        if (!runCatching { provider.hasCamera(selector) }.getOrDefault(false)) {
+        val selector = if (frontCamera) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
+        if (!runCatching { provider?.hasCamera(selector) == true }.getOrDefault(false)) {
             unavailable()
             return
         }
         if (torchOn) activeCamera?.cameraControl?.enableTorch(false)
-        val generation = ++switchGeneration
-        switching = true
-        updateHint()
-        if (bindWith(provider, target, running)) {
-            frontCamera = target
-        } else if (bindWith(provider, frontCamera, running)) {
+        val active = recording
+        if (live && active != null) {
+            // Do not unbind a running encoder. A release/cancel during this
+            // transition takes precedence over starting another segment.
+            switching = true
+            handler.removeCallbacks(ticker)
+            updateHint()
+            finishSegment(active)
+        } else {
+            changeInput()
+        }
+    }
+
+    private fun changeInput(): Boolean {
+        val cameras = provider ?: return false
+        if (bindWith(cameras, !frontCamera)) {
+            frontCamera = !frontCamera
+        } else if (bindWith(cameras, frontCamera)) {
             unavailable()
         } else {
-            switching = false
             cameraReady = false
-            if (live) stopRecording() else fail("Камера недоступна")
-            return
+            if (takes.isEmpty()) fail("Камера недоступна")
+            else completeMovie()
+            return false
         }
         updateHint()
-        // Ignore repeated taps while the new camera opens. A failed asynchronous
-        // open must not leave the microphone recording indefinitely.
-        val deadline = SystemClock.elapsedRealtime() + 6000L
-        handler.postDelayed(object : Runnable {
-            override fun run() {
-                if (closing || generation != switchGeneration) return
-                if (phase != Phase.RECORDING && phase != Phase.CAMERA) {
-                    switching = false
-                    return
-                }
-                if (previewView.previewStreamState.value == PreviewView.StreamState.STREAMING &&
-                    activeCamera?.cameraInfo?.cameraState?.value?.type == androidx.camera.core.CameraState.Type.OPEN) {
-                    switching = false
-                    updateHint()
-                } else if (SystemClock.elapsedRealtime() < deadline) {
-                    handler.postDelayed(this, 150)
-                } else {
-                    switching = false
-                    cameraReady = false
-                    if (phase == Phase.RECORDING) stopRecording() else fail("Камера не ответила")
-                }
-            }
-        }, 450)
+        return true
     }
 
     private fun unavailable() {
@@ -996,56 +1002,60 @@ private class VideoNotePanel(
         return false
     }
 
-    @androidx.annotation.OptIn(androidx.camera.video.ExperimentalPersistentRecording::class)
-    private fun startRecording() {
-        if (phase != Phase.CAMERA) return
+    private fun startRecording(continuing: Boolean = false) {
+        if (phase != (if (continuing) Phase.RECORDING else Phase.CAMERA)) return
         val capture = videoCapture
         if (capture == null || !cameraReady) {
             hint.text = "Камера ещё не готова"
             hint.setTextColor(0x8CFFFFFF.toInt())
             return
         }
-        val target = File(targetPath.ifEmpty { File(cacheDir, "video-note-${System.currentTimeMillis()}.mp4").absolutePath })
-        // outbox-каталог мог быть вычищен/не создан — создаём и убираем
-        // возможный обрезанный остаток от прошлой попытки.
-        target.parentFile?.mkdirs()
-        target.delete()
+        destination.parentFile?.mkdirs()
+        val target = try {
+            File.createTempFile("round-part-", ".mp4", destination.parentFile)
+        } catch (_: Exception) {
+            fail("Не удалось создать файл")
+            return
+        }
         outputFile = target
         abortCurrent = false
-        recordingLocked = false
-        cancelArmed = false
-        stopTap = false
+        flipReady = false
+        if (!continuing) {
+            recordingLocked = false
+            cancelArmed = false
+            stopTap = false
+        }
         recordingStartToken += 1
         val startToken = recordingStartToken
         recordingStarted = false
         pausedAt = 0L
-        val options = FileOutputOptions.Builder(target).build()
+        val remaining = RecordingGesturePolicy.MAX_SECONDS - completedSeconds
+        val options = FileOutputOptions.Builder(target)
+            .setDurationLimitMillis((remaining * 1000).toLong().coerceAtLeast(1L)).build()
         try {
             recording = capture.output
                 .prepareRecording(this, options)
                 .withAudioEnabled()
-                .asPersistentRecording()
                 .start(ContextCompat.getMainExecutor(this)) { event ->
                     if (startToken == recordingStartToken && !closing) handleVideoEvent(event)
+                    else if (event is VideoRecordEvent.Finalize) target.delete()
                 }
         } catch (_: SecurityException) {
-            outputFile = null
             fail("Микрофон занят другим приложением")
             return
         } catch (_: Exception) {
-            outputFile = null
             fail("Не удалось начать запись")
             return
         }
-        requestAudioFocus()
+        if (!continuing) requestAudioFocus()
         phase = Phase.RECORDING
-        ring.progress = 0f
+        ring.progress = RecordingGesturePolicy.progress(completedSeconds)
         ring.isRecording = true
         recordButton.isRecording = true
-        recordButton.locked = false
+        recordButton.locked = recordingLocked
         recordButton.alpha = 1f
         timer.visibility = View.VISIBLE
-        timer.text = "0:00,00"
+        timer.text = clock(completedSeconds)
         updateHint()
         handler.postDelayed({
             if (phase == Phase.RECORDING && startToken == recordingStartToken && !recordingStarted) {
@@ -1060,9 +1070,7 @@ private class VideoNotePanel(
 
     private fun finishTake(discard: Boolean) {
         if (phase != Phase.RECORDING) return
-        val active = recording ?: return fail("Запись не началась")
-        switchGeneration++
-        switching = false
+        val active = recording
         phase = Phase.STOPPING
         abortCurrent = discard
         recordingLocked = false
@@ -1074,10 +1082,18 @@ private class VideoNotePanel(
         recordButton.alpha = 0.45f
         updateHint()
         abandonAudioFocus()
+        if (active == null) {
+            if (discard) resetToCamera() else completeMovie()
+        } else if (!switching) {
+            finishSegment(active)
+        }
+    }
+
+    private fun finishSegment(active: Recording) {
         // Finalize may never arrive on a camera disconnect. Never let a
         // delayed timeout from a previous take close a later recording.
         handler.postDelayed({
-            if (!closing && phase == Phase.STOPPING && recording === active) {
+            if (!closing && recording === active) {
                 fail("Не удалось завершить запись. Откройте камеру ещё раз.")
             }
         }, 8_000)
@@ -1105,38 +1121,116 @@ private class VideoNotePanel(
             updateHint()
             return
         }
+        if (event is VideoRecordEvent.Status && !flipReady && recordingStarted &&
+            event.recordingStats.recordedDurationNanos >= 500_000_000L) {
+            flipReady = true
+            updateHint()
+        }
         if (event !is VideoRecordEvent.Finalize) return
-        switchGeneration++
+        val change = switching && phase == Phase.RECORDING
         switching = false
         handler.removeCallbacks(ticker)
         recording = null
-        abandonAudioFocus()
+        recordingStarted = false
         val file = outputFile
         outputFile = null
-        if (isFinishing || isDestroyed || closing) {
+        if (isFinishing || isDestroyed || closing || abortCurrent) {
             file?.delete()
-            return
-        }
-        val aborted = abortCurrent || phase == Phase.CAMERA
-        abortCurrent = false
-        if (aborted) {
-            file?.delete()
-            resetToCamera()
+            if (!closing) resetToCamera()
             return
         }
         val duration = event.recordingStats.recordedDurationNanos / 1_000_000_000.0
-        if (event.hasError() || file == null || !file.exists() || file.length() == 0L) {
+        val limit = event.error == VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED
+        if ((event.hasError() && !limit) || file == null || file.length() == 0L || duration <= 0) {
             file?.delete()
-            fail("Запись не удалась")
+            if (takes.isEmpty()) fail("Запись не удалась") else completeMovie()
             return
         }
-        if (!RecordingGesturePolicy.accepted(duration)) {
-            file.delete()
+        takes.add(file)
+        completedSeconds += duration
+        if (change && !limit && completedSeconds < RecordingGesturePolicy.MAX_SECONDS - 0.5) {
+            if (changeInput() && pausedAt == 0L) startRecording(continuing = true)
+            return
+        }
+        completeMovie()
+    }
+
+    private fun clearTakes() {
+        switching = false
+        flipReady = false
+        val active = export
+        export = null
+        if (active != null) {
+            runCatching { active.cancel() }
+            destination.delete()
+        }
+        takes.forEach { it.delete() }
+        takes.clear()
+        completedSeconds = 0.0
+    }
+
+    private fun completeMovie() {
+        if (closing || export != null) return
+        abandonAudioFocus()
+        if (!RecordingGesturePolicy.accepted(completedSeconds)) {
             resetToCamera()
             hint.text = "Слишком коротко — удерживайте дольше"
-            hint.setTextColor(0x8CFFFFFF.toInt())
             return
         }
+        val target = destination
+        target.delete()
+        if (takes.size == 1) {
+            // The common case is a rename in the same private directory.
+            if (!takes.single().renameTo(target)) return fail("Видео не сохранилось")
+            ready(target, completedSeconds)
+            return
+        }
+        phase = Phase.STOPPING
+        ring.isRecording = false
+        recordButton.visibility = View.GONE
+        timer.visibility = View.GONE
+        provider?.unbindAll()
+        cameraReady = false
+        videoCapture = null
+        try {
+            // Media3 decodes the orientation of each camera independently.
+            // Center crop only the square that is visible in the round player.
+            val square = Presentation.createForWidthAndHeight(720, 720, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+            val items = takes.map {
+                EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(it)))
+                    .setEffects(Effects(emptyList(), listOf(square))).build()
+            }
+            val sequence = EditedMediaItemSequence.Builder(items).build()
+            val composition = Composition.Builder(sequence).build()
+            val worker = Transformer.Builder(host)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        if (closing || export == null) return
+                        if (target.length() <= 0 || exportResult.audioMimeType == null ||
+                            exportResult.videoMimeType == null) return fail("Не удалось собрать видео со звуком")
+                        export = null
+                        ready(target, completedSeconds)
+                    }
+                    override fun onError(composition: Composition, exportResult: ExportResult,
+                                         exportException: ExportException) {
+                        if (!closing && export != null) fail("Не удалось собрать видеосообщение")
+                    }
+                }).build()
+            export = worker
+            updateHint()
+            worker.start(composition, target.absolutePath)
+            handler.postDelayed({
+                if (export === worker && !closing) fail("Подготовка видео заняла слишком много времени")
+            }, 90_000)
+        } catch (_: Exception) {
+            fail("Не удалось подготовить видеосообщение")
+        }
+    }
+
+    private fun ready(file: File, duration: Double) {
+        clearTakes()
         pendingFile = file
         pendingDuration = duration
         showReviewUi()
@@ -1278,6 +1372,8 @@ private class VideoNotePanel(
     }
 
     private fun resetToCamera() {
+        clearTakes()
+        abandonAudioFocus()
         handler.removeCallbacks(ticker)
         releaseReviewPlayer()
         pendingFile?.delete()
@@ -1297,6 +1393,7 @@ private class VideoNotePanel(
     private fun cancelAndClose() {
         if (closing) return
         closing = true
+        clearTakes()
         handler.removeCallbacksAndMessages(null)
         if (phase == Phase.RECORDING || phase == Phase.STOPPING) {
             abortCurrent = true
@@ -1322,6 +1419,7 @@ private class VideoNotePanel(
     private fun fail(message: String) {
         if (resultResolved || closing) return
         closing = true
+        clearTakes()
         handler.removeCallbacksAndMessages(null)
         if (phase == Phase.RECORDING || phase == Phase.STOPPING) {
             abortCurrent = true
