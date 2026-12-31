@@ -20,7 +20,7 @@ jobs:
           cache-disabled: true
       - name: Compile real camera activity without network or chat
         run: |
-          cp Android/app/src/main/kotlin/{VideoNoteRecordActivity,RecordingGesturePolicy}.kt qa-camera/src/main/java/
+          cp Android/app/src/main/kotlin/{VideoNotePanel,RecordingGesturePolicy}.kt qa-camera/src/main/java/
           gradle -p qa-camera assembleDebug
       - name: Enable KVM
         run: |

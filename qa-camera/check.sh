@@ -23,10 +23,10 @@ for lens in front back; do
     f=captures/$lens
     adb exec-out screencap -p > "$f-live.png"
     capture_ui "$f.xml"
-    xy=$(button "$f.xml" 'Записать видеосообщение')
-    adb shell input swipe $xy $xy 7500 &
+    if [[ $lens == front ]]; then xy=$(button "$f.xml" "Видеосообщение"); else xy=$(button "$f.xml" "Записать видеосообщение"); fi
+    adb shell input swipe $xy $xy 9800 &
     pid=$!
-    sleep 4
+    sleep 5
     adb exec-out screencap -p > "$f-recording.png"
     wait $pid
     sleep 5
@@ -39,7 +39,7 @@ for lens in front back; do
     if [[ $lens == front ]]; then
         xy=$(button "$f-review.xml" 'Переснять видео')
         adb shell input tap $xy
-        sleep 4
+        sleep 5
         capture_ui captures/retake.xml
         xy=$(button captures/retake.xml 'Переключить камеру')
         adb shell input tap $xy
