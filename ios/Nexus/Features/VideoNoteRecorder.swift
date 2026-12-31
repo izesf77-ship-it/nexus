@@ -28,26 +28,60 @@ protocol NXVideoNoteMirrorConnection: AnyObject {
 extension AVCaptureConnection: NXVideoNoteMirrorConnection {}
 
 enum NXVideoNoteOrientation {
-    static func disableMirroring(_ connection: NXVideoNoteMirrorConnection) {
+    static func configure(_ connection: NXVideoNoteMirrorConnection, selfiePreview: Bool) {
         guard connection.isVideoMirroringSupported else { return }
         if connection.automaticallyAdjustsVideoMirroring {
             connection.automaticallyAdjustsVideoMirroring = false
         }
-        if connection.isVideoMirrored { connection.isVideoMirrored = false }
+        if connection.isVideoMirrored != selfiePreview { connection.isVideoMirrored = selfiePreview }
     }
 
-    static func apply(to connection: AVCaptureConnection?) {
+    static func apply(to connection: AVCaptureConnection?, selfiePreview: Bool = false) {
         guard let connection else { return }
         if connection.isVideoOrientationSupported, connection.videoOrientation != .portrait {
             connection.videoOrientation = .portrait
         }
-        disableMirroring(connection)
+        configure(connection, selfiePreview: selfiePreview)
     }
 }
 
 @MainActor
 final class VideoNoteRecorder: NSObject, ObservableObject {
     @Published private(set) var isRecording = false
+    @Published private(set) var paused = false
+    @Published private(set) var torch = false
+    var hasTorch: Bool { videoInput?.device.hasTorch == true }
+    private var pausedAt: Date?
+
+    @available(iOS 18.0, *)
+    func togglePause() {
+        guard isRecording, timer != nil else { return }
+        let output = self.output
+        if let since = pausedAt {
+            startedAt = startedAt?.addingTimeInterval(Date().timeIntervalSince(since))
+            pausedAt = nil
+            paused = false
+            sessionQueue.async { if output.isRecordingPaused { output.resumeRecording() } }
+        } else {
+            pausedAt = Date()
+            paused = true
+            sessionQueue.async { if output.isRecording { output.pauseRecording() } }
+        }
+    }
+
+    func setTorch(_ value: Bool) {
+        guard let device = videoInput?.device, device.hasTorch else { return }
+        torch = value
+        sessionQueue.async {
+            do {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+                device.torchMode = value ? .on : .off
+            } catch {
+                Task { @MainActor in self.torch = false }
+            }
+        }
+    }
     @Published private(set) var isProcessing = false
     @Published private(set) var isReady = false
     @Published private(set) var elapsed: TimeInterval = 0
@@ -205,6 +239,7 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
     }
 
     private func stopSession() {
+        if torch { setTorch(false) }
         sessionGeneration += 1
         isReady = false
         let session = self.session
@@ -231,6 +266,8 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
         fileURL = url
         startedAt = Date()
         elapsed = 0
+        pausedAt = nil
+        paused = false
         stopGate = VideoNoteStopGate()
         isRecording = true
         watch(url, starting: true)
@@ -339,6 +376,7 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
     func flip() {
         guard !isRecording, !isProcessing, configured, isReady, draft == nil,
               error == nil, let previous = videoInput else { return }
+        if torch { setTorch(false) }
         let next: AVCaptureDevice.Position = isFrontCamera ? .back : .front
         let output = self.output
         isReady = false
@@ -380,7 +418,7 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
     private func startTimer() {
         stopTimer()
         // .common нужен, чтобы таймер шёл во время удержания пальца.
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -388,7 +426,7 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
     }
 
     private func tick() {
-        guard isRecording, let startedAt else { return }
+        guard isRecording, !paused, let startedAt else { return }
         elapsed = VideoNoteRecordingRules.clamp(Date().timeIntervalSince(startedAt))
         if elapsed >= VideoNoteRecordingRules.maximumDuration {
             stop()
@@ -681,7 +719,7 @@ struct VideoNotePreview: UIViewRepresentable {
 
     func updateUIView(_ uiView: PreviewView, context: Context) {
         guard camera != nil else { return }
-        NXVideoNoteOrientation.apply(to: uiView.videoPreviewLayer.connection)
+        NXVideoNoteOrientation.apply(to: uiView.videoPreviewLayer.connection, selfiePreview: camera == .front)
     }
 
     final class PreviewView: UIView {
@@ -696,6 +734,9 @@ struct VideoNotePreview: UIViewRepresentable {
 /// решение «Отправить / Переснять» принимает экран, а не системное меню.
 struct VideoNoteLoopPreview: UIViewRepresentable {
     let url: URL
+    let muted: Bool
+    let seek: Double?
+    @Binding var position: Double
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -707,6 +748,13 @@ struct VideoNoteLoopPreview: UIViewRepresentable {
         let item = AVPlayerItem(url: url)
         let player = AVPlayer(playerItem: item)
         player.actionAtItemEnd = .none
+        player.isMuted = muted
+        let progress = $position
+        context.coordinator.timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.08, preferredTimescale: 600), queue: .main
+        ) { time in
+            if time.seconds.isFinite { progress.wrappedValue = time.seconds }
+        }
         view.playerLayer.player = player
         context.coordinator.player = player
 
@@ -733,9 +781,21 @@ struct VideoNoteLoopPreview: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ uiView: PlayerView, context: Context) {}
+    func updateUIView(_ uiView: PlayerView, context: Context) {
+        guard let player = context.coordinator.player else { return }
+        player.isMuted = muted
+        if let seek, seek != context.coordinator.lastSeek {
+            player.seek(to: CMTime(seconds: seek, preferredTimescale: 600),
+                        toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        context.coordinator.lastSeek = seek
+    }
 
     static func dismantleUIView(_ uiView: PlayerView, coordinator: Coordinator) {
+        if let token = coordinator.timeObserver {
+            coordinator.player?.removeTimeObserver(token)
+            coordinator.timeObserver = nil
+        }
         coordinator.player?.pause()
         coordinator.player = nil
         uiView.playerLayer.player = nil
@@ -745,6 +805,8 @@ struct VideoNoteLoopPreview: UIViewRepresentable {
     }
 
     final class Coordinator {
+        var lastSeek: Double?
+        var timeObserver: Any?
         var player: AVPlayer?
         var observers: [NSObjectProtocol] = []
     }
@@ -757,111 +819,333 @@ struct VideoNoteLoopPreview: UIViewRepresentable {
     }
 }
 
-struct VideoNoteRecorderView: View {
-    @Environment(\.dismiss) private var dismiss
-    @StateObject private var recorder = VideoNoteRecorder()
-    @State private var gesture = VoiceRecordingGesture()
-    @State private var locked = false
-    @State private var preparing = true
+enum NXRoundPress: Equatable {
+    case idle, holding, cancelArmed, locked, released, cancelled
 
-    let onFinish: (NXMediaDraft) -> Void
+    func moved(_ delta: CGSize) -> Self {
+        guard self == .holding || self == .cancelArmed else { return self }
+        if delta.height <= -VideoNoteRecordingRules.lockSwipe { return .locked }
+        return delta.width <= -VideoNoteRecordingRules.cancelSwipe ? .cancelArmed : .holding
+    }
+}
 
-    init(onFinish: @escaping (NXMediaDraft) -> Void) {
-        self.onFinish = onFinish
+// Keep the initiating control in the chat hierarchy. A fullscreen presentation
+// cancels the original touch and requires a second press to start recording.
+struct NXRoundShutter: UIViewRepresentable {
+    @Binding var press: NXRoundPress?
+    let prepare: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setImage(UIImage(systemName: "video", withConfiguration:
+            UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)), for: .normal)
+        button.accessibilityLabel = "Видеосообщение"
+        button.accessibilityHint = "Удерживайте для записи, вверх — фиксация, влево — отмена"
+        let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.hold(_:)))
+        hold.minimumPressDuration = 0.1
+        hold.allowableMovement = .greatestFiniteMagnitude
+        button.addGestureRecognizer(hold)
+        button.addTarget(context.coordinator, action: #selector(Coordinator.tap), for: .touchUpInside)
+        return button
     }
 
-    private var showingReview: Bool { recorder.draft != nil }
+    func updateUIView(_ uiView: UIButton, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        var parent: NXRoundShutter
+        var start = CGPoint.zero
+        init(_ parent: NXRoundShutter) { self.parent = parent }
+
+        @objc func tap() {
+            guard parent.press == nil else { return }
+            parent.prepare()
+            parent.press = .idle
+        }
+
+        @objc func hold(_ gesture: UILongPressGestureRecognizer) {
+            let point = gesture.location(in: nil)
+            switch gesture.state {
+            case .began:
+                guard parent.press == nil else { return }
+                start = point
+                parent.prepare()
+                parent.press = .holding
+            case .changed:
+                guard let current = parent.press else { return }
+                let next = current.moved(CGSize(width: point.x - start.x, height: point.y - start.y))
+                if next != current { parent.press = next }
+            case .ended:
+                if parent.press == .holding { parent.press = .released }
+                if parent.press == .cancelArmed { parent.press = .cancelled }
+            case .failed, .cancelled:
+                if parent.press == .holding || parent.press == .cancelArmed { parent.press = .cancelled }
+            default: break
+            }
+        }
+    }
+}
+
+private struct RoundFilmstrip: View {
+    let url: URL
+    let duration: Double
+    let position: Double
+    @Binding var seek: Double?
+    @State private var frames: [UIImage] = []
+
+    var body: some View {
+        GeometryReader { area in
+            ZStack(alignment: .leading) {
+                HStack(spacing: 0) {
+                    ForEach(0..<8, id: \.self) { i in
+                        ZStack {
+                            Color.white.opacity(0.14)
+                            if i < frames.count {
+                                Image(uiImage: frames[i]).resizable().scaledToFill()
+                            }
+                        }
+                        .frame(width: area.size.width / 8, height: 38).clipped()
+                    }
+                }
+                Capsule().fill(.white).frame(width: 3, height: 38)
+                    .offset(x: max(0, area.size.width - 3) * min(1, max(0, position / duration)))
+            }
+            .clipShape(Capsule())
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                seek = duration * Double(min(1, max(0, value.location.x / max(1, area.size.width))))
+            }.onEnded { _ in seek = nil })
+        }
+        .frame(height: 38)
+        .accessibilityLabel("Прокрутить видео")
+        .task(id: url) {
+            frames = []
+            let reader = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            reader.appliesPreferredTrackTransform = true
+            reader.maximumSize = CGSize(width: 120, height: 120)
+            for i in 0..<8 {
+                guard !Task.isCancelled else { return }
+                let time = CMTime(seconds: duration * Double(i) / 8, preferredTimescale: 600)
+                if let frame = try? await reader.image(at: time), !Task.isCancelled {
+                    frames.append(UIImage(cgImage: frame.image))
+                }
+            }
+        }
+    }
+}
+
+struct VideoNoteRecorderView: View {
+    @Binding var press: NXRoundPress?
+    let onFinish: (NXMediaDraft) -> Void
+    @StateObject private var recorder = VideoNoteRecorder()
+    @State private var locked = false
+    @State private var preparing = true
+    @State private var muted = true
+    @State private var seek: Double?
+    @State private var position: Double = 0
+    @State private var holdActive = false
+    @State private var cancelArmed = false
+
+    private let blue = Color(red: 0.21, green: 0.48, blue: 0.94)
     private var cameraLive: Bool {
         recorder.error == nil && !preparing && recorder.isReady
             && recorder.draft == nil && !recorder.isProcessing
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            let side = min(420, proxy.size.width - 44, max(200, proxy.size.height * 0.5))
-            ZStack {
-                Color.black.ignoresSafeArea()
-
-                VStack(spacing: 0) {
-                    header
-                    Spacer(minLength: 8)
-                    stage(side: side)
-                    Spacer(minLength: 12)
-                    controls
-                }
-                .padding(.bottom, 20)
+        GeometryReader { area in
+            let side = max(1, min(480, area.size.width - 24, area.size.height - 166))
+            ZStack(alignment: .bottom) {
+                Rectangle().fill(.ultraThinMaterial)
+                    .overlay(Color.black.opacity(0.47)).ignoresSafeArea()
+                stage(side: side)
+                    .position(x: area.size.width / 2, y: max(side / 2, (area.size.height - 150) / 2))
+                controls.padding(.horizontal, 18).padding(.bottom, 8)
             }
         }
-        .statusBarHidden(true)
+        .environment(\.colorScheme, .dark)
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
         .onAppear { startPreparing() }
+        .onChange(of: press) { _, _ in handlePress() }
         .onChange(of: recorder.isRecording) { _, recording in
-            if !recording { locked = false; gesture.reset() }
+            if !recording {
+                locked = false
+                holdActive = false
+                cancelArmed = false
+                if press != nil { press = .idle }
+            }
         }
         .onDisappear { recorder.teardown() }
     }
 
-    // MARK: - Сцена
+    private func handlePress() {
+        guard let press else { return }
+        if press == .cancelled { close(); return }
+        if press == .released {
+            if recorder.isRecording && !locked { recorder.stop() }
+            self.press = .idle
+            return
+        }
+        guard press != .idle, cameraLive else { return }
+        locked = press == .locked
+        cancelArmed = press == .cancelArmed
+        if !recorder.isRecording { recorder.startRecording() }
+    }
 
-    private func stage(side: CGFloat) -> some View {
+    @ViewBuilder private func stage(side: CGFloat) -> some View {
         ZStack {
-            Circle()
-                .fill(Color.white.opacity(0.06))
-                .frame(width: side + 16, height: side + 16)
-
-            if showingReview, let draft = recorder.draft {
-                VideoNoteLoopPreview(url: draft.localURL)
+            if let draft = recorder.draft {
+                VideoNoteLoopPreview(url: draft.localURL, muted: muted, seek: seek, position: $position)
                     .frame(width: side, height: side)
                     .clipShape(Circle())
-                    .overlay {
-                        Circle().stroke(Color.white.opacity(0.14), lineWidth: 1)
+                    .overlay(alignment: .bottom) {
+                        circle(muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                               muted ? "Включить звук" : "Выключить звук") { muted.toggle() }
+                            .padding(.bottom, 10)
                     }
-            } else if recorder.error != nil, !preparing {
-                errorState(recorder.error ?? "Камера недоступна")
-                    .frame(width: side, height: side)
+            } else if let error = recorder.error, !preparing {
+                errorState(error)
             } else {
-                // Keep one preview layer mounted through press, release and
-                // finalization. Reattaching during stop can block the UI.
                 VideoNotePreview(session: recorder.session,
                                  camera: recorder.isReady ? (recorder.isFrontCamera ? .front : .back) : nil)
                     .frame(width: side, height: side)
                     .clipShape(Circle())
-                    .overlay {
-                        if preparing || !cameraLive {
-                            Circle().fill(Color.black.opacity(0.45))
-                            ProgressView().tint(.white)
-                        } else {
-                            Circle().stroke(Color.white.opacity(0.14), lineWidth: 1)
+                if !cameraLive { ProgressView().tint(.white) }
+            }
+            if recorder.isRecording {
+                Circle().trim(from: 0, to: min(1, recorder.elapsed / VideoNoteRecordingRules.maximumDuration))
+                    .stroke(.white.opacity(0.9), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90)).padding(4).allowsHitTesting(false)
+            }
+        }
+        .frame(width: side, height: side)
+    }
+
+    private func circle(_ symbol: String, _ label: String, blueFill: Bool = false,
+                        action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 18, weight: .medium))
+                .frame(width: 44, height: 44)
+                .background(blueFill ? blue : Color.white.opacity(0.16), in: Circle())
+                .overlay(Circle().stroke(.white.opacity(0.14)))
+        }.accessibilityLabel(Text(label))
+    }
+
+    @ViewBuilder private var controls: some View {
+        if let draft = recorder.draft {
+            VStack(alignment: .trailing, spacing: 12) {
+                circle("record.circle", "Переснять видео") {
+                    seek = nil
+                    position = 0
+                    recorder.retake()
+                }
+                HStack(spacing: 8) {
+                    circle("trash", "Удалить запись", action: close)
+                    RoundFilmstrip(url: draft.localURL, duration: max(0.5, draft.duration ?? 0),
+                                   position: position, seek: $seek)
+                    circle("paperplane.fill", "Отправить видеосообщение", blueFill: true) { confirm(draft) }
+                }
+            }
+        } else {
+            VStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    if !recorder.isRecording && cameraLive {
+                        circle("camera.rotate", "Переключить камеру") { recorder.flip() }
+                    }
+                    if recorder.hasTorch && cameraLive {
+                        circle(recorder.torch ? "bolt.fill" : "bolt.slash", "Вспышка") {
+                            recorder.setTorch(!recorder.torch)
                         }
                     }
+                    Spacer()
+                    if recorder.isRecording && !locked {
+                        VStack(spacing: 6) {
+                            Image(systemName: "lock.open")
+                            Image(systemName: "chevron.up")
+                        }
+                        .font(.system(size: 17, weight: .medium))
+                        .frame(width: 42, height: 66).background(.white.opacity(0.16), in: Capsule())
+                    } else if locked && recorder.isRecording {
+                        if #available(iOS 18.0, *) {
+                            circle(recorder.paused ? "play.fill" : "pause.fill",
+                                   recorder.paused ? "Продолжить" : "Пауза") { recorder.togglePause() }
+                        }
+                    }
+                }
+                HStack(spacing: 8) {
+                    if recorder.isRecording {
+                        Circle().fill(.pink).frame(width: 10, height: 10)
+                        Text(time).monospacedDigit()
+                        if locked {
+                            Button("Отмена", action: close).foregroundStyle(Color.cyan)
+                        } else {
+                            Text(cancelArmed ? "Отпустите для отмены" : "‹ Влево — отмена")
+                                .foregroundStyle(cancelArmed ? Color.red : Color.white)
+                        }
+                    } else {
+                        Button(action: close) {
+                            Image(systemName: "xmark").frame(width: 38, height: 44)
+                        }.accessibilityLabel("Закрыть")
+                        Text(recorder.notice ?? (recorder.isProcessing ? "Подготовка…" :
+                            (preparing ? "Запуск камеры…" : "Удерживайте для записи")))
+                    }
+                    Spacer(minLength: 0)
+                }
+                .lineLimit(1).minimumScaleFactor(0.7)
+                .font(.system(size: 14.5, weight: .medium))
+                .padding(.leading, 14).padding(.trailing, 65)
+                .frame(height: 44).background(.white.opacity(0.15), in: Capsule())
+                .overlay(alignment: .trailing) { shutter }
             }
-
-            if recorder.isRecording {
-                Circle()
-                    .trim(from: 0, to: min(1, recorder.elapsed / VideoNoteRecordingRules.maximumDuration))
-                    .stroke(NXColor.danger, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .frame(width: side + 8, height: side + 8)
-
-                recordingBadge(side: side)
-            }
+            .padding(.bottom, 12)
         }
-        .frame(width: side + 16, height: side + 16)
     }
 
-    private func recordingBadge(side: CGFloat) -> some View {
-        VStack(spacing: 2) {
-            Text(VideoNoteRecordingRules.format(recorder.elapsed))
-                .font(.system(size: 15, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.white)
-            Text(locked ? "Зафиксировано" : (gesture.cancelArmed ? "Отпустите, чтобы отменить" : "Отпустите — предпросмотр"))
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(gesture.cancelArmed ? NXColor.danger : .white.opacity(0.72))
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(.black.opacity(0.45), in: Capsule())
-        .offset(y: side * 0.33)
+    private var time: String {
+        let cs = Int(recorder.elapsed * 100)
+        return String(format: "%d:%02d,%02d", cs / 6000, cs / 100 % 60, cs % 100)
     }
+
+    private var shutter: some View {
+        Image(systemName: locked ? "arrow.up" : "record.circle")
+            .font(.system(size: 25, weight: .medium))
+            .frame(width: 68, height: 68)
+            .background(blue, in: Circle())
+            .background(Circle().fill(blue.opacity(0.28)).padding(-8))
+            .background(Circle().stroke(blue.opacity(0.25), lineWidth: 10).padding(-12))
+            .contentShape(Circle())
+            .offset(x: 12)
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { value in
+                    guard cameraLive, !locked else { return }
+                    if !holdActive {
+                        guard !recorder.isRecording else { return }
+                        holdActive = true
+                        recorder.startRecording()
+                    }
+                    let next = NXRoundPress.holding.moved(value.translation)
+                    locked = next == .locked
+                    cancelArmed = next == .cancelArmed
+                }
+                .onEnded { _ in
+                    if locked && !holdActive { stopLocked(); return }
+                    guard holdActive else { return }
+                    holdActive = false
+                    if cancelArmed { close() }
+                    else if !locked { recorder.stop() }
+                })
+            .opacity(cameraLive ? 1 : 0.4)
+            .accessibilityLabel(locked ? "Завершить запись" : "Записать видеосообщение")
+            .accessibilityAction {
+                if recorder.isRecording { stopLocked() }
+                else if cameraLive { locked = true; recorder.startRecording() }
+            }
+    }
+
 
     private func errorState(_ message: String) -> some View {
         VStack(spacing: 12) {
@@ -899,198 +1183,6 @@ struct VideoNoteRecorderView: View {
         }
     }
 
-    // MARK: - Шапка
-
-    private var header: some View {
-        HStack {
-            Button {
-                close()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
-                    .background(.white.opacity(0.12), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Закрыть")
-
-            Spacer()
-
-            Text("Видеосообщение")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-
-            Spacer()
-
-            Button {
-                recorder.flip()
-            } label: {
-                Image(systemName: "camera.rotate")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
-                    .background(.white.opacity(0.12), in: Circle())
-            }
-            .disabled(!canFlip)
-            .opacity(canFlip ? 1 : 0.4)
-            .accessibilityLabel("Переключить камеру")
-        }
-        .padding(.horizontal, 18)
-        .padding(.top, 8)
-    }
-
-    private var canFlip: Bool {
-        cameraLive && !recorder.isRecording && !recorder.isProcessing && recorder.draft == nil
-    }
-
-    // MARK: - Управление
-
-    @ViewBuilder
-    private var controls: some View {
-        if showingReview, let draft = recorder.draft {
-            VStack(spacing: 12) {
-                Text("Проверьте кружок перед отправкой")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.55))
-
-                HStack(spacing: 12) {
-                    Button {
-                        gesture.reset()
-                        locked = false
-                        recorder.retake()
-                    } label: {
-                        Text("Переснять")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 48)
-                            .background(.white.opacity(0.14), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Переснять видео")
-
-                    Button {
-                        confirm(draft)
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "arrow.up")
-                            Text("Отправить")
-                        }
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(NXColor.accentText)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 48)
-                        .background(NXColor.accentSolid, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Отправить видеосообщение")
-                }
-                .padding(.horizontal, 24)
-            }
-        } else if locked && recorder.isRecording {
-            VStack(spacing: 12) {
-                Button {
-                    stopLocked()
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "stop.fill")
-                        Text("Завершить")
-                    }
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 26)
-                    .padding(.vertical, 14)
-                    .background(NXColor.danger, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Завершить запись")
-
-                Text("Запись зафиксирована")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.55))
-            }
-        } else {
-            VStack(spacing: 10) {
-                recordButton
-
-                Text(hintText)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(gesture.cancelArmed ? NXColor.danger : .white.opacity(0.55))
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 20)
-
-                if let notice = recorder.notice {
-                    Text(notice)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(NXColor.warning)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 20)
-                }
-            }
-        }
-    }
-
-    private var hintText: String {
-        if recorder.isRecording {
-            return "Отпустите — предпросмотр · вверх — зафиксировать"
-        }
-        return "Удерживайте · вверх — зафиксировать · влево — отмена"
-    }
-
-    private var recordButton: some View {
-        ZStack {
-            Circle()
-                .stroke(.white.opacity(0.35), lineWidth: 3)
-                .frame(width: 82, height: 82)
-            Circle()
-                .fill(recorder.isRecording ? NXColor.danger : .white)
-                .frame(width: recorder.isRecording ? 42 : 66,
-                       height: recorder.isRecording ? 42 : 66)
-                .animation(NXMotion.enabled(NXMotion.quick), value: recorder.isRecording)
-        }
-        .contentShape(Circle())
-        .gesture(recordGesture)
-        .opacity(cameraLive || recorder.isRecording ? 1 : 0.35)
-        .allowsHitTesting(cameraLive || recorder.isRecording)
-        .accessibilityLabel("Записать видеосообщение")
-        .accessibilityHint("Удерживайте, вверх — зафиксировать, влево — отмена")
-    }
-
-    private var recordGesture: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                guard recorder.error == nil, recorder.draft == nil,
-                      !recorder.isProcessing, !preparing,
-                      recorder.isReady, !locked else { return }
-                if !gesture.isHolding {
-                    gesture.begin()
-                    locked = false
-                    recorder.startRecording()
-                }
-                gesture.update(translation: value.translation)
-                if gesture.isLocked { locked = true }
-            }
-            .onEnded { _ in
-                guard gesture.isHolding else { return }
-                let cancel = gesture.cancelArmed
-                let wasLocked = gesture.isLocked
-                gesture.reset()
-                if cancel {
-                    locked = false
-                    // Отмена возвращает к живой камере, а не закрывает экран:
-                    // можно сразу записать заново.
-                    recorder.cancel()
-                } else if !wasLocked {
-                    recorder.stop()
-                } else {
-                    locked = true
-                }
-            }
-    }
-
-    // MARK: - Действия
-
     private func startPreparing() {
         preparing = true
         Task {
@@ -1105,29 +1197,32 @@ struct VideoNoteRecorderView: View {
             }
             _ = await prepareTask.value
             timeout.cancel()
+            guard press != nil else { return }
             preparing = false
-            if recorder.error != nil { Haptics.error() }
+            if recorder.error != nil {
+                press = .idle
+                Haptics.error()
+            } else {
+                handlePress()
+            }
         }
     }
 
     private func stopLocked() {
-        gesture.reset()
         locked = false
         recorder.stop()
     }
 
     private func confirm(_ draft: NXMediaDraft) {
         guard let handed = recorder.takeDraft() else { return }
-        gesture.reset()
         locked = false
         onFinish(handed)
-        dismiss()
+        press = nil
     }
 
     private func close() {
-        gesture.reset()
         locked = false
         recorder.cancel()
-        dismiss()
+        press = nil
     }
 }

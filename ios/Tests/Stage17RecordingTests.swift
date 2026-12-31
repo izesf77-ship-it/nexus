@@ -270,10 +270,10 @@ extension Stage17RecordingTests {
         }
     }
 
-    func testVideoNotePreviewAndFileStayUnmirroredAfterSwitch() {
+    func testVideoNoteFileAndRearStayReadableAfterSwitch() {
         for connection in [MirrorProbe(), MirrorProbe()] {
-            NXVideoNoteOrientation.disableMirroring(connection)
-            NXVideoNoteOrientation.disableMirroring(connection)
+            NXVideoNoteOrientation.configure(connection, selfiePreview: false)
+            NXVideoNoteOrientation.configure(connection, selfiePreview: false)
             XCTAssertFalse(connection.isVideoMirrored)
             XCTAssertFalse(connection.automaticallyAdjustsVideoMirroring)
             XCTAssertEqual(connection.changes, ["auto", "mirror"])
@@ -281,15 +281,31 @@ extension Stage17RecordingTests {
         let rear = MirrorProbe()
         rear.isVideoMirrored = false
         rear.changes = []
-        NXVideoNoteOrientation.disableMirroring(rear)
+        NXVideoNoteOrientation.configure(rear, selfiePreview: false)
         XCTAssertEqual(rear.changes, ["auto"])
         XCTAssertFalse(rear.isVideoMirrored)
+    }
+
+    func testOnlySelfieViewfinderMirrorsAndSwitchRestoresOrientation() {
+        let preview = MirrorProbe()
+        for front in [true, false, true, true, false] {
+            NXVideoNoteOrientation.configure(preview, selfiePreview: front)
+            XCTAssertEqual(preview.isVideoMirrored, front)
+            XCTAssertFalse(preview.automaticallyAdjustsVideoMirroring)
+        }
+    }
+
+    func testRoundHoldLockAndCancel() {
+        XCTAssertEqual(NXRoundPress.holding.moved(CGSize(width: -128, height: 0)), .cancelArmed)
+        XCTAssertEqual(NXRoundPress.holding.moved(CGSize(width: 0, height: -100)), .locked)
+        XCTAssertEqual(NXRoundPress.locked.moved(CGSize(width: -128, height: 0)), .locked)
+        XCTAssertEqual(NXRoundPress.cancelArmed.moved(.zero), .holding)
     }
 
     func testVideoNoteUnsupportedConnectionIsNotModified() {
         let connection = MirrorProbe()
         connection.isVideoMirroringSupported = false
-        NXVideoNoteOrientation.disableMirroring(connection)
+        NXVideoNoteOrientation.configure(connection, selfiePreview: false)
         XCTAssertTrue(connection.changes.isEmpty)
     }
 }

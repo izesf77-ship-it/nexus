@@ -68,7 +68,7 @@ struct DialogueView: View {
     @State private var preparingAttachments = false
     @State private var review: NXAttachmentBatch?
     @State private var stagedCamera: NXAttachmentBatch?
-    @State private var showVideoNote = false
+    @State private var videoPress: NXRoundPress?
     @State private var photoItems: [PhotosPickerItem] = []
     @StateObject private var voice = VoiceRecorder()
     @State private var voiceLocked = false
@@ -311,9 +311,12 @@ struct DialogueView: View {
             }
             .ignoresSafeArea()
         }
-        .fullScreenCover(isPresented: $showVideoNote) {
-            VideoNoteRecorderView { draft in
-                sendDrafts([draft])
+        .overlay {
+            if videoPress != nil {
+                VideoNoteRecorderView(press: $videoPress) { draft in
+                    sendDrafts([draft])
+                }
+                .accessibilityAddTraits(.isModal)
             }
         }
         .photosPicker(isPresented: $showPhotoPicker,
@@ -407,6 +410,7 @@ struct DialogueView: View {
             if let message { session.error = message }
         }
         .onDisappear {
+            videoPress = nil
             reader.cancelJump()
             reader.save(session.readingMemory, chat: chatKey)
             session.drafts.flush()
@@ -988,26 +992,7 @@ struct DialogueView: View {
                 .contentShape(Rectangle())
                 .accessibilityLabel("Прикрепить")
 
-                if dock==0 && draft.isEmpty && editingMessage == nil {
-                    Button {
-                        inputFocused = false
-                        withAnimation(NXMotion.enabled(NXMotion.quick)) {
-                            dock = 0
-                            showAttachments = false
-                            showStickers = false
-                        }
-                        NXInlineVideoNoteController.pauseActive()
-                        showVideoNote = true
-                    } label: {
-                        Image(systemName: "video")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(NXColor.accent)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Видеосообщение")
-                }
+
             }
             .background(NXColor.card.opacity(0.94), in: Capsule())
             .overlay { Capsule().stroke(NXColor.hairline, lineWidth: 1) }
@@ -1045,6 +1030,15 @@ struct DialogueView: View {
                     .transition(.scale.combined(with: .opacity))
                     .accessibilityLabel(editingMessage == nil ? "Отправить" : "Сохранить правку")
                 } else if dock==0 {
+                    if draft.isEmpty && editingMessage == nil {
+                        NXRoundShutter(press: $videoPress) {
+                            inputFocused = false
+                            showAttachments = false
+                            NXInlineVideoNoteController.pauseActive()
+                        }
+                        .frame(width: 44, height: 44)
+                        .tint(NXColor.accent)
+                    }
                     micButton
                 }
             }
