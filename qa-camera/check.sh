@@ -4,7 +4,7 @@ mkdir -p captures
 pkg=nexus.android.cameratest
 sleep 55
 adb logcat -c
-adb logcat -v threadtime ActivityTaskManager:I ActivityManager:I AndroidRuntime:E Recorder:D Camera2CameraImpl:I WindowManager:W "*:S" > captures/lifecycle.txt &
+adb logcat -v threadtime ActivityTaskManager:I ActivityManager:I AndroidRuntime:E Recorder:D Transformer:V ExoPlayerImplInternal:E MediaCodec:E VideoEncoder:E Camera2CameraImpl:I WindowManager:W "*:S" > captures/lifecycle.txt &
 logpid=$!
 trap 'kill "$logpid" || true' EXIT
 adb install -g qa-camera/build/outputs/apk/debug/*.apk
@@ -71,14 +71,18 @@ tap back "Пауза"
 sleep 1
 snap pause
 tap pause "Переключить камеру"
-sleep 3
+sleep 10
 snap selfie
 tap selfie "Продолжить"
 sleep 6
 snap resumed
 tap resumed "Завершить запись"
-sleep 10
-snap review
+for n in {1..14}; do
+    sleep 3
+    snap review
+    grep -q "Отправить видеосообщение" captures/review.xml && break
+    adb shell pidof "$pkg" >/dev/null || break
+done
 button captures/review.xml "Отправить видеосообщение"
 path=$(adb shell run-as "$pkg" ls cache | tr -d '\r' | grep -E '^video-note-[0-9]+\.mp4$')
 test "$(echo "$path"|wc -l)" = 1
@@ -94,4 +98,28 @@ adb shell input keyevent 4
 sleep 3
 snap cancelled
 button captures/cancelled.xml 'Видеосообщение'
+if adb shell run-as "$pkg" ls cache | grep -Eq "^(round-part|video-note)-"; then exit 1;fi
+
+# Let go immediately after a flip. The existing take must still reach review.
+adb shell input swipe $x $y $x $((y-600)) 4700
+sleep 2
+snap both
+flip=$(button captures/both.xml 'Переключить камеру')
+stop=$(button captures/both.xml 'Завершить запись')
+adb shell "input tap $flip; input tap $stop"
+for n in {1..12}; do
+    sleep 3
+    snap end
+    grep -q "Отправить видеосообщение" captures/end.xml && break
+done
+button captures/end.xml "Отправить видеосообщение"
+tap end 'Удалить запись'
+sleep 1
+# One standard take without a flip should also reach review.
+adb shell input swipe $x $y $x $y 5000
+sleep 3
+snap single
+button captures/single.xml "Отправить видеосообщение"
+tap single 'Удалить запись'
+sleep 2
 if adb shell run-as "$pkg" ls cache | grep -Eq "^(round-part|video-note)-"; then exit 1;fi
