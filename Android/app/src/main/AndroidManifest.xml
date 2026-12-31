@@ -79,15 +79,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Кружок: отдельная Activity, потому что Skip Fuse не умеет
-             встраивать TextureView в SwiftUI. Запускается по имени класса
-             из Swift, результат — путь к mp4 в outbox. -->
-        <activity
-            android:name=".VideoNoteRecordActivity"
-            android:exported="false"
-            android:screenOrientation="portrait"
-            android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
-
         <!-- Галерея: системный выбор одного изображения. Результат уходит
              событием в MediaBridge, поэтому setResult не нужен. -->
         <activity

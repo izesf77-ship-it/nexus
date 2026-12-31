@@ -14,7 +14,7 @@ import androidx.core.content.FileProvider
 import java.io.File
 import org.json.JSONArray
 
-/** Normal camera attachments. Round video notes use VideoNoteRecordActivity. */
+/** Normal camera attachments. Round video notes use VideoNotePanel. */
 class CameraCaptureActivity : AppCompatActivity() {
     private val request get() = intent.getStringExtra("request").orEmpty()
     private var target: File? = null

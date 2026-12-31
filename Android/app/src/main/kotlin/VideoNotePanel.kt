@@ -18,7 +18,15 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
-import android.os.Bundle
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.ImageView
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import android.graphics.Bitmap
+import android.os.SystemClock
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -53,38 +61,106 @@ import java.io.File
 import kotlin.math.min
 
 /**
- * Кружок: большой круглый предпросмотр камеры, удержание, фиксация, отмена
- * и обязательный предпросмотр записи перед отправкой.
- *
- * Отдельная Activity, а не SwiftUI-экран: Skip Fuse не умеет встраивать
- * TextureView/камеру в иерархию SwiftUI, а без живой картинки запись
- * превращается в кнопку «снимите видео в другом приложении». CameraX берёт на
- * себя ориентацию, выбор размера и кодирование H.264/AAC в mp4.
- *
- * Результат уходит в MediaBridge только после явного «Отправить»:
- *  - `videoNote(path, duration)` — файл в outbox готов к отправке;
- *  - `videoNote(path, 0.0)` с тем же путём — экран закрыт/отменён, Swift
- *    прекращает опрос молча (файла нет, пузырь не создаётся);
- *  - `videoError(message)` — реальная ошибка камеры/записи.
- *
- * Камера и микрофон освобождаются при уходе в фон (onPause), при
- * прерывании аудиофокуса и на время предпросмотра (там работает MediaPlayer).
+ * A new Activity would lose the initial finger. Observe the original stream
+ * without consuming chat touches and attach the recorder to the same window.
  */
-class VideoNoteRecordActivity : AppCompatActivity() {
+internal class RoundVideoHost(private val activity: AppCompatActivity) {
+    private var panel: VideoNotePanel? = null
+    private var finger = -1
+    private var x = 0f
+    private var y = 0f
+
+    fun observe(event: MotionEvent) {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                finger = event.getPointerId(0)
+                x = event.rawX
+                y = event.rawY
+            }
+            MotionEvent.ACTION_MOVE -> if (finger == event.getPointerId(0)) {
+                panel?.moveHold(event.rawX - x, event.rawY - y)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_UP -> {
+                val cancel = event.actionMasked == MotionEvent.ACTION_CANCEL
+                if (cancel || finger == event.getPointerId(event.actionIndex)) {
+                    finger = -1
+                    panel?.releaseHold(cancel)
+                }
+            }
+        }
+    }
+
+    fun open(path: String) {
+        if (panel != null || !activity.hasWindowFocus() || activity.isFinishing || activity.isDestroyed) {
+            MediaBridge.postVideoNote(path, 0.0)
+            return
+        }
+        val overlay = VideoNotePanel(activity, path) { panel = null }
+        panel = overlay
+        overlay.show(finger >= 0)
+    }
+}
+
+private class VideoNotePanel(
+    private val host: AppCompatActivity,
+    private val targetPath: String,
+    private val onClose: () -> Unit
+) : android.content.ContextWrapper(host), DefaultLifecycleObserver {
+    private val isFinishing get() = host.isFinishing || closing
+    private val isDestroyed get() = host.isDestroyed
+    private val root = FrameLayout(host)
+    private var pressed = false
+    private var lockPending = false
+    private val back = object : androidx.activity.OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() = cancelAndClose()
+    }
+
+    fun moveHold(dx: Float, dy: Float) {
+        if (!pressed || recordingLocked || lockPending || phase == Phase.REVIEW) return
+        val action = RecordingGesturePolicy.classify(dx, dy, resources.displayMetrics.density)
+        if (action == RecordingGesturePolicy.Swipe.NONE && !cancelArmed) return
+        cancelArmed = action == RecordingGesturePolicy.Swipe.CANCEL
+        if (action == RecordingGesturePolicy.Swipe.LOCK) {
+            lockPending = true
+            recordingLocked = true
+            recordButton.locked = true
+        }
+        updateHint()
+    }
+
+    fun releaseHold(cancel: Boolean) {
+        if (!pressed) return
+        pressed = false
+        if (cancel || cancelArmed) {
+            cancelAndClose()
+        } else if (phase == Phase.RECORDING && !recordingLocked) {
+            if (recordingStarted && SystemClock.elapsedRealtime() - startedAt >= 500) stopRecording()
+            else abortRecording()
+        }
+    }
+
+    private fun startHeld() {
+        if ((!pressed && !lockPending) || !cameraReady || !isResumed || closing) return
+        val armed = cancelArmed
+        startRecording()
+        recordingLocked = lockPending
+        recordButton.locked = lockPending
+        cancelArmed = armed
+        updateHint()
+    }
 
     private enum class Phase { CAMERA, RECORDING, STOPPING, REVIEW, ERROR }
 
-    private lateinit var header: LinearLayout
     private lateinit var stage: FrameLayout
     private lateinit var previewView: PreviewView
     private lateinit var reviewTexture: TextureView
     private lateinit var ring: RecordRingView
     private lateinit var timer: TextView
     private lateinit var hint: TextView
-    private lateinit var controls: LinearLayout
+    private lateinit var controls: FrameLayout
     private lateinit var recordButton: RecordButtonView
     private lateinit var reviewButtons: LinearLayout
-    private lateinit var flipButton: TextView
+    private lateinit var flipButton: ImageView
     private lateinit var errorPanel: FrameLayout
     private lateinit var errorMessage: TextView
     private lateinit var settingsButton: TextView
@@ -99,7 +175,7 @@ class VideoNoteRecordActivity : AppCompatActivity() {
     private var phase = Phase.CAMERA
     private var frontCamera = true
     /** Путь из outbox, который выдал Swift. Он же — идентификатор сессии. */
-    private var targetPath: String = ""
+
     private var outputFile: File? = null
     private var pendingFile: File? = null
     private var pendingDuration = 0.0
@@ -131,13 +207,13 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         override fun run() {
             if (phase != Phase.RECORDING) return
             val elapsed = (android.os.SystemClock.elapsedRealtime() - startedAt) / 1000.0
-            timer.text = RecordingGesturePolicy.clock(elapsed)
+            timer.text = clock(elapsed)
             ring.progress = RecordingGesturePolicy.progress(elapsed)
             if (elapsed >= RecordingGesturePolicy.MAX_SECONDS) {
                 stopRecording()
                 return
             }
-            handler.postDelayed(this, 100)
+            handler.postDelayed(this, 50)
         }
     }
 
@@ -155,7 +231,7 @@ class VideoNoteRecordActivity : AppCompatActivity() {
     }
 
     private val permissions =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+        host.activityResultRegistry.register("round-video-" + java.util.UUID.randomUUID(), ActivityResultContracts.RequestMultiplePermissions()) { _ ->
             if (hasPermissions()) {
                 if (phase == Phase.ERROR) {
                     hideError()
@@ -167,32 +243,21 @@ class VideoNoteRecordActivity : AppCompatActivity() {
             }
         }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        val requested = intent.getStringExtra("path")?.takeIf { it.isNotBlank() }
-        targetPath = requested ?: File(cacheDir, "video-note-${System.currentTimeMillis()}.mp4").absolutePath
-        if (savedInstanceState != null) {
-            // Activity пересоздали во время записи: файл/предпросмотр потеряны.
-            // Честно закрываемся и снимаем ожидание в Swift.
-            resultResolved = true
-            MediaBridge.postVideoNote(targetPath, 0.0)
-            finish()
-            return
-        }
-        window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    fun show(holding: Boolean) {
+        pressed = holding && hasPermissions()
+        root.keepScreenOn = true
+        root.isClickable = true
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         buildInterface()
         presentCamera()
-        if (hasPermissions()) {
-            bindCamera()
-        } else {
+        host.onBackPressedDispatcher.addCallback(back)
+        host.lifecycle.addObserver(this)
+        if (!hasPermissions()) {
             permissions.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
         }
     }
 
-    override fun onResume() {
-        super.onResume()
+    override fun onResume(owner: LifecycleOwner) {
         isResumed = true
         when (phase) {
             Phase.REVIEW -> {
@@ -212,7 +277,9 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         }
     }
 
-    override fun onPause() {
+    override fun onPause(owner: LifecycleOwner) {
+        pressed = false
+        lockPending = false
         isResumed = false
         reviewPlayer?.let { player ->
             try { if (player.isPlaying) player.pause() } catch (_: Exception) {}
@@ -222,102 +289,90 @@ class VideoNoteRecordActivity : AppCompatActivity() {
             // работать в фоне и не заставляем Swift ждать таймаута опроса.
             cancelAndClose()
         }
-        super.onPause()
     }
 
-    override fun onDestroy() {
-        isResumed = false
+    override fun onDestroy(owner: LifecycleOwner) = cancelAndClose()
+
+    private fun finish() {
+        closing = true
+        previewGeneration++
         handler.removeCallbacksAndMessages(null)
-        if (phase == Phase.RECORDING || phase == Phase.STOPPING) {
-            abortCurrent = true
-            if (phase == Phase.RECORDING) recording?.let { stopOffMain(it) }
-        }
-        recording = null
-        releaseReviewPlayer()
-        outputFile?.delete()
-        outputFile = null
-        pendingFile?.delete()
-        pendingFile = null
-        if (!resultResolved) {
-            resultResolved = true
-            if (targetPath.isNotEmpty()) MediaBridge.postVideoNote(targetPath, 0.0)
-        }
-        abandonAudioFocus()
-        provider?.unbindAll()
-        videoCapture = null
-        super.onDestroy()
-    }
-
-    /**
-     * Единая точка выхода без результата. Перехватываем finish(), чтобы даже
-     * системная кнопка «Назад» сняла ожидание в Swift и не оставила опрос
-     * висеть до таймаута. Отмена передаётся тем же путём с duration=0.0:
-     * Swift отличает её по пути файла и не показывает ошибку.
-     */
-    override fun finish() {
-        if (!resultResolved) {
-            resultResolved = true
-            if (targetPath.isNotEmpty()) MediaBridge.postVideoNote(targetPath, 0.0)
-        }
-        super.finish()
+        back.remove()
+        permissions.unregister()
+        host.lifecycle.removeObserver(this)
+        (root.parent as? ViewGroup)?.removeView(root)
+        onClose()
     }
 
     // ------------------------------------------------------------- Интерфейс
 
+    private var activeCamera: androidx.camera.core.Camera? = null
+    private var torchOn = false
+    private var muted = true
+    private var pausedAt = 0L
+    private lateinit var torch: ImageView
+    private lateinit var pause: ImageView
+    private lateinit var sound: ImageView
+    private lateinit var discard: ImageView
+    private lateinit var holdRow: LinearLayout
+    private lateinit var lock: ImageView
+    private lateinit var strip: FrameLayout
+    private lateinit var frames: LinearLayout
+    private lateinit var cursor: View
+    @Volatile private var previewGeneration = 0
+
+    private fun clock(seconds: Double): String {
+        val cs = (seconds * 100).toInt()
+        return String.format(java.util.Locale.ROOT, "%d:%02d,%02d", cs / 6000, cs / 100 % 60, cs % 100)
+    }
+
+    private fun glass(radius: Int = 26) = roundedBackground(0x33FFFFFF, radius).also {
+        it.setStroke(dp(1).coerceAtLeast(1), 0x26FFFFFF)
+    }
+
+    private fun icon(label: String, path: String, click: () -> Unit) = ImageView(host).apply {
+        background = glass()
+        contentDescription = label
+        setImageDrawable(Glyph(path))
+        setPadding(dp(9), dp(9), dp(9), dp(9))
+        setOnClickListener { click() }
+    }
+
     private fun buildInterface() {
-        val root = FrameLayout(this)
-        root.setBackgroundColor(Color.BLACK)
-
-        header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(14), dp(18), 0)
+        val content = host.findViewById<ViewGroup>(android.R.id.content)
+        root.setBackgroundColor(0xFF16151F.toInt())
+        // Blur in memory only. Never write chat pixels to the video or disk.
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            val chat = content.getChildAt(0)
+            chat?.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(
+                dp(34).toFloat(), dp(34).toFloat(), android.graphics.Shader.TileMode.CLAMP))
+            root.setBackgroundColor(0xA0101018.toInt())
+            root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {}
+                override fun onViewDetachedFromWindow(v: View) { chat?.setRenderEffect(null) }
+            })
         }
-        root.addView(header, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP
-        ))
-
-        val close = TextView(this).apply {
-            text = "✕"
-            setTextColor(Color.WHITE)
-            textSize = 18f
-            gravity = Gravity.CENTER
-            background = circleBackground(0x1FFFFFFF)
-            contentDescription = "Закрыть"
-            setOnClickListener { cancelAndClose() }
+        val area = FrameLayout(host)
+        root.addView(area, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            area.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
         }
-        header.addView(close, LinearLayout.LayoutParams(dp(40), dp(40)))
-
-        val title = TextView(this).apply {
-            text = "Видеосообщение"
-            setTextColor(Color.WHITE)
-            textSize = 16f
-            gravity = Gravity.CENTER
-        }
-        header.addView(title, LinearLayout.LayoutParams(0, dp(40), 1f))
-
-        flipButton = TextView(this).apply {
-            text = "⟲"
-            setTextColor(Color.WHITE)
-            textSize = 20f
-            gravity = Gravity.CENTER
-            background = circleBackground(0x1FFFFFFF)
-            contentDescription = "Переключить камеру"
-            setOnClickListener { flipCamera() }
-        }
-        header.addView(flipButton, LinearLayout.LayoutParams(dp(40), dp(40)))
-
-        val metrics = resources.displayMetrics
-        val side = min(
-            metrics.widthPixels - dp(40),
-            min((metrics.heightPixels * 0.52f).toInt(), dp(420))
-        )
-
         stage = FrameLayout(this)
-        root.addView(stage, FrameLayout.LayoutParams(side, side, Gravity.CENTER))
-
+        area.addView(stage, FrameLayout.LayoutParams(1, 1, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        area.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val h = v.height - v.paddingTop - v.paddingBottom
+            val side = minOf(dp(480), v.width - v.paddingLeft - v.paddingRight - dp(24), h - dp(168)).coerceAtLeast(1)
+            val lp = stage.layoutParams as FrameLayout.LayoutParams
+            val top = ((h - dp(156) - side) / 2).coerceAtLeast(0)
+            if (lp.width != side || lp.topMargin != top) {
+                lp.width = side
+                lp.height = side
+                lp.topMargin = top
+                stage.layoutParams = lp
+            }
+        }
         previewView = PreviewView(this).apply {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             scaleType = PreviewView.ScaleType.FILL_CENTER
@@ -361,93 +416,164 @@ class VideoNoteRecordActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.MATCH_PARENT
         ))
 
-        timer = TextView(this).apply {
+        sound = icon("Включить звук", SILENT) {
+            muted = !muted
+            val volume = if (muted) 0f else 1f
+            reviewPlayer?.setVolume(volume, volume)
+            sound.setImageDrawable(Glyph(if (muted) SILENT else SOUND))
+            sound.contentDescription = if (muted) "Включить звук" else "Выключить звук"
+        }
+        sound.background = circleBackground(0x80000000.toInt())
+        stage.addView(sound, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(8) })
+
+        controls = FrameLayout(host)
+        area.addView(controls, FrameLayout.LayoutParams(MATCH_PARENT, dp(153), Gravity.BOTTOM))
+        fun place(view: View, right: Boolean, x: Int, bottom: Int, w: Int = 42, h: Int = 42) {
+            controls.addView(view, FrameLayout.LayoutParams(dp(w), dp(h),
+                Gravity.BOTTOM or (if (right) Gravity.RIGHT else Gravity.LEFT)).apply {
+                if (right) rightMargin = dp(x) else leftMargin = dp(x)
+                bottomMargin = dp(bottom)
+            })
+        }
+        flipButton = icon("Переключить камеру", FLIP) { flipCamera() }
+        place(flipButton, false, 18, 68)
+        torch = icon("Вспышка", FLASH_OFF) {
+            val camera = activeCamera ?: return@icon
+            torchOn = !torchOn
+            camera.cameraControl.enableTorch(torchOn)
+            torch.setImageDrawable(Glyph(if (torchOn) FLASH else FLASH_OFF))
+        }
+        place(torch, false, 70, 68)
+        pause = icon("Пауза", PAUSE) {
+            val take = recording ?: return@icon
+            if (phase != Phase.RECORDING || !recordingStarted) return@icon
+            if (pausedAt == 0L) {
+                take.pause()
+                pausedAt = SystemClock.elapsedRealtime()
+                handler.removeCallbacks(ticker)
+            } else {
+                take.resume()
+                startedAt += SystemClock.elapsedRealtime() - pausedAt
+                pausedAt = 0
+                handler.post(ticker)
+            }
+            updateHint()
+        }
+        place(pause, true, 23, 86)
+        lock = icon("Зафиксировать запись", LOCK) {
+            recordingLocked = true
+            recordButton.locked = true
+            updateHint()
+        }
+        place(lock, true, 23, 84, 42, 64)
+        holdRow = LinearLayout(host).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = glass()
+            setPadding(dp(12), 0, dp(51), 0)
+        }
+        controls.addView(holdRow, FrameLayout.LayoutParams(MATCH_PARENT, dp(44), Gravity.BOTTOM).apply {
+            setMargins(dp(17), 0, dp(44), dp(14))
+        })
+        timer = TextView(host).apply {
             setTextColor(Color.WHITE)
-            textSize = 13f
+            textSize = 14f
+            setPadding(dp(3), 0, dp(7), 0)
+            setCompoundDrawablesRelative(circleBackground(0xFFFF3559.toInt()).apply { setBounds(0,0,dp(9),dp(9)) },null,null,null)
+            compoundDrawablePadding = dp(9)
+            typeface = android.graphics.Typeface.MONOSPACE
+            maxLines = 1
+        }
+        holdRow.addView(timer)
+        hint = TextView(host).apply {
             gravity = Gravity.CENTER
-            background = roundedBackground(0x66000000, 20)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            visibility = View.GONE
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+            maxLines = 1
+            setOnClickListener { cancelAndClose() }
         }
-        stage.addView(timer, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ).apply { bottomMargin = dp(26) })
-
-        controls = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, 0, 0, dp(28))
-        }
-        root.addView(controls, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM
-        ))
-
-        hint = TextView(this).apply {
-            text = "Загрузка камеры…"
-            setTextColor(0x8CFFFFFF.toInt())
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setPadding(dp(16), 0, dp(16), 0)
-        }
-        controls.addView(hint, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(16) })
-
+        holdRow.addView(hint, LinearLayout.LayoutParams(0,MATCH_PARENT,1f))
         recordButton = RecordButtonView(this).apply {
             contentDescription = "Записать видеосообщение"
             setOnTouchListener { _, event -> handleRecordTouch(event) }
         }
-        controls.addView(recordButton, LinearLayout.LayoutParams(dp(84), dp(84)))
+        place(recordButton,true,0,0,88,84)
+        discard = icon("Отменить", CLOSE) { cancelAndClose() }
+        place(discard,false,18,14)
 
-        reviewButtons = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            visibility = View.GONE
+        reviewButtons = LinearLayout(host).apply { gravity = Gravity.CENTER_VERTICAL }
+        controls.addView(reviewButtons, FrameLayout.LayoutParams(MATCH_PARENT, dp(46), Gravity.BOTTOM).apply {
+            setMargins(dp(18), 0, dp(18), dp(14))
+        })
+        reviewButtons.addView(icon("Удалить запись",TRASH) { cancelAndClose() }, LinearLayout.LayoutParams(dp(42),dp(42)))
+        strip = FrameLayout(host).apply {
+            background = glass()
+            clipToOutline = true
+            contentDescription = "Прокрутить видео"
+            setOnTouchListener { view, event ->
+                val position = (event.x / view.width.coerceAtLeast(1)).coerceIn(0f,1f)
+                if (reviewPrepared) reviewPlayer?.seekTo((position * pendingDuration * 1000).toLong(), MediaPlayer.SEEK_CLOSEST)
+                true
+            }
         }
-
-        val reshot = TextView(this).apply {
-            text = "Переснять"
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            gravity = Gravity.CENTER
-            background = roundedBackground(0x24FFFFFF, 24)
-            setPadding(dp(22), dp(12), dp(22), dp(12))
-            contentDescription = "Переснять видео"
-            setOnClickListener { retake() }
-        }
-        reviewButtons.addView(reshot, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { rightMargin = dp(12) })
-
-        val send = TextView(this).apply {
-            text = "Отправить"
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            gravity = Gravity.CENTER
-            background = roundedBackground(0xFF4F46E5.toInt(), 24)
-            setPadding(dp(26), dp(12), dp(26), dp(12))
-            contentDescription = "Отправить видеосообщение"
-            setOnClickListener { confirmSend() }
-        }
-        reviewButtons.addView(send, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
-        controls.addView(reviewButtons, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
-
+        frames = LinearLayout(host)
+        strip.addView(frames, FrameLayout.LayoutParams(MATCH_PARENT,MATCH_PARENT))
+        cursor = View(host).apply { setBackgroundColor(Color.WHITE) }
+        strip.addView(cursor, FrameLayout.LayoutParams(dp(3),MATCH_PARENT))
+        reviewButtons.addView(strip, LinearLayout.LayoutParams(0,dp(39),1f).apply { setMargins(dp(8),0,dp(8),0) })
+        reviewButtons.addView(icon("Отправить видеосообщение",SEND) { confirmSend() }.apply {
+            background = circleBackground(BLUE)
+        },LinearLayout.LayoutParams(dp(44),dp(44)))
+        val again = icon("Переснять видео", ROUND) { retake() }
+        place(again, true, 19, 70)
+        retakeButton = again
         buildErrorPanel(root)
-        setContentView(root)
+        content.addView(root, ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        ViewCompat.requestApplyInsets(root)
     }
 
+    private lateinit var retakeButton: ImageView
+
+    private val cursorTick = object : Runnable {
+        override fun run() {
+            if (phase != Phase.REVIEW || closing) return
+            val player = reviewPlayer
+            if (reviewPrepared && player != null && isResumed) {
+                cursor.translationX = (strip.width - cursor.width) *
+                    (player.currentPosition.toFloat() / player.duration.coerceAtLeast(1)).coerceIn(0f, 1f)
+            }
+            handler.postDelayed(this, 80)
+        }
+    }
+
+    private fun thumbnails(file: File) {
+        val generation = ++previewGeneration
+        val duration = pendingDuration
+        handler.removeCallbacks(cursorTick)
+        handler.post(cursorTick)
+        frames.removeAllViews()
+        Thread({
+            val reader = android.media.MediaMetadataRetriever()
+            try {
+                reader.setDataSource(file.absolutePath)
+                for (i in 0..7) {
+                    if (generation != previewGeneration) break
+                    val frame = reader.getScaledFrameAtTime((duration * 1e6 * i / 8).toLong(),
+                        android.media.MediaMetadataRetriever.OPTION_CLOSEST, 120, 120) ?: continue
+                    handler.post {
+                        if (phase == Phase.REVIEW && generation == previewGeneration && !closing) {
+                            frames.addView(ImageView(host).apply {
+                                scaleType = ImageView.ScaleType.CENTER_CROP
+                                setImageBitmap(frame)
+                            }, LinearLayout.LayoutParams(0,MATCH_PARENT,1f))
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // A missing thumbnail must never make the recorded file unusable.
+            } finally { runCatching { reader.release() } }
+        }, "round-preview").start()
+    }
     private fun buildErrorPanel(root: FrameLayout) {
         errorPanel = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -524,6 +650,8 @@ class VideoNoteRecordActivity : AppCompatActivity() {
     private fun presentCamera() {
         handler.removeCallbacks(ticker)
         phase = Phase.CAMERA
+        previewGeneration++
+        handler.removeCallbacks(cursorTick)
         stage.visibility = View.VISIBLE
         previewView.visibility = View.VISIBLE
         reviewTexture.visibility = View.GONE
@@ -542,46 +670,35 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         recordingLocked = false
         cancelArmed = false
         stopTap = false
+        lockPending = false
         updateHint()
     }
 
     private fun updateHint() {
-        val normal = 0x8CFFFFFF.toInt()
-        val danger = 0xFFFF6B6B.toInt()
-        when (phase) {
-            Phase.CAMERA -> {
-                hint.visibility = View.VISIBLE
-                hint.text = if (cameraReady) "Удерживайте · вверх — фиксация · влево — отмена" else "Загрузка камеры…"
-                hint.setTextColor(normal)
-            }
-            Phase.RECORDING -> {
-                hint.visibility = View.VISIBLE
-                when {
-                    cancelArmed -> {
-                        hint.text = "Отпустите, чтобы отменить"
-                        hint.setTextColor(danger)
-                    }
-                    recordingLocked -> {
-                        hint.text = "Зафиксировано · нажмите, чтобы завершить"
-                        hint.setTextColor(normal)
-                    }
-                    else -> {
-                        hint.text = "Отпустите — предпросмотр · вверх — фиксация"
-                        hint.setTextColor(normal)
-                    }
-                }
-            }
-            Phase.STOPPING -> {
-                hint.visibility = View.VISIBLE
-                hint.text = if (abortCurrent) "Отмена…" else "Готовим предпросмотр…"
-                hint.setTextColor(normal)
-            }
-            Phase.REVIEW -> {
-                hint.visibility = View.VISIBLE
-                hint.text = "Проверьте кружок перед отправкой"
-                hint.setTextColor(normal)
-            }
-            Phase.ERROR -> hint.visibility = View.GONE
+        val reviewing = phase == Phase.REVIEW
+        val recordingNow = phase == Phase.RECORDING
+        val idle = phase == Phase.CAMERA
+        fun View.show(visible: Boolean) { visibility = if (visible) View.VISIBLE else View.GONE }
+        sound.show(reviewing)
+        retakeButton.show(reviewing)
+        holdRow.show(!reviewing)
+        flipButton.show(idle)
+        torch.show((idle || recordingNow) && activeCamera?.cameraInfo?.hasFlashUnit() == true)
+        if (!torchOn) torch.setImageDrawable(Glyph(FLASH_OFF))
+        lock.show(recordingNow && !recordingLocked)
+        pause.show(recordingNow && recordingLocked)
+        pause.setImageDrawable(Glyph(if (pausedAt == 0L) PAUSE else PLAY))
+        pause.contentDescription = if (pausedAt == 0L) "Пауза" else "Продолжить"
+        discard.show(idle)
+        holdRow.setPadding(dp(if (idle) 52 else 10),0,dp(46),0)
+        hint.setTextColor(if (cancelArmed) 0xFFFF5268.toInt() else if (recordingLocked) 0xFF78B6FF.toInt() else Color.WHITE)
+        hint.isClickable = recordingNow && recordingLocked
+        hint.text = when {
+            idle -> if (cameraReady) "Удерживайте для записи" else "Запуск камеры…"
+            phase == Phase.STOPPING -> "Подготовка…"
+            cancelArmed -> "Отпустите для отмены"
+            recordingLocked -> "Отмена"
+            else -> "‹  Влево — отмена"
         }
     }
 
@@ -667,6 +784,7 @@ class VideoNoteRecordActivity : AppCompatActivity() {
                 cameraReady = true
                 recordButton.alpha = 1f
                 updateHint()
+                startHeld()
             } catch (_: Exception) {
                 cameraReady = false
                 fail("Камера недоступна")
@@ -692,11 +810,11 @@ class VideoNoteRecordActivity : AppCompatActivity() {
                 .setMirrorMode(MirrorMode.MIRROR_MODE_OFF)
                 .build()
             provider.unbindAll()
-            provider.bindToLifecycle(this, selector, preview, capture)
-            // CameraX 1.4 mirrors front Preview by default, independently of
-            // VideoCapture. Undo it only on the live COMPATIBLE preview. Use an
-            // absolute value so a rebind or failed flip never toggles twice.
-            previewView.scaleX = if (front) -1f else 1f
+            activeCamera = provider.bindToLifecycle(host, selector, preview, capture)
+            // CameraX mirrors the front viewfinder by default. Keep the
+            // recording readable on both lenses, including after a switch.
+            previewView.scaleX = 1f
+            torchOn = false
             videoCapture = capture
             true
         } catch (_: Exception) {
@@ -827,6 +945,7 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         recordingStartToken += 1
         val startToken = recordingStartToken
         recordingStarted = false
+        pausedAt = 0L
         val options = FileOutputOptions.Builder(target).build()
         try {
             recording = capture.output
@@ -852,7 +971,7 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         recordButton.locked = false
         recordButton.alpha = 1f
         timer.visibility = View.VISIBLE
-        timer.text = "0:00"
+        timer.text = "0:00,00"
         flipButton.alpha = 0.35f
         flipButton.isEnabled = false
         updateHint()
@@ -977,6 +1096,7 @@ class VideoNoteRecordActivity : AppCompatActivity() {
         flipButton.alpha = 0.35f
         flipButton.isEnabled = false
         updateHint()
+        pendingFile?.let { thumbnails(it) }
         openReviewPlayer()
     }
 
@@ -994,7 +1114,7 @@ class VideoNoteRecordActivity : AppCompatActivity() {
     }
 
     private fun openReviewPlayer() {
-        if (phase != Phase.REVIEW) return
+        if (phase != Phase.REVIEW || reviewPlayer != null) return
         val texture = reviewTexture.surfaceTexture ?: return
         val file = pendingFile ?: return
         releaseReviewPlayer()
@@ -1010,6 +1130,7 @@ class VideoNoteRecordActivity : AppCompatActivity() {
             player.setOnPreparedListener { prepared ->
                 if (prepared !== reviewPlayer) return@setOnPreparedListener
                 fitReview(prepared.videoWidth, prepared.videoHeight)
+                prepared.setVolume(if (muted) 0f else 1f, if (muted) 0f else 1f)
                 reviewPrepared = true
                 if (isResumed && phase == Phase.REVIEW) {
                     try { prepared.start() } catch (_: Exception) {}
@@ -1099,7 +1220,7 @@ class VideoNoteRecordActivity : AppCompatActivity() {
     // ---------------------------------------------------- Выход и ошибки
 
     private fun cancelAndClose() {
-        if (isFinishing || isDestroyed || closing) return
+        if (closing) return
         closing = true
         handler.removeCallbacksAndMessages(null)
         if (phase == Phase.RECORDING || phase == Phase.STOPPING) {
@@ -1124,7 +1245,7 @@ class VideoNoteRecordActivity : AppCompatActivity() {
     }
 
     private fun fail(message: String) {
-        if (resultResolved || isFinishing || isDestroyed) return
+        if (resultResolved || closing) return
         closing = true
         handler.removeCallbacksAndMessages(null)
         if (phase == Phase.RECORDING || phase == Phase.STOPPING) {
@@ -1228,57 +1349,82 @@ class VideoNoteRecordActivity : AppCompatActivity() {
             style = Paint.Style.STROKE
             strokeWidth = stroke
             strokeCap = Paint.Cap.ROUND
-            color = Color.parseColor("#FF4D4D")
+            color = Color.WHITE
         }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             if (!isRecording) return
-            val inset = stroke / 2f
+            val inset = stroke * 1.5f
             val box = RectF(inset, inset, width - inset, height - inset)
-            canvas.drawArc(box, -90f, 360f, false, track)
+
             canvas.drawArc(box, -90f, 360f * progress.coerceIn(0f, 1f), false, paint)
         }
     }
 
-    private class RecordButtonView(context: android.content.Context) : View(context) {
-        var isRecording = false
-            set(value) {
-                field = value
-                invalidate()
-            }
-        var locked = false
-            set(value) {
-                field = value
-                invalidate()
-            }
+    private companion object {
+        const val BLUE = -12945185
+        const val ROUND = "M8 3H16Q21 3 21 8V16Q21 21 16 21H8Q3 21 3 16V8Q3 3 8 3Z M7 12A5 5 0 1 0 17 12A5 5 0 1 0 7 12"
+        const val SEND = "M3 11L21 3L15 21L11 14L3 11Z M11 14L21 3"
+        const val UP = "M12 20V4M5 11L12 4L19 11"
+        const val FLIP = "M3 7H6L8 4H16L18 7H21V20H3Z M8 13A4 4 0 0 1 15 10L16 11M16 8V11H13M16 14A4 4 0 0 1 9 16L8 15M8 18V15H11"
+        const val FLASH = "M14 2L5 13H11L10 22L20 10H13Z"
+        const val FLASH_OFF = "M3 3L21 21M10 7L14 2L13 10H20L17 14M13 18L10 22L11 13H5L7 10"
+        const val PAUSE = "M8 5V19M16 5V19"
+        const val PLAY = "M6 4L20 12L6 20Z"
+        const val TRASH = "M3 6H21M9 6V3H15V6M6 6L7 21H17L18 6M10 10V17M14 10V17"
+        const val CLOSE = "M5 5L19 19M19 5L5 19"
+        const val SPEAKER = "M3 9H6L12 4V20L6 15H3Z"
+        const val SILENT = SPEAKER + "M16 10L21 15M21 10L16 15"
+        const val SOUND = SPEAKER + "M16 8Q20 12 16 16M19 5Q25 12 19 19"
+        const val LOCK = "M6 12H18V22H6ZM9 12V8A3 3 0 0 1 15 8V12M8 4L12 1L16 4"
+    }
 
-        private val density = resources.displayMetrics.density
-        private val outer = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private class Glyph(val data: String) : android.graphics.drawable.Drawable() {
+        private val path = androidx.core.graphics.PathParser.createPathFromPathData(data)
+        private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
             style = Paint.Style.STROKE
-            strokeWidth = 3f * density
-            color = 0xF2FFFFFF.toInt()
+            strokeWidth = if (data == PAUSE) 4f else 1.7f
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
         }
-        private val inner = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        override fun draw(canvas: Canvas) {
+            val side = min(bounds.width(), bounds.height()).toFloat()
+            canvas.save()
+            canvas.translate(bounds.exactCenterX()-side/2,bounds.exactCenterY()-side/2)
+            canvas.scale(side / 24, side / 24)
+            path?.let { canvas.drawPath(it,pen) }
+            canvas.restore()
+        }
+        override fun setAlpha(alpha: Int) { pen.alpha = alpha }
+        override fun setColorFilter(filter: android.graphics.ColorFilter?) { pen.colorFilter = filter }
+        @Deprecated("Deprecated in Android")
+        override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
+    }
 
+    private class RecordButtonView(context: Context) : View(context) {
+        var isRecording = false
+            set(value) { field = value; invalidate() }
+        var locked = false
+            set(value) { field = value; invalidate() }
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val camera = Glyph(ROUND)
+        private val arrow = Glyph(UP)
         override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val cx = width / 2f
-            val cy = height / 2f
-            canvas.drawCircle(cx, cy, width / 2f - outer.strokeWidth, outer)
-            if (isRecording) {
-                inner.color = Color.parseColor("#FF4D4D")
-                if (locked) {
-                    // Зафиксированная запись: кнопка становится «стоп».
-                    val half = 11f * density
-                    canvas.drawRoundRect(cx - half, cy - half, cx + half, cy + half, 5f * density, 5f * density, inner)
-                } else {
-                    canvas.drawCircle(cx, cy, 16f * density, inner)
-                }
-            } else {
-                inner.color = Color.WHITE
-                canvas.drawCircle(cx, cy, 28f * density, inner)
-            }
+            val cx = width/2f
+            val cy = height/2f
+            val r = min(cx,cy)
+            paint.color = 0x423381EF
+            canvas.drawCircle(cx,cy,r,paint)
+            paint.color = 0x563381EF
+            canvas.drawCircle(cx,cy,r*.88f,paint)
+            paint.color = BLUE
+            canvas.drawCircle(cx,cy,r*.76f,paint)
+            val d = r * .34f
+            val glyph = if (locked) arrow else camera
+            glyph.setBounds((cx-d).toInt(),(cy-d).toInt(),(cx+d).toInt(),(cy+d).toInt())
+            glyph.draw(canvas)
         }
     }
 }

@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
  * Почему Activity, а не SwiftUI-экран: Swift в Fuse-режиме рендерит SwiftUI
  * нативно и не умеет вставлять в него android.view.View. SurfaceViewRenderer
  * удалённого и локального видео может жить только в android-иерархии View.
- * Это тот же компромисс, что у кружков (VideoNoteRecordActivity): Swift
+ * Это тот же компромисс, что у кружков (VideoNotePanel): Swift
  * открывает экран Intent'ом, а состояния и ошибки забирает опросом
  * [LiveKitBridge.takeEvents].
  *
