@@ -169,6 +169,9 @@ private class VideoNotePanel(
     private var binding = false
     private var cameraReady = false
     private var bindGeneration = 0
+    private var switchGeneration = 0
+    private var switching = false
+    private var bothLenses = false
 
     private var phase = Phase.CAMERA
     private var frontCamera = true
@@ -699,8 +702,6 @@ private class VideoNotePanel(
         ring.isRecording = false
         ring.progress = 0f
         timer.visibility = View.GONE
-        flipButton.alpha = 1f
-        flipButton.isEnabled = true
         recordingLocked = false
         cancelArmed = false
         stopTap = false
@@ -716,7 +717,10 @@ private class VideoNotePanel(
         sound.show(reviewing)
         retakeButton.show(reviewing)
         holdRow.show(!reviewing)
-        flipButton.show(idle)
+        flipButton.show((idle || recordingNow) && bothLenses)
+        flipButton.isEnabled = !switching && cameraReady && (idle || recordingStarted)
+        flipButton.alpha = if (flipButton.isEnabled) 1f else 0.45f
+        recordButton.contentDescription = if (recordingNow && recordingLocked) "Завершить запись" else "Записать видеосообщение"
         torch.show((idle || recordingNow) && activeCamera?.cameraInfo?.hasFlashUnit() == true)
         if (!torchOn) torch.setImageDrawable(Glyph(FLASH_OFF))
         lock.show(recordingNow && !recordingLocked)
@@ -803,6 +807,10 @@ private class VideoNotePanel(
             try {
                 val provider = future.get()
                 this.provider = provider
+                bothLenses = runCatching {
+                    provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) &&
+                        provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
+                }.getOrDefault(false)
                 var ok = bindWith(provider, frontCamera)
                 if (!ok && frontCamera) {
                     // Фронтальной камеры может не быть — это не повод закрывать
@@ -826,21 +834,23 @@ private class VideoNotePanel(
         }, ContextCompat.getMainExecutor(this))
     }
 
-    private fun bindWith(provider: ProcessCameraProvider, front: Boolean): Boolean {
+    private fun bindWith(provider: ProcessCameraProvider, front: Boolean,
+                         running: VideoCapture<Recorder>? = null): Boolean {
         return try {
             val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
             if (!provider.hasCamera(selector)) return false
             val preview = Preview.Builder().build()
             preview.setSurfaceProvider(previewView.surfaceProvider)
-            val recorder = Recorder.Builder()
+            // During a persistent take CameraX must rebind the same VideoCapture
+            // and Recorder so timestamps, audio and rotation stay in one stream.
+            val capture = running ?: VideoCapture.Builder(Recorder.Builder()
                 .setQualitySelector(
                     QualitySelector.from(
                         Quality.HD,
                         FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)
                     )
                 )
-                .build()
-            val capture = VideoCapture.Builder(recorder)
+                .build())
                 .setMirrorMode(MirrorMode.MIRROR_MODE_OFF)
                 .build()
             provider.unbindAll()
@@ -852,36 +862,64 @@ private class VideoNotePanel(
             videoCapture = capture
             true
         } catch (_: Exception) {
-            videoCapture = null
+            videoCapture = running
             false
         }
     }
 
     private fun flipCamera() {
-        if (phase != Phase.CAMERA || !cameraReady || binding) return
+        val live = phase == Phase.RECORDING && recordingStarted && recording != null
+        if ((!live && phase != Phase.CAMERA) || switching || !cameraReady || binding || closing) return
         val provider = provider ?: return
-        val targetFront = !frontCamera
-        val selector = if (targetFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-        val available = try { provider.hasCamera(selector) } catch (_: Exception) { false }
-        if (!available) {
-            hint.text = "Другая камера недоступна"
-            hint.setTextColor(0x8CFFFFFF.toInt())
+        val target = !frontCamera
+        val running = if (live) videoCapture ?: return else null
+        val selector = if (target) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        if (!runCatching { provider.hasCamera(selector) }.getOrDefault(false)) {
+            unavailable()
             return
         }
-        frontCamera = targetFront
-        cameraReady = false
-        recordButton.alpha = 0.45f
-        if (!bindWith(provider, targetFront)) {
-            // Откат: неудачный flip не должен оставить экран без картинки.
-            frontCamera = !targetFront
-            if (!bindWith(provider, !targetFront)) {
-                fail("Камера недоступна")
-                return
-            }
-        }
-        cameraReady = true
-        recordButton.alpha = 1f
+        if (torchOn) activeCamera?.cameraControl?.enableTorch(false)
+        val generation = ++switchGeneration
+        switching = true
         updateHint()
+        if (bindWith(provider, target, running)) {
+            frontCamera = target
+        } else if (bindWith(provider, frontCamera, running)) {
+            unavailable()
+        } else {
+            switching = false
+            cameraReady = false
+            if (live) stopRecording() else fail("Камера недоступна")
+            return
+        }
+        updateHint()
+        // Ignore repeated taps while the new camera opens. A failed asynchronous
+        // open must not leave the microphone recording indefinitely.
+        val deadline = SystemClock.elapsedRealtime() + 6000L
+        handler.postDelayed(object : Runnable {
+            override fun run() {
+                if (closing || generation != switchGeneration) return
+                if (phase != Phase.RECORDING && phase != Phase.CAMERA) {
+                    switching = false
+                    return
+                }
+                if (previewView.previewStreamState.value == PreviewView.StreamState.STREAMING &&
+                    activeCamera?.cameraInfo?.cameraState?.value?.type == androidx.camera.core.CameraState.Type.OPEN) {
+                    switching = false
+                    updateHint()
+                } else if (SystemClock.elapsedRealtime() < deadline) {
+                    handler.postDelayed(this, 150)
+                } else {
+                    switching = false
+                    cameraReady = false
+                    if (phase == Phase.RECORDING) stopRecording() else fail("Камера не ответила")
+                }
+            }
+        }, 450)
+    }
+
+    private fun unavailable() {
+        android.widget.Toast.makeText(host, "Другая камера недоступна", android.widget.Toast.LENGTH_SHORT).show()
     }
 
     // --------------------------------------------------------------- Запись
@@ -958,6 +996,7 @@ private class VideoNotePanel(
         return false
     }
 
+    @androidx.annotation.OptIn(androidx.camera.video.ExperimentalPersistentRecording::class)
     private fun startRecording() {
         if (phase != Phase.CAMERA) return
         val capture = videoCapture
@@ -985,6 +1024,7 @@ private class VideoNotePanel(
             recording = capture.output
                 .prepareRecording(this, options)
                 .withAudioEnabled()
+                .asPersistentRecording()
                 .start(ContextCompat.getMainExecutor(this)) { event ->
                     if (startToken == recordingStartToken && !closing) handleVideoEvent(event)
                 }
@@ -1006,8 +1046,6 @@ private class VideoNotePanel(
         recordButton.alpha = 1f
         timer.visibility = View.VISIBLE
         timer.text = "0:00,00"
-        flipButton.alpha = 0.35f
-        flipButton.isEnabled = false
         updateHint()
         handler.postDelayed({
             if (phase == Phase.RECORDING && startToken == recordingStartToken && !recordingStarted) {
@@ -1023,6 +1061,8 @@ private class VideoNotePanel(
     private fun finishTake(discard: Boolean) {
         if (phase != Phase.RECORDING) return
         val active = recording ?: return fail("Запись не началась")
+        switchGeneration++
+        switching = false
         phase = Phase.STOPPING
         abortCurrent = discard
         recordingLocked = false
@@ -1062,9 +1102,12 @@ private class VideoNotePanel(
             startedAt = android.os.SystemClock.elapsedRealtime()
             handler.post(ticker)
             recordingStarted = true
+            updateHint()
             return
         }
         if (event !is VideoRecordEvent.Finalize) return
+        switchGeneration++
+        switching = false
         handler.removeCallbacks(ticker)
         recording = null
         abandonAudioFocus()
@@ -1127,8 +1170,6 @@ private class VideoNotePanel(
         ring.progress = 1f
         timer.visibility = View.VISIBLE
         timer.text = clock(pendingDuration)
-        flipButton.alpha = 0.35f
-        flipButton.isEnabled = false
         updateHint()
         pendingFile?.let { thumbnails(it) }
         openReviewPlayer()
