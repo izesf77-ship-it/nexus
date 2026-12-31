@@ -46,3 +46,26 @@ for lens in front back; do
         sleep 6
     fi
 done
+xy=$(button captures/back-review.xml 'Удалить запись')
+adb shell input tap $xy
+sleep 2
+capture_ui captures/discard.xml
+read x y <<< "$(button captures/discard.xml 'Видеосообщение')"
+adb shell input swipe $x $y $x $((y-600)) 5500
+sleep 2
+adb exec-out screencap -p > captures/locked.png
+capture_ui captures/locked.xml
+xy=$(button captures/locked.xml 'Пауза')
+adb shell input tap $xy
+sleep 1
+capture_ui captures/paused.xml
+xy=$(button captures/paused.xml 'Продолжить')
+adb shell input tap $xy
+sleep 2
+adb shell input keyevent 4
+sleep 2
+adb shell input swipe $x $y $((x-550)) $y 4000
+sleep 2
+capture_ui captures/cancelled.xml
+button captures/cancelled.xml 'Видеосообщение'
+if adb shell run-as "$pkg" ls cache | grep -q '^video-note-'; then exit 1;fi
