@@ -2,7 +2,11 @@ set -eu
 source Android/scripts/capture-ui.sh
 mkdir -p captures
 pkg=nexus.android.cameratest
-trap 'adb logcat -d -t 2000 > captures/logcat.txt' EXIT
+sleep 55
+adb logcat -c
+adb logcat -v threadtime ActivityTaskManager:I ActivityManager:I AndroidRuntime:E Recorder:D Camera2CameraImpl:I WindowManager:W "*:S" > captures/lifecycle.txt &
+logpid=$!
+trap 'kill "$logpid" || true' EXIT
 adb install -g qa-camera/build/outputs/apk/debug/*.apk
 adb shell am start -W -n "$pkg/nexus.android.Launch"
 sleep 9
@@ -20,9 +24,9 @@ for lens in front back; do
     adb exec-out screencap -p > "$f-live.png"
     capture_ui "$f.xml"
     xy=$(button "$f.xml" 'Записать видеосообщение')
-    adb shell input swipe $xy $xy 5000 &
+    adb shell input swipe $xy $xy 7500 &
     pid=$!
-    sleep 3
+    sleep 4
     adb exec-out screencap -p > "$f-recording.png"
     wait $pid
     sleep 5
