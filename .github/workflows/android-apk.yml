@@ -224,3 +224,45 @@ jobs:
           name: nexus-navigation-qa
           path: /tmp/nexus-x86_64.apk
           retention-days: 3
+  emulator-smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [light, dark]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check UI capture retries and stale evidence rejection
+        run: bash Android/tests/capture-ui-test.sh
+
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: nexus-navigation-qa
+          path: out
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Check chat navigation on the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: |
+            bash Android/scripts/qa-navigation.sh ${{ matrix.mode }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nexus-navigation-proof-${{ matrix.mode }}
+          path: captures/
