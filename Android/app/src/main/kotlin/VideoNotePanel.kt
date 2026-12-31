@@ -24,7 +24,6 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import android.os.SystemClock
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -143,7 +142,7 @@ private class VideoNotePanel(
         if (cancel || cancelArmed) {
             cancelAndClose()
         } else if (phase == Phase.RECORDING && !recordingLocked) {
-            if (takes.isNotEmpty() || (recordingStarted && SystemClock.elapsedRealtime() - startedAt >= 500)) stopRecording()
+            if (takes.isNotEmpty() || (recordingStarted && segmentNanos >= 500_000_000L)) stopRecording()
             else abortRecording()
         }
     }
@@ -195,7 +194,7 @@ private class VideoNotePanel(
     private var outputFile: File? = null
     private var pendingFile: File? = null
     private var pendingDuration = 0.0
-    private var startedAt = 0L
+    private var segmentNanos = 0L
     private var recordingLocked = false
     private var cancelArmed = false
     private var abortCurrent = false
@@ -219,18 +218,38 @@ private class VideoNotePanel(
 
     private val handler = Handler(Looper.getMainLooper())
 
-    private val ticker = object : Runnable {
-        override fun run() {
-            if (phase != Phase.RECORDING) return
-            val elapsed = completedSeconds + (android.os.SystemClock.elapsedRealtime() - startedAt) / 1000.0
-            timer.text = clock(elapsed)
-            ring.progress = RecordingGesturePolicy.progress(elapsed)
-            if (elapsed >= RecordingGesturePolicy.MAX_SECONDS) {
-                stopRecording()
-                return
+    private lateinit var changingLens: FrameLayout
+    private var transitionId = 0
+
+    // A cold lens may take several seconds to produce its first frame. Keep
+    // the last viewfinder frame under a scrim until CameraX reports streaming.
+    private fun beginTransition() {
+        val still = changingLens.getChildAt(0) as ImageView
+        still.setImageBitmap(runCatching { previewView.bitmap }.getOrNull())
+        changingLens.visibility = View.VISIBLE
+        val id = ++transitionId
+        handler.postDelayed(object : Runnable {
+            override fun run() {
+                if (id != transitionId || closing) return
+                if (phase == Phase.REVIEW || phase == Phase.ERROR ||
+                    (previewView.previewStreamState.value == PreviewView.StreamState.STREAMING &&
+                     activeCamera?.cameraInfo?.cameraState?.value?.type == androidx.camera.core.CameraState.Type.OPEN)) {
+                    endTransition()
+                } else handler.postDelayed(this, 100)
             }
-            handler.postDelayed(this, 50)
-        }
+        }, 280)
+        handler.postDelayed({
+            if (id != transitionId || closing) return@postDelayed
+            endTransition()
+            if (phase == Phase.RECORDING) stopRecording()
+            else if (phase == Phase.CAMERA) fail("Камера не ответила")
+        }, 15_000)
+    }
+
+    private fun endTransition() {
+        transitionId++
+        changingLens.visibility = View.GONE
+        (changingLens.getChildAt(0) as ImageView).setImageDrawable(null)
     }
 
     /**
@@ -325,7 +344,7 @@ private class VideoNotePanel(
     private var activeCamera: androidx.camera.core.Camera? = null
     private var torchOn = false
     private var muted = true
-    private var pausedAt = 0L
+    private var paused = false
     private lateinit var torch: ImageView
     private lateinit var pause: ImageView
     private lateinit var sound: ImageView
@@ -435,6 +454,21 @@ private class VideoNotePanel(
             ViewGroup.LayoutParams.MATCH_PARENT
         ))
 
+        changingLens = FrameLayout(host).apply {
+            clipToOutline = true
+            outlineProvider = ovalOutline()
+            setBackgroundColor(0xff171721.toInt())
+            visibility = View.GONE
+            addView(ImageView(host).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                alpha = 0.55f
+            }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(android.widget.ProgressBar(host).apply {
+                indeterminateTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+                contentDescription = "Переключение камеры"
+            }, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER))
+        }
+        stage.addView(changingLens, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         ring = RecordRingView(this)
         stage.addView(ring, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -471,22 +505,19 @@ private class VideoNotePanel(
         place(torch, false, 70, 68)
         pause = icon("Пауза", PAUSE) {
             if (phase != Phase.RECORDING || switching) return@icon
-            if (recording == null && pausedAt != 0L && takes.isNotEmpty()) {
-                pausedAt = 0
+            if (recording == null && paused && takes.isNotEmpty()) {
+                paused = false
                 startRecording(continuing = true)
                 return@icon
             }
             val take = recording ?: return@icon
             if (!recordingStarted) return@icon
-            if (pausedAt == 0L) {
+            if (!paused) {
                 take.pause()
-                pausedAt = SystemClock.elapsedRealtime()
-                handler.removeCallbacks(ticker)
+                paused = true
             } else {
                 take.resume()
-                startedAt += SystemClock.elapsedRealtime() - pausedAt
-                pausedAt = 0
-                handler.post(ticker)
+                paused = false
             }
             updateHint()
         }
@@ -706,7 +737,6 @@ private class VideoNotePanel(
 
     /** Состояние живой камеры: превью, кнопка записи, подсказка. */
     private fun presentCamera() {
-        handler.removeCallbacks(ticker)
         phase = Phase.CAMERA
         previewGeneration++
         handler.removeCallbacks(cursorTick)
@@ -740,15 +770,15 @@ private class VideoNotePanel(
         holdRow.show(!reviewing)
         flipButton.show((idle || recordingNow) && bothLenses)
         flipButton.isEnabled = !switching && cameraReady && (idle || flipReady)
-        pause.isEnabled = !switching && (recordingStarted || pausedAt != 0L)
+        pause.isEnabled = !switching && (recordingStarted || paused)
         flipButton.alpha = if (flipButton.isEnabled) 1f else 0.45f
         recordButton.contentDescription = if (recordingNow && recordingLocked) "Завершить запись" else "Записать видеосообщение"
         torch.show((idle || recordingNow) && activeCamera?.cameraInfo?.hasFlashUnit() == true)
         if (!torchOn) torch.setImageDrawable(Glyph(FLASH_OFF))
         lock.show(recordingNow && !recordingLocked)
         pause.show(recordingNow && recordingLocked)
-        pause.setImageDrawable(Glyph(if (pausedAt == 0L) PAUSE else PLAY))
-        pause.contentDescription = if (pausedAt == 0L) "Пауза" else "Продолжить"
+        pause.setImageDrawable(Glyph(if (!paused) PAUSE else PLAY))
+        pause.contentDescription = if (!paused) "Пауза" else "Продолжить"
         discard.show(idle || export != null)
         holdRow.setPadding(dp(if (idle || export != null) 52 else 10),0,dp(46),0)
         hint.setTextColor(if (cancelArmed) 0xFFFF5268.toInt() else if (recordingLocked) 0xFF78B6FF.toInt() else Color.WHITE)
@@ -766,7 +796,6 @@ private class VideoNotePanel(
         if (isFinishing || isDestroyed) return
         phase = Phase.ERROR
         errorAllowsSettings = allowSettings
-        handler.removeCallbacks(ticker)
         ring.isRecording = false
         recordButton.isRecording = false
         reviewButtons.visibility = View.GONE
@@ -900,7 +929,6 @@ private class VideoNotePanel(
             // Do not unbind a running encoder. A release/cancel during this
             // transition takes precedence over starting another segment.
             switching = true
-            handler.removeCallbacks(ticker)
             updateHint()
             finishSegment(active)
         } else {
@@ -910,6 +938,7 @@ private class VideoNotePanel(
 
     private fun changeInput(): Boolean {
         val cameras = provider ?: return false
+        beginTransition()
         if (bindWith(cameras, !frontCamera)) {
             frontCamera = !frontCamera
         } else if (bindWith(cameras, frontCamera)) {
@@ -1025,10 +1054,11 @@ private class VideoNotePanel(
             cancelArmed = false
             stopTap = false
         }
+        segmentNanos = 0L
         recordingStartToken += 1
         val startToken = recordingStartToken
         recordingStarted = false
-        pausedAt = 0L
+        paused = false
         val remaining = RecordingGesturePolicy.MAX_SECONDS - completedSeconds
         val options = FileOutputOptions.Builder(target)
             .setDurationLimitMillis((remaining * 1000).toLong().coerceAtLeast(1L)).build()
@@ -1075,7 +1105,6 @@ private class VideoNotePanel(
         abortCurrent = discard
         recordingLocked = false
         cancelArmed = false
-        handler.removeCallbacks(ticker)
         ring.isRecording = false
         recordButton.isRecording = false
         recordButton.locked = false
@@ -1115,21 +1144,26 @@ private class VideoNotePanel(
     private fun handleVideoEvent(event: VideoRecordEvent) {
         if (event is VideoRecordEvent.Start) {
             if (phase != Phase.RECORDING || recordingStarted) return
-            startedAt = android.os.SystemClock.elapsedRealtime()
-            handler.post(ticker)
             recordingStarted = true
             updateHint()
             return
         }
-        if (event is VideoRecordEvent.Status && !flipReady && recordingStarted &&
-            event.recordingStats.recordedDurationNanos >= 500_000_000L) {
-            flipReady = true
-            updateHint()
+        if (event is VideoRecordEvent.Status && recordingStarted && phase == Phase.RECORDING) {
+            // Start acknowledges the recorder, not the first camera frame.
+            // Count encoded time only so pauses and lens warmup never add time.
+            segmentNanos = event.recordingStats.recordedDurationNanos
+            val elapsed = completedSeconds + segmentNanos / 1_000_000_000.0
+            timer.text = clock(elapsed)
+            ring.progress = RecordingGesturePolicy.progress(elapsed)
+            if (!flipReady && segmentNanos >= 500_000_000L) {
+                flipReady = true
+                updateHint()
+            }
+            return
         }
         if (event !is VideoRecordEvent.Finalize) return
         val change = switching && phase == Phase.RECORDING
         switching = false
-        handler.removeCallbacks(ticker)
         recording = null
         recordingStarted = false
         val file = outputFile
@@ -1149,7 +1183,7 @@ private class VideoNotePanel(
         takes.add(file)
         completedSeconds += duration
         if (change && !limit && completedSeconds < RecordingGesturePolicy.MAX_SECONDS - 0.5) {
-            if (changeInput() && pausedAt == 0L) startRecording(continuing = true)
+            if (changeInput() && !paused) startRecording(continuing = true)
             return
         }
         completeMovie()
@@ -1239,8 +1273,8 @@ private class VideoNotePanel(
     // ---------------------------------------------------------- Предпросмотр
 
     private fun showReviewUi() {
+        endTransition()
         phase = Phase.REVIEW
-        handler.removeCallbacks(ticker)
         // Освобождаем камеру и микрофон: пока человек смотрит кружок, они не
         // нужны. На «Переснять» камера поднимется заново.
         provider?.unbindAll()
@@ -1374,7 +1408,6 @@ private class VideoNotePanel(
     private fun resetToCamera() {
         clearTakes()
         abandonAudioFocus()
-        handler.removeCallbacks(ticker)
         releaseReviewPlayer()
         pendingFile?.delete()
         pendingFile = null
