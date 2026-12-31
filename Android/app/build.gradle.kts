@@ -172,6 +172,10 @@ dependencies {
     implementation("com.google.mlkit:translate:17.0.3")
     implementation("com.alphacephei:vosk-android:0.3.75@aar") { isTransitive = false }
     implementation("net.java.dev.jna:jna:5.18.1@aar")
+    // Round-note camera changes use on-device composition, including the
+    // display rotation of each lens. A single take needs no transcoding.
+    implementation("androidx.media3:media3-transformer:1.5.1")
+    implementation("androidx.media3:media3-effect:1.5.1")
     val cameraX = "1.4.2"
     implementation("androidx.camera:camera-core:$cameraX")
     implementation("androidx.camera:camera-camera2:$cameraX")
