@@ -84,7 +84,14 @@ struct ChatsView: View {
                 p.card.ignoresSafeArea()
 
                 VStack(spacing: 0) {
-                    if !showingResults { header }
+                    // Keep the search field in the same Compose slot. Removing
+                    // its preceding sibling drops IME focus on the first letter.
+                    header
+                        .frame(height: showingResults ? 0 : nil)
+                        .clipped()
+                        .opacity(showingResults ? 0 : 1)
+                        .allowsHitTesting(!showingResults)
+                        .accessibilityHidden(showingResults)
                     searchBar
                     if !showingResults && query.isEmpty {
                         NXDailyBar(store:session.daily,
