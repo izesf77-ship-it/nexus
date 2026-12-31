@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <application android:theme="@style/Theme.AppCompat.NoActionBar">
+        <activity android:name=".VideoNoteRecordActivity" android:screenOrientation="portrait" android:exported="false"/>
+        <activity android:name=".Launch" android:exported="true"/>
+    </application>
+</manifest>
