@@ -153,7 +153,7 @@ private class VideoNotePanel(
     private lateinit var previewView: PreviewView
     private lateinit var reviewTexture: TextureView
     private lateinit var ring: RecordRingView
-    private lateinit var timer: TextView
+    private lateinit var timer: CaptureClock
     private lateinit var hint: TextView
     private lateinit var controls: FrameLayout
     private lateinit var recordButton: RecordButtonView
@@ -481,21 +481,8 @@ private class VideoNotePanel(
         controls.addView(holdRow, FrameLayout.LayoutParams(MATCH_PARENT, dp(44), Gravity.BOTTOM).apply {
             setMargins(dp(17), 0, dp(44), dp(14))
         })
-        timer = object : TextView(host) {
-            // Voice accessibility announces the action, not each centisecond.
-            override fun sendAccessibilityEvent(eventType: Int) = Unit
-            override fun sendAccessibilityEventUnchecked(event: android.view.accessibility.AccessibilityEvent) = Unit
-        }.apply {
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            setPadding(dp(3), 0, dp(7), 0)
-            setCompoundDrawablesRelative(circleBackground(0xFFFF3559.toInt()).apply { setBounds(0,0,dp(9),dp(9)) },null,null,null)
-            compoundDrawablePadding = dp(9)
-            typeface = android.graphics.Typeface.MONOSPACE
-            maxLines = 1
-        }
-        holdRow.addView(timer)
+        timer = CaptureClock(host)
+        holdRow.addView(timer, LinearLayout.LayoutParams(dp(93), MATCH_PARENT))
         hint = TextView(host).apply {
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
@@ -545,6 +532,29 @@ private class VideoNotePanel(
     }
 
     private lateinit var retakeButton: ImageView
+
+    // A changing TextView requests layout and invalidates the entire
+    // accessibility subtree on every tick. Use fixed bounds for this readout.
+    private class CaptureClock(context: Context) : View(context) {
+        private val density = resources.displayMetrics.density
+        private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 14f * density
+            typeface = android.graphics.Typeface.MONOSPACE
+        }
+        var text: String = ""
+            set(value) {
+                if (field == value) return
+                field = value
+                invalidate()
+            }
+        override fun onDraw(canvas: Canvas) {
+            val center = height / 2f
+            pen.color = 0xFFFF3559.toInt()
+            canvas.drawCircle(7f * density, center, 4.5f * density, pen)
+            pen.color = Color.WHITE
+            canvas.drawText(text, 21f * density, center - (pen.ascent() + pen.descent()) / 2f, pen)
+        }
+    }
 
     // Drawing does not move accessibility nodes on every playback tick.
     private class PlaybackHead(context: Context) : View(context) {
@@ -1116,7 +1126,7 @@ private class VideoNotePanel(
         ring.isRecording = false
         ring.progress = 1f
         timer.visibility = View.VISIBLE
-        timer.text = RecordingGesturePolicy.clock(pendingDuration)
+        timer.text = clock(pendingDuration)
         flipButton.alpha = 0.35f
         flipButton.isEnabled = false
         updateHint()
