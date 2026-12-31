@@ -17,6 +17,34 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
+// Preview and movie output have independent connections. AVFoundation
+// may replace either connection when changing inputs or resuming capture.
+protocol NXVideoNoteMirrorConnection: AnyObject {
+    var isVideoMirroringSupported: Bool { get }
+    var automaticallyAdjustsVideoMirroring: Bool { get set }
+    var isVideoMirrored: Bool { get set }
+}
+
+extension AVCaptureConnection: NXVideoNoteMirrorConnection {}
+
+enum NXVideoNoteOrientation {
+    static func disableMirroring(_ connection: NXVideoNoteMirrorConnection) {
+        guard connection.isVideoMirroringSupported else { return }
+        if connection.automaticallyAdjustsVideoMirroring {
+            connection.automaticallyAdjustsVideoMirroring = false
+        }
+        if connection.isVideoMirrored { connection.isVideoMirrored = false }
+    }
+
+    static func apply(to connection: AVCaptureConnection?) {
+        guard let connection else { return }
+        if connection.isVideoOrientationSupported, connection.videoOrientation != .portrait {
+            connection.videoOrientation = .portrait
+        }
+        disableMirroring(connection)
+    }
+}
+
 @MainActor
 final class VideoNoteRecorder: NSObject, ObservableObject {
     @Published private(set) var isRecording = false
@@ -136,10 +164,7 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
                         session.addOutput(output)
                         output.maxRecordedDuration = CMTime(seconds: VideoNoteRecordingRules.maximumDuration,
                                                             preferredTimescale: 600)
-                        if let connection = output.connection(with: .video),
-                           connection.isVideoOrientationSupported {
-                            connection.videoOrientation = .portrait
-                        }
+                        NXVideoNoteOrientation.apply(to: output.connection(with: .video))
                         session.commitConfiguration()
                         continuation.resume(returning: .success((video, audio)))
                     } catch {
@@ -211,9 +236,7 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
         watch(url, starting: true)
         let output = self.output
         sessionQueue.async {
-            if let connection = output.connection(with: .video), connection.isVideoOrientationSupported {
-                connection.videoOrientation = .portrait
-            }
+            NXVideoNoteOrientation.apply(to: output.connection(with: .video))
             output.startRecording(to: url, recordingDelegate: self)
         }
         Haptics.tap()
@@ -317,6 +340,7 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
         guard !isRecording, !isProcessing, configured, isReady, draft == nil,
               error == nil, let previous = videoInput else { return }
         let next: AVCaptureDevice.Position = isFrontCamera ? .back : .front
+        let output = self.output
         isReady = false
         let session = self.session
         let generation = sessionGeneration
@@ -335,6 +359,7 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
             } else {
                 chosen = nil
             }
+            NXVideoNoteOrientation.apply(to: output.connection(with: .video))
             session.commitConfiguration()
             Task { @MainActor in
                 guard !self.tearingDown else { return }
@@ -643,19 +668,21 @@ extension VideoNoteRecorder: AVCaptureFileOutputRecordingDelegate {
 /// Живой предпросмотр камеры. Круглую маску и обрезку делает SwiftUI.
 struct VideoNotePreview: UIViewRepresentable {
     let session: AVCaptureSession
+    // Revisit the connection after configuration and camera switches, even
+    // when SwiftUI keeps the same preview layer mounted.
+    let camera: AVCaptureDevice.Position?
 
     func makeUIView(context: Context) -> PreviewView {
         let view = PreviewView()
         view.videoPreviewLayer.session = session
         view.videoPreviewLayer.videoGravity = .resizeAspectFill
-        if let connection = view.videoPreviewLayer.connection,
-           connection.isVideoOrientationSupported {
-            connection.videoOrientation = .portrait
-        }
         return view
     }
 
-    func updateUIView(_ uiView: PreviewView, context: Context) {}
+    func updateUIView(_ uiView: PreviewView, context: Context) {
+        guard camera != nil else { return }
+        NXVideoNoteOrientation.apply(to: uiView.videoPreviewLayer.connection)
+    }
 
     final class PreviewView: UIView {
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
@@ -794,7 +821,8 @@ struct VideoNoteRecorderView: View {
             } else {
                 // Keep one preview layer mounted through press, release and
                 // finalization. Reattaching during stop can block the UI.
-                VideoNotePreview(session: recorder.session)
+                VideoNotePreview(session: recorder.session,
+                                 camera: recorder.isReady ? (recorder.isFrontCamera ? .front : .back) : nil)
                     .frame(width: side, height: side)
                     .clipShape(Circle())
                     .overlay {

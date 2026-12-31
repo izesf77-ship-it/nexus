@@ -257,3 +257,39 @@ final class Stage17RecordingTests: XCTestCase {
                        Array(repeating: VoiceRecordingRules.minimumBar, count: 8))
     }
 }
+
+extension Stage17RecordingTests {
+    private final class MirrorProbe: NXVideoNoteMirrorConnection {
+        var isVideoMirroringSupported = true
+        var changes: [String] = []
+        var automaticallyAdjustsVideoMirroring = true {
+            didSet { changes.append("auto") }
+        }
+        var isVideoMirrored = true {
+            didSet { changes.append("mirror") }
+        }
+    }
+
+    func testVideoNotePreviewAndFileStayUnmirroredAfterSwitch() {
+        for connection in [MirrorProbe(), MirrorProbe()] {
+            NXVideoNoteOrientation.disableMirroring(connection)
+            NXVideoNoteOrientation.disableMirroring(connection)
+            XCTAssertFalse(connection.isVideoMirrored)
+            XCTAssertFalse(connection.automaticallyAdjustsVideoMirroring)
+            XCTAssertEqual(connection.changes, ["auto", "mirror"])
+        }
+        let rear = MirrorProbe()
+        rear.isVideoMirrored = false
+        rear.changes = []
+        NXVideoNoteOrientation.disableMirroring(rear)
+        XCTAssertEqual(rear.changes, ["auto"])
+        XCTAssertFalse(rear.isVideoMirrored)
+    }
+
+    func testVideoNoteUnsupportedConnectionIsNotModified() {
+        let connection = MirrorProbe()
+        connection.isVideoMirroringSupported = false
+        NXVideoNoteOrientation.disableMirroring(connection)
+        XCTAssertTrue(connection.changes.isEmpty)
+    }
+}

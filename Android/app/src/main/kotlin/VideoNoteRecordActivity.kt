@@ -35,6 +35,7 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.MirrorMode
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
@@ -684,9 +685,15 @@ class VideoNoteRecordActivity : AppCompatActivity() {
                     )
                 )
                 .build()
-            val capture = VideoCapture.withOutput(recorder)
+            val capture = VideoCapture.Builder(recorder)
+                .setMirrorMode(MirrorMode.MIRROR_MODE_OFF)
+                .build()
             provider.unbindAll()
             provider.bindToLifecycle(this, selector, preview, capture)
+            // CameraX 1.4 mirrors front Preview by default, independently of
+            // VideoCapture. Undo it only on the live COMPATIBLE preview. Use an
+            // absolute value so a rebind or failed flip never toggles twice.
+            previewView.scaleX = if (front) -1f else 1f
             videoCapture = capture
             true
         } catch (_: Exception) {
