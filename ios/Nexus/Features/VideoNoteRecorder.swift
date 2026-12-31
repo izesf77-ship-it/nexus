@@ -28,89 +28,20 @@ protocol NXVideoNoteMirrorConnection: AnyObject {
 extension AVCaptureConnection: NXVideoNoteMirrorConnection {}
 
 enum NXVideoNoteOrientation {
-    static func configure(_ connection: NXVideoNoteMirrorConnection, selfiePreview: Bool) {
+    static func configure(_ connection: NXVideoNoteMirrorConnection) {
         guard connection.isVideoMirroringSupported else { return }
         if connection.automaticallyAdjustsVideoMirroring {
             connection.automaticallyAdjustsVideoMirroring = false
         }
-        if connection.isVideoMirrored != selfiePreview { connection.isVideoMirrored = selfiePreview }
+        if connection.isVideoMirrored { connection.isVideoMirrored = false }
     }
 
-    static func apply(to connection: AVCaptureConnection?, selfiePreview: Bool = false) {
+    static func apply(to connection: AVCaptureConnection?) {
         guard let connection else { return }
         if connection.isVideoOrientationSupported, connection.videoOrientation != .portrait {
             connection.videoOrientation = .portrait
         }
-        configure(connection, selfiePreview: selfiePreview)
-    }
-}
-
-// A camera input cannot be replaced reliably inside an AVCaptureMovieFileOutput
-// recording. Keep takes local, join them in presentation order, and hand only
-// the finished movie to the existing media outbox. Single takes bypass export.
-enum RoundMovieJoin {
-    static func render(_ urls: [URL], to destination: URL) async throws {
-        let movie = AVMutableComposition()
-        guard let video = movie.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
-              let audio = movie.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-        else { throw NXMediaError.corrupt("нет дорожек") }
-
-        let limit = CMTime(seconds: VideoNoteRecordingRules.maximumDuration, preferredTimescale: 600)
-        var at = CMTime.zero
-        var instructions: [AVMutableVideoCompositionInstruction] = []
-        let canvas = CGSize(width: 720, height: 1280)
-        for url in urls {
-            try Task.checkCancellation()
-            if at >= limit { break }
-            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-            guard let source = try await asset.loadTracks(withMediaType: .video).first,
-                  let sound = try await asset.loadTracks(withMediaType: .audio).first
-            else { throw NXMediaError.corrupt("не хватает видео или звука") }
-            let (range, size, transform) = try await source.load(.timeRange, .naturalSize, .preferredTransform)
-            let duration = CMTimeMinimum(range.duration, limit - at)
-            let selected = CMTimeRange(start: range.start, duration: duration)
-            let audible = CMTimeRangeGetIntersection(selected, otherRange: try await sound.load(.timeRange))
-            guard duration.isNumeric, duration > .zero, audible.duration > .zero else {
-                throw NXMediaError.corrupt("пустая часть видеосообщения")
-            }
-            try video.insertTimeRange(selected, of: source, at: at)
-            try audio.insertTimeRange(audible, of: sound, at: at + (audible.start - selected.start))
-
-            // Front and rear sensors can have opposite intrinsic rotations.
-            // Apply each track's actual display matrix, never the selfie preview.
-            let bounds = CGRect(origin: .zero, size: size).applying(transform)
-            guard bounds.width > 0, bounds.height > 0 else { throw NXMediaError.corrupt("пустой кадр") }
-            let scale = max(canvas.width / bounds.width, canvas.height / bounds.height)
-            let matrix = transform.concatenating(CGAffineTransform(scaleX: scale, y: scale))
-                .concatenating(CGAffineTransform(translationX: canvas.width/2 - bounds.midX * scale,
-                                                 y: canvas.height/2 - bounds.midY * scale))
-            let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: video)
-            layer.setTransform(matrix, at: at)
-            let instruction = AVMutableVideoCompositionInstruction()
-            instruction.timeRange = CMTimeRange(start: at, duration: duration)
-            instruction.layerInstructions = [layer]
-            instructions.append(instruction)
-            at = at + duration
-        }
-
-        let composition = AVMutableVideoComposition()
-        composition.renderSize = canvas
-        composition.frameDuration = CMTime(value: 1, timescale: 30)
-        composition.instructions = instructions
-        guard at > .zero, let export = AVAssetExportSession(asset: movie, presetName: AVAssetExportPresetHighestQuality)
-        else { throw NXMediaError.corrupt("не удалось собрать видеосообщение") }
-        export.outputURL = destination
-        export.outputFileType = .mov
-        export.videoComposition = composition
-        export.timeRange = CMTimeRange(start: .zero, duration: at)
-        try Task.checkCancellation()
-        await withTaskCancellationHandler(operation: {
-            await export.export()
-        }, onCancel: { export.cancelExport() })
-        try Task.checkCancellation()
-        guard export.status == .completed else {
-            throw export.error ?? NXMediaError.corrupt("не удалось сохранить видеосообщение")
-        }
+        configure(connection)
     }
 }
 
@@ -119,49 +50,26 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
     @Published private(set) var isRecording = false
     @Published private(set) var paused = false
     @Published private(set) var switching = false
-    private var pieces: [URL] = []
-    private var baseDuration: TimeInterval = 0
-    private var joinTask: Task<Void, Error>?
-    private var waitingForResume: Bool { paused && fileURL == nil && !pieces.isEmpty }
-
     var canFlip: Bool {
-        guard isReady, !switching, !isProcessing, draft == nil, !tearingDown else { return false }
-        return !isRecording || waitingForResume ||
-            (timer != nil && elapsed - baseDuration >= 0.5 &&
-             elapsed < VideoNoteRecordingRules.maximumDuration - 0.5)
+        isReady && !switching && !isProcessing && draft == nil && !tearingDown
+            && (!isRecording || timer != nil)
     }
 
-    private func clearPieces() {
-        for url in pieces { RecordingFileCleanup.discard(url) }
-        pieces.removeAll()
-        baseDuration = 0
-        switching = false
-    }
     @Published private(set) var torch = false
     var hasTorch: Bool { videoInput?.device.hasTorch == true }
     private var pausedAt: Date?
 
-    @available(iOS 18.0, *)
     func togglePause() {
-        guard isRecording, !switching else { return }
-        if waitingForResume {
-            pausedAt = nil
-            paused = false
-            beginPiece()
-            return
-        }
-        guard timer != nil else { return }
-        let output = self.output
+        guard isRecording, !switching, timer != nil else { return }
         if let since = pausedAt {
             startedAt = startedAt?.addingTimeInterval(Date().timeIntervalSince(since))
             pausedAt = nil
             paused = false
-            sessionQueue.async { if output.isRecordingPaused { output.resumeRecording() } }
         } else {
             pausedAt = Date()
             paused = true
-            sessionQueue.async { if output.isRecording { output.pauseRecording() } }
         }
+        stream.pause(paused)
     }
 
     func setTorch(_ value: Bool) {
@@ -194,14 +102,13 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
 
     let session = AVCaptureSession()
 
-    private let output = AVCaptureMovieFileOutput()
+    private let stream = RoundMovieWriter()
     private var videoInput: AVCaptureDeviceInput?
     private var audioInput: AVCaptureDeviceInput?
     private var timer: Timer?
     private var startedAt: Date?
     private var fileURL: URL?
     private var cancelled = false
-    private var stopGate = VideoNoteStopGate()
     private var watchdog: Task<Void, Never>?
     private var configured = false
     private var tearingDown = false
@@ -258,7 +165,7 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
     private func configureSession() async {
         guard !configured else { return }
         let session = self.session
-        let output = self.output
+        let stream = self.stream
         let result: Result<(AVCaptureDeviceInput, AVCaptureDeviceInput), Error> =
             await withCheckedContinuation { (continuation: CheckedContinuation<Result<(AVCaptureDeviceInput, AVCaptureDeviceInput), Error>, Never>) in
                 sessionQueue.async {
@@ -287,13 +194,17 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
                         }
                         session.addInput(audio)
                         addedAudio = audio
-                        guard session.canAddOutput(output) else {
+                        guard session.canAddOutput(stream.video) else {
                             throw NXMediaError.corrupt("камера занята")
                         }
-                        session.addOutput(output)
-                        output.maxRecordedDuration = CMTime(seconds: VideoNoteRecordingRules.maximumDuration,
-                                                            preferredTimescale: 600)
-                        NXVideoNoteOrientation.apply(to: output.connection(with: .video))
+                        session.addOutput(stream.video)
+                        guard session.canAddOutput(stream.audio) else {
+                            session.removeOutput(stream.video)
+                            throw NXMediaError.corrupt("нет доступа к микрофону")
+                        }
+                        session.addOutput(stream.audio)
+                        stream.attach()
+                        NXVideoNoteOrientation.apply(to: stream.video.connection(with: .video))
                         session.commitConfiguration()
                         continuation.resume(returning: .success((video, audio)))
                     } catch {
@@ -355,43 +266,35 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
     func startRecording() {
         guard !isRecording, !isProcessing, isReady, configured,
               error == nil, draft == nil, videoInput != nil, fileURL == nil else { return }
-        clearPieces()
+        guard !switching else { return }
         cancelled = false
         notice = nil
         elapsed = 0
         pausedAt = nil
         paused = false
         isRecording = true
-        beginPiece()
-        Haptics.tap()
-    }
-
-    private func beginPiece() {
         let url = MediaOutbox.url(for: "video-note.mov")
         fileURL = url
         startedAt = nil
-        stopGate = VideoNoteStopGate()
         watch(url, starting: true)
-        let output = self.output
-        let remaining = max(0.1, VideoNoteRecordingRules.maximumDuration - baseDuration)
-        sessionQueue.async {
-            output.maxRecordedDuration = CMTime(seconds: remaining, preferredTimescale: 600)
-            NXVideoNoteOrientation.apply(to: output.connection(with: .video))
-            output.startRecording(to: url, recordingDelegate: self)
-        }
-    }
-
-    // A quick release can precede didStart. Keep the stop request until
-    // AVFoundation acknowledges the start, even for a cancelled take.
-    private func didStart(_ url: URL) {
-        guard matches(fileURL, url) else { return }
-        if stopGate.didStart() {
-            stopOutput()
-        } else if isRecording {
-            watchdog?.cancel()
-            startedAt = Date()
-            startTimer()
-        }
+        stream.start(url: url, started: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.matches(self.fileURL, url), self.isRecording else { return }
+                self.watchdog?.cancel()
+                self.startedAt = Date()
+                self.startTimer()
+            }
+        }, failed: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.matches(self.fileURL, url) else { return }
+                self.watchdog?.cancel()
+                RecordingFileCleanup.discard(url)
+                self.error = "Не удалось записать видеосообщение"
+                self.resetAfterCancelled()
+                self.stopSession()
+            }
+        })
+        Haptics.tap()
     }
 
     private func watch(_ url: URL, starting: Bool) {
@@ -400,45 +303,45 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
             do { try await Task.sleep(nanoseconds: 8_000_000_000) } catch { return }
             guard let self, self.matches(self.fileURL, url) else { return }
             self.fileURL = nil
-            self.clearPieces()
             self.isRecording = false
             self.isProcessing = false
             self.stopTimer()
-            self.stopOutput()
+            self.stream.cancel()
             self.stopSession()
             self.error = starting ? "Запись не началась" : "Не удалось завершить запись"
             RecordingFileCleanup.discard(url)
         }
     }
 
-    private func stopOutput() {
-        let output = self.output
-        sessionQueue.async {
-            if output.isRecording { output.stopRecording() }
-        }
-    }
-
-    private func requestStop(_ url: URL) {
-        watch(url, starting: false)
-        if stopGate.requestStop() { stopOutput() }
-    }
-
     func stop() {
-        guard isRecording else { return }
+        guard isRecording, let url = fileURL else { return }
         isRecording = false
         isProcessing = true
         stopTimer()
-        // The outstanding finish callback or camera change owns completion.
-        // Never start a new piece after the finger has been lifted.
-        if switching { return }
-        if let fileURL { requestStop(fileURL) }
-        else { Task { await completePieces() } }
+        watch(url, starting: false)
+        stream.finish { [weak self] success in
+            Task { @MainActor in
+                guard let self, self.matches(self.fileURL, url), !self.tearingDown else {
+                    RecordingFileCleanup.discard(url)
+                    return
+                }
+                self.watchdog?.cancel()
+                guard success, !self.cancelled else {
+                    RecordingFileCleanup.discard(url)
+                    if !self.cancelled {
+                        self.notice = self.elapsed < 0.5 ? "Слишком коротко — удерживайте дольше" : "Видео не сохранилось"
+                    }
+                    self.resetAfterCancelled()
+                    return
+                }
+                await self.prepareDraft(url)
+            }
+        }
     }
 
     func cancel() {
         if isRecording || isProcessing {
             cancelled = true
-            joinTask?.cancel()
             stop()
             return
         }
@@ -485,20 +388,16 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
         guard canFlip, configured, error == nil, videoInput != nil else { return }
         switching = true
         if torch { setTorch(false) }
-        if isRecording, let fileURL {
-            // Keep the hold and lock active while AVFoundation seals this file.
-            stopTimer()
-            requestStop(fileURL)
-        } else {
-            Task { await replaceCamera() }
-        }
+        // Keep the writer, clock, audio input and delegates alive. Only the
+        // physical video input changes in the capture session transaction.
+        Task { await replaceCamera() }
     }
 
     private func replaceCamera() async {
-        guard !tearingDown, let previous = videoInput else { clearPieces(); return }
+        defer { switching = false }
+        guard !tearingDown, let previous = videoInput else { return }
         let next: AVCaptureDevice.Position = isFrontCamera ? .back : .front
-        let output = self.output
-        isReady = false
+        let stream = self.stream
         let session = self.session
         let generation = sessionGeneration
         let chosen: AVCaptureDeviceInput? = await withCheckedContinuation { continuation in
@@ -517,30 +416,24 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
                 } else {
                     selected = nil
                 }
-                NXVideoNoteOrientation.apply(to: output.connection(with: .video))
+                NXVideoNoteOrientation.apply(to: stream.video.connection(with: .video))
                 session.commitConfiguration()
                 continuation.resume(returning: selected)
             }
         }
-        switching = false
+        guard !tearingDown else { return }
         videoInput = chosen
         if let chosen { isFrontCamera = chosen.device.position == .front }
-        guard !tearingDown, !cancelled, foreground, generation == sessionGeneration,
-              !suspendedByInterruption else {
-            clearPieces()
-            if !tearingDown { resetAfterCancelled() }
-            return
-        }
-        isReady = chosen != nil
-        if chosen === previous { notice = "Не удалось переключить камеру" }
-        else if chosen != nil { Haptics.tap() }
+        guard foreground, generation == sessionGeneration, !suspendedByInterruption else { return }
         if chosen == nil {
-            if pieces.isEmpty { error = "Камера недоступна" }
-            else { await completePieces() }
-        } else if isRecording {
-            if !paused { beginPiece() }
-        } else if !pieces.isEmpty {
-            await completePieces()
+            isReady = false
+            configured = false
+            if isRecording { stop() }
+            else { error = "Камера недоступна" }
+        } else if chosen === previous {
+            notice = "Не удалось переключить камеру"
+        } else {
+            Haptics.tap()
         }
     }
 
@@ -556,7 +449,7 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
 
     private func tick() {
         guard isRecording, !paused, let startedAt else { return }
-        elapsed = VideoNoteRecordingRules.clamp(baseDuration + Date().timeIntervalSince(startedAt))
+        elapsed = VideoNoteRecordingRules.clamp(Date().timeIntervalSince(startedAt))
         if elapsed >= VideoNoteRecordingRules.maximumDuration {
             stop()
         }
@@ -575,7 +468,6 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
     }
 
     private func resetAfterCancelled() {
-        clearPieces()
         isRecording = false
         isProcessing = false
         stopTimer()
@@ -586,91 +478,8 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
         restartCameraIfAllowed()
     }
 
-    private func finishRecording(at outputFileURL: URL, error: Error?) async {
-        guard matches(fileURL, outputFileURL) else {
-            RecordingFileCleanup.discard(outputFileURL)
-            return
-        }
-        watchdog?.cancel()
-        stopTimer()
-        let failed = (error as NSError?).map {
-            ($0.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool) != true
-        } ?? false
-        let duration = !failed && RecordingFileCleanup.size(of: outputFileURL) > 0
-            ? (try? await AVURLAsset(url: outputFileURL).load(.duration))?.seconds : nil
-        guard matches(fileURL, outputFileURL), !cancelled, !tearingDown else {
-            RecordingFileCleanup.discard(outputFileURL)
-            if !tearingDown { resetAfterCancelled() }
-            return
-        }
-        fileURL = nil
-        startedAt = nil
-        if let duration, duration.isFinite, duration > 0 {
-            MediaOutbox.protect(outputFileURL)
-            pieces.append(outputFileURL)
-            baseDuration += duration
-            elapsed = VideoNoteRecordingRules.clamp(baseDuration)
-        } else {
-            // A release immediately after a flip may leave an empty tail.
-            RecordingFileCleanup.discard(outputFileURL)
-            if pieces.isEmpty {
-                resetAfterCancelled()
-                if failed { self.error = "Запись не удалась" }
-                else { notice = "Видео не сохранилось" }
-                return
-            }
-            notice = "Последняя часть не записалась"
-        }
-        if switching && isRecording && baseDuration < VideoNoteRecordingRules.maximumDuration - 0.5 {
-            await replaceCamera()
-            return
-        }
-        await completePieces()
-    }
-
-    private func completePieces() async {
-        guard !tearingDown, !cancelled, let first = pieces.first else {
-            if !tearingDown { resetAfterCancelled() }
-            return
-        }
-        switching = false
-        isRecording = false
-        isProcessing = true
-        stopTimer()
-        let parts = pieces
-        pieces.removeAll()
-        baseDuration = 0
-        let outputFileURL: URL
-        if parts.count == 1 {
-            outputFileURL = first
-        } else {
-            stopSession()
-            let destination = MediaOutbox.url(for: "video-note.mov")
-            let worker = Task { try await RoundMovieJoin.render(parts, to: destination) }
-            joinTask = worker
-            let timeout = Task {
-                do { try await Task.sleep(nanoseconds: 90_000_000_000) } catch { return }
-                worker.cancel()
-            }
-            let result = await worker.result
-            timeout.cancel()
-            joinTask = nil
-            for part in parts { RecordingFileCleanup.discard(part) }
-            guard !tearingDown, !cancelled else {
-                RecordingFileCleanup.discard(destination)
-                if !tearingDown { resetAfterCancelled() }
-                return
-            }
-            guard case .success = result else {
-                RecordingFileCleanup.discard(destination)
-                isProcessing = false
-                error = "Не удалось собрать видеосообщение"
-                return
-            }
-            MediaOutbox.protect(destination)
-            outputFileURL = destination
-        }
-
+    private func prepareDraft(_ outputFileURL: URL) async {
+        MediaOutbox.protect(outputFileURL)
         // Bound metadata/thumbnail loading too. Ignore a late result after retry.
         fileURL = outputFileURL
         watch(outputFileURL, starting: false)
@@ -828,15 +637,13 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
     /// Подтверждённый (переданный композеру) черновик не трогаем.
     func teardown() {
         tearingDown = true
-        joinTask?.cancel()
-        clearPieces()
         removeObservers()
         stopTimer()
         watchdog?.cancel()
         cancelled = true
         isRecording = false
         isProcessing = false
-        stopOutput()
+        stream.cancel()
         if let draft, !draftHandedOff {
             RecordingFileCleanup.discard(draft.localURL)
         }
@@ -864,23 +671,6 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
     }
 }
 
-extension VideoNoteRecorder: AVCaptureFileOutputRecordingDelegate {
-    nonisolated func fileOutput(_ output: AVCaptureFileOutput,
-                                didStartRecordingTo fileURL: URL,
-                                from connections: [AVCaptureConnection]) {
-        Task { @MainActor in self.didStart(fileURL) }
-    }
-
-    nonisolated func fileOutput(_ output: AVCaptureFileOutput,
-                                didFinishRecordingTo outputFileURL: URL,
-                                from connections: [AVCaptureConnection],
-                                error: Error?) {
-        Task { @MainActor in
-            await self.finishRecording(at: outputFileURL, error: error)
-        }
-    }
-}
-
 /// Живой предпросмотр камеры. Круглую маску и обрезку делает SwiftUI.
 struct VideoNotePreview: UIViewRepresentable {
     let session: AVCaptureSession
@@ -897,7 +687,7 @@ struct VideoNotePreview: UIViewRepresentable {
 
     func updateUIView(_ uiView: PreviewView, context: Context) {
         guard camera != nil else { return }
-        NXVideoNoteOrientation.apply(to: uiView.videoPreviewLayer.connection, selfiePreview: camera == .front)
+        NXVideoNoteOrientation.apply(to: uiView.videoPreviewLayer.connection)
     }
 
     final class PreviewView: UIView {
@@ -1232,7 +1022,15 @@ struct VideoNoteRecorderView: View {
             VStack(spacing: 12) {
                 HStack(spacing: 10) {
                     if cameraLive || recorder.isRecording || recorder.switching {
-                        circle("camera.rotate", "Переключить камеру") { recorder.flip() }
+                        circle("camera.rotate", "Переключить камеру") {
+                            guard recorder.canFlip else { return }
+                            if recorder.isRecording {
+                                locked = true
+                                cancelArmed = false
+                                if press == .holding || press == .cancelArmed { press = .locked }
+                            }
+                            recorder.flip()
+                        }
                             .disabled(!recorder.canFlip)
                             .opacity(recorder.canFlip ? 1 : 0.45)
                     }
@@ -1250,11 +1048,9 @@ struct VideoNoteRecorderView: View {
                         .font(.system(size: 17, weight: .medium))
                         .frame(width: 42, height: 66).background(.white.opacity(0.16), in: Capsule())
                     } else if locked && recorder.isRecording {
-                        if #available(iOS 18.0, *) {
-                            circle(recorder.paused ? "play.fill" : "pause.fill",
-                                   recorder.paused ? "Продолжить" : "Пауза") { recorder.togglePause() }
-                                .disabled(recorder.switching)
-                        }
+                        circle(recorder.paused ? "play.fill" : "pause.fill",
+                               recorder.paused ? "Продолжить" : "Пауза") { recorder.togglePause() }
+                            .disabled(recorder.switching)
                     }
                 }
                 HStack(spacing: 8) {

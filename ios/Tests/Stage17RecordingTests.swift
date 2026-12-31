@@ -72,21 +72,13 @@ final class Stage17RecordingTests: XCTestCase {
 
     // MARK: - Видеокружок
 
-    func testVideoNoteReleaseBeforeCameraStarts() {
-        var gate = VideoNoteStopGate()
-        XCTAssertFalse(gate.requestStop())
-        XCTAssertFalse(gate.requestStop())
-        XCTAssertTrue(gate.didStart())
-        XCTAssertFalse(gate.didStart())
-        XCTAssertFalse(gate.requestStop())
-    }
-
-    func testVideoNoteReleaseAfterCameraStarts() {
-        var gate = VideoNoteStopGate()
-        XCTAssertFalse(gate.didStart())
-        XCTAssertTrue(gate.requestStop())
-        XCTAssertFalse(gate.requestStop())
-        XCTAssertFalse(gate.didStart())
+    func testVideoNoteReleaseBeforeCameraStarts() async throws {
+        let take = try RoundMovieWriter.Take(url: directory.appendingPathComponent("empty.mov"))
+        let success: Bool = await withCheckedContinuation { result in
+            take.finish { result.resume(returning: $0) }
+        }
+        XCTAssertFalse(success)
+        XCTAssertEqual(take.writer.status, .cancelled)
     }
 
     func testVideoNoteDurationAndValidation() {
@@ -273,8 +265,8 @@ extension Stage17RecordingTests {
 
     func testVideoNoteFileAndRearStayReadableAfterSwitch() {
         for connection in [MirrorProbe(), MirrorProbe()] {
-            NXVideoNoteOrientation.configure(connection, selfiePreview: false)
-            NXVideoNoteOrientation.configure(connection, selfiePreview: false)
+            NXVideoNoteOrientation.configure(connection)
+            NXVideoNoteOrientation.configure(connection)
             XCTAssertFalse(connection.isVideoMirrored)
             XCTAssertFalse(connection.automaticallyAdjustsVideoMirroring)
             XCTAssertEqual(connection.changes, ["auto", "mirror"])
@@ -282,16 +274,18 @@ extension Stage17RecordingTests {
         let rear = MirrorProbe()
         rear.isVideoMirrored = false
         rear.changes = []
-        NXVideoNoteOrientation.configure(rear, selfiePreview: false)
+        NXVideoNoteOrientation.configure(rear)
         XCTAssertEqual(rear.changes, ["auto"])
         XCTAssertFalse(rear.isVideoMirrored)
     }
 
-    func testOnlySelfieViewfinderMirrorsAndSwitchRestoresOrientation() {
+    func testBothViewfindersStayReadableAfterConnectionReplacement() {
         let preview = MirrorProbe()
         for front in [true, false, true, true, false] {
-            NXVideoNoteOrientation.configure(preview, selfiePreview: front)
-            XCTAssertEqual(preview.isVideoMirrored, front)
+            preview.automaticallyAdjustsVideoMirroring = true
+            preview.isVideoMirrored = front
+            NXVideoNoteOrientation.configure(preview)
+            XCTAssertFalse(preview.isVideoMirrored)
             XCTAssertFalse(preview.automaticallyAdjustsVideoMirroring)
         }
     }
@@ -306,7 +300,7 @@ extension Stage17RecordingTests {
     func testVideoNoteUnsupportedConnectionIsNotModified() {
         let connection = MirrorProbe()
         connection.isVideoMirroringSupported = false
-        NXVideoNoteOrientation.configure(connection, selfiePreview: false)
+        NXVideoNoteOrientation.configure(connection)
         XCTAssertTrue(connection.changes.isEmpty)
     }
 }
@@ -319,20 +313,20 @@ extension Stage17RecordingTests {
         let first = try XCTUnwrap(bundle.url(forResource: "switch-red", withExtension: "mov"))
         let second = try XCTUnwrap(bundle.url(forResource: "switch-blue", withExtension: "mov"))
         let url = directory.appendingPathComponent("joined.mov")
-        try await RoundMovieJoin.render([first, second, first], to: url)
+        try await feedCameraFrames([first, second, first], to: url)
         let asset = AVURLAsset(url: url)
         let duration = try await asset.load(.duration)
-        XCTAssertEqual(duration.seconds, 3, accuracy: 0.1)
+        XCTAssertEqual(duration.seconds, 2.8, accuracy: 0.1)
         let audio = try await asset.loadTracks(withMediaType: .audio)
         XCTAssertEqual(audio.count, 1)
         let soundRange = try await XCTUnwrap(audio.first).load(.timeRange)
-        XCTAssertGreaterThan(soundRange.duration.seconds, 2.85)
+        XCTAssertGreaterThan(soundRange.duration.seconds, 2.65)
         let decoder = AVAssetImageGenerator(asset: asset)
         decoder.appliesPreferredTrackTransform = true
         decoder.requestedTimeToleranceBefore = .zero
         decoder.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 20)
         for i in 0..<3 {
-            let frame = try await decoder.image(at: CMTime(seconds: Double(i) + 0.5, preferredTimescale: 600)).image
+            let frame = try await decoder.image(at: CMTime(seconds: Double(i) + 0.4, preferredTimescale: 600)).image
             XCTAssertGreaterThan(frame.height, frame.width)
             let context = try XCTUnwrap(CGContext(data: nil, width: 10, height: 10, bitsPerComponent: 8,
                                                   bytesPerRow: 40, space: CGColorSpaceCreateDeviceRGB(),
@@ -345,14 +339,99 @@ extension Stage17RecordingTests {
         }
     }
 
-    func testSwitchMovieRejectsMissingTake() async throws {
-        let bad = directory.appendingPathComponent("missing.mov")
-        let result = directory.appendingPathComponent("result.mov")
-        do {
-            try await RoundMovieJoin.render([bad, bad], to: result)
-            XCTFail("Missing takes must not produce an outgoing clip")
-        } catch {
-            XCTAssertFalse(FileManager.default.fileExists(atPath: result.path))
+    // The simulator has no camera. Deliver decoded portrait buffers and PCM
+    // to the actual live writer, including a gap without video on each flip.
+    private func feedCameraFrames(_ urls: [URL], to destination: URL) async throws {
+        let movie = AVMutableComposition()
+        guard let video = movie.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
+              let audio = movie.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+        else { throw NXMediaError.corrupt("нет дорожек") }
+
+        let limit = CMTime(seconds: VideoNoteRecordingRules.maximumDuration, preferredTimescale: 600)
+        var at = CMTime.zero
+        var instructions: [AVMutableVideoCompositionInstruction] = []
+        let canvas = CGSize(width: 720, height: 1280)
+        for url in urls {
+            try Task.checkCancellation()
+            if at >= limit { break }
+            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            guard let source = try await asset.loadTracks(withMediaType: .video).first,
+                  let sound = try await asset.loadTracks(withMediaType: .audio).first
+            else { throw NXMediaError.corrupt("не хватает видео или звука") }
+            let (range, size, transform) = try await source.load(.timeRange, .naturalSize, .preferredTransform)
+            let duration = CMTimeMinimum(range.duration, limit - at)
+            let selected = CMTimeRange(start: range.start, duration: duration)
+            let audible = CMTimeRangeGetIntersection(selected, otherRange: try await sound.load(.timeRange))
+            guard duration.isNumeric, duration > .zero, audible.duration > .zero else {
+                throw NXMediaError.corrupt("пустая часть видеосообщения")
+            }
+            try video.insertTimeRange(selected, of: source, at: at)
+            try audio.insertTimeRange(audible, of: sound, at: at + (audible.start - selected.start))
+
+            // Front and rear sensors can have opposite intrinsic rotations.
+            // Apply each track's actual display matrix, never the selfie preview.
+            let bounds = CGRect(origin: .zero, size: size).applying(transform)
+            guard bounds.width > 0, bounds.height > 0 else { throw NXMediaError.corrupt("пустой кадр") }
+            let scale = max(canvas.width / bounds.width, canvas.height / bounds.height)
+            let matrix = transform.concatenating(CGAffineTransform(scaleX: scale, y: scale))
+                .concatenating(CGAffineTransform(translationX: canvas.width/2 - bounds.midX * scale,
+                                                 y: canvas.height/2 - bounds.midY * scale))
+            let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: video)
+            layer.setTransform(matrix, at: at)
+            let instruction = AVMutableVideoCompositionInstruction()
+            instruction.timeRange = CMTimeRange(start: at, duration: duration)
+            instruction.layerInstructions = [layer]
+            instructions.append(instruction)
+            at = at + duration
         }
+
+        let composition = AVMutableVideoComposition()
+        composition.renderSize = canvas
+        composition.frameDuration = CMTime(value: 1, timescale: 30)
+        composition.instructions = instructions
+        let reader = try AVAssetReader(asset: movie)
+        let frames = AVAssetReaderVideoCompositionOutput(videoTracks: [video], videoSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        ])
+        frames.videoComposition = composition
+        let pcm = AVAssetReaderTrackOutput(track: audio, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM])
+        reader.add(frames)
+        reader.add(pcm)
+        let take = try RoundMovieWriter.Take(url: destination)
+        guard reader.startReading() else { throw NXMediaError.corrupt("reader") }
+        var image = frames.copyNextSampleBuffer()
+        var voice = pcm.copyNextSampleBuffer()
+        var stopped = false, resumed = false
+        while image != nil || voice != nil {
+            let isVideo = (image?.presentationTimeStamp.seconds ?? .infinity) <=
+                          (voice?.presentationTimeStamp.seconds ?? .infinity)
+            let sample = try XCTUnwrap(isVideo ? image : voice)
+            let t = sample.presentationTimeStamp.seconds
+            if t >= 1.65 && !stopped {
+                stopped = true
+                take.pause(true, at: CMTime(seconds: 1.65, preferredTimescale: 600))
+            }
+            if t >= 1.85 && !resumed {
+                resumed = true
+                take.pause(false, at: CMTime(seconds: 1.85, preferredTimescale: 600))
+            }
+            if !(isVideo && (abs(t - 1) < 0.08 || abs(t - 2) < 0.08)) {
+                if stopped && !resumed {
+                    XCTAssertFalse(take.append(sample, video: isVideo))
+                } else {
+                    for _ in 0..<200 {
+                        if take.append(sample, video: isVideo) { break }
+                        try await Task.sleep(nanoseconds: 1_000_000)
+                    }
+                }
+            }
+            if isVideo { image = frames.copyNextSampleBuffer() }
+            else { voice = pcm.copyNextSampleBuffer() }
+        }
+        XCTAssertEqual(reader.status, .completed)
+        let ok: Bool = await withCheckedContinuation { result in
+            take.finish { result.resume(returning: $0) }
+        }
+        XCTAssertTrue(ok, String(describing: take.writer.error))
     }
 }

@@ -71,7 +71,20 @@ final class PublicStickerTests: XCTestCase {
                 ink:dark ? .white : .black,muted:.secondary,background:dark ? Color.black : Color.white,
                 field:dark ? Color.white.opacity(0.10) : Color.gray.opacity(0.10),
                 personal:{},emoji:{_ in},send:{_,_ in})
-            let host=UIHostingController(rootView:panel)
+            var dock = panel
+            dock.inline = true
+            // A bright wallpaper makes a missing safe-area background visible.
+            let surface = ZStack {
+                Color.red.ignoresSafeArea()
+                GeometryReader { area in
+                    VStack(spacing: 0) {
+                        Spacer()
+                        dock.frame(height: area.size.height * 0.39)
+                    }
+                }
+            }
+            let host=UIHostingController(rootView:surface)
+            host.additionalSafeAreaInsets.bottom = 34
             let window=UIWindow(frame:CGRect(x:0,y:0,width:393,height:852))
             window.overrideUserInterfaceStyle=dark ? .dark : .light
             window.rootViewController=host
@@ -82,6 +95,13 @@ final class PublicStickerTests: XCTestCase {
             let image=UIGraphicsImageRenderer(bounds:host.view.bounds).image { _ in
                 host.view.drawHierarchy(in:host.view.bounds,afterScreenUpdates:true)
             }
+            let pixel = try XCTUnwrap(CGContext(data:nil,width:1,height:1,bitsPerComponent:8,
+                bytesPerRow:4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))
+            let cg = try XCTUnwrap(image.cgImage)
+            let bottom = try XCTUnwrap(cg.cropping(to:CGRect(x:cg.width/2,y:cg.height-12,width:1,height:1)))
+            pixel.draw(bottom,in:CGRect(x:0,y:0,width:1,height:1))
+            let bytes = try XCTUnwrap(pixel.data).assumingMemoryBound(to:UInt8.self)
+            XCTAssertLessThan(abs(Int(bytes[0])-Int(bytes[1])),110,"Wallpaper visible under sticker keyboard")
             let attachment=XCTAttachment(image:image)
             attachment.name="NexusStickers-"+style
             attachment.lifetime = .keepAlways
