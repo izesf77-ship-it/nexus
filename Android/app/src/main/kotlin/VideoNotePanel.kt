@@ -139,7 +139,7 @@ private class VideoNotePanel(
     fun releaseHold(cancel: Boolean) {
         if (!pressed) return
         pressed = false
-        if (cancel || cancelArmed) {
+        if (cancelArmed || (cancel && !recordingLocked)) {
             cancelAndClose()
         } else if (phase == Phase.RECORDING && !recordingLocked) {
             if (takes.isNotEmpty() || (recordingStarted && segmentNanos >= 500_000_000L)) stopRecording()
@@ -225,6 +225,7 @@ private class VideoNotePanel(
     // the last viewfinder frame under a scrim until CameraX reports streaming.
     private fun beginTransition() {
         val still = changingLens.getChildAt(0) as ImageView
+        still.scaleX = previewView.scaleX
         still.setImageBitmap(runCatching { previewView.bitmap }.getOrNull())
         changingLens.visibility = View.VISIBLE
         val id = ++transitionId
@@ -241,8 +242,8 @@ private class VideoNotePanel(
         handler.postDelayed({
             if (id != transitionId || closing) return@postDelayed
             endTransition()
-            if (phase == Phase.RECORDING) stopRecording()
-            else if (phase == Phase.CAMERA) fail("Камера не ответила")
+            // A stale preview state must never stop an active encoder.
+            if (phase == Phase.CAMERA) fail("Камера не ответила")
         }, 15_000)
     }
 
@@ -903,9 +904,9 @@ private class VideoNotePanel(
                 .build()
             provider.unbindAll()
             activeCamera = provider.bindToLifecycle(host, selector, preview, capture)
-            // CameraX mirrors the front viewfinder by default. Keep the
-            // recording readable on both lenses, including after a switch.
-            previewView.scaleX = 1f
+            // PreviewView mirrors the selfie texture internally. Undo it
+            // on the view only. VideoCapture already records unmirrored.
+            previewView.scaleX = if (front) -1f else 1f
             torchOn = false
             videoCapture = capture
             true
@@ -922,6 +923,15 @@ private class VideoNotePanel(
         if (!runCatching { provider?.hasCamera(selector) == true }.getOrDefault(false)) {
             unavailable()
             return
+        }
+        if (live) {
+            // The original hold may end as the second finger selects a lens.
+            // Keep the round recording until an explicit stop or cancellation.
+            recordingLocked = true
+            recordButton.locked = true
+            cancelArmed = false
+            stopTap = false
+            retryLens = true
         }
         if (torchOn) activeCamera?.cameraControl?.enableTorch(false)
         val active = recording
@@ -1152,6 +1162,10 @@ private class VideoNotePanel(
             // Start acknowledges the recorder, not the first camera frame.
             // Count encoded time only so pauses and lens warmup never add time.
             segmentNanos = event.recordingStats.recordedDurationNanos
+            if (segmentNanos > 0 && !switching) {
+                retryLens = false
+                if (changingLens.visibility == View.VISIBLE) endTransition()
+            }
             val elapsed = completedSeconds + segmentNanos / 1_000_000_000.0
             timer.text = clock(elapsed)
             ring.progress = RecordingGesturePolicy.progress(elapsed)
@@ -1177,6 +1191,17 @@ private class VideoNotePanel(
         val limit = event.error == VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED
         if ((event.hasError() && !limit) || file == null || file.length() == 0L || duration <= 0) {
             file?.delete()
+            // Some devices release the previous encoder asynchronously. Retry
+            // the new lens once, only while still recording and before frames.
+            if (retryLens && !change && !limit && phase == Phase.RECORDING &&
+                !paused && takes.isNotEmpty() && segmentNanos == 0L) {
+                retryLens = false
+                val cameras = provider
+                if (cameras != null && bindWith(cameras, frontCamera)) {
+                    startRecording(continuing = true)
+                    return
+                }
+            }
             if (takes.isEmpty()) fail("Запись не удалась") else completeMovie()
             return
         }
@@ -1189,7 +1214,10 @@ private class VideoNotePanel(
         completeMovie()
     }
 
+    private var retryLens = false
+
     private fun clearTakes() {
+        retryLens = false
         switching = false
         flipReady = false
         val active = export
