@@ -309,3 +309,37 @@ extension Stage17RecordingTests {
         XCTAssertTrue(connection.changes.isEmpty)
     }
 }
+
+import SwiftUI
+import UIKit
+
+private struct RoundLayoutFixture: View {
+    @State var press: NXRoundPress?
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [.black, .purple, .blue, .black], startPoint: .topLeading, endPoint: .bottomTrailing)
+            VideoNoteRecorderView(press: $press) { _ in }
+        }
+    }
+}
+
+extension Stage17RecordingTests {
+    @MainActor func testRoundLayout() async throws {
+        for phase in [NXRoundPress.holding, .locked] {
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            let host = UIHostingController(rootView: RoundLayoutFixture(press:phase))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            try await Task.sleep(nanoseconds:1_300_000_000)
+            let shot = UIGraphicsImageRenderer(bounds:host.view.bounds).image { _ in
+                host.view.drawHierarchy(in:host.view.bounds, afterScreenUpdates:true)
+            }
+            let image = XCTAttachment(image:shot)
+            image.name = "Simulator-\(phase)"
+            image.lifetime = .keepAlways
+            add(image)
+            window.isHidden = true
+        }
+    }
+}

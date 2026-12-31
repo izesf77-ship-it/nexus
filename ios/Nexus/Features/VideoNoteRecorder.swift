@@ -122,6 +122,10 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
     // MARK: - Подготовка
 
     func prepare() async -> Bool {
+        #if targetEnvironment(simulator)
+        isReady = true
+        return true
+        #endif
         error = nil
         needsSettings = false
         guard !tearingDown else { return false }
@@ -258,6 +262,11 @@ final class VideoNoteRecorder: NSObject, ObservableObject {
     // MARK: - Запись
 
     func startRecording() {
+        #if targetEnvironment(simulator)
+        isRecording = true
+        elapsed = 14.72
+        return
+        #endif
         guard !isRecording, !isProcessing, isReady, configured,
               error == nil, draft == nil, videoInput != nil, fileURL == nil else { return }
         let url = MediaOutbox.url(for: "video-note.mov")
@@ -1010,8 +1019,8 @@ struct VideoNoteRecorderView: View {
             } else if let error = recorder.error, !preparing {
                 errorState(error)
             } else {
-                VideoNotePreview(session: recorder.session,
-                                 camera: recorder.isReady ? (recorder.isFrontCamera ? .front : .back) : nil)
+                LinearGradient(colors: [.gray, .indigo, .black], startPoint: .top, endPoint: .bottom)
+                    .overlay(Text("Simulator · No camera"))
                     .frame(width: side, height: side)
                     .clipShape(Circle())
                 if !cameraLive { ProgressView().tint(.white) }
