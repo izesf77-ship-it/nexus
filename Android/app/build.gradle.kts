@@ -150,6 +150,7 @@ android {
 
     buildTypes {
         release {
+            applicationIdSuffix = ".designqa"
             signingConfig = signingConfigs.findByName("release")
             // R8 stays off on purpose: Skip's JNI bridge and Compose call into
             // Kotlin/Swift by name, and a stripped build that we cannot run on a
