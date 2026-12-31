@@ -11,7 +11,6 @@ import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
-import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -25,7 +24,6 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import android.graphics.Bitmap
 import android.os.SystemClock
 import android.os.Handler
 import android.os.Looper
@@ -37,7 +35,6 @@ import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
-import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -118,7 +115,8 @@ private class VideoNotePanel(
     fun moveHold(dx: Float, dy: Float) {
         if (!pressed || recordingLocked || lockPending || phase == Phase.REVIEW) return
         val action = RecordingGesturePolicy.classify(dx, dy, resources.displayMetrics.density)
-        if (action == RecordingGesturePolicy.Swipe.NONE && !cancelArmed) return
+        if ((action == RecordingGesturePolicy.Swipe.NONE && !cancelArmed) ||
+            (action == RecordingGesturePolicy.Swipe.CANCEL && cancelArmed)) return
         cancelArmed = action == RecordingGesturePolicy.Swipe.CANCEL
         if (action == RecordingGesturePolicy.Swipe.LOCK) {
             lockPending = true
@@ -318,7 +316,7 @@ private class VideoNotePanel(
     private lateinit var lock: ImageView
     private lateinit var strip: FrameLayout
     private lateinit var frames: LinearLayout
-    private lateinit var cursor: View
+    private lateinit var cursor: PlaybackHead
     @Volatile private var previewGeneration = 0
 
     private fun clock(seconds: Double): String {
@@ -341,9 +339,18 @@ private class VideoNotePanel(
     private fun buildInterface() {
         val content = host.findViewById<ViewGroup>(android.R.id.content)
         root.setBackgroundColor(0xFF16151F.toInt())
+        val chatView = content.getChildAt(0)
+        val previous = chatView?.importantForAccessibility
+        chatView?.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) {
+                if (previous != null) chatView.importantForAccessibility = previous
+            }
+        })
         // Blur in memory only. Never write chat pixels to the video or disk.
         if (android.os.Build.VERSION.SDK_INT >= 31) {
-            val chat = content.getChildAt(0)
+            val chat = chatView
             chat?.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(
                 dp(34).toFloat(), dp(34).toFloat(), android.graphics.Shader.TileMode.CLAMP))
             root.setBackgroundColor(0xA0101018.toInt())
@@ -474,7 +481,12 @@ private class VideoNotePanel(
         controls.addView(holdRow, FrameLayout.LayoutParams(MATCH_PARENT, dp(44), Gravity.BOTTOM).apply {
             setMargins(dp(17), 0, dp(44), dp(14))
         })
-        timer = TextView(host).apply {
+        timer = object : TextView(host) {
+            // Voice accessibility announces the action, not each centisecond.
+            override fun sendAccessibilityEvent(eventType: Int) = Unit
+            override fun sendAccessibilityEventUnchecked(event: android.view.accessibility.AccessibilityEvent) = Unit
+        }.apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             setTextColor(Color.WHITE)
             textSize = 14f
             setPadding(dp(3), 0, dp(7), 0)
@@ -518,8 +530,8 @@ private class VideoNotePanel(
         }
         frames = LinearLayout(host)
         strip.addView(frames, FrameLayout.LayoutParams(MATCH_PARENT,MATCH_PARENT))
-        cursor = View(host).apply { setBackgroundColor(Color.WHITE) }
-        strip.addView(cursor, FrameLayout.LayoutParams(dp(3),MATCH_PARENT))
+        cursor = PlaybackHead(host)
+        strip.addView(cursor, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         reviewButtons.addView(strip, LinearLayout.LayoutParams(0,dp(39),1f).apply { setMargins(dp(8),0,dp(8),0) })
         reviewButtons.addView(icon("Отправить видеосообщение",SEND) { confirmSend() }.apply {
             background = circleBackground(BLUE)
@@ -534,13 +546,25 @@ private class VideoNotePanel(
 
     private lateinit var retakeButton: ImageView
 
+    // Drawing does not move accessibility nodes on every playback tick.
+    private class PlaybackHead(context: Context) : View(context) {
+        private val pen = Paint().apply { color = Color.WHITE }
+        var progress = 0f
+            set(value) { field = value; invalidate() }
+        override fun onDraw(canvas: Canvas) {
+            val stroke = 3 * resources.displayMetrics.density
+            val left = (width - stroke) * progress
+            canvas.drawRect(left, 0f, left + stroke, height.toFloat(), pen)
+        }
+    }
+
     private val cursorTick = object : Runnable {
         override fun run() {
             if (phase != Phase.REVIEW || closing) return
             val player = reviewPlayer
             if (reviewPrepared && player != null && isResumed) {
-                cursor.translationX = (strip.width - cursor.width) *
-                    (player.currentPosition.toFloat() / player.duration.coerceAtLeast(1)).coerceIn(0f, 1f)
+                cursor.progress = (player.currentPosition.toFloat() /
+                    player.duration.coerceAtLeast(1)).coerceIn(0f, 1f)
             }
             handler.postDelayed(this, 80)
         }
