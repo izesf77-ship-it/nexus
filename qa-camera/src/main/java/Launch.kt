@@ -23,6 +23,10 @@ class Launch : androidx.appcompat.app.AppCompatActivity() {
             }
         },android.widget.FrameLayout.LayoutParams(220,180,android.view.Gravity.BOTTOM or android.view.Gravity.RIGHT))
         setContentView(chat)
+    }
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        val chat = findViewById<android.view.ViewGroup>(android.R.id.content).getChildAt(0) as android.view.ViewGroup
         if (intent.getBooleanExtra("two_fingers", false)) chat.postDelayed({
             val first = chat.getChildAt(0)
             val properties = Array(2) { MotionEvent.PointerProperties().apply {
@@ -47,10 +51,14 @@ class Launch : androidx.appcompat.app.AppCompatActivity() {
             center(0, first)
             dispatch(MotionEvent.ACTION_DOWN, 1)
             chat.postDelayed({
-                val views = arrayListOf<android.view.View>()
-                window.decorView.findViewsWithText(views, "Переключить камеру",
-                    android.view.View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
-                val flip = views.single { it.isShown && it.isEnabled }
+                fun find(v: android.view.View): android.view.View? {
+                    if (v.contentDescription == "Переключить камеру" && v.isEnabled && v.isShown) return v
+                    if (v is android.view.ViewGroup) {
+                        for (i in 0 until v.childCount) find(v.getChildAt(i))?.let { return it }
+                    }
+                    return null
+                }
+                val flip = checkNotNull(find(window.decorView))
                 center(1, flip)
                 dispatch(MotionEvent.ACTION_POINTER_DOWN or (1 shl 8), 2)
                 dispatch(MotionEvent.ACTION_POINTER_UP or (1 shl 8), 2)

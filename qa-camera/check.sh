@@ -8,7 +8,7 @@ adb logcat -v threadtime ActivityTaskManager:I ActivityManager:I AndroidRuntime:
 logpid=$!
 trap 'kill "$logpid" || true' EXIT
 adb install -g qa-camera/build/outputs/apk/debug/*.apk
-adb shell am start -W --ez two_fingers true -n "$pkg/nexus.android.Launch"
+adb shell am start -W -n "$pkg/nexus.android.Launch"
 sleep 1
 button() {
     python3 - "$1" "$2" <<'PY'
@@ -58,6 +58,10 @@ tap() {
     xy=$(button "captures/$1.xml" "$2")
     adb shell input tap $xy
 }
+snap chat
+recover_launcher captures/chat.xml chat
+button captures/chat.xml 'Видеосообщение'
+adb shell am start -W --activity-single-top --ez two_fingers true -n "$pkg/nexus.android.Launch"
 sleep 17
 snap locked
 button captures/locked.xml "Завершить запись"
