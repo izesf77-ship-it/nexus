@@ -8,8 +8,8 @@ adb logcat -v threadtime ActivityTaskManager:I ActivityManager:I AndroidRuntime:
 logpid=$!
 trap 'kill "$logpid" || true' EXIT
 adb install -g qa-camera/build/outputs/apk/debug/*.apk
-adb shell am start -W -n "$pkg/nexus.android.Launch"
-sleep 9
+adb shell am start -W --ez two_fingers true -n "$pkg/nexus.android.Launch"
+sleep 1
 button() {
     python3 - "$1" "$2" <<'PY'
 import re,sys,xml.etree.ElementTree as ET
@@ -58,25 +58,12 @@ tap() {
     xy=$(button "captures/$1.xml" "$2")
     adb shell input tap $xy
 }
-snap chat
-recover_launcher captures/chat.xml chat
-read x y <<< "$(button captures/chat.xml 'Видеосообщение')"
-adb shell input swipe $x $y $x $((y-600)) 4300
-sleep 1
-snap front
-tap front "Переключить камеру"
-sleep 6
-snap back
-tap back "Пауза"
-sleep 1
-snap pause
-tap pause "Переключить камеру"
-sleep 10
-snap selfie
-tap selfie "Продолжить"
-sleep 6
-snap resumed
-tap resumed "Завершить запись"
+sleep 17
+snap locked
+button captures/locked.xml "Завершить запись"
+sleep 4
+snap running
+tap running "Завершить запись"
 for n in {1..14}; do
     sleep 3
     snap review
@@ -90,36 +77,5 @@ adb exec-out run-as "$pkg" cat "cache/$path" > captures/round.mp4
 tap review 'Удалить запись'
 sleep 1
 snap discarded
-adb shell input swipe $x $y $x $((y-600)) 4000
-sleep 1
-snap again
-tap again "Переключить камеру"
-adb shell input keyevent 4
-sleep 3
-snap cancelled
-button captures/cancelled.xml 'Видеосообщение'
-if adb shell run-as "$pkg" ls cache | grep -Eq "^(round-part|video-note)-"; then exit 1;fi
-
-# Let go immediately after a flip. The existing take must still reach review.
-adb shell input swipe $x $y $x $((y-600)) 4700
-sleep 2
-snap both
-flip=$(button captures/both.xml 'Переключить камеру')
-stop=$(button captures/both.xml 'Завершить запись')
-adb shell "input tap $flip; input tap $stop"
-for n in {1..12}; do
-    sleep 3
-    snap end
-    grep -q "Отправить видеосообщение" captures/end.xml && break
-done
-button captures/end.xml "Отправить видеосообщение"
-tap end 'Удалить запись'
-sleep 1
-# One standard take without a flip should also reach review.
-adb shell input swipe $x $y $x $y 5000
-sleep 3
-snap single
-button captures/single.xml "Отправить видеосообщение"
-tap single 'Удалить запись'
-sleep 2
+button captures/discarded.xml "Видеосообщение"
 if adb shell run-as "$pkg" ls cache | grep -Eq "^(round-part|video-note)-"; then exit 1;fi

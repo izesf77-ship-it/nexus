@@ -23,6 +23,40 @@ class Launch : androidx.appcompat.app.AppCompatActivity() {
             }
         },android.widget.FrameLayout.LayoutParams(220,180,android.view.Gravity.BOTTOM or android.view.Gravity.RIGHT))
         setContentView(chat)
+        if (intent.getBooleanExtra("two_fingers", false)) chat.postDelayed({
+            val first = chat.getChildAt(0)
+            val properties = Array(2) { MotionEvent.PointerProperties().apply {
+                id = it
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            } }
+            val coords = Array(2) { MotionEvent.PointerCoords().apply { pressure = 1f; size = 1f } }
+            fun center(index: Int, view: android.view.View) {
+                val pos = IntArray(2)
+                view.getLocationInWindow(pos)
+                coords[index].x = pos[0] + view.width / 2f
+                coords[index].y = pos[1] + view.height / 2f
+            }
+            val start = android.os.SystemClock.uptimeMillis()
+            fun dispatch(action: Int, count: Int) {
+                val event = MotionEvent.obtain(start, android.os.SystemClock.uptimeMillis(),
+                    action, count, properties, coords, 0, 0, 1f, 1f, 0, 0,
+                    android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+                dispatchTouchEvent(event)
+                event.recycle()
+            }
+            center(0, first)
+            dispatch(MotionEvent.ACTION_DOWN, 1)
+            chat.postDelayed({
+                val views = arrayListOf<android.view.View>()
+                window.decorView.findViewsWithText(views, "Переключить камеру",
+                    android.view.View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                val flip = views.single { it.isShown && it.isEnabled }
+                center(1, flip)
+                dispatch(MotionEvent.ACTION_POINTER_DOWN or (1 shl 8), 2)
+                dispatch(MotionEvent.ACTION_POINTER_UP or (1 shl 8), 2)
+                chat.postDelayed({ dispatch(MotionEvent.ACTION_UP, 1) }, 200)
+            }, 7500)
+        }, 1200)
     }
 }
 object MediaBridge {
