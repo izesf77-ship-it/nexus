@@ -28,11 +28,11 @@ struct RootView: View {
     @State private var pushMessage: String?
     // The Activity can be recreated while the keystore is being read.
     // Share one restore operation and one connection across root views.
-    private static let appSession = Session(baseURL: NexusConfig.apiURL)
+    private static let appSession = Session(baseURL: URL(string: "http://127.0.0.1:1")!)
     @State var session = RootView.appSession
     @Environment(\.scenePhase) private var scenePhase
     @State private var displayedChat: APIChat?
-    @State var tab = 0
+    @State var tab = 1
     @State private var localQuery = ""
     @State private var chatQuery = ""
     @State private var unreadOnly = false
@@ -150,7 +150,7 @@ struct RootView: View {
             // Restoration belongs to the process, not to this Activity's task.
             if session.phase == .launching {
                 let current = session
-                Task { @MainActor in await current.start() }
+                Task { @MainActor in current.seedNavigationFixture() }
             }
         }
     }

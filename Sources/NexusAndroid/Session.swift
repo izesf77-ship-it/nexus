@@ -2837,3 +2837,37 @@ private final class SessionAuthEpoch {
 private enum SessionAuthError: Error {
     case superseded
 }
+
+// QA worktree only. Never published as a Nexus install or used with real credentials.
+extension Session {
+    @MainActor func seedNavigationFixture() {
+        let owner = APIUser(id: "qa-owner", username: "qaowner", displayName: "Тест",
+                            bio: nil, avatarURL: nil, official: nil, blocked: nil, createdAt: nil)
+        let json = """
+        [
+          {"id":"qa-chat","type":"direct","title":"Орбита Orbit","peer":{"id":"qa-peer","username":"orbit","display_name":"Орбита Orbit"},"unread_count":0,"last_seq":80},
+          {"id":"qa-group","type":"group","title":"Студия","unread_count":0,"last_seq":1},
+          {"id":"qa-notes","type":"group","title":"Избранное","saved":true,"unread_count":0,"last_seq":1}
+        ]
+        """
+        guard let list = try? JSONDecoder().decode([APIChat].self, from: Data(json.utf8)) else {
+            logger.info("fixture: invalid test chat")
+            return
+        }
+        let now=Date()
+        var history:[ChatMessage] = []
+        for i in 1...80 {
+            let text = i == 31 ? "Orbit письмо 31" : "Сообщение " + String(i)
+            history.append(ChatMessage(id:"row-" + String(i),chatId:"qa-chat",seq:Int64(i),senderId:"qa-peer",
+                text:text,createdAt:now.addingTimeInterval(Double(i-80)*60),status:.sent))
+        }
+        me=owner
+        chats=list
+        decodedHistory["qa-chat"]=history
+        decodedHistory["qa-group"]=[ChatMessage(id:"group-1",chatId:"qa-group",seq:1,senderId:owner.id,
+            text:"Orbit заметка группы",createdAt:now.addingTimeInterval(-3600),status:.sent)]
+        decodedHistory["qa-notes"]=[ChatMessage(id:"note-1",chatId:"qa-notes",seq:1,senderId:owner.id,
+            text:"Orbit сохранено",createdAt:now.addingTimeInterval(-7200),status:.sent)]
+        setPhase(.signedIn)
+    }
+}
