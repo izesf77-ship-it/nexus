@@ -37,7 +37,7 @@ concurrency:
 jobs:
   # Separate compatibility build. Never distribute this job as a production build.
   build:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     permissions:
       contents: read
       # Needed to look up the previous successful run for the UI change report.
@@ -156,7 +156,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+          targets: aarch64-apple-ios,x86_64-apple-ios
 
       - name: Rebuild Rust XCFramework from source
         run: |
@@ -165,12 +165,12 @@ jobs:
           # library cannot lag behind crates/nexus-crypto.
           cargo clean -p nexus-crypto
           cargo build --release -p nexus-crypto --target aarch64-apple-ios
-          cargo build --release -p nexus-crypto --target aarch64-apple-ios-sim
+          cargo build --release -p nexus-crypto --target x86_64-apple-ios
           rm -rf build/NexusCrypto.xcframework
           mkdir -p build
           xcodebuild -create-xcframework \
             -library target/aarch64-apple-ios/release/libnexus_crypto.a -headers crates/nexus-crypto/include \
-            -library target/aarch64-apple-ios-sim/release/libnexus_crypto.a -headers crates/nexus-crypto/include \
+            -library target/x86_64-apple-ios/release/libnexus_crypto.a -headers crates/nexus-crypto/include \
             -output build/NexusCrypto.xcframework
           ls -R build/NexusCrypto.xcframework | head -40
 
@@ -328,13 +328,13 @@ jobs:
           set +e
           # ARCHS is pinned because a generic simulator destination otherwise
           # builds arm64 and x86_64, and the Rust XCFramework on the line
-          # above has only the aarch64-apple-ios-sim slice: the x86_64 link
+          # above has only the x86_64-apple-ios slice: the arm64 link
           # fails with undefined _nexus_* symbols. A concrete device
           # destination never hit this, a generic one does.
           perl -e 'alarm shift; exec @ARGV' 3300 \
             xcodebuild build-for-testing -project Nexus.xcodeproj -scheme Nexus \
               -destination "generic/platform=iOS Simulator" \
-              ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+              ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO \
               -derivedDataPath ../build/DerivedDataTests \
               CODE_SIGNING_ALLOWED=NO > ../build-test.log 2>&1
           BUILD_STATUS=$?
@@ -358,7 +358,7 @@ jobs:
               xcodebuild test-without-building -project Nexus.xcodeproj -scheme Nexus -only-testing:NexusTests/Stage17RecordingTests -only-testing:NexusTests/Stage17ChatUITests -only-testing:NexusTests/OrganizerTests \
                 -destination "platform=iOS Simulator,id=$device" \
                 -destination-timeout 60 -parallel-testing-enabled NO \
-                ARCHS=arm64 \
+                ARCHS=x86_64 \
                 -derivedDataPath ../build/DerivedDataTests \
                 -resultBundlePath "../build/NexusTests-$attempt.xcresult" \
                 CODE_SIGNING_ALLOWED=NO > "../test-$attempt.log" 2>&1
