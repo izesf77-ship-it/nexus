@@ -1,0 +1,31 @@
+name: Attach signed Android 76 to draft
+on:
+  push:
+    branches: [codex/publish-signed-android-76]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  attach:
+    if: github.repository == 'izesf77-ship-it/nexus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check release target and attach the verified ARM64 APK only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          release="repos/$GH_REPO/releases/505823752"
+          file=nexus-android-0.3.4-build-76-arm64-v8a.apk
+          sha=73f251f4330ae10c619c9798d08754162b4d122d
+          tag=android-0.3.4-build-76
+          gh api "repos/$GH_REPO/actions/runs/53023796104" |
+            jq -e --arg sha "$sha" '.head_sha == $sha and .conclusion == "success"'
+          gh api "repos/$GH_REPO/actions/artifacts/18355948030/zip" > build.zip
+          echo 'cbcb2ecd8d60210d4dd77d9b5e735ec2e5a91e81ab4659bfaa501386be58e03b  build.zip' | sha256sum -c -
+          unzip -p build.zip "$file" > "$file"
+          echo "ca77bff882776dc8fa9ee3fee05d3607a4883c45c851933574fa9b6d5da6bb4b  $file" | sha256sum -c -
+          gh api "$release" | jq -e --arg sha "$sha" --arg tag "$tag" '.draft and .target_commitish == $sha and .tag_name == $tag and (.assets | length == 0)'
+          gh release upload "$tag" "$file"
