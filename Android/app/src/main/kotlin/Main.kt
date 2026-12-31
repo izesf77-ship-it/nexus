@@ -53,6 +53,13 @@ open class MainActivity: AppCompatActivity {
     constructor() {
     }
 
+    internal val roundVideo = RoundVideoHost(this)
+
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        roundVideo.observe(event)
+        return super.dispatchTouchEvent(event)
+    }
+
     internal val recoveryExport = RecoveryExport(this)
 
     internal val chatBack = object : androidx.activity.OnBackPressedCallback(false) {

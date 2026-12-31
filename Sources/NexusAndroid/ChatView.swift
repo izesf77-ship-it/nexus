@@ -106,6 +106,7 @@ struct ChatView: View {
     @State var recorder = AndroidVoiceRecorder()
     @State var showStickers = false
     @State private var dock = 0
+    @State private var videoTouch = false
     @State private var searching = false
     @State private var searchText = ""
     @State private var hit = 0
@@ -1233,23 +1234,35 @@ struct ChatView: View {
                     .foregroundStyle(p.accent).frame(width: 44, height: 44)
                     .rotationEffect(.degrees(showAttach ? 45 : 0))
             }.buttonStyle(.plain).accessibilityLabel("Прикрепить")
-            if dock==0 && session.editing == nil && input.wrappedValue.isEmpty {
-                Button {
-                    composerFocused = false
-                    dock = 0
-                    showAttach = false
-                    AndroidInlineVideo.hideAll()
-                    AndroidVideoNotes.record(onFinish: { url, duration in
-                        Task { await session.sendVideoNote(file: url, duration: duration) }
-                    }, onError: { message in session.error = message })
-                } label: {
-                    Image(systemName: "nx.video").font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(p.accent).frame(width: 44, height: 44)
-                }.buttonStyle(.plain).accessibilityLabel("Видеосообщение")
-            }
+
         }
         .background(p.card.opacity(0.94), in: Capsule())
         .overlay { Capsule().stroke(p.hairline, lineWidth: 1) }
+    }
+
+    private func openRoundVideo() {
+        composerFocused = false
+        showAttach = false
+        AndroidInlineVideo.hideAll()
+        AndroidVideoNotes.record(onFinish: { url, duration in
+            Task { await session.sendVideoNote(file: url, duration: duration) }
+        }, onError: { message in session.error = message })
+    }
+
+    private var videoHoldButton: some View {
+        Image(systemName: "nx.video").font(.system(size: 17, weight: .medium))
+            .foregroundStyle(p.accent).frame(width: 44, height: 44)
+            .background(Color.clear)
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    if !videoTouch {
+                        videoTouch = true
+                        openRoundVideo()
+                    }
+                }
+                .onEnded { _ in videoTouch = false })
+            .accessibilityLabel("Видеосообщение")
+            .onDisappear { videoTouch = false }
     }
 
     private func composerField(_ input: Binding<String>) -> some View {
@@ -1289,6 +1302,7 @@ struct ChatView: View {
             } else if dock != 0 && !hasText {
                 EmptyView()
             } else if recorder.isActive || !hasText {
+                if !recorder.isActive && session.editing == nil { videoHoldButton }
                 AndroidVoiceMicButton(recorder: recorder,
                                       onTake: { take in sendVoiceTake(take) })
             } else {

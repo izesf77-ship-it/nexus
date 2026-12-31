@@ -268,12 +268,13 @@ class MediaBridge private constructor() {
 
         @JvmStatic
         fun openVideoNoteRecorder(path: String): Boolean {
-            val intent = Intent().apply {
-                setClassName(packageName(), "nexus.android.VideoNoteRecordActivity")
-                putExtra("path", path)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val activity = host.get() as? MainActivity
+            if (activity == null) {
+                postVideoError("Откройте чат ещё раз")
+                return false
             }
-            return start(intent, "videoError")
+            activity.runOnUiThread { activity.roundVideo.open(path) }
+            return true
         }
 
         /**
