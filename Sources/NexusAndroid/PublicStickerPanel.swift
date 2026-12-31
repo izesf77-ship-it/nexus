@@ -151,9 +151,17 @@ struct NXPublicStickerPanel: View {
         .overlay(alignment:.bottom) {
             switcher.background {
                 if inline {
+                    #if os(iOS)
+                    // The fade and the material must both cover the inset.
+                    LinearGradient(colors:[background.opacity(0), background, background],
+                                   startPoint:.top,endPoint:.bottom)
+                        .padding(.top,-14).ignoresSafeArea(.container,edges:.bottom)
+                        .allowsHitTesting(false)
+                    #else
                     LinearGradient(colors:[background.opacity(0), background.opacity(0.94)],
                                    startPoint:.top,endPoint:.bottom)
                         .padding(.top,-14).allowsHitTesting(false)
+                    #endif
                 }
             }
         }

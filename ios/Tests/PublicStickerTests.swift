@@ -68,7 +68,8 @@ final class PublicStickerTests: XCTestCase {
         for style in ["light","dark"] {
             let dark=style=="dark"
             let panel=NXPublicStickerPanel(library:lib,initial:nil,accent:dark ? .mint : .blue,
-                ink:dark ? .white : .black,muted:.secondary,background:dark ? Color.black : Color.white,
+                ink:dark ? .white : .black,muted:dark ? .white.opacity(0.64) : .black.opacity(0.58),
+                background:dark ? Color(red:0.11,green:0.12,blue:0.16) : Color.white,
                 field:dark ? Color.white.opacity(0.10) : Color.gray.opacity(0.10),
                 personal:{},emoji:{_ in},send:{_,_ in})
             var dock = panel
@@ -98,10 +99,20 @@ final class PublicStickerTests: XCTestCase {
             let pixel = try XCTUnwrap(CGContext(data:nil,width:1,height:1,bitsPerComponent:8,
                 bytesPerRow:4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))
             let cg = try XCTUnwrap(image.cgImage)
-            let bottom = try XCTUnwrap(cg.cropping(to:CGRect(x:cg.width/2,y:cg.height-12,width:1,height:1)))
-            pixel.draw(bottom,in:CGRect(x:0,y:0,width:1,height:1))
-            let bytes = try XCTUnwrap(pixel.data).assumingMemoryBound(to:UInt8.self)
-            XCTAssertLessThan(abs(Int(bytes[0])-Int(bytes[1])),110,"Wallpaper visible under sticker keyboard")
+            func rgb(_ distance: CGFloat) throws -> [Int] {
+                let rect = CGRect(x:image.size.width/2 * image.scale,
+                    y:(image.size.height-distance)*image.scale,width:1,height:1)
+                let sample = try XCTUnwrap(cg.cropping(to:rect))
+                pixel.draw(sample,in:CGRect(x:0,y:0,width:1,height:1))
+                let bytes = try XCTUnwrap(pixel.data).assumingMemoryBound(to:UInt8.self)
+                return (0..<3).map { Int(bytes[$0]) }
+            }
+            let bottom = try rgb(4)
+            let edge = try rgb(host.view.safeAreaInsets.bottom + 2)
+            XCTAssertLessThan(abs(bottom[0]-bottom[1]),40,"Wallpaper visible under sticker keyboard")
+            for c in 0..<3 {
+                XCTAssertLessThan(abs(bottom[c]-edge[c]),12,"Visible seam below tabs")
+            }
             let attachment=XCTAttachment(image:image)
             attachment.name="NexusStickers-"+style
             attachment.lifetime = .keepAlways
