@@ -276,7 +276,12 @@ jobs:
         run: |
           set -euo pipefail
           cp Android/app/src/main/jniLibs/arm64-v8a/libnexus_crypto.so Android/link-libs/libnexus_crypto.so
-          ( cd Android && gradle :app:assembleRelease --no-daemon --console=plain --build-cache ) 2>&1 | tee /tmp/gradle-arm64.log | tail -120
+          # A transient Maven DNS failure should not discard the Swift/Rust build.
+          for attempt in 1 2 3; do
+            if ( cd Android && gradle :app:assembleRelease --no-daemon --console=plain --build-cache ) 2>&1 | tee /tmp/gradle-arm64.log | tail -120; then break; fi
+            if [[ "$attempt" == 3 ]] || ! grep -Eq 'Could not (GET|HEAD)|UnknownHostException|Connection reset|Read timed out' /tmp/gradle-arm64.log; then exit 1; fi
+            sleep $((20 * attempt))
+          done
           APK=$(find "$GITHUB_WORKSPACE/.build/Android" "$GITHUB_WORKSPACE/Android" -name 'app-release.apk' -not -path '*/intermediates/*' 2>/dev/null | head -1)
           if [ -z "$APK" ]; then
             echo "::error::no arm64-v8a APK produced"
@@ -295,7 +300,12 @@ jobs:
         run: |
           set -euo pipefail
           cp Android/app/src/main/jniLibs/x86_64/libnexus_crypto.so Android/link-libs/libnexus_crypto.so
-          ( cd Android && gradle :app:assembleRelease --no-daemon --console=plain --build-cache ) 2>&1 | tee /tmp/gradle-x86_64.log | tail -120
+          # A transient Maven DNS failure should not discard the Swift/Rust build.
+          for attempt in 1 2 3; do
+            if ( cd Android && gradle :app:assembleRelease --no-daemon --console=plain --build-cache ) 2>&1 | tee /tmp/gradle-x86_64.log | tail -120; then break; fi
+            if [[ "$attempt" == 3 ]] || ! grep -Eq 'Could not (GET|HEAD)|UnknownHostException|Connection reset|Read timed out' /tmp/gradle-x86_64.log; then exit 1; fi
+            sleep $((20 * attempt))
+          done
           APK=$(find "$GITHUB_WORKSPACE/.build/Android" "$GITHUB_WORKSPACE/Android" -name 'app-release.apk' -not -path '*/intermediates/*' 2>/dev/null | head -1)
           if [ -z "$APK" ]; then
             echo "::error::no x86_64 APK produced"
