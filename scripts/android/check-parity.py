@@ -10,7 +10,7 @@ sources.append('#if canImport(UIKit)\nimport UIKit\n#endif')
 for filename, names in [
     ('Models', ['NXChatFilter', 'NXAvatarPalette', 'OTPCode']),
     ('API', ['APIDevice', 'APIPresencePrivacy']),
-    ('Media', ['NXMediaKind', 'NXMedia', 'NXMediaWire']),
+    ('Media', ['NXMediaKind', 'NXMedia', 'NXMediaError', 'NXMediaWire']),
 ]:
     source = (core / (filename + '.swift')).read_text()
     for name in names:

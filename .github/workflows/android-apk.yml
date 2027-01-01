@@ -11,6 +11,8 @@ jobs:
           persist-credentials: false
       - run: |
           swift --version
+          export SWIFT_FRONTEND="$(dirname "$(readlink -f "$(which swift)")")/swift-frontend"
+          test -x "$SWIFT_FRONTEND"
           failures=0
           for suite in chat-navigation chat-style attachment-picker layout-parity parity; do
             python3 scripts/android/check-$suite.py || failures=$((failures+1))
