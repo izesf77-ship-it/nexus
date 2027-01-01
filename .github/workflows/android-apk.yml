@@ -28,7 +28,7 @@ jobs:
       - name: Boot isolated LiveKit room
         run: |
           image=$(awk '/image: livekit[/]livekit-server/{print $2; exit}' deploy/calls/docker-compose.yml)
-          docker run -d --rm --name nexus-test --network host "$image" --dev --bind 127.0.0.1 --node-ip 10.0.2.2
+          docker run -d --rm --name nexus-test -p 127.0.0.1:7880:7880 "$image" --dev --bind 0.0.0.0
           curl --retry 8 --retry-connrefused -fsS http://127.0.0.1:7880/
       - name: Enable KVM
         run: |
@@ -44,6 +44,10 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back virtualscene -camera-front emulated
           script: bash qa-camera/check.sh
+      - name: Summarize media server events
+        if: always()
+        run: |
+          docker logs nexus-test 2>&1 | grep -Ei 'connection state|participant .*connect|track published|ice failed|room closed|WARN|ERROR|starting LiveKit' | cut -c1-160 | tail -50 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
