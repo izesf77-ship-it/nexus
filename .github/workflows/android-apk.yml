@@ -21,6 +21,7 @@ jobs:
       - name: Compile Android call screen
         run: |
           cp Android/app/src/main/kotlin/{LiveKit*,CameraSwitchPolicy}.kt qa-camera/src/main/java/
+          sed -i '/room = created/a\        Log.i(TAG, "SDK_READY")' qa-camera/src/main/java/LiveKitCallSession.kt
           gradle -p qa-camera assembleDebug --stacktrace
       - name: Enable KVM
         run: |

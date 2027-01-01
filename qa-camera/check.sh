@@ -61,6 +61,26 @@ tap() {
 snap chat
 recover_launcher captures/chat.xml chat
 adb shell input tap 540 980
+sleep 3
+snap refuse
+xy=$(python3 - <<'PY2'
+import re,xml.etree.ElementTree as ET
+for v in ET.parse("captures/refuse.xml").iter("node"):
+    if v.get("resource-id","").endswith("/permission_deny_button"):
+        a,b,c,d=map(int,re.findall(r'\d+',v.get("bounds")))
+        print((a+c)//2,(b+d)//2)
+        break
+PY2
+)
+test -n "$xy"
+adb shell input tap $xy
+sleep 2
+snap denied
+if grep -q '/permission_deny_button' captures/denied.xml;then adb shell input tap $xy; fi
+sleep 3
+snap refused
+grep -qi 'answer' captures/refused.xml
+adb shell input tap 540 980
 pid=$(adb shell pidof "$pkg"|tr -d '\r')
 for n in 1 2 3 4; do
     sleep 2
@@ -82,4 +102,6 @@ snap end
 test "$(adb shell pidof "$pkg"|tr -d '\r')" = "$pid"
 adb shell dumpsys package "$pkg" | grep -E 'RECORD_AUDIO: granted=true|CAMERA: granted=true' | tee captures/granted.txt
 test "$(wc -l < captures/granted.txt)" = 2
-grep -i 'connect failed' captures/lifecycle.txt
+! grep -Ei 'FATAL EXCEPTION|Fatal signal|UnsatisfiedLinkError|provider failed|WebRTC initialization failed|E2EE setup failed' captures/lifecycle.txt
+grep -qi 'answer' captures/end.xml
+grep -iE 'connect failed|Connection refused|SDK_READY' captures/lifecycle.txt
