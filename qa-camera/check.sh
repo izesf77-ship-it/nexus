@@ -79,17 +79,19 @@ PY
     adb shell input tap $xy
 done
 for n in $(seq 1 36); do
-    grep -q 'MEDIA mic=true camera=true encrypted=true' captures/lifecycle.txt && break
+    grep -q 'PEER_VIDEO_DECODED' captures/lifecycle.txt && break
     sleep 2
 done
 snap live
-grep 'MEDIA mic=true camera=true encrypted=true' captures/lifecycle.txt
+grep 'PEER_VIDEO_DECODED' captures/lifecycle.txt
+grep 'PEER_CRYPTOR OK' captures/lifecycle.txt
+grep 'MEDIA mic=true camera=true' captures/lifecycle.txt
 tap live "Завершить звонок"
 sleep 6
 snap end
 test "$(adb shell pidof "$pkg"|tr -d '\r')" = "$pid"
-adb shell dumpsys package "$pkg" | grep -E 'RECORD_AUDIO: granted=true|CAMERA: granted=true' | tee captures/granted.txt
+adb shell dumpsys package "$pkg" | grep -E 'android[.]permission[.](RECORD_AUDIO|CAMERA): granted=true' | tee captures/granted.txt
 test "$(wc -l < captures/granted.txt)" = 2
-! grep -Ei 'FATAL EXCEPTION|Fatal signal|UnsatisfiedLinkError|provider failed|WebRTC initialization failed|E2EE setup failed' captures/lifecycle.txt
+if grep -Ei 'FATAL EXCEPTION|Fatal signal|UnsatisfiedLinkError|provider failed|WebRTC initialization failed|E2EE setup failed' captures/lifecycle.txt; then exit 1; fi
 grep -qi 'answer' captures/end.xml
 grep -iE 'connect failed|Connection refused|SDK_READY' captures/lifecycle.txt

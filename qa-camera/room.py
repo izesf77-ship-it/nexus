@@ -11,3 +11,8 @@ body = head + b'.' + claim
 jwt = body + b'.' + enc(hmac.new(b"secret",body,hashlib.sha256).digest())
 file=Path("qa-camera/src/main/java/Launch.kt")
 file.write_text(file.read_text().replace('"test"', '"'+jwt.decode()+'"'))
+claim = field(dict(iss="devkey", sub="observer", exp=int(time.time())+1500, video=dict(room="qa",roomJoin=True,canPublish=False)))
+body = head + b'.' + claim
+jwt = body + b'.' + enc(hmac.new(b"secret",body,hashlib.sha256).digest())
+file=Path("qa-camera/src/main/java/Peer.kt")
+file.write_text(file.read_text().replace('"test-peer"', '"'+jwt.decode()+'"'))
