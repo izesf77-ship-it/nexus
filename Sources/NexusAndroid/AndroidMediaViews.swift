@@ -370,20 +370,20 @@ struct NXInlineVideoNoteView: View {
                         }
                     }
 
-                    if let duration = media.duration, duration > 0 {
-                        VStack {
+                    // A bottom corner lies outside the circular mask. Keep
+                    // the duration inside its lower arc, centred like 1×.
+                    if !state.isActive, let duration = media.duration, duration > 0 {
+                        VStack(spacing: 0) {
                             Spacer()
-                            HStack {
-                                Spacer()
-                                Text(NXVoiceBubbleView.duration(duration))
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(.black.opacity(0.45), in: Capsule())
-                            }
+                            Text(NXVoiceBubbleView.duration(duration))
+                                .font(.system(size: 11, weight: .semibold))
+                                .lineLimit(1)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(.black.opacity(0.5), in: Capsule())
                         }
-                        .padding(8)
+                        .padding(.bottom, 12)
                     }
                 }
                 .frame(width: side, height: side)

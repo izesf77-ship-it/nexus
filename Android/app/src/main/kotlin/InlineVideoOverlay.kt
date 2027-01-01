@@ -286,8 +286,8 @@ class InlineVideoOverlay private constructor() {
                         failAndStop()
                     }
                 }
-                media.setOnErrorListener { _, _, _ ->
-                    failAndStop()
+                media.setOnErrorListener { mp, _, _ ->
+                    if (player === mp) failAndStop()
                     true
                 }
                 player = media
