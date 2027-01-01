@@ -27,15 +27,11 @@ import android.util.Log
  */
 class LiveKitCallService : Service() {
 
-    override fun onCreate() {
-        super.onCreate()
-        ensureChannel()
-    }
-
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val video = intent?.getBooleanExtra(EXTRA_VIDEO, false) ?: false
-        val notification = buildNotification()
         try {
+            ensureChannel()
+            val notification = buildNotification()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val type = if (video) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
@@ -48,8 +44,8 @@ class LiveKitCallService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
         } catch (e: Exception) {
-            // Не валим звонок из-за уведомления: медиа уже может быть поднято.
-            Log.w(TAG, "startForeground failed: ${e.message}")
+            Log.w(TAG, "Call notification unavailable: ${e.javaClass.simpleName}")
+            stopSelf(startId)
         }
         return START_NOT_STICKY
     }
@@ -105,9 +101,12 @@ class LiveKitCallService : Service() {
             val intent = Intent(context, LiveKitCallService::class.java)
                 .putExtra(EXTRA_VIDEO, video)
             try {
-                context.startForegroundService(intent)
+                // Only called by a resumed Activity. A normal service can
+                // promote itself immediately, but has no mandatory foreground
+                // timeout if the OS revokes a permission or the caller hangs up.
+                context.startService(intent)
             } catch (e: Exception) {
-                Log.w(TAG, "startForegroundService failed: ${e.message}")
+                Log.w(TAG, "Call service start failed: ${e.message}")
             }
         }
 
