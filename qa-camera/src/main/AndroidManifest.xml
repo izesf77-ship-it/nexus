@@ -8,7 +8,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <application android:theme="@style/Theme.AppCompat.NoActionBar">
+    <application android:usesCleartextTraffic="true" android:theme="@style/Theme.AppCompat.NoActionBar">
         <activity android:name=".Launch" android:exported="true"/>
         <activity android:name=".LiveKitCallActivity" android:exported="false"/>
         <service android:name=".LiveKitCallService" android:exported="false" android:foregroundServiceType="microphone|camera"/>

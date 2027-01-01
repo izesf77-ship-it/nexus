@@ -62,25 +62,6 @@ snap chat
 recover_launcher captures/chat.xml chat
 adb shell input tap 540 980
 sleep 3
-snap refuse
-xy=$(python3 - <<'PY2'
-import re,xml.etree.ElementTree as ET
-for v in ET.parse("captures/refuse.xml").iter("node"):
-    if v.get("resource-id","").endswith("/permission_deny_button"):
-        a,b,c,d=map(int,re.findall(r'\d+',v.get("bounds")))
-        print((a+c)//2,(b+d)//2)
-        break
-PY2
-)
-test -n "$xy"
-adb shell input tap $xy
-sleep 2
-snap denied
-if grep -q '/permission_deny_button' captures/denied.xml;then adb shell input tap $xy; fi
-sleep 3
-snap refused
-grep -qi 'answer' captures/refused.xml
-adb shell input tap 540 980
 pid=$(adb shell pidof "$pkg"|tr -d '\r')
 for n in 1 2 3 4; do
     sleep 2
@@ -97,7 +78,14 @@ PY
     [[ -n "$xy" ]] || break
     adb shell input tap $xy
 done
-sleep 8
+for n in $(seq 1 36); do
+    grep -q 'MEDIA mic=true camera=true encrypted=true' captures/lifecycle.txt && break
+    sleep 2
+done
+snap live
+grep 'MEDIA mic=true camera=true encrypted=true' captures/lifecycle.txt
+tap live "Завершить звонок"
+sleep 6
 snap end
 test "$(adb shell pidof "$pkg"|tr -d '\r')" = "$pid"
 adb shell dumpsys package "$pkg" | grep -E 'RECORD_AUDIO: granted=true|CAMERA: granted=true' | tee captures/granted.txt

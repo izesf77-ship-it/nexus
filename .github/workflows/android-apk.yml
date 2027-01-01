@@ -22,7 +22,14 @@ jobs:
         run: |
           cp Android/app/src/main/kotlin/{LiveKit*,CameraSwitchPolicy}.kt qa-camera/src/main/java/
           sed -i '/room = created/a\        Log.i(TAG, "SDK_READY")' qa-camera/src/main/java/LiveKitCallSession.kt
+          sed -i '/^                    attachLocalPreview(current)$/a\                    Log.i(TAG, "MEDIA mic=$microphoneEnabled camera=$cameraEnabled encrypted=$e2eeActive")' qa-camera/src/main/java/LiveKitCallSession.kt
+          python3 qa-camera/room.py
           gradle -p qa-camera assembleDebug --stacktrace
+      - name: Boot isolated LiveKit room
+        run: |
+          image=$(awk '/image: livekit[/]livekit-server/{print $2; exit}' deploy/calls/docker-compose.yml)
+          docker run -d --rm --name nexus-test --network host "$image" --dev --bind 127.0.0.1 --node-ip 10.0.2.2
+          curl --retry 8 --retry-connrefused -fsS http://127.0.0.1:7880/
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
