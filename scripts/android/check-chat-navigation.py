@@ -2,14 +2,15 @@
 from pathlib import Path
 import tempfile, os, subprocess
 
-source = (Path(__file__).resolve().parents[2] / "Sources/NexusAndroid/Session.swift").read_text()
+client = Path(__file__).resolve().parents[2] / "Sources/NexusAndroid"
+source = (client / "Session.swift").read_text()
 state = source[source.index("    private var historyRequest:"):source.index("\n    }", source.index("    private func resetHistoryRequest")) + 6]
 method = source[source.index("    private func publishHistory"):source.index("    /// Итог сборки")]
-swift = """
+swift = (client / "LocalOutbox.swift").read_text() + """
 import Foundation
 struct APIChat { let id: String; let type = "system"; let unreadCount = 1; let isSaved = false }
 enum Status { case sent, sending, failed }
-struct Message {
+struct Message: Identifiable {
     let id: String
     let seq: Int64
     var chatId = "A"
@@ -27,6 +28,7 @@ final class Core {}
 @MainActor final class Harness {
     var chat: Core? = Core()
     var openChat: APIChat?
+    let localOutbox = NXLocalOutbox<Message>()
     var messages: [Message] = []
     var reads = [Int64]()
     var api: Harness { self }
@@ -48,6 +50,8 @@ final class Core {}
         messages = [Message(id: "retry", seq: 4, status: .failed),
                     Message(id: "upload", seq: 5, status: .sending),
                     Message(id: "other", seq: 6, chatId: "B", status: .failed)]
+        for row in messages { localOutbox.enqueue(row, in: row.chatId) }
+        messages.removeAll()
         publishHistory([Message(id: "sent", seq: 1)], chatID: "A")
         precondition(messages.map { $0.id } == ["sent", "retry", "upload"])
         publishHistory([Message(id: "upload", seq: 5)], chatID: "A")
