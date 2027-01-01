@@ -65,22 +65,36 @@ def measure(tree,stage):
     check(stage+' editor has room',u-x>330 and v-y<190)
 measure(tree,'idle')
 rounds=[n for n in tree if bounds(n)[2]-bounds(n)[0]>340 and 'видеосообщение' in label(n)]
-if rounds:tap(rounds[-1])
+if rounds:
+    l,t,r,b=bounds(rounds[-1])
+    timer=match(tree,'0:04')
+    check('Duration centered inside play circle',timer and abs(point(timer)[0]-(r+l)//2)<5 and all((x-(r+l)/2)**2+(y-(b+t)/2)**2 < ((r-l)/2)**2 for x in bounds(timer)[::2] for y in bounds(timer)[1::2]))
+    tap(rounds[-1])
 else:
     node=field(tree)
     shell('input','tap',int(1080-104*int(shell('wm','density').split()[-1])/160),int(point(node)[1]-157*int(shell('wm','density').split()[-1])/160))
 playing=capture('03-playing')
 check('Inline view active',has(playing,'скорость воспроизведения'))
+overlays=[n for n in playing if bounds(n)[2]-bounds(n)[0]>340 and 'видеосообщение' in label(n)]
+check('Player and preview within 1 px',rounds and len(overlays)==2 and all(abs(x-y)<=1 for node in overlays for x,y in zip(bounds(rounds[-1]),bounds(node))))
 if field(playing):tap(field(playing))
 time.sleep(2)
 keyboard=capture('04-keyboard')
+check('IME dismissed overlay and kept final row visible',not has(keyboard,'скорость воспроизведения') and has(keyboard,'0:04'))
 shell('input','text','Hello')
 typed=capture('05-typed')
-check('Send button on first word',has(typed,'отправить'))
+check('Send button on first word',any(label(n)=='отправить' for n in typed))
 measure(typed,'typing')
-shell('input','text','%sone%stwo%sthree%sfour%sfive%ssix%sseven%seight%snine%sten%seleventwelve')
+# Keep each synthetic key burst below Android's ten second event age limit.
+chunks=['one two','three four','five six','seven eight','nine ten','eleven twelve']
+for chunk in chunks:
+    shell('input','text','%s'+chunk.replace(' ','%s'))
+expected='Hello '+' '.join(chunks)
 long=capture('06-long')
-check('Send button on multiline',has(long,'отправить'))
+check('Send button on multiline',any(label(n)=='отправить' for n in long))
+check('Complete text retained on wrapped lines',field(long)['text']==expected)
+check('Tail still visible with multiline field',has(long,'0:04'))
 close_ime()
-capture('07-closed')
+closed=capture('07-closed')
+check('Text retained and tail restored after keyboard close',field(closed)['text']==expected and has(closed,'0:04'))
 assert all(v for k,v in cases),cases
