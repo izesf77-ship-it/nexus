@@ -262,6 +262,15 @@ object LiveKitCallSession {
             fail("e2ee_key_missing", "E2EE-ключ звонка не передан: звонок невозможен")
             return
         }
+        // BaseKeyProvider enters native WebRTC immediately. LiveKit.create()
+        // normally initializes the library, but our provider precedes create.
+        try {
+            LiveKit.init(ctx)
+        } catch (e: Throwable) {
+            Log.e(TAG, "WebRTC initialization failed: ${e.javaClass.simpleName}")
+            fail("sdk_init", "Не удалось запустить медиамодуль звонка")
+            return
+        }
         val e2eeOptions: E2EEOptions = try {
             LiveKitE2EE.buildOptions(cfg.e2eeKey)
         } catch (e: Throwable) {
@@ -565,6 +574,7 @@ object LiveKitCallSession {
                 cfg.token,
                 ConnectOptions(autoSubscribe = true, audio = false, video = false),
             )
+            if (room !== current) return
             notifyState("connected", force = true)
             // AudioSwitch стартует вместе с Room: только теперь доступны
             // selectedAudioDevice и подписка на смену маршрута/фокуса.
@@ -595,8 +605,9 @@ object LiveKitCallSession {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            Log.e(TAG, "connect failed", e)
-            fail("connect", "Не удалось подключиться к LiveKit: ${e.message ?: e.javaClass.simpleName}")
+            if (room !== current) return
+            Log.e(TAG, "connect failed: ${e.javaClass.simpleName}")
+            fail("connect", "Не удалось подключиться к звонку")
         }
     }
 
@@ -818,6 +829,8 @@ object LiveKitCallSession {
             eventJob = null
             unbindRemoteVideo()
             releaseLocalPreview()
+            remoteRenderer = null
+            localRenderer = null
             // Слушатели AudioSwitch больше не нужны: маршрут/фокус умершего
             // звонка не должен приходить в Swift как событие нового звонка.
             room?.audioSwitchHandler?.unregisterAudioDeviceChangeListener(audioDeviceListener)

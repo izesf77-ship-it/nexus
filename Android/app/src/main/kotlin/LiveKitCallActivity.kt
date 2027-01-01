@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -60,20 +59,19 @@ class LiveKitCallActivity : AppCompatActivity(), LiveKitCallSession.Listener {
      */
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private var resumed = false
+    private var permissionPending = false
+    private var startedCall = false
+    private var configured = false
+
     private val permissions =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            val mic = hasPermission(Manifest.permission.RECORD_AUDIO)
-            val camera = !videoCall || hasPermission(Manifest.permission.CAMERA)
-            if (mic && camera) {
-                startCall()
-            } else {
-                val message = if (!mic) {
-                    "Без доступа к микрофону звонок невозможен"
-                } else {
-                    "Без доступа к камере видеозвонок невозможен"
-                }
-                LiveKitCallSession.fail("permission", message)
-            }
+            permissionPending = false
+            answered = true
+            // Android can dispatch this result before the activity resumes.
+            // A late result must not reopen an ended call or start a service
+            // while camera/microphone permissions are not usable in background.
+            if (canStart()) startWhenVisible()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -132,7 +130,13 @@ class LiveKitCallActivity : AppCompatActivity(), LiveKitCallSession.Listener {
             }
         })
 
-        requestNeededPermissions()
+        configured = true
+        permissionPending = savedInstanceState?.getBoolean("nexus.call.asking") == true
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("nexus.call.asking", permissionPending)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onStart() {
@@ -146,18 +150,25 @@ class LiveKitCallActivity : AppCompatActivity(), LiveKitCallSession.Listener {
     override fun onResume() {
         super.onResume()
         MediaBridge.callVisible(this, true)
+        resumed = true
         if (!finishing) updateControls()
+        if (canStart()) requestNeededPermissions()
     }
 
     override fun onPause() {
+        resumed = false
         MediaBridge.callVisible(this, false)
         super.onPause()
     }
 
     override fun onDestroy() {
-        LiveKitCallSession.listener = null
-        LiveKitCallSession.shutdown()
-        LiveKitCallService.stop(this)
+        if (LiveKitCallSession.listener === this) {
+            LiveKitCallSession.listener = null
+            LiveKitCallSession.shutdown()
+            LiveKitCallService.stop(this)
+        }
+        remoteRenderer.release()
+        localRenderer.release()
         sessionScope.cancel()
         super.onDestroy()
     }
@@ -179,25 +190,41 @@ class LiveKitCallActivity : AppCompatActivity(), LiveKitCallSession.Listener {
 
     // ------------------------------------------------------------- permissions
 
+    private fun canStart(): Boolean = configured && resumed && !permissionPending && !startedCall &&
+        !finishing && !isFinishing && !isDestroyed && LiveKitCallSession.listener === this
+
+    private var answered = false
+
     private fun requestNeededPermissions() {
         val needed = mutableListOf<String>()
-        if (!hasPermission(Manifest.permission.RECORD_AUDIO)) {
-            needed += Manifest.permission.RECORD_AUDIO
+        if (!hasPermission(Manifest.permission.RECORD_AUDIO)) needed += Manifest.permission.RECORD_AUDIO
+        if (videoCall && !hasPermission(Manifest.permission.CAMERA)) needed += Manifest.permission.CAMERA
+        // Notification permission is handled separately by NexusPush. Android
+        // does not require POST_NOTIFICATIONS to enter the foreground.
+        if (needed.isEmpty() || answered) {
+            startWhenVisible()
+            return
         }
-        if (videoCall && !hasPermission(Manifest.permission.CAMERA)) {
-            needed += Manifest.permission.CAMERA
+        permissionPending = true
+        try {
+            permissions.launch(needed.toTypedArray())
+        } catch (_: RuntimeException) {
+            permissionPending = false
+            LiveKitCallSession.fail("permission", "Не удалось запросить разрешения для звонка")
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !hasPermission(Manifest.permission.POST_NOTIFICATIONS)
-        ) {
-            // Не блокирует звонок: без него foreground-уведомление просто не покажется.
-            needed += Manifest.permission.POST_NOTIFICATIONS
-        }
-        if (needed.isEmpty()) startCall() else permissions.launch(needed.toTypedArray())
     }
 
-    private fun startCall() {
-        if (finishing) return
+    private fun startWhenVisible() {
+        if (!canStart()) return
+        if (!hasPermission(Manifest.permission.RECORD_AUDIO)) {
+            LiveKitCallSession.fail("permission", "Для звонка нужен доступ к микрофону")
+            return
+        }
+        if (videoCall && !hasPermission(Manifest.permission.CAMERA)) {
+            LiveKitCallSession.fail("permission", "Для видеозвонка нужен доступ к камере")
+            return
+        }
+        startedCall = true
         LiveKitCallService.start(this, videoCall)
         LiveKitCallSession.connect()
     }
