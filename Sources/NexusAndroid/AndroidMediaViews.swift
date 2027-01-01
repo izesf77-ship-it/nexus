@@ -388,7 +388,6 @@ struct NXInlineVideoNoteView: View {
                 }
                 .frame(width: side, height: side)
                 .clipShape(Circle())
-                .scaleEffect(NXVideoNoteBubbleLayout.scale(isPlaying: state.isPlaying))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Видеосообщение")
@@ -414,10 +413,11 @@ struct NXInlineVideoNoteView: View {
         .frame(width: side, height: side)
         .task(id: media.mediaId) {
             await loadThumbnail()
-            while !Task.isCancelled {
-                let delay: UInt64 = state.isActive ? 150_000_000 : 1_000_000_000
-                try? await Task.sleep(nanoseconds: delay)
-                guard state.isActive else { continue }
+        }
+        .task(id: state.isActive) {
+            while !Task.isCancelled && state.isActive {
+                do { try await Task.sleep(nanoseconds: 150_000_000) } catch { return }
+                guard state.isActive else { return }
                 let next = AndroidInlineVideo.status(id: media.mediaId)
                 if next != state {
                     state = next
@@ -426,17 +426,15 @@ struct NXInlineVideoNoteView: View {
             }
         }
         .onDisappear {
+            frameWidth = 0
+            frameHeight = 0
             _ = AndroidInlineVideo.hide(id: media.mediaId)
         }
     }
 
     private func loadThumbnail() async {
-        if let thumbnail = media.thumbnail {
-            thumb = thumbnail
-        } else if let cached = AndroidMediaStore.shared.cachedFile(for: media),
-                  let bytes = try? Data(contentsOf: cached) {
-            thumb = bytes
-        }
+        // Never feed an entire video file to the image decoder.
+        thumb = media.thumbnail
     }
 
     private func tapped() {
@@ -454,6 +452,7 @@ struct NXInlineVideoNoteView: View {
         Task {
             let url = try? await session.mediaFile(for: media)
             loading = false
+            guard frameWidth > 1, frameHeight > 1 else { return }
             guard let url else {
                 failed = true
                 return
@@ -470,8 +469,7 @@ struct NXInlineVideoNoteView: View {
         AndroidVoicePlayer.shared.stop()
         let ok = AndroidInlineVideo.show(id: media.mediaId, path: url.path,
                                          x: Double(frameX), y: Double(frameY),
-                                         width: Double(side), height: Double(side),
-                                         scale: Double(NXVideoNoteBubbleLayout.playingScale))
+                                         width: Double(side), height: Double(side))
         if ok {
             state = .loading
         } else {

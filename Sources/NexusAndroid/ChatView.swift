@@ -795,7 +795,19 @@ struct ChatView: View {
                     }
                 }
                 .onChange(of: lines.last?.id) { _, _ in
-                    guard reader.appended(items, owner: session.me?.id), !searching && pushMessage == nil && pushHighlight == nil else { return }
+                    let follow = reader.appended(items, owner: session.me?.id)
+                    guard !searching, pushMessage == nil, pushHighlight == nil else { return }
+                    let outgoing = items.last.map { $0.senderId == session.me?.id && $0.status == .sending } ?? false
+                    guard follow || outgoing else { return }
+                    reader.requestBottom()
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+                .onChange(of: geo.size.height) { before, after in
+                    // IME, sticker dock and multiline edits resize the viewport.
+                    // Follow the tail only when the user was already there.
+                    guard before > 0, after > 0, reader.started, !reader.away,
+                          !searching, pushMessage == nil, pushHighlight == nil else { return }
+                    reader.requestBottom()
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
                 .task(id: reader.jumpTicket) {
@@ -1223,21 +1235,23 @@ struct ChatView: View {
         }
     }
 
-    private func composerTools(_ input: Binding<String>) -> some View {
-        HStack(spacing: 0) {
-            Button {
-                composerFocused = false
-                dock = 0
-                showAttach.toggle()
-            } label: {
-                Image(systemName: "nx.plus").font(.system(size: 19, weight: .medium))
-                    .foregroundStyle(p.accent).frame(width: 44, height: 44)
-                    .rotationEffect(.degrees(showAttach ? 45 : 0))
-            }.buttonStyle(.plain).accessibilityLabel("Прикрепить")
-
+    private var attachmentButton: some View {
+        // Skip treats a stack with a shape overlay as a flexible row. Constrain
+        // the complete control, including its border, rather than only the icon.
+        Button {
+            composerFocused = false
+            dock = 0
+            showAttach.toggle()
+        } label: {
+            Image(systemName: "nx.plus").font(.system(size: 19, weight: .medium))
+                .foregroundStyle(p.accent).frame(width: 44, height: 44)
+                .rotationEffect(.degrees(showAttach ? 45 : 0))
         }
-        .background(p.card.opacity(0.94), in: Capsule())
-        .overlay { Capsule().stroke(p.hairline, lineWidth: 1) }
+        .buttonStyle(.plain)
+        .background(p.card.opacity(0.94), in: Circle())
+        .overlay { Circle().stroke(p.hairline, lineWidth: 1) }
+        .frame(width: 44, height: 44)
+        .accessibilityLabel("Прикрепить")
     }
 
     private func openRoundVideo() {
@@ -1277,7 +1291,7 @@ struct ChatView: View {
             .textFieldStyle(.plain).font(p.messageFont).foregroundStyle(p.text)
             .lineLimit(5).focused($composerFocused)
             #if os(Android)
-            .textFieldContentPadding(top: 12, leading: 12, bottom: 8, trailing: 4)
+            .textFieldContentPadding(top: 10, leading: 12, bottom: 10, trailing: 4)
             #endif
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
     }
@@ -1295,7 +1309,7 @@ struct ChatView: View {
                         .font(.system(size:20,weight:.medium))
                         .foregroundStyle(dock != 0 ? p.accent : p.textSecondary)
                         .frame(width:40,height:44)
-                }.buttonStyle(.plain).accessibilityLabel(Text(dock != 0 ? "Клавиатура" : "Стикеры"))
+                }.buttonStyle(.plain).frame(width:40,height:44).accessibilityLabel(Text(dock != 0 ? "Клавиатура" : "Стикеры"))
             }
             if session.isSending && !recorder.isActive {
                 ProgressView().tint(p.accent).frame(width: 44, height: 44)
@@ -1309,7 +1323,7 @@ struct ChatView: View {
                 if session.editing == nil && !session.isDraftChat(chat.id) {
                     Button(action: planMessage) {
                         Image(systemName:"clock").foregroundStyle(p.accent).frame(width:34,height:44)
-                    }.accessibilityLabel(Text("Отправить позже"))
+                    }.buttonStyle(.plain).frame(width:34,height:44).accessibilityLabel(Text("Отправить позже"))
                 }
                 Button {
                     if !delayed() { Task { await session.send() } }
@@ -1323,6 +1337,7 @@ struct ChatView: View {
                         .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
+                .frame(width: 44, height: 44)
                 .accessibilityLabel(Text(session.editing == nil ? "Отправить" : "Сохранить правку"))
             }
         }
@@ -1333,9 +1348,9 @@ struct ChatView: View {
 
     private func composerBar(_ input: Binding<String>, hasText: Bool) -> some View {
         HStack(alignment: .bottom, spacing: 7) {
-            if !recorder.isActive { composerTools(input) }
+            if !recorder.isActive { attachmentButton }
             composerCapsule(input, hasText: hasText)
-            if dock != 0 { dockChevron }
+            if dock != 0 && !hasText { dockChevron.frame(width: 44, height: 44) }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)

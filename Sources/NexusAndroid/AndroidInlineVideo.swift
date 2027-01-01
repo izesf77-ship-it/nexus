@@ -25,11 +25,10 @@ enum AndroidInlineVideo {
 
     static func show(id: String, path: String,
                      x: Double, y: Double,
-                     width: Double, height: Double,
-                     scale: Double = 1.08) -> Bool {
+                     width: Double, height: Double) -> Bool {
         #if os(Android)
         guard let overlay else { return false }
-        let ok: Bool? = try? overlay.show(id, path, x, y, width, height, scale)
+        let ok: Bool? = try? overlay.show(id, path, x, y, width, height)
         return ok ?? false
         #else
         return false

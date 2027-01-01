@@ -14,7 +14,6 @@ import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
-import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.TextView
 import java.lang.ref.WeakReference
@@ -33,8 +32,7 @@ import kotlin.math.roundToInt
  *
  * Взаимодействие:
  *  - тап по кружку — пауза/продолжить (обрабатывает сам оверлей);
- *  - при воспроизведении картинка плавно увеличивается до [playScale],
- *    на паузе возвращается к 1.0;
+ *  - при воспроизведении и на паузе размер точно совпадает с миниатюрой;
  *  - уход окна в фон ставит на паузу, уничтожение/отсоединение вида
  *    освобождает MediaPlayer;
  *  - одновременно живёт только один оверлей: старт нового останавливает
@@ -50,12 +48,10 @@ class InlineVideoOverlay private constructor() {
 
         private var activityRef: WeakReference<Activity>? = null
         private var container: InlineOverlayLayout? = null
-        private var texture: TextureView? = null
         private var playIcon: TextView? = null
         private var player: MediaPlayer? = null
         private var pendingPath: String? = null
         private var density = 1f
-        private var playScale = 1.08f
 
         /** Плеер подготовлен (можно pause/start). Только главный поток. */
         private var prepared = false
@@ -83,15 +79,14 @@ class InlineVideoOverlay private constructor() {
             x: Double,
             y: Double,
             width: Double,
-            height: Double,
-            scale: Double
+            height: Double
         ): Boolean {
             val activity = activityRef?.get() ?: return false
             if (activity.isFinishing || activity.isDestroyed) return false
             runOnUi {
                 showOnUi(
                     activity, id, path,
-                    x.toFloat(), y.toFloat(), width.toFloat(), height.toFloat(), scale.toFloat()
+                    x.toFloat(), y.toFloat(), width.toFloat(), height.toFloat()
                 )
             }
             return true
@@ -152,8 +147,7 @@ class InlineVideoOverlay private constructor() {
             x: Float,
             y: Float,
             width: Float,
-            height: Float,
-            scale: Float
+            height: Float
         ) {
             if (activeId == id && container != null) {
                 moveOnUi(x, y, width, height)
@@ -164,7 +158,6 @@ class InlineVideoOverlay private constructor() {
             val content = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
 
             density = activity.resources.displayMetrics.density
-            playScale = scale.coerceIn(1.0f, 1.25f)
             pendingPath = path
             prepared = false
             playing = false
@@ -172,7 +165,13 @@ class InlineVideoOverlay private constructor() {
             activeId = id
 
             val overlay = InlineOverlayLayout(activity)
-            overlay.clipChildren = false
+            overlay.clipChildren = true
+            overlay.clipToOutline = true
+            overlay.outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setOval(0, 0, view.width, view.height)
+                }
+            }
             overlay.setBackgroundColor(Color.TRANSPARENT)
             overlay.isClickable = true
             overlay.contentDescription = "Видеосообщение"
@@ -182,22 +181,15 @@ class InlineVideoOverlay private constructor() {
             overlay.alpha = 0f
 
             val surfaceView = TextureView(activity)
-            surfaceView.clipToOutline = true
-            surfaceView.outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(view: View, outline: Outline) {
-                    // Круговая маска: овал по границам TextureView.
-                    outline.setOval(0, 0, view.width, view.height)
-                }
-            }
             surfaceView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                 override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                    if (activeId == id) openPlayer(surface)
+                    if (container === overlay && activeId == id) openPlayer(surface)
                 }
 
                 override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
 
                 override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                    releasePlayer()
+                    if (container === overlay) releasePlayer()
                     return true
                 }
 
@@ -248,7 +240,6 @@ class InlineVideoOverlay private constructor() {
             }
             overlay.addView(speedButton, FrameLayout.LayoutParams(dp(64f), dp(48f), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
             container = overlay
-            texture = surfaceView
             playIcon = icon
             content.addView(overlay, layoutParams(x, y, width, height))
             overlay.animate().alpha(1f).setDuration(120).start()
@@ -264,7 +255,8 @@ class InlineVideoOverlay private constructor() {
             val media = MediaPlayer()
             try {
                 media.setDataSource(source)
-                media.setSurface(Surface(surfaceTexture))
+                val surface = Surface(surfaceTexture)
+                try { media.setSurface(surface) } finally { surface.release() }
                 media.isLooping = true
                 // Кружок должен заполнять овал, а не лежать в нём с полями.
                 media.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
@@ -348,21 +340,6 @@ class InlineVideoOverlay private constructor() {
 
         private fun applyPlayingVisual(isPlaying: Boolean) {
             playIcon?.visibility = if (isPlaying) View.GONE else View.VISIBLE
-            val target = if (isPlaying) playScale else 1f
-            texture?.let { view ->
-                // Растём вверх от нижней кромки: кружок не должен наезжать на
-                // поле ввода, которое живёт под лентой сообщений.
-                if (view.height > 0) {
-                    view.pivotX = view.width / 2f
-                    view.pivotY = view.height.toFloat()
-                }
-                view.animate()
-                    ?.scaleX(target)
-                    ?.scaleY(target)
-                    ?.setDuration(180)
-                    ?.setInterpolator(DecelerateInterpolator())
-                    ?.start()
-            }
         }
 
         private fun failAndStop() {
@@ -374,7 +351,6 @@ class InlineVideoOverlay private constructor() {
         private fun stopOnUi() {
             val old = container
             container = null
-            texture = null
             playIcon = null
             pendingPath = null
             prepared = false
@@ -401,8 +377,8 @@ class InlineVideoOverlay private constructor() {
         private fun moveOnUi(x: Float, y: Float, width: Float, height: Float) {
             val overlay = container ?: return
             val params = overlay.layoutParams as? FrameLayout.LayoutParams ?: return
-            val left = dp(x)
-            val top = dp(y)
+            val left = coordinate(x)
+            val top = coordinate(y)
             val w = max(1, dp(width))
             val h = max(1, dp(height))
             if (params.leftMargin == left && params.topMargin == top &&
@@ -420,12 +396,13 @@ class InlineVideoOverlay private constructor() {
         private fun layoutParams(x: Float, y: Float, width: Float, height: Float): FrameLayout.LayoutParams {
             val params = FrameLayout.LayoutParams(max(1, dp(width)), max(1, dp(height)))
             params.gravity = Gravity.TOP or Gravity.START
-            params.leftMargin = dp(x)
-            params.topMargin = dp(y)
+            params.leftMargin = coordinate(x)
+            params.topMargin = coordinate(y)
             return params
         }
 
-        private fun dp(value: Float): Int = (value * density).roundToInt().coerceAtLeast(0)
+        private fun coordinate(value: Float): Int = (value * density).roundToInt()
+        private fun dp(value: Float): Int = coordinate(value).coerceAtLeast(0)
     }
 }
 

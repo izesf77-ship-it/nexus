@@ -65,15 +65,11 @@ enum NXPhotoBubbleLayout {
 
 enum NXVideoNoteBubbleLayout {
     static let maxSide: CGFloat = 170
-    static let playingScale: CGFloat = 1.08
 
     static func side(availableWidth: CGFloat) -> CGFloat {
         min(maxSide, max(1, availableWidth))
     }
 
-    static func scale(isPlaying: Bool) -> CGFloat {
-        isPlaying ? playingScale : 1
-    }
 }
 
 // MARK: - Голосовое
