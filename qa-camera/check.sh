@@ -100,8 +100,8 @@ done
 sleep 8
 snap end
 test "$(adb shell pidof "$pkg"|tr -d '\r')" = "$pid"
-adb shell dumpsys package "$pkg" | grep -E 'RECORD_AUDIO: granted=true|CAMERA: granted=true' | tee captures/granted.txt
+adb shell dumpsys package "$pkg" | grep -E 'android[.]permission[.](RECORD_AUDIO|CAMERA): granted=true' | tee captures/granted.txt
 test "$(wc -l < captures/granted.txt)" = 2
-! grep -Ei 'FATAL EXCEPTION|Fatal signal|UnsatisfiedLinkError|provider failed|WebRTC initialization failed|E2EE setup failed' captures/lifecycle.txt
+if grep -Ei 'FATAL EXCEPTION|Fatal signal|UnsatisfiedLinkError|provider failed|WebRTC initialization failed|E2EE setup failed' captures/lifecycle.txt; then exit 1; fi
 grep -qi 'answer' captures/end.xml
 grep -iE 'connect failed|Connection refused|SDK_READY' captures/lifecycle.txt
